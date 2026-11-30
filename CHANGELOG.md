@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Verification first, from Anthropic's account of migrating an API with agents. Every brief gains "pass
+  checks honestly" (never weaken a test or special-case the checker), and reviewers read every changed
+  assertion. A bug fix needs a test that fails before it and passes after. A recurring mistake is
+  captured as a lesson, a search for the same mistake elsewhere, and a test. A plan task may name its
+  `check`, and `plan` lists the write tasks without one. `references/patterns.md` adds splitting many
+  similar failures by kind.
+
 - A bigger pull request (the orchestrator judges that from its size, spread and risk, and never asks
   the user) gets an independent review run by the orchestrator before it reports the link: prepare, parallel reviewers on other
   agents, validate each finding, fix, re-review the delta, then a short reflection in the report, with

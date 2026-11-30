@@ -65,7 +65,7 @@ for (const agent of ['claude', 'codex', 'gemini']) {
     const brief = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
     assert.match(brief, /^Fixture task task\./);
     assert.match(brief, /## Decisions/);
-    assert.match(brief, /## How to work[\s\S]*Think before coding[\s\S]*Simplicity first[\s\S]*Surgical edits[\s\S]*Goal-driven[\s\S]*## Decisions/);
+    assert.match(brief, /## How to work[\s\S]*Think before coding[\s\S]*Simplicity first[\s\S]*Surgical edits[\s\S]*Goal-driven[\s\S]*Pass checks honestly[\s\S]*## Decisions/);
     assert.match(brief, /## Delegating further/);
     const row = await f.finished(run, 'task');
     assert.equal(row.state, 'completed');

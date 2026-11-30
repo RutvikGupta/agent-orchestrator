@@ -37,7 +37,9 @@ claims to check.
   have a `light` or `standard` task read and summarize it: every later call of yours re-reads what you
   read.
 - Reject scope creep: undo a scope violation, or keep it only for a reason you can state.
-- Check any edits to existing tests before you trust a green gate.
+- Check any edits to existing tests before you trust a green gate: read every changed, skipped or
+  deleted assertion. An agent rewarded for a pass finds the cheapest way to one, such as a weakened
+  assertion or code that special-cases the check.
 - Check each reported check against its evidence. `result` and `accept` match each check's `cmd` to
   the commands the agent ran, taken from its event log. `result` prints beside the check:
   - `ran, exit N`: the latest matching run and its exit code (`ran, exit unknown` when the log has
@@ -265,15 +267,18 @@ Run the review once per pull request, as one coordinated workflow:
    - what the review caught, and at which step the author should have caught it;
    - what you dropped, and why;
    - what the review could not check;
-   - any trap that is likely to recur, recorded with `$ORCH lesson` (below) once verified, so later
-     briefs for the repository carry it.
+   - any mistake that is likely to recur, captured three ways once verified: a rule later agents
+     read first (`$ORCH lesson`, below, so later briefs for the repository carry it), a search for
+     the same mistake elsewhere in the code (fix what the pull request owns, list the rest), and a
+     test that fails on it.
 
 Post findings on the pull request only when the user asks. Never watch the pull request afterwards,
 and never ask anyone else for a review unless the user names them.
 
 ## Lessons
 
-When a failure or review shows a trap that is likely to recur, record it once it is verified:
+When a failure, a review or a correction from the user shows a trap that is likely to recur, record
+it once it is verified. Then search for the same mistake elsewhere, and add a test that fails on it:
 
 ```bash
 $ORCH lesson <run> "<the trap and how to avoid it>" --evidence "<how you verified it>"
