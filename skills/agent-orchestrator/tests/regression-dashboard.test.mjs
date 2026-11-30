@@ -236,7 +236,7 @@ test('details fetch transcript logs for main and native rows and attempt logs fo
     fetch: async (url) => { fetched.push(url); return { json: async () => ({ events: [{ kind: 'says', text: 'Live fixture output.' }], prompts: [...prompts] }) }; },
     $: (tag, attrs, ...children) => ({ tag, attrs, children }), fmt: String, cls: String, startedIn: () => null, reportView: () => [], closeDetail() {},
   });
-  vm.runInContext(snippet('const atBottom=', 'async function limits()'), context);
+  vm.runInContext(snippet('const atBottom=', '// The message box for the chosen agent.'), context);
   vm.runInContext('const taskAt = key => state[0].tasks.find(t => key === "section/" + t.key)', context);
   for (const [kind, flags, expected] of [
     ['main', { main: true, outDir: '/main transcript.jsonl' }, 'api/transcript?file=%2Fmain%20transcript.jsonl'],
@@ -292,7 +292,7 @@ function detailContext(shown) {
     document: { getElementById: () => ({ dataset: { sel: shown } }) },
     taskAt: (key) => ({ key: key.split('/')[1], run: 'run', id: key.split('/')[1] }),
   });
-  vm.runInContext(snippet('// The latest log fetched for each recently shown row', 'async function limits()'), context);
+  vm.runInContext(snippet('// The latest log fetched for each recently shown row', '// The message box for the chosen agent.'), context);
   context.paint = (key, t, ext, ev) => calls.painted.push([key, ev === null ? 'loading' : ev.map((e) => e.text).join()]);
   return { context, calls };
 }

@@ -513,9 +513,6 @@ function messagesView(key,t,prompts){const sent=serverMessages(t),mine=shownLoca
 async function diskSpace(){try{const d=(await (await fetch("api/health")).json()).disk,el=document.getElementById("disk");if(!d||!el)return;
   el.className="disk"+(d.critical?" critical":d.low?" low":"");el.textContent=d.summary+(d.critical?" · below minimum":d.low?" · low":"");}catch{}}
 // One chip per agent that api/usage lists (claude, codex, gemini); Gemini has no reading, so it shows unknown.
-async function limits(){try{const u=await (await fetch("api/usage")).json();
-  document.getElementById("limits").replaceChildren(...Object.keys(u).map(k=>$("span",{class:"limit"+(u[k]&&u[k].max>=80?" hot":""),title:u[k]?u[k].full:"no reading yet"},
-    $("b",{},k[0].toUpperCase()+k.slice(1))," "+(u[k]?u[k].short:"unknown"))))}catch{}}
 // The message box for the chosen agent. It sits outside the details panel, which is rebuilt as
 // events arrive, so typing survives redraws; each task keeps its own draft until it is sent.
 // The send key arrives once, in the URL fragment that `orch.mjs dashboard --open` opens, and stays
@@ -702,7 +699,7 @@ addEventListener("pagehide",keepState);
 (()=>{let kept;try{kept=JSON.parse(sessionStorage.getItem("orchKept")||"null");sessionStorage.removeItem("orchKept")}catch{}
   if(!kept)return;for(const[k,text]of kept.drafts||[])drafts.set(k,{text,files:[]});
   if(kept.sel){sel=kept.sel;document.querySelector("main").classList.remove("no-detail")}})();
-refresh().then(detail);setInterval(()=>soon(),2000);limits();setInterval(limits,30000);diskSpace();setInterval(diskSpace,30000);
+refresh().then(detail);setInterval(()=>soon(),2000);diskSpace();setInterval(diskSpace,30000);
 // The server pushes "change" when an agent writes; refresh at once, one refresh at a time.
 let refreshing=false,queued=false;
 function soon(){if(refreshing){queued=true;return}refreshing=true;refresh().then(detail).finally(()=>{refreshing=false;if(queued){queued=false;soon()}})}

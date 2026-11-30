@@ -283,7 +283,7 @@ test('the dashboard page shows a name in place of the id, and its id and earlier
     fetch: async () => ({ json: async () => ({ events: [] }) }),
     $: (tag, attrs, ...children) => ({ tag, attrs, children }), fmt: String, cls: String, startedIn: () => null, reportView: () => [], closeDetail() {},
   });
-  vm.runInContext(snippet('const atBottom=', 'async function limits()'), context);
+  vm.runInContext(snippet('const atBottom=', '// The message box for the chosen agent.'), context);
   const names = [{ name: 'first' }, { name: null }, { name: 'deploy-42' }, { name: 'first' }];
   context.sel = 'section/task';
   context.state = [{ id: 'section', tasks: [{ key: 'task', id: 'impl', name: 'deploy-42', names, agent: 'claude', state: 'running', run: 'a-run' }] }];

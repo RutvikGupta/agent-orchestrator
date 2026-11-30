@@ -48,7 +48,7 @@ act on. `SKILL.md` step 5 says when to open it.
 - For a task, the panel also shows its receipts: its brief, one line per attempt (clicking one shows
   that attempt's log), each check's saved evidence, and your `verify` runs, `verdict` rounds and
   acceptance.
-- The header shows available agent usage limits, and the free disk space on the volume that holds
+- The header shows the free disk space on the volume that holds
   the state root, for example "disk 42 GB free". It turns amber, with "· low", below twice
   `AGENT_ORCH_MIN_FREE_DISK` (default `15GB`), and red, with "· below minimum", below the minimum,
   when no worktree can be created. Its tooltip gives the volume's size and the commands that free
