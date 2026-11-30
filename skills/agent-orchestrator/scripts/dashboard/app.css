@@ -8,7 +8,7 @@ header h1{font-size:16px;margin:0}
 .logo{width:24px;height:24px;vertical-align:-6px;margin-right:6px;fill:currentColor}header .muted{font-size:12px}
 .live{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);align-self:center}
 .live.off{width:auto;height:auto;border-radius:0;background:none;color:var(--bad);font-size:12px}
-#limits{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-left:auto}.limit b{font-weight:600;color:var(--fg)}.limit.hot{color:var(--bad)}
+#disk{margin-left:auto}
 .disk{font-size:12px;color:var(--muted);white-space:nowrap}.disk.low{color:var(--run);font-weight:600}.disk.critical{color:var(--bad);font-weight:600}
 .muted{color:var(--muted)}html,body{height:100%}body{display:flex;flex-direction:column}
 main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 7px var(--detail-w,30%);grid-template-rows:minmax(0,1fr) auto}

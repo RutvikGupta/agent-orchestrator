@@ -256,7 +256,7 @@ function page(extra = {}, options = {}) {
     fetch: async () => ({ ok: true, json: async () => ({ events: [] }) }), ...extra,
   });
   for (const [from, until] of [['const fmt=', 'const outcome='], ['const cls=', 'let sel=null'], ['const FOCUS_KEYS=', "// A section's own toggle"],
-    ["// The agent's structured report", '// Where the details panel scrolls'], ['const atBottom=', 'async function limits()'], ['function dur(ms)', 'function tick()']]) {
+    ["// The agent's structured report", '// Where the details panel scrolls'], ['const atBottom=', '// The message box for the chosen agent.'], ['function dur(ms)', 'function tick()']]) {
     vm.runInContext(snippet(from, until), context);
   }
   vm.runInContext('var taskAt=key=>{const[r,k]=key.split("/");return state.find(x=>x.id===r)?.tasks.find(x=>x.key===k)||null}', context);

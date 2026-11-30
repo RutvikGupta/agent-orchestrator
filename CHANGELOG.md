@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The dashboard header no longer shows agent usage limits. With API billing no agent reports any, so
+  it read "unknown" for all three. `agents` and `/api/usage` still report them where they exist.
+
 - Verification first, from Anthropic's account of migrating an API with agents. Every brief gains "pass
   checks honestly" (never weaken a test or special-case the checker), and reviewers read every changed
   assertion. A bug fix needs a test that fails before it and passes after. A recurring mistake is
