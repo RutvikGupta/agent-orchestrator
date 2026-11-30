@@ -360,7 +360,7 @@ Usage: node orch.mjs <command> [args] [--json]
   stats [RUN] [--since DUR]        Task outcomes by agent/model, type and agent/tier/type (default: last 30d),
                                   with input tokens and dollars per accepted task (all the group's
                                   input and cost over its accepted tasks)
-  pick --type TYPE --tier TIER [--needs web|offline] [--since DUR]
+  pick --type TYPE --tier TIER [--needs web|offline] [--since DUR] [--prefer capability|cost]
                                   Choose the agent for a task type and tier by the rule in
                                   SKILL.md (alternation below 5 tasks, then first-try
                                   acceptance and cost per accepted over --since, default 30d),
@@ -416,7 +416,7 @@ const specs = {
   cleanup: { bool: ["force", "delete-branches", "adopt"] },
   runs: {},
   stats: { value: ["since"] },
-  pick: { value: ["type", "tier", "since"], multi: ["needs"] },
+  pick: { value: ["type", "tier", "since", "prefer"], multi: ["needs"] },
   cost: {},
   skill: { bool: ["loaded"] },
   brief: { value: ["type", "out"], bool: ["force", "read-only", "adopt"] },

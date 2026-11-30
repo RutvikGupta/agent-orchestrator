@@ -62,11 +62,19 @@ export function policyProblems(policy) {
       if (tier.rank !== undefined && !(Number.isInteger(tier.rank) && tier.rank > 0)) problems.push(`${at}.rank must be a positive whole number`);
       if (tier.use !== undefined && typeof tier.use !== "string") problems.push(`${at}.use must be a string`);
       if (tier.budget !== undefined && !(typeof tier.budget === "number" && tier.budget > 0)) problems.push(`${at}.budget must be a positive number of US dollars`);
+      // A public capability score of the tier's model at its effort (policy.json's capabilityNote names the index).
+      // Either one number, or { general, coding }: coding ranks implement, debug and review tasks.
+      const score = (v) => typeof v === "number" && v > 0;
+      const cap = tier.capability;
+      if (cap !== undefined && !(score(cap) || (isObject(cap) && Object.keys(cap).length > 0 && Object.entries(cap).every(([k, v]) => ["general", "coding"].includes(k) && score(v))))) {
+        problems.push(`${at}.capability must be a positive number, or { general, coding } with positive numbers`);
+      }
     }
     if (key === "claude" && !tiers[CLAUDE_DEFAULT_TIER]) {
       problems.push(`claude.tiers needs a "${CLAUDE_DEFAULT_TIER}" tier: that of tasks recorded before tiers`);
     }
   }
+  if (policy.prefer !== undefined && !["capability", "cost"].includes(policy.prefer)) problems.push('prefer must be "capability" or "cost"');
   return problems;
 }
 
