@@ -16,6 +16,11 @@ conditions below say when it usually does.
   investigator per candidate cause (`brief --type debug`). Give each an experiment that tells its
   cause apart from the others, and have each report `confirmed`, `falsified`, or `inconclusive`
   with its evidence. Then fix the confirmed cause in one write task.
+- **Many similar failures (split by kind, not by component):** when a check reports many failures,
+  group them by what differs (the step, the field, the first difference) before you assign anything.
+  One bug tends to leave the same mark on every case it touches, so each kind is one work item with
+  one owner, however many cases it has. Fixing one kind can reveal others it masked: group again
+  after each fix.
 - **Research fan-out:** split broad research into independent areas, one task per area, all at
   once. Research agents run on Codex with live web search (`brief --type research`, then
   `start <run> <id> --agent codex --tier strong --read-only --why "..." --brief <file> -- --web-search live`).

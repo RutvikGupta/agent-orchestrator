@@ -10,7 +10,7 @@ the user's choices, and when to ask before dispatching.
  "tasks": [{"id": "parser-fix", "goal": "one sentence with a verifiable outcome", "type": "implement",
    "owns": ["src/parser/"], "uses": ["token-api"], "produces": ["parse-error-format"], "resources": ["port:8080"],
    "dependsOn": ["lexer"], "agent": "codex", "tier": "standard", "why": "a well-specified 3-file change",
-   "readOnly": false, "brief": "briefs/parser-fix.md"}]}
+   "readOnly": false, "check": "pytest tests/test_parser.py; check bad.json prints the error", "brief": "briefs/parser-fix.md"}]}
 ```
 
 | Field | Meaning |
@@ -23,6 +23,7 @@ the user's choices, and when to ask before dispatching.
 | `resources` | Shared runtime state it needs: `port:8080`, `db:local-postgres`, `file:generated/schema.json` |
 | `dependsOn` | Task ids that must be integrated before this task starts. `dispatch` waits for them, `start` refuses without them, and `integrate` takes tasks in this order |
 | `agent`, `tier`, `why` | The agent, its tier (Claude `light`, `standard`, `strong`, `complex` or `frontier`; Codex or Gemini `light`, `standard`, `strong` or `complex`; required), and your one-line assessment: the deciding factor, which names the criterion for `complex` or `frontier` and, for a choice between agents, the numbers that decided it |
+| `check` | How the task's result will be verified: the command, test or comparison that tells a right result from a wrong one, fast and local where possible. `plan` names the write tasks that have none. Without a reliable check, keep the task small or do it yourself: agents move only as fast as their work can be verified |
 | `brief` | The brief file, relative to the run directory |
 
 ## Tiers in the plan

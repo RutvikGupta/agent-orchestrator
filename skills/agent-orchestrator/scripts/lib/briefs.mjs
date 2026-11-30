@@ -57,6 +57,7 @@ export function decisionNote() {
 - **Simplicity first.** Write the minimum code that meets the goal. Overengineering shows at a glance: no abstraction, option or fallback that the task does not need.
 - **Surgical edits.** Touch only what the task requires, and no file outside the task. Do not fix up neighboring code on the way by, and do not "fix" other code for consistency: list what else looks wrong in your report instead.
 - **Goal-driven.** Before you start, turn any fuzzy instruction into targets you can verify (a test, a command, an observable result), and work until they pass.
+- **Pass checks honestly.** A check that passes is not the goal; the behavior it checks is. Never weaken, skip or delete a test or an assertion to make it pass, and never special-case code for the checker. When a test is wrong, say why in your report before you change it.
 
 ## Decisions
 

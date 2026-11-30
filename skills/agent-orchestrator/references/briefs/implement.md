@@ -8,6 +8,7 @@
 Done when:
 
 - <fill in: each condition that must hold at the end, stated so that a test or a command can check it>
+- For a bug fix: a test that fails on the code before your fix and passes after it. Run it both ways and report both results.
 
 ## Context
 

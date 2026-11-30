@@ -41,6 +41,9 @@
 
 <fill in: the commands that reproduce the symptom and run the relevant tests>
 
+If you fix the bug, add a test that fails on the code before your fix and passes after it. Run it
+both ways and report both results.
+
 If this brief has a "Testing skills" section, use the skill from it that applies to reproduce the
 symptom with synthetic data or an end-to-end run, and to test any fix, as that section says.
 Report it as a check.

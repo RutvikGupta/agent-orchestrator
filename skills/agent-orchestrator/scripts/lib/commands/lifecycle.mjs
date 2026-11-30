@@ -94,6 +94,8 @@ export function cmdPlan(args) {
     after: (t.dependsOn || []).join(", ") || "-",
   }));
   const readOnly = plan.tasks.filter((t) => t.readOnly).length;
+  // A write task with no named way to verify its result: noted, never refused.
+  const unchecked = plan.tasks.filter((t) => !t.readOnly && !String(t.check ?? "").trim()).map((t) => t.id);
   emit(
     args,
     { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, dropped: kept, pendingBriefs: pending },
@@ -106,6 +108,7 @@ export function cmdPlan(args) {
       pending.length
         ? `briefs not ready (dispatch starts these tasks once they are): ${pending.map((p) => `${p.id} (${p.problem})`).join(", ")}; draft one with: ${CLI} brief ${run.id} <task>`
         : null,
+      unchecked.length ? `no check named (add "check": how the result will be verified): ${unchecked.join(", ")}` : null,
       args.check ? null : `next: ${CLI} dispatch ${run.id} --dry-run`,
     ]
       .filter(Boolean)

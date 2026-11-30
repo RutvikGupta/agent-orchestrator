@@ -41,7 +41,8 @@ success). These rules hold at every level, main or delegated:
   transcript, because every later call re-reads what you read. Keep the run state (requirements,
   decisions, task ids, next steps) in a file.
 - **Before each start, pass the delegation test:** know what the task owns, what context it can leave
-  out, and how its result will be checked. Never start an agent only because a slot is free. Keep
+  out, and how its result will be checked (the plan's `check`: without a reliable check, keep the task
+  small or do it yourself). Never start an agent only because a slot is free. Keep
   tightly coupled work with one owner, and give each agent its goal, done criteria, scope, your brief's
   constraints and gates.
 - **Delegate work, never waiting.** A command, or a wait then fixed commands (sync, then trigger), needs no

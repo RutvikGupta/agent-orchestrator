@@ -446,13 +446,15 @@ test('plan records briefs that are not written yet, and dispatch starts a task o
   const plan = {
     goal: 'Plan first, brief later',
     tasks: [
-      entry(run, 'now'),
+      entry(run, 'now', { check: 'npm test passes' }),
       entry(run, 'drafted', { brief: 'briefs/drafted-later.md' }),
       entry(run, 'unwritten', { brief: 'briefs/unwritten-later.md' }),
     ],
   };
   const planned = await f.command(['plan', run.id, planFile(f, 'plan', plan)]);
   assert.match(planned.stdout, /briefs not ready \(dispatch starts these tasks once they are\): drafted \(not written yet\), unwritten \(not written yet\); draft one with: .* brief /);
+  // A write task that names no way to verify its result is noted, never refused.
+  assert.match(planned.stdout, /no check named \(add "check": how the result will be verified\): drafted, unwritten\n/);
   assert.deepEqual(readJson(path.join(run.dir, 'plan.json')), plan);
 
   // `brief` drafts from the recorded plan; its draft still has markers to fill in.
