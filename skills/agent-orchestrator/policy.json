@@ -7,28 +7,44 @@
         "rank": 1,
         "effort": "xhigh",
         "use": "mechanical steps with nothing to judge: running tests or gates and reporting, fetching CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merging or enqueueing; inventories, summaries, mechanical edits",
-        "budget": 1
+        "budget": 1,
+        "capability": {
+          "general": 37,
+          "coding": 29.6
+        }
       },
       "standard": {
         "model": "claude-sonnet-5-5",
         "rank": 2,
         "effort": "xhigh",
         "use": "small changes with clear done criteria and follow-on fixes; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; a first review of a small diff; status reports",
-        "budget": 10
+        "budget": 10,
+        "capability": {
+          "general": 55,
+          "coding": 56.3
+        }
       },
       "strong": {
         "model": "claude-opus-5-5",
         "rank": 3,
         "effort": "high",
         "use": "bounded work that needs more judgment than standard: debugging in a known area, reviews of medium diffs, a change across a few modules from a clear design, a failed standard attempt. Opus at high effort; complex runs it at xhigh",
-        "budget": 25
+        "budget": 25,
+        "capability": {
+          "general": 52,
+          "coding": 58.2
+        }
       },
       "complex": {
         "model": "claude-opus-5-5",
         "rank": 4,
         "effort": "xhigh",
         "use": "implementation across modules or with costly mistakes; independent reviews of large or risky diffs; a failed standard attempt",
-        "budget": 50
+        "budget": 50,
+        "capability": {
+          "general": 58,
+          "coding": 58.2
+        }
       },
       "frontier": {
         "model": "claude-fable-5-2",
@@ -39,7 +55,11 @@
           "high"
         ],
         "use": "design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed complex attempt. Not for routine or mechanical work, small reviews or waiting. --effort high (default) or medium, never above",
-        "budget": 100
+        "budget": 100,
+        "capability": {
+          "general": 62,
+          "coding": 58.2
+        }
       }
     }
   },
@@ -51,28 +71,44 @@
         "rank": 1,
         "effort": "medium",
         "use": "work with nothing to judge: running tests or gates and reporting, lookups, inventories and summaries, reproducing a bug from given steps, mechanical edits",
-        "budget": 0.25
+        "budget": 0.25,
+        "capability": {
+          "general": 28,
+          "coding": 25.9
+        }
       },
       "standard": {
         "model": "gpt-6.1-terra",
         "rank": 2,
         "effort": "medium",
         "use": "well-specified, bounded coding: small changes with clear done criteria, tests for existing behavior, lint or type fixes, reviews of small diffs",
-        "budget": 1
+        "budget": 1,
+        "capability": {
+          "general": 51,
+          "coding": 48.6
+        }
       },
       "strong": {
         "model": "gpt-6.2-sol",
         "rank": 3,
         "effort": "medium",
         "use": "bounded work that needs more judgment: live web research, reviews of medium diffs, debugging in a known area, a standard attempt that failed. Near-astra quality at a lower cost",
-        "budget": 3
+        "budget": 3,
+        "capability": {
+          "general": 52,
+          "coding": 45.4
+        }
       },
       "complex": {
         "model": "gpt-6.2-astra",
         "rank": 4,
         "effort": "high",
         "use": "hard or high-risk implementation: several modules, costly or subtle mistakes, a large unfamiliar subsystem, a large or risky review, a failed strong attempt",
-        "budget": 15
+        "budget": 15,
+        "capability": {
+          "general": 60,
+          "coding": 52.3
+        }
       }
     }
   },
@@ -84,31 +120,48 @@
         "rank": 1,
         "effort": "low",
         "use": "mechanical steps with nothing to judge: running tests or gates and reporting, inventories and summaries, mechanical edits",
-        "budget": 1
+        "budget": 1,
+        "capability": {
+          "general": 27
+        }
       },
       "standard": {
         "model": "gemini-4-hydrogen",
         "rank": 2,
         "effort": "high",
         "use": "well-specified, bounded coding: small changes with clear done criteria in 1 to 5 files, tests for existing behavior, lint or type fixes, follow-on fixes",
-        "budget": 3
+        "budget": 3,
+        "capability": {
+          "general": 51,
+          "coding": 52.3
+        }
       },
       "strong": {
         "model": "gemini-4-neon",
         "rank": 3,
         "effort": "medium",
         "use": "coding that needs more judgment: a change across a few modules from a clear design, debugging in a known area, reviews of medium diffs, a standard attempt that failed",
-        "budget": 6
+        "budget": 6,
+        "capability": {
+          "general": 55,
+          "coding": 58.6
+        }
       },
       "complex": {
         "model": "gemini-4-neon",
         "rank": 4,
         "effort": "high",
         "use": "hard or high-risk implementation: several modules, an interface other code depends on, a large unfamiliar subsystem, a large or risky review, a failed strong attempt",
-        "budget": 12
+        "budget": 12,
+        "capability": {
+          "general": 60,
+          "coding": 58.6
+        }
       }
     }
   },
+  "prefer": "capability",
+  "capabilityNote": "prefer: \"capability\" makes pick choose the most capable model for the kind of task, whatever it costs; \"cost\" goes back to the lowest cost per accepted task. capability holds each tier's public scores: general is the Artificial Analysis Intelligence Index (v5.0.2, at the tier's effort, read 2026-11-30) and coding is its Coding Agent Index (v2.1 snapshot of 2026-11-26, measured at max or xhigh effort with each vendor's own harness, so it is not set for Hydrogen at low effort). Coding ranks implement, debug and review tasks when every candidate has one; general ranks the rest. Among equally capable models, the better first-try acceptance on this kind of task wins, then the lower cost per accepted task.",
   "rankNote": "rank is how strong a tier's model is, on one scale for every agent. A delegated task may start tasks at its own rank or lower, never higher (start refuses it).",
   "budgetNote": "budget: a tier's default cost budget per task in US dollars, used until the tier has 5 finished tasks on this machine; after that the budget is the tier's measured cost per accepted task (orch.mjs cost)."
 }

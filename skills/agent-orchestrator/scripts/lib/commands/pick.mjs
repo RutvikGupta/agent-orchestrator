@@ -33,6 +33,14 @@ function pctText(pct) {
   return pct === null || pct === undefined ? "-" : `${pct}%`;
 }
 
+// A tier's public capability score for a task type: its coding score for coding work when it has
+// one, else its general score. null when the tier has none.
+function capabilityFor(capability, kind) {
+  if (typeof capability === "number") return capability;
+  const score = capability && typeof capability === "object" ? capability[kind] : null;
+  return typeof score === "number" ? score : null;
+}
+
 // Pure decision rule: given { type, tier, needs, policy, byAgentTierType }, returns either
 // { ok: true, result } or { ok: false, error }.
 export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = [] }) {
@@ -67,6 +75,10 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     return { ok: false, error: `no candidate left for tier "${tier}" with --needs ${uniqueNeeds.join(", ")} (${reasons})` };
   }
 
+  // One kind of score per comparison, so models are ranked like for like: the coding score for
+  // coding work when every candidate has one, else the general score.
+  const hasCoding = (agent) => capabilityFor(policy[agent].tiers[tier].capability, "coding") !== null;
+  const kind = CODING_TYPES.has(type) && remaining.every(hasCoding) ? "coding" : "general";
   const records = remaining.map((agent) => {
     const spec = policy[agent].tiers[tier];
     const row = byAgentTierType.find((g) => g.agent === agent && g.tier === tier && g.type === type);
@@ -79,20 +91,35 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       model: spec.model,
       effort: spec.effort || null,
       budget: typeof spec.budget === "number" ? spec.budget : Infinity,
+      capability: capabilityFor(spec.capability, kind),
       finished: row?.tasks ?? 0,
       firstTryPct,
       costPerAccepted,
     };
   });
 
-  const alternate = records.some((c) => c.finished < EVIDENCE_MIN_TASKS);
-  const rule = alternate ? "alternate" : "records";
+  // policy.json `prefer: "capability"`: the most capable model wins (each tier's public `capability`
+  // score), whatever the records and the cost. It applies only when every candidate has a score and
+  // one is highest; otherwise the rules below decide among the candidates that tie for the top.
+  let pool = records;
+  let byCapability = false;
+  if (policy.prefer === "capability" && records.length > 1 && records.every((c) => c.capability !== null)) {
+    const top = Math.max(...records.map((c) => c.capability));
+    pool = records.filter((c) => c.capability === top);
+    byCapability = pool.length === 1;
+  }
+  const alternate = !byCapability && pool.some((c) => c.finished < EVIDENCE_MIN_TASKS);
+  const rule = byCapability ? "capability" : alternate ? "alternate" : "records";
   const preferGemini = CODING_TYPES.has(type) && GEMINI_CODING_TIERS.has(tier);
 
   let winner;
   let why;
-  if (alternate) {
-    const sorted = [...records].sort((a, b) => {
+  if (byCapability) {
+    winner = pool[0];
+    const vs = records.filter((c) => c.agent !== winner.agent).sort((a, b) => b.capability - a.capability).map((o) => `${o.agent} ${o.capability}`).join(", ");
+    why = `${winner.agent} ${tier}: most capable model for ${kind === "coding" ? "coding" : "this kind of"} work (${kind} score ${winner.capability} vs ${vs}); the policy prefers capability over cost`;
+  } else if (alternate) {
+    const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;
       if (preferGemini) {
         const ga = a.agent === "gemini" ? 0 : 1;
@@ -112,13 +139,17 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       why = `${winner.agent} ${tier}: alternating while building records (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
     }
   } else {
-    // Cost per accepted task already counts every failed and reworked attempt, so it decides;
-    // first-try acceptance breaks a tie.
-    const contenders = records;
+    // Under `prefer: "capability"`, competence on this kind of task decides among equally capable
+    // models: the best first-try acceptance, then the lowest cost per accepted task. Under a cost
+    // preference, cost per accepted task decides (it counts every failed and reworked attempt)
+    // and first-try acceptance breaks a tie.
+    const contenders = pool;
     const costOf = (c) => (c.costPerAccepted === null || c.costPerAccepted === undefined ? Infinity : c.costPerAccepted);
+    const byRate = (a, b) => (b.firstTryPct ?? -1) - (a.firstTryPct ?? -1);
+    const byCost = (a, b) => costOf(a) - costOf(b);
+    const order = policy.prefer === "capability" ? [byRate, byCost] : [byCost, byRate];
     const sorted = [...contenders].sort((a, b) => {
-      if (costOf(a) !== costOf(b)) return costOf(a) - costOf(b);
-      if ((b.firstTryPct ?? -1) !== (a.firstTryPct ?? -1)) return (b.firstTryPct ?? -1) - (a.firstTryPct ?? -1);
+      for (const cmp of order) { const d = cmp(a, b); if (d) return d; }
       if (a.budget !== b.budget) return a.budget - b.budget;
       return a.agent.localeCompare(b.agent);
     });
@@ -133,8 +164,8 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     }
   }
 
-  const candidates = records.map(({ agent, tier: t, model, finished, firstTryPct, costPerAccepted }) => ({
-    agent, tier: t, model, finished, firstTryPct, costPerAccepted,
+  const candidates = records.map(({ agent, tier: t, model, finished, firstTryPct, costPerAccepted, capability }) => ({
+    agent, tier: t, model, finished, firstTryPct, costPerAccepted, ...(capability !== null ? { capability } : {}),
   }));
   return {
     ok: true,
@@ -152,9 +183,11 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
 }
 
 export function cmdPick(args) {
-  if (args._.length) die("usage: pick --type TYPE --tier TIER [--needs web|offline] [--since DUR] [--json]", 2);
+  if (args._.length) die("usage: pick --type TYPE --tier TIER [--needs web|offline] [--since DUR] [--prefer capability|cost] [--json]", 2);
   if (!args.type) die("--type is required (e.g. implement, debug, review, research)", 2);
-  const policy = loadPolicy();
+  // --prefer overrides policy.json's `prefer` for this call.
+  if (args.prefer !== undefined && !["capability", "cost"].includes(args.prefer)) die('--prefer must be "capability" or "cost"', 2);
+  const policy = { ...loadPolicy(), ...(args.prefer ? { prefer: args.prefer } : {}) };
   const since = sinceDuration(args.since);
   const cutoff = Date.now() - since;
   const runs = listRuns().filter((run) => Date.parse(run.createdAt) >= cutoff);
@@ -172,7 +205,7 @@ export function cmdPick(args) {
   const width = Math.max(...labels.map((s) => s.length));
   const lines = [
     `pick: ${tierText(res.agent, res.tier)}`,
-    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted`),
+    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted${c.capability !== undefined ? `, capability ${c.capability}` : ""}`),
     ...(res.excluded.length ? [`  excluded: ${res.excluded.map((e) => `${e.agent} (${e.reason})`).join("; ")}`] : []),
     `--why "${res.why}"`,
   ];

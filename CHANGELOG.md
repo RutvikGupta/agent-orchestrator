@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Agent choice now puts capability before cost. `policy.json` gains `prefer` (`"capability"` or
+  `"cost"`) and a public `capability` score per tier (general and coding, from the Artificial Analysis
+  indexes). `pick` takes the most capable model for the kind of task; among equals, the better
+  first-try acceptance, then the lower cost per accepted task. On today's scores that sends coding at
+  `strong` and `complex` to Gemini Neon, and coding at `standard` to Claude Sonnet.
+
 - The dashboard header no longer shows agent usage limits. With API billing no agent reports any, so
   it read "unknown" for all three. `agents` and `/api/usage` still report them where they exist.
 

@@ -197,10 +197,14 @@ When the task's abilities and the user's choice leave more than one agent possib
 Gemini), compare them at the tier the task needs, for the same kind of task, in "By agent, tier and
 task type":
 
-1. Take the agent with the lowest cost per accepted task (`cost per accepted`). It divides every
-   attempt's cost, failed and reworked ones too, by the accepted tasks, so a low first-try rate
-   already shows in it.
-2. On equal cost, take the better first-try acceptance (`first accepted`).
+1. Take the agent whose model is the most capable for this kind of task. `policy.json` holds each
+   tier's public scores under `capability`: `coding` (Artificial Analysis Coding Agent Index) ranks
+   implement, debug and review tasks when every candidate has one, and `general` (its Intelligence
+   Index, at the tier's effort) ranks the rest. Capability comes before cost: `prefer` in
+   `policy.json` is `"capability"`. Set it to `"cost"` to rank by cost per accepted task instead.
+2. Among equally capable models, or when a candidate has no score, take the better first-try
+   acceptance on this kind of task (`first accepted`), then the lower cost per accepted task (`cost
+   per accepted`).
 3. When any of them has fewer than 5 finished tasks of that kind, alternate between them, so each
    builds a record: start the next task of that kind on the one with the fewest tasks (`tasks`).
 4. Write the deciding numbers in the task's `--why`.
