@@ -234,6 +234,43 @@ $ORCH accept <run> <task-id> --note "<why>" [--commit <sha>] [--unverified "<rea
   matches them to reported checks: look at them in `result`.
 - It prints a note when no clean review round is recorded for the attempt.
 
+## Reviewing a bigger pull request
+
+A bigger pull request gets an independent review that you run yourself, before you report its link.
+**You decide whether it is big enough; never ask the user.** Judge it from the diff: how many lines
+and files it changes, how many modules it spans, whether other code depends on what it changes, and
+whether it touches a risk from the `complex` tier list (`SKILL.md`, "Choose the agent and model"). As a
+guide, more than about 150 changed lines or 3 files, or any such risk, is big enough; a small,
+contained change needs only your own check. Say in your report which you chose and why, in one line.
+Run the review once per pull request, as one coordinated workflow:
+
+1. **Prepare.** Record the head, the base and the merge base, so every reviewer reads the same
+   commits. Collect what a reviewer cannot find quickly: the description's claims, the stack, and what
+   the base gained that touches the same behavior. Follow the user's review method where one exists
+   (`~/.agents/code-review/METHOD.md`).
+2. **Review in parallel, independently of the author.** Start the reviewers at once, read-only, on
+   agents other than the author:
+   - `$ORCH review <run> <task>` for the whole diff: real bugs, each with a failing input;
+   - for a large or risky diff, 2 or 3 single-focus reviewers besides (the team of reviewers in `references/patterns.md`): for example correctness, security or data handling, and tests.
+
+   Give facts, not verdicts, and do not tell a reviewer what you already decided is fine.
+3. **Validate every finding** yourself before you act on it (above, "Check it"): reproduce it or show
+   it from the code. Drop one only with a stated reason.
+4. **Fix.** `$ORCH rework <run> <task>` sends the confirmed findings to the author, and its gates run
+   again.
+5. **Re-review the delta only:** resume the same reviewer on the new commits, not the whole pull
+   request. Stop when a round is clean, or after two rounds, with what is still open listed in the
+   pull request description.
+6. **Reflect.** Before you report, write a short reflection in your report to the user, a few lines:
+   - what the review caught, and at which step the author should have caught it;
+   - what you dropped, and why;
+   - what the review could not check;
+   - any trap that is likely to recur, recorded with `$ORCH lesson` (below) once verified, so later
+     briefs for the repository carry it.
+
+Post findings on the pull request only when the user asks. Never watch the pull request afterwards,
+and never ask anyone else for a review unless the user names them.
+
 ## Lessons
 
 When a failure or review shows a trap that is likely to recur, record it once it is verified:

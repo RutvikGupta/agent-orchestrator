@@ -221,8 +221,13 @@ the repository's rules and the user's request allow.
 ## 8. Pull requests you open
 
 Open a pull request when the user's request or the repository's rules call for one, and report its
-link. Then the task is done: never watch its checks or reviews, or send it to a code-review agent.
-Its review belongs to the user and the repository's own reviewers.
+link. Then the task is done: never watch its checks or reviews afterwards. Its review belongs to the
+user and the repository's own reviewers.
+
+**A bigger pull request gets an independent review first, as part of your work.** You judge whether
+it is big enough, from its size, spread and risk; never ask the user. Before you report its link, run the
+review workflow (prepare, parallel reviewers, validate, fix, re-review the delta) and then reflect on
+it: **read `references/review.md`, "Reviewing a bigger pull request".**
 
 ## 9. Close what you no longer need, clean up, and report
 

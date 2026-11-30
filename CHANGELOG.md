@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A bigger pull request (the orchestrator judges that from its size, spread and risk, and never asks
+  the user) gets an independent review run by the orchestrator before it reports the link: prepare, parallel reviewers on other
+  agents, validate each finding, fix, re-review the delta, then a short reflection in the report, with
+  recurring traps recorded as lessons (`references/review.md`, "Reviewing a bigger pull request").
+
 - Between agents with a record, the lowest cost per accepted task now decides (it already counts failed
   and reworked attempts), and first-try acceptance only breaks a tie. `pick` applies it. This sends
   work to Gemini where it wins on cost, such as `complex` implementation on Neon.
