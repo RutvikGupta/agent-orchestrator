@@ -12,6 +12,10 @@ const GEMINI_CODING_TIERS = new Set(["strong", "complex"]);
 // Shares of a kind of work by capability rank, most capable first: 50%, 30%, 20% among three
 // candidates, 62% and 38% between two. A fourth and later candidate would weigh as the third.
 const SHARES = [5, 3, 2];
+// Judged tasks of a kind at which an agent's own record counts as much as its public score.
+const HISTORY_HALF = 5;
+// The first-try rate the best candidate is taken to start from when no candidate has a record.
+const TYPICAL_RATE = 75;
 
 // Abilities each --needs value requires, and why an agent that lacks it is excluded.
 const NEEDS = {
@@ -96,20 +100,38 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       budget: typeof spec.budget === "number" ? spec.budget : Infinity,
       capability: capabilityFor(spec.capability, kind),
       finished: row?.tasks ?? 0,
+      judged: firstTryPct === null ? 0 : row?.accepted ?? row?.tasks ?? 0,
       firstTryPct,
       costPerAccepted,
     };
   });
 
-  // policy.json `prefer: "capability"`: work of a kind is shared among the candidates, weighted by
-  // capability (each tier's public `capability` score), whatever it costs: the most capable model
-  // takes the largest share (SHARES, by rank), and the next task goes to the candidate furthest behind
-  // its share of the finished tasks of that kind. It applies only when every candidate has a score.
+  // policy.json `prefer: "capability"`: who gets a task rests on who is most capable of this kind of
+  // task, whatever it costs. Each candidate gets a score from 0 to 100 that blends two things: the
+  // public `capability` score of its tier (relative to the best candidate's), and its own first-try
+  // acceptance on this kind of task on this machine; the score reads as an expected first-try rate. History takes over as it accumulates: with no
+  // judged task the score is the public one, at HISTORY_HALF judged tasks history counts for half,
+  // and it goes on growing. Work is then shared by rank of that score (SHARES), and the next task
+  // goes to the candidate furthest behind its share of the finished tasks of that kind, so every
+  // agent keeps building the history the score rests on. Needs a public score for every candidate.
   const pool = records;
   let shared = null;
   if (policy.prefer === "capability" && records.length > 1 && records.every((c) => c.capability !== null)) {
-    const ranked = [...records].sort((a, b) => b.capability - a.capability
-      || (b.firstTryPct ?? -1) - (a.firstTryPct ?? -1)
+    const top = Math.max(...records.map((c) => c.capability));
+    // The score is an expected first-try acceptance, in percent. The public score sets where an agent
+    // starts: the best candidate starts at the first-try rate all candidates have had together on
+    // this kind of task (TYPICAL_RATE with no record), and the others lower in proportion.
+    const judgedAll = records.reduce((n, c) => n + c.judged, 0);
+    // TYPICAL_RATE counts as HISTORY_HALF tasks, so one early result cannot set the starting point alone.
+    const typical = (TYPICAL_RATE * HISTORY_HALF + records.reduce((n, c) => n + c.judged * (c.firstTryPct ?? 0), 0)) / (HISTORY_HALF + judgedAll);
+    const scored = records.map((c) => {
+      const historyWeight = c.judged / (c.judged + HISTORY_HALF);
+      const prior = (c.capability / top) * typical;
+      const score = c.firstTryPct === null ? prior : (1 - historyWeight) * prior + historyWeight * c.firstTryPct;
+      return { ...c, score: Math.round(score * 10) / 10, historyPct: Math.round(historyWeight * 100) };
+    });
+    const ranked = scored.sort((a, b) => b.score - a.score
+      || b.capability - a.capability
       || (a.costPerAccepted ?? Infinity) - (b.costPerAccepted ?? Infinity)
       || a.agent.localeCompare(b.agent));
     const weights = ranked.map((_, i) => SHARES[Math.min(i, SHARES.length - 1)]);
@@ -126,8 +148,8 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
   if (byCapability) {
     const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
     winner = records.find((c) => c.agent === next.agent);
-    const list = shared.map((c) => `${c.agent} ${c.sharePct}% (${kind} score ${c.capability}, ${c.finished} finished)`).join(", ");
-    why = `${winner.agent} ${tier}: its turn in the capability-weighted rotation: ${list}`;
+    const list = shared.map((c) => `${c.agent} ${c.sharePct}% (score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
+    why = `${winner.agent} ${tier}: its turn among the agents ranked for ${type} work by benchmark and record: ${list}`;
   } else if (alternate) {
     const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;
@@ -174,8 +196,10 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     }
   }
 
+  const scoreOf = (agent) => shared?.find((c) => c.agent === agent);
   const candidates = records.map(({ agent, tier: t, model, finished, firstTryPct, costPerAccepted, capability }) => ({
     agent, tier: t, model, finished, firstTryPct, costPerAccepted, ...(capability !== null ? { capability } : {}),
+    ...(scoreOf(agent) ? { score: scoreOf(agent).score, sharePct: scoreOf(agent).sharePct } : {}),
   }));
   return {
     ok: true,
@@ -215,7 +239,7 @@ export function cmdPick(args) {
   const width = Math.max(...labels.map((s) => s.length));
   const lines = [
     `pick: ${tierText(res.agent, res.tier)}`,
-    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted${c.capability !== undefined ? `, capability ${c.capability}` : ""}`),
+    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}%` : ""}`),
     ...(res.excluded.length ? [`  excluded: ${res.excluded.map((e) => `${e.agent} (${e.reason})`).join("; ")}`] : []),
     `--why "${res.why}"`,
   ];

@@ -223,7 +223,7 @@ test('under a capability preference, work is shared by capability rank: 50%, 30%
   const first = pick();
   assert.equal(first.rule, 'capability');
   assert.equal(first.agent, 'gemini');
-  assert.match(first.why, /gemini strong: its turn in the capability-weighted rotation: gemini 50% \(coding score 58\.6, 0 finished\), claude 30% \(coding score 58\.2, 0 finished\), codex 20% \(coding score 45\.4, 0 finished\)/);
+  assert.match(first.why, /gemini strong: its turn among the agents ranked for implement work by benchmark and record: gemini 50% \(score 75: coding benchmark 58\.6, 70% first try over 0; 0 finished\), claude 30%/);
   // Over 100 tasks every agent gets its share.
   for (let i = 0; i < 100; i++) counts[pick().agent] += 1;
   assert.deepEqual(counts, { claude: 30, codex: 20, gemini: 50 });
@@ -244,8 +244,27 @@ test('pick follows the policy by default, and --prefer cost goes back to the cos
   const byDefault = await f.json(['pick', '--type', 'implement', '--tier', 'strong']);
   assert.equal(byDefault.rule, 'capability');
   assert.equal(byDefault.agent, 'gemini');
-  assert.match(byDefault.why, /capability-weighted rotation: gemini 50% \(coding score 58\.6, 0 finished\), claude 30%/);
+  assert.match(byDefault.why, /ranked for implement work by benchmark and record: gemini 50% \(score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 30%/);
   assert.equal((await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'strong'])).rule, 'alternate');
   const bad = await f.command(['pick', '--prefer', 'speed', '--type', 'implement', '--tier', 'strong'], { code: 2 });
   assert.match(bad.stderr, /--prefer must be "capability" or "cost"/);
+});
+
+test('history takes over from the benchmark as an agent finishes judged tasks of a kind', () => {
+  const policy = structuredClone(loadPolicy());
+  policy.prefer = 'capability';
+  const scores = { claude: 58.2, codex: 45.4, gemini: 58.6 };
+  for (const agent of Object.keys(scores)) policy[agent].tiers.strong.capability = { general: 50, coding: scores[agent] };
+  const row = (agent, tasks, rate) => ({ agent, tier: 'strong', type: 'debug', tasks, accepted: tasks, firstAttemptAcceptance: rate, costPerAccepted: 2 });
+  const rank = (rows) => chooseAgent({ type: 'debug', tier: 'strong', policy, byAgentTierType: rows }).result.candidates
+    .sort((a, b) => b.sharePct - a.sharePct).map((c) => [c.agent, c.sharePct, c.score]);
+  // No history: the benchmark ranks them. The best starts at the typical first-try rate (75%).
+  assert.deepEqual(rank([]), [['gemini', 50, 75], ['claude', 30, 74.5], ['codex', 20, 58.1]]);
+  // One failed task moves an agent down a place, not to the bottom (history weighs 1 in 6).
+  assert.deepEqual(rank([row('gemini', 1, 0)]), [['claude', 50, 62.1], ['gemini', 30, 52.1], ['codex', 20, 48.4]]);
+  // A long good record lifts the model with the lowest benchmark to the top, and a long poor one
+  // drops the model with the highest: at 5 judged tasks history counts for half, at 20 for 80%.
+  const proven = rank([row('codex', 20, 0.95), row('gemini', 20, 0.4), row('claude', 5, 0.8)]);
+  assert.deepEqual(proven.map((r) => r[0]), ['codex', 'claude', 'gemini']);
+  assert.deepEqual(proven.map((r) => r[2]), [86.8, 74.5, 45.9]);
 });
