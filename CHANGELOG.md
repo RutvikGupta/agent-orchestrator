@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Who gets a task now rests on who has done that kind of task well. `pick` scores each agent for the
+  task's type and tier: the model's public benchmark to start with, moving toward the agent's own
+  first-try acceptance on this machine as judged tasks accumulate (half at 5 tasks, 80% at 20). Tasks
+  are shared by that score, 50%, 30% and 20%, and `pick` prints each agent's benchmark, record and score.
+
 - Under the capability preference, work of a kind is now shared among the agents instead of all going
   to the top one: the most capable model takes 50% of the tasks, the next 30% and the last 20%, and
   `pick` gives the next task to the agent furthest behind its share.

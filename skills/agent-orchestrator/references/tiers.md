@@ -197,20 +197,26 @@ When the task's abilities and the user's choice leave more than one agent possib
 Gemini), compare them at the tier the task needs, for the same kind of task, in "By agent, tier and
 task type":
 
-1. Share the work of a kind among the agents by how capable their models are for it: the most
-   capable takes 50% of the tasks, the next 30% and the last 20% (62% and 38% between two). The next
+1. Score each agent for the kind of task (its type and tier), as an expected first-try acceptance.
+   The score starts from the model's public benchmark: the best-scoring candidate starts at the
+   first-try rate the candidates have had together on this kind of task (75% with no record), the
+   others lower in proportion. It then moves toward the agent's own first-try acceptance on this
+   kind of task on this machine: at 5 judged tasks the record counts for half, at 20 for 80%. So
+   history decides once there is enough of it, and the benchmark decides until then.
+2. Share the work by that score: the best takes 50% of the tasks, the next 30% and the last 20%
+   (62% and 38% between two). The next
    task goes to the agent furthest behind its share of the finished tasks of that kind, so no agent
    takes everything and each keeps building a record. `policy.json` holds each
    tier's public scores under `capability`: `coding` (Artificial Analysis Coding Agent Index) ranks
    implement, debug and review tasks when every candidate has one, and `general` (its Intelligence
    Index, at the tier's effort) ranks the rest. Capability comes before cost: `prefer` in
    `policy.json` is `"capability"`. Set it to `"cost"` to rank by cost per accepted task instead.
-2. Equal scores are ranked by the better first-try acceptance on this kind of task (`first
-   accepted`), then the lower cost per accepted task (`cost per accepted`). When a candidate has no
-   score, or `prefer` is `"cost"`, those records decide alone.
-3. When any of them has fewer than 5 finished tasks of that kind, alternate between them, so each
-   builds a record: start the next task of that kind on the one with the fewest tasks (`tasks`).
-4. Write the deciding numbers in the task's `--why`.
+3. Equal scores are ranked by the higher benchmark, then the lower cost per accepted task (`cost per
+   accepted`). When a candidate has no benchmark, or `prefer` is `"cost"`, the records decide alone:
+   the lowest cost per accepted task, then first-try acceptance.
+4. Under a cost preference only: while any of them has fewer than 5 finished tasks of that kind,
+   alternate between them, starting the next task on the one with the fewest (`tasks`).
+5. Write the deciding numbers in the task's `--why`; `pick` prints them.
 
 **Gemini Neon for coding.** For coding work (implementation, debugging, code review) at `strong` or
 `complex` (Claude has `complex` only), Gemini Neon is a first-class candidate beside Claude Opus and
