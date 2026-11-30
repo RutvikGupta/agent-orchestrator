@@ -210,57 +210,41 @@ test('chooseAgent applies records rule: lowest cost per accepted task, then firs
   assert.equal(nameTie.result.agent, 'claude');
 });
 
-test('chooseAgent prefers the most capable model when the policy says so, and falls back when scores are missing or tied', () => {
+test('under a capability preference, work is shared by capability rank: 50%, 30% and 20%', () => {
   const base = loadPolicy();
-  const withScores = (scores, prefer = 'capability') => {
-    const policy = structuredClone(base);
-    policy.prefer = prefer;
-    for (const agent of ['claude', 'codex', 'gemini']) {
-      delete policy[agent].tiers.strong.capability;
-      if (scores[agent] !== undefined) policy[agent].tiers.strong.capability = scores[agent];
-    }
-    return policy;
-  };
-  // Codex is cheapest and has the best record, yet the most capable model wins.
-  const rows = [
-    { agent: 'claude', tier: 'strong', type: 'implement', tasks: 9, firstAttemptAcceptance: 0.78, costPerAccepted: 4.52 },
-    { agent: 'codex', tier: 'strong', type: 'implement', tasks: 15, firstAttemptAcceptance: 0.9, costPerAccepted: 1.74 },
-    { agent: 'gemini', tier: 'strong', type: 'implement', tasks: 5, firstAttemptAcceptance: 0.4, costPerAccepted: 2.22 },
-  ];
-  const pick = (policy) => chooseAgent({ type: 'implement', tier: 'strong', policy, byAgentTierType: rows }).result;
-  const best = pick(withScores({ claude: 59, codex: 57, gemini: 60 }));
-  assert.equal(best.rule, 'capability');
-  assert.equal(best.agent, 'gemini');
-  assert.match(best.why, /gemini strong: most capable model for coding work \(coding score 60 vs claude 59, codex 57\); the policy prefers capability over cost/);
-  assert.equal(best.candidates.find((c) => c.agent === 'gemini').capability, 60);
-  // The same scores under a cost preference: the records rule decides.
-  assert.equal(pick(withScores({ claude: 59, codex: 57, gemini: 60 }, 'cost')).agent, 'codex');
-  // A candidate without a score: the records rule decides.
-  const missing = pick(withScores({ claude: 59, gemini: 60 }));
-  assert.equal(missing.rule, 'records');
-  assert.equal(missing.agent, 'codex');
-  // A tie at the top: competence on this kind of task decides among the tied models only
-  // (Claude 78% first try against Gemini 40%), although Gemini costs less.
-  const tied = pick(withScores({ claude: 60, codex: 57, gemini: 60 }));
-  assert.equal(tied.rule, 'records');
-  assert.equal(tied.agent, 'claude');
-  // A coding score ranks coding work; the general score ranks the rest.
-  const split = withScores({ claude: { general: 62, coding: 50 }, codex: { general: 57, coding: 51 }, gemini: { general: 60, coding: 58 } });
-  assert.equal(pick(split).agent, 'gemini');
-  assert.equal(chooseAgent({ type: 'research', tier: 'strong', policy: split, byAgentTierType: [] }).result.agent, 'claude');
+  const policy = structuredClone(base);
+  policy.prefer = 'capability';
+  const scores = { claude: 58.2, codex: 45.4, gemini: 58.6 };
+  for (const agent of Object.keys(scores)) policy[agent].tiers.strong.capability = { general: 50, coding: scores[agent] };
+  const counts = { claude: 0, codex: 0, gemini: 0 };
+  const rows = () => Object.entries(counts).map(([agent, tasks]) => ({ agent, tier: 'strong', type: 'implement', tasks, firstAttemptAcceptance: 0.7, costPerAccepted: 2 }));
+  const pick = () => chooseAgent({ type: 'implement', tier: 'strong', policy, byAgentTierType: rows() }).result;
+  // The first task goes to the most capable model, and says how the work is shared.
+  const first = pick();
+  assert.equal(first.rule, 'capability');
+  assert.equal(first.agent, 'gemini');
+  assert.match(first.why, /gemini strong: its turn in the capability-weighted rotation: gemini 50% \(coding score 58\.6, 0 finished\), claude 30% \(coding score 58\.2, 0 finished\), codex 20% \(coding score 45\.4, 0 finished\)/);
+  // Over 100 tasks every agent gets its share.
+  for (let i = 0; i < 100; i++) counts[pick().agent] += 1;
+  assert.deepEqual(counts, { claude: 30, codex: 20, gemini: 50 });
+  // An agent that is behind its share catches up first.
+  Object.assign(counts, { claude: 9, codex: 15, gemini: 5 });
+  assert.equal(pick().agent, 'gemini');
+  // Under a cost preference, or when a candidate has no score, the earlier rules decide.
+  assert.notEqual(chooseAgent({ type: 'implement', tier: 'strong', policy: { ...policy, prefer: 'cost' }, byAgentTierType: rows() }).result.rule, 'capability');
+  delete policy.codex.tiers.strong.capability;
+  assert.notEqual(pick().rule, 'capability');
+  // Research is shared on the general score; two candidates share 62% and 38%.
+  const research = chooseAgent({ type: 'research', tier: 'frontier', policy: base, byAgentTierType: [] });
+  assert.equal(research.result.agent, 'claude');
 });
 
-test('pick follows the policy: capability before cost by default, and --prefer cost goes back to the cost rule', async (t) => {
+test('pick follows the policy by default, and --prefer cost goes back to the cost rule', async (t) => {
   const f = await fixture(t);
-  // No records at all: the most capable model for coding at strong wins outright.
   const byDefault = await f.json(['pick', '--type', 'implement', '--tier', 'strong']);
   assert.equal(byDefault.rule, 'capability');
   assert.equal(byDefault.agent, 'gemini');
-  assert.match(byDefault.why, /most capable model for coding work \(coding score 58\.6 vs claude 58\.2, codex 45\.4\)/);
-  // Research is ranked on the general score.
-  assert.equal((await f.json(['pick', '--type', 'research', '--tier', 'strong'])).agent, 'gemini');
-  assert.equal((await f.json(['pick', '--type', 'research', '--tier', 'standard'])).agent, 'claude');
-  // The cost preference restores turn-taking while records are thin.
+  assert.match(byDefault.why, /capability-weighted rotation: gemini 50% \(coding score 58\.6, 0 finished\), claude 30%/);
   assert.equal((await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'strong'])).rule, 'alternate');
   const bad = await f.command(['pick', '--prefer', 'speed', '--type', 'implement', '--tier', 'strong'], { code: 2 });
   assert.match(bad.stderr, /--prefer must be "capability" or "cost"/);

@@ -9,6 +9,9 @@ import { die, emit } from "../util.mjs";
 
 const CODING_TYPES = new Set(["implement", "debug", "review"]);
 const GEMINI_CODING_TIERS = new Set(["strong", "complex"]);
+// Shares of a kind of work by capability rank, most capable first: 50%, 30%, 20% among three
+// candidates, 62% and 38% between two. A fourth and later candidate would weigh as the third.
+const SHARES = [5, 3, 2];
 
 // Abilities each --needs value requires, and why an agent that lacks it is excluded.
 const NEEDS = {
@@ -98,16 +101,22 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     };
   });
 
-  // policy.json `prefer: "capability"`: the most capable model wins (each tier's public `capability`
-  // score), whatever the records and the cost. It applies only when every candidate has a score and
-  // one is highest; otherwise the rules below decide among the candidates that tie for the top.
-  let pool = records;
-  let byCapability = false;
+  // policy.json `prefer: "capability"`: work of a kind is shared among the candidates, weighted by
+  // capability (each tier's public `capability` score), whatever it costs: the most capable model
+  // takes the largest share (SHARES, by rank), and the next task goes to the candidate furthest behind
+  // its share of the finished tasks of that kind. It applies only when every candidate has a score.
+  const pool = records;
+  let shared = null;
   if (policy.prefer === "capability" && records.length > 1 && records.every((c) => c.capability !== null)) {
-    const top = Math.max(...records.map((c) => c.capability));
-    pool = records.filter((c) => c.capability === top);
-    byCapability = pool.length === 1;
+    const ranked = [...records].sort((a, b) => b.capability - a.capability
+      || (b.firstTryPct ?? -1) - (a.firstTryPct ?? -1)
+      || (a.costPerAccepted ?? Infinity) - (b.costPerAccepted ?? Infinity)
+      || a.agent.localeCompare(b.agent));
+    const weights = ranked.map((_, i) => SHARES[Math.min(i, SHARES.length - 1)]);
+    const total = weights.reduce((a, b) => a + b, 0);
+    shared = ranked.map((c, i) => ({ ...c, sharePct: Math.round((weights[i] / total) * 100), behind: c.finished / weights[i], order: i }));
   }
+  const byCapability = shared !== null;
   const alternate = !byCapability && pool.some((c) => c.finished < EVIDENCE_MIN_TASKS);
   const rule = byCapability ? "capability" : alternate ? "alternate" : "records";
   const preferGemini = CODING_TYPES.has(type) && GEMINI_CODING_TIERS.has(tier);
@@ -115,9 +124,10 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
   let winner;
   let why;
   if (byCapability) {
-    winner = pool[0];
-    const vs = records.filter((c) => c.agent !== winner.agent).sort((a, b) => b.capability - a.capability).map((o) => `${o.agent} ${o.capability}`).join(", ");
-    why = `${winner.agent} ${tier}: most capable model for ${kind === "coding" ? "coding" : "this kind of"} work (${kind} score ${winner.capability} vs ${vs}); the policy prefers capability over cost`;
+    const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
+    winner = records.find((c) => c.agent === next.agent);
+    const list = shared.map((c) => `${c.agent} ${c.sharePct}% (${kind} score ${c.capability}, ${c.finished} finished)`).join(", ");
+    why = `${winner.agent} ${tier}: its turn in the capability-weighted rotation: ${list}`;
   } else if (alternate) {
     const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;

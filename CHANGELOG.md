@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Under the capability preference, work of a kind is now shared among the agents instead of all going
+  to the top one: the most capable model takes 50% of the tasks, the next 30% and the last 20%, and
+  `pick` gives the next task to the agent furthest behind its share.
+
 - Agent choice now puts capability before cost. `policy.json` gains `prefer` (`"capability"` or
   `"cost"`) and a public `capability` score per tier (general and coding, from the Artificial Analysis
   indexes). `pick` takes the most capable model for the kind of task; among equals, the better
