@@ -219,11 +219,11 @@ task type":
 5. Write the deciding numbers in the task's `--why`; `pick` prints them.
 
 **Gemini Neon for coding.** For coding work (implementation, debugging, code review) at `strong` or
-`complex` (Claude has `complex` only), Gemini Neon is a first-class candidate beside Claude Opus and
-Codex astra. While Gemini has fewer than 5 finished tasks of a coding kind, its turn in the
-alternation comes first: start the next task of that kind on Gemini. After that, the records decide,
-as for every agent. Hydrogen (`light`, `standard`) has no such first turn: it competes on the records
-like the other light tiers. Gemini is not offered live web research (Codex only), `frontier` work
+`complex`, Gemini Neon is a first-class candidate beside Claude Opus and Codex sol or astra. Its
+benchmark is the highest there, so it starts with the largest share, and its own first-try record
+then moves that share up or down, as for every agent. (Under a cost preference only: while Gemini
+has fewer than 5 finished tasks of a coding kind, its turn in the alternation comes first.) Hydrogen
+(`light`, `standard`) is scored the same way as the other light tiers. Gemini is not offered live web research (Codex only), `frontier` work
 (Claude Fable) or a task that needs `--offline`. Why Neon, with its sources: "Why Gemini 4 Neon for coding", below.
 
 Why the rule has no default agent. Since 2026-11-01 on this machine, 36 planned implementation tasks
