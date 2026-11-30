@@ -105,7 +105,7 @@ test('a delegated write brief ends with the delegation note: split, lightest tie
   const run = await f.newRun();
   const started = await f.start(run, 'writer');
   const brief = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
-  const note = brief.slice(brief.indexOf('## Delegating further'), brief.indexOf('## Decisions'));
+  const note = brief.slice(brief.indexOf('## Delegating further'), brief.indexOf('## How to work'));
   const noteLength = delegationNoteLength(note);
   assert.ok(noteLength > 0 && noteLength < 2500, `the note stays short: ${noteLength} characters`);
   // Delegate through the skill, rather than doing parts one after another.
