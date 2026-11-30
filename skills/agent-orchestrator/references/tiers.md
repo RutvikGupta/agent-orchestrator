@@ -197,14 +197,17 @@ When the task's abilities and the user's choice leave more than one agent possib
 Gemini), compare them at the tier the task needs, for the same kind of task, in "By agent, tier and
 task type":
 
-1. Take the agent whose model is the most capable for this kind of task. `policy.json` holds each
+1. Share the work of a kind among the agents by how capable their models are for it: the most
+   capable takes 50% of the tasks, the next 30% and the last 20% (62% and 38% between two). The next
+   task goes to the agent furthest behind its share of the finished tasks of that kind, so no agent
+   takes everything and each keeps building a record. `policy.json` holds each
    tier's public scores under `capability`: `coding` (Artificial Analysis Coding Agent Index) ranks
    implement, debug and review tasks when every candidate has one, and `general` (its Intelligence
    Index, at the tier's effort) ranks the rest. Capability comes before cost: `prefer` in
    `policy.json` is `"capability"`. Set it to `"cost"` to rank by cost per accepted task instead.
-2. Among equally capable models, or when a candidate has no score, take the better first-try
-   acceptance on this kind of task (`first accepted`), then the lower cost per accepted task (`cost
-   per accepted`).
+2. Equal scores are ranked by the better first-try acceptance on this kind of task (`first
+   accepted`), then the lower cost per accepted task (`cost per accepted`). When a candidate has no
+   score, or `prefer` is `"cost"`, those records decide alone.
 3. When any of them has fewer than 5 finished tasks of that kind, alternate between them, so each
    builds a record: start the next task of that kind on the one with the fewest tasks (`tasks`).
 4. Write the deciding numbers in the task's `--why`.
