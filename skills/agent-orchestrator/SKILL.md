@@ -104,8 +104,8 @@ prefer an agent because it is the CLI you run in, and none is the default.
   proposed as a starting point (say where you change it). The model policy still applies.
 - **Between agents, compare records.** When the task's abilities (`references/agents.md`, "What each
   agent can do") and the user's choice leave more than one agent, compare them at the task's tier in
-  `$ORCH stats` ("By agent, tier and task type"): the best first-try acceptance on this kind of task
-  wins; within about 10 points, the lowest cost per accepted task. While any candidate has under 5
+  `$ORCH stats` ("By agent, tier and task type"): the lowest cost per accepted task on this kind of
+  task wins (it counts every failed attempt); on a tie, the best first-try acceptance. While any candidate has under 5
   finished tasks of that kind, alternate, starting the next on the one with the fewest.
 - **Gemini Neon for coding.** For implementation, debugging and code review at `strong` or `complex`,
   Gemini 4 Neon is a candidate beside Claude Opus and Codex sol or astra: it leads public agentic

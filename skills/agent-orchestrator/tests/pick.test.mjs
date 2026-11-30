@@ -164,11 +164,11 @@ test('pick alternates from real run history and switches to records once each ca
   assert.match(human, /^--why "codex strong: .+"$/m);
 });
 
-test('chooseAgent applies records rule: best first-try acceptance, and lowest cost within 10 points', () => {
+test('chooseAgent applies records rule: lowest cost per accepted task, then first-try acceptance', () => {
   const policy = loadPolicy();
 
-  // More than 10 percentage points ahead: best first-try wins even when dearer.
-  const clearWin = chooseAgent({
+  // The lowest cost per accepted task wins, even against a better first-try rate.
+  const costWin = chooseAgent({
     type: 'implement',
     tier: 'complex',
     policy,
@@ -178,26 +178,23 @@ test('chooseAgent applies records rule: best first-try acceptance, and lowest co
       { agent: 'gemini', tier: 'complex', type: 'implement', tasks: 5, firstAttemptAcceptance: 0.65, costPerAccepted: 1.80 },
     ],
   });
-  assert.equal(clearWin.ok, true);
-  assert.equal(clearWin.result.rule, 'records');
-  assert.equal(clearWin.result.agent, 'codex');
-  assert.match(clearWin.result.why, /82% first try vs claude 70%, gemini 65%, \$4\.10 per accepted/);
+  assert.equal(costWin.ok, true);
+  assert.equal(costWin.result.rule, 'records');
+  assert.equal(costWin.result.agent, 'gemini');
+  assert.match(costWin.result.why, /gemini complex: \$1\.80 per accepted, 65% first try vs claude \$2\.50 \(70%\), codex \$4\.10 \(82%\)/);
 
-  // Within 10 percentage points (including exact 10-point boundary 85% vs 75%): lowest cost wins.
-  const costWin = chooseAgent({
+  // Equal cost: the better first-try acceptance wins.
+  const rateWin = chooseAgent({
     type: 'implement',
     tier: 'complex',
     policy,
     byAgentTierType: [
-      { agent: 'claude', tier: 'complex', type: 'implement', tasks: 8, firstAttemptAcceptance: 0.85, costPerAccepted: 12.00 },
+      { agent: 'claude', tier: 'complex', type: 'implement', tasks: 8, firstAttemptAcceptance: 0.85, costPerAccepted: 3.20 },
       { agent: 'codex', tier: 'complex', type: 'implement', tasks: 7, firstAttemptAcceptance: 0.80, costPerAccepted: 5.50 },
       { agent: 'gemini', tier: 'complex', type: 'implement', tasks: 5, firstAttemptAcceptance: 0.75, costPerAccepted: 3.20 },
     ],
   });
-  assert.equal(costWin.ok, true);
-  assert.equal(costWin.result.rule, 'records');
-  assert.equal(costWin.result.agent, 'gemini');
-  assert.match(costWin.result.why, /75% first try, \$3\.20 per accepted/);
+  assert.equal(rateWin.result.agent, 'claude');
 
   // Tie-break on equal finished count and equal budget: alphabetical name (claude vs gemini at light, both $1).
   const nameTie = chooseAgent({

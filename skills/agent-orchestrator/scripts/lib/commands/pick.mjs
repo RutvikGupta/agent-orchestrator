@@ -9,7 +9,6 @@ import { die, emit } from "../util.mjs";
 
 const CODING_TYPES = new Set(["implement", "debug", "review"]);
 const GEMINI_CODING_TIERS = new Set(["strong", "complex"]);
-const WITHIN_POINTS = 10;
 
 // Abilities each --needs value requires, and why an agent that lacks it is excluded.
 const NEEDS = {
@@ -113,12 +112,9 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       why = `${winner.agent} ${tier}: alternating while building records (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
     }
   } else {
-    const withRate = records.filter((c) => c.firstTryPct !== null);
-    let contenders = records;
-    if (withRate.length) {
-      const bestPct = Math.max(...withRate.map((c) => c.firstTryPct));
-      contenders = withRate.filter((c) => bestPct - c.firstTryPct <= WITHIN_POINTS);
-    }
+    // Cost per accepted task already counts every failed and reworked attempt, so it decides;
+    // first-try acceptance breaks a tie.
+    const contenders = records;
     const costOf = (c) => (c.costPerAccepted === null || c.costPerAccepted === undefined ? Infinity : c.costPerAccepted);
     const sorted = [...contenders].sort((a, b) => {
       if (costOf(a) !== costOf(b)) return costOf(a) - costOf(b);
@@ -131,12 +127,9 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     if (!others.length) {
       const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : `only agent with ${tier} tier`;
       why = `${winner.agent} ${tier}: only candidate (${note}; ${pctText(winner.firstTryPct)} first try, ${usdText(winner.costPerAccepted)} per accepted)`;
-    } else if (contenders.length > 1) {
-      const vs = others.map((o) => `${o.agent} ${pctText(o.firstTryPct)} (${usdText(o.costPerAccepted)})`).join(", ");
-      why = `${winner.agent} ${tier}: ${pctText(winner.firstTryPct)} first try, ${usdText(winner.costPerAccepted)} per accepted vs ${vs}`;
     } else {
-      const vs = others.map((o) => `${o.agent} ${pctText(o.firstTryPct)}`).join(", ");
-      why = `${winner.agent} ${tier}: ${pctText(winner.firstTryPct)} first try vs ${vs}, ${usdText(winner.costPerAccepted)} per accepted`;
+      const vs = others.map((o) => `${o.agent} ${usdText(o.costPerAccepted)} (${pctText(o.firstTryPct)})`).join(", ");
+      why = `${winner.agent} ${tier}: ${usdText(winner.costPerAccepted)} per accepted, ${pctText(winner.firstTryPct)} first try vs ${vs}`;
     }
   }
 
