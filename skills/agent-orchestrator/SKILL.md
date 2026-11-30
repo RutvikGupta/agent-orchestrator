@@ -108,13 +108,11 @@ prefer an agent because it is the CLI you run in, and none is the default.
   `$ORCH stats` ("By agent, tier and task type"): each agent is scored for this kind of task:
   its model's public benchmark to start with, giving way to its own first-try record here as that
   grows. The best score gets 50% of the tasks, the next 30%, the last 20%, whatever the cost; `pick`
-  names whose turn it is. While any candidate has under 5
-  finished tasks of that kind, alternate, starting the next on the one with the fewest.
+  names whose turn it is.
 - **Gemini Neon for coding.** For implementation, debugging and code review at `strong` or `complex`,
   Gemini 4 Neon is a candidate beside Claude Opus and Codex sol or astra: it leads public agentic
-  coding indexes at a lower price per token. While Gemini has under 5 finished tasks of that coding
-  kind, its turn comes first. Then the records decide. Never Gemini for live web research (Codex
-  only), `frontier` work, or `--offline` (`references/tiers.md`).
+  coding indexes at a lower price per token, so it starts with the largest share there. Never
+  Gemini for live web research (Codex only), `frontier` work, or `--offline` (`references/tiers.md`).
 - `$ORCH pick --type <type> --tier <tier>` applies this rule and prints the `--why`.
 - **Weigh cost against complexity.** The table sets the lowest tier the task's complexity allows
   (costly or subtle mistakes need `complex`). At or above it, take the tier and agent with the lowest
