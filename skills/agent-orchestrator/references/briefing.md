@@ -58,6 +58,10 @@ Put the decisions you already made in the brief.
 
 ## What `start` appends
 
+- **"How to work"** gives every agent four rules: think before coding (ask when a brief can be read
+  more than one way, never silently pick one reading); simplicity first (minimum code, nothing the
+  task does not need); surgical edits (touch only what is required and no file outside the task; list what
+  else looks wrong instead of "fixing" it for consistency); and goal-driven (turn fuzzy instructions into verifiable targets first).
 - **"Decisions"** tells the agent never to wait idle or leave a point "pending a decision". It
   decides what the brief covers. It reports a blocker at once: a gate that cannot run, a missing
   credential or service, or a failure that survived two fixes. It asks about anything beyond the

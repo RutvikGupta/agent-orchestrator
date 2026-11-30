@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Every brief now carries a "How to work" section, appended by `start`: think before coding (ask when
+  unsure), simplicity first, surgical edits, and goal-driven work against verifiable targets.
+
 - `integrate --already-merged` records work that landed through a squash-merged pull request, in a
   checkout with no local branches. `--into` accepts a remote ref such as `origin/development`, and
   `--pr N` (or the one pull request the task reported) counts when `gh` shows it merged with a head

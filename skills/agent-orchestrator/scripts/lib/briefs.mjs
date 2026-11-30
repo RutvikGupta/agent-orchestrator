@@ -42,13 +42,21 @@ The user asked to review this work before it lands: do not commit, push, or open
 `;
 }
 
-// Appended to every brief: a question an agent leaves open stalls the work. It decides what its
+// Appended to every brief: how to work (ask when unsure, minimum code, surgical edits, verifiable
+// targets), and that a question an agent leaves open stalls the work. It decides what its
 // brief covers, asks about the rest with `ask` while it keeps working, and hands back what is still
 // open at the end in a form `orch.mjs` detects.
 export function decisionNote() {
   return `
 
 ---
+
+## How to work
+
+- **Think before coding.** When the brief can be read more than one way, do not silently pick one reading and run with it: ask (see "Decisions" below), and meanwhile do the work that does not depend on the answer.
+- **Simplicity first.** Write the minimum code that meets the goal. Overengineering shows at a glance: no abstraction, option or fallback that the task does not need.
+- **Surgical edits.** Touch only what the task requires, and no file outside the task. Do not fix up neighboring code on the way by, and do not "fix" other code for consistency: list what else looks wrong in your report instead.
+- **Goal-driven.** Before you start, turn any fuzzy instruction into targets you can verify (a test, a command, an observable result), and work until they pass.
 
 ## Decisions
 
