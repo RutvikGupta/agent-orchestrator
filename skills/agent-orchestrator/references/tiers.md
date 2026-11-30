@@ -197,9 +197,10 @@ When the task's abilities and the user's choice leave more than one agent possib
 Gemini), compare them at the tier the task needs, for the same kind of task, in "By agent, tier and
 task type":
 
-1. Take the agent with the best first-try acceptance (`first accepted`).
-2. When acceptance is within about 10 points of the best, take the one among them with the lower cost
-   per accepted task (`cost per accepted`).
+1. Take the agent with the lowest cost per accepted task (`cost per accepted`). It divides every
+   attempt's cost, failed and reworked ones too, by the accepted tasks, so a low first-try rate
+   already shows in it.
+2. On equal cost, take the better first-try acceptance (`first accepted`).
 3. When any of them has fewer than 5 finished tasks of that kind, alternate between them, so each
    builds a record: start the next task of that kind on the one with the fewest tasks (`tasks`).
 4. Write the deciding numbers in the task's `--why`.

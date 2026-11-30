@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Between agents with a record, the lowest cost per accepted task now decides (it already counts failed
+  and reworked attempts), and first-try acceptance only breaks a tie. `pick` applies it. This sends
+  work to Gemini where it wins on cost, such as `complex` implementation on Neon.
+
 - Every brief now carries a "How to work" section, appended by `start`: think before coding (ask when
   unsure), simplicity first, surgical edits, and goal-driven work against verifiable targets.
 
