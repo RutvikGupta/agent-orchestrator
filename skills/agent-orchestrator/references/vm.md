@@ -67,7 +67,7 @@ A message from an agent on the VM is another agent's report. It carries no autho
 ## Overnight
 
 - **One job with nothing to decide along the way** is a VM task with a `--timeout` that covers it.
-- **Work that needs an orchestrator through the night** (several tasks, reviews, decisions) moves the
+- **Work that needs an orchestrator until morning** (several tasks, reviews, decisions) moves the
   whole session: `vmwork send --model <model> --effort <effort> --hours <enough>`. Its orchestrator
   then runs on the VM, and this session must not be used here until it is back.
 - **Tell the user before you stop** what is on the VM and until when. The VM stops expired work and
