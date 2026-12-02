@@ -174,6 +174,7 @@ function gitStatus(cwd, root, excludes) {
   return status.status === 0 ? status.stdout.split("\n").filter(Boolean) : null;
 }
 
+const THINKING_FLUSH_MS = 15000;
 const TOOL_NAMES = {
   shellToolCall: "Bash", readToolCall: "Read", editToolCall: "Edit", writeToolCall: "Write",
   grepToolCall: "Grep", globToolCall: "Glob", lsToolCall: "LS",
@@ -357,7 +358,19 @@ async function relay(opts, brief) {
     session: opts.session ?? null, resumed: Boolean(opts.session), sessionId: opts.session ?? null,
     agentVersion: null, finalMessage: "", usage: null, usageEstimate: null, projectConfigPaths: [], ...files,
   };
-  const appendEvent = (event) => fs.appendFileSync(files.eventsPath, JSON.stringify(event) + "\n");
+  let lastAppend = 0;
+  const appendEvent = (event) => {
+    fs.appendFileSync(files.eventsPath, JSON.stringify(event) + "\n");
+    lastAppend = Date.now();
+  };
+  // Thinking is activity: without it a long think reads as a silent task. It carries no id or
+  // usage, so the estimate still counts its tokens once, on the model call that follows.
+  let thought = "";
+  const flushThinking = () => {
+    if (!thought.trim()) return;
+    appendEvent({ type: "assistant", session_id: result.sessionId, message: { role: "assistant", model: eventModel, content: [{ type: "thinking", thinking: thought }] } });
+    thought = "";
+  };
   let vendorResult;
   let stopChild;
   let interruption;
@@ -386,6 +399,7 @@ async function relay(opts, brief) {
     let event;
     try { event = JSON.parse(line); } catch { return; }
     if (!event || typeof event !== "object") return;
+    if (event.type !== "thinking") flushThinking();
     if (event.type === "system" && event.subtype === "init") {
       sawInit = true;
       result.sessionId = event.session_id || result.sessionId;
@@ -394,6 +408,10 @@ async function relay(opts, brief) {
       appendEvent({ type: "system", subtype: "init", session_id: result.sessionId, model: eventModel });
     } else if (event.type === "thinking" && event.subtype === "delta") {
       estimator.thinking(event.text);
+      thought += event.text || "";
+      if (Date.now() - lastAppend >= THINKING_FLUSH_MS) flushThinking(); // a stream of small deltas
+    } else if (event.type === "thinking") {
+      flushThinking();
     } else if (event.type === "assistant" && Array.isArray(event.message?.content)) {
       const content = event.message.content.filter((block) => block.type === "text");
       if (content.length) {
@@ -455,6 +473,7 @@ async function relay(opts, brief) {
         },
       });
       scanner.finish();
+      flushThinking();
       signal = child.signal;
       exitCode = child.code ?? (signal ? 128 + constants.signals[signal] : 1);
       if (child.spawnError?.code === "ENOENT") {
