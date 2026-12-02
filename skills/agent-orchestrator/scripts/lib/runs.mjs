@@ -868,6 +868,7 @@ function attemptsOf(task, seen, row) {
       agent,
       model: now ? row.model : r?.model || summary.model || null,
       startedAt,
+      finishedAt,
       durationMs: Number.isFinite(durationMs) ? Math.max(0, durationMs) : null,
       tokensIn: tokens.input,
       tokensOut: tokens.output,
@@ -877,6 +878,7 @@ function attemptsOf(task, seen, row) {
       session,
       resumed: from || (flagged ? true : null),
       resumedAttempt,
+      ...(task.attemptResumedFrom?.[n] ? { resumedFrom: task.attemptResumedFrom[n] } : {}),
       briefBytes: briefBytes(dir),
     };
   });

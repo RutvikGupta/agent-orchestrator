@@ -189,6 +189,11 @@ A follow-up is any later attempt of a task: a rework, a resume, or a new attempt
 - **Overrides.** `--tier` picks the tier itself, with no automatic move. A changed `--agent` starts
   a new count for that agent, and needs `--tier` and `--why`. `--no-escalate` keeps the tier and
   skips the refusal.
+- **Returning to an agent.** When a changed `--agent` returns to an agent that ran an earlier
+  attempt of the task and recorded a session id, `start` resumes that agent's latest earlier
+  session automatically while its cache is likely still warm (ended at most 60 minutes ago,
+  `AGENT_ORCH_RESUME_WINDOW`), unless you pass `--session` yourself. Outside that window it starts
+  a fresh session.
 - **What counts as a failure:** an attempt that ended `failed`, `timeout` or `aborted`, and an
   attempt whose review round is `changes` or `reject`, whether `review` or `verdict` recorded it.
   Each attempt counts once.

@@ -86,7 +86,8 @@ How a task's cost is found. A finished Claude attempt reports its own cost, whic
 Otherwise it is estimated: a Claude attempt call by call at that call's model and long-context band,
 a Codex or Gemini attempt from its token totals (a running Gemini attempt from the relay's estimate,
 until Cursor reports exact totals and no cost at the end). `status --json` and `result` give a task's `costUsd`, and `costExact` is false when
-any part is an estimate.
+any part is an estimate. A superseded attempt that writes after it was replaced can still shift that
+attempt's token and cost figures (and `stats`); the task's result and state are not affected.
 
 ## Return on cost
 

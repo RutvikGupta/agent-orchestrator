@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Returning a task to an agent that ran an earlier attempt (for example agent A, then B, then A
+  again) now resumes that agent's latest earlier session automatically when that attempt ended at
+  most 60 minutes ago (`AGENT_ORCH_RESUME_WINDOW`), unless `--session` is passed. `start` notes
+  which attempt it resumed and records `resumedFrom` on the task; outside the window it starts
+  fresh.
+
 - Work that must outlive the machine being awake goes to the user's VM. Where the `vm-work` skill is
   installed, an overnight or multi-hour job, a long wait, or a task the machine has no room for runs
   on the VM as a task of its orchestrator, with a command task here that waits for it on the board;
