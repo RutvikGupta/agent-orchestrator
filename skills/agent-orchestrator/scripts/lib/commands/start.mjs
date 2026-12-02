@@ -7,6 +7,7 @@ import os from "node:os";
 import { AGENTS, CLI_PATH, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, nodeBin, parallelAt, relayFolder } from "../config.mjs";
 import { costNote, decisionNote, nestingNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
 import { priceOf } from "../cost.mjs";
+import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
 import { ensureFinishWatcher, runById, startedByCaller, watchForFinish } from "../finish-notice.mjs";
 import { inboxNote, inboxWake } from "../inbox.mjs";
@@ -306,9 +307,12 @@ function prepareStart(args, extra = {}) {
   const { model, effort } = keep ? { model: prev.model ?? choice.model, effort: prev.effort ?? null } : choice;
   if (!escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
   refuseStronger(key, tier);
+  const callerHasSession = args.passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
+  const returned = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
+  const autoSession = returned?.session || (automatic?.tier && !callerHasSession ? previousRow?.session : null);
   const ownRelayRuns = relayAlive(prev.pid, null, prev.outDir);
   if (!args.check && ownRelayRuns) refuse(`task ${id} is already running (pid ${prev.pid})`);
-  if (key === "claude" && !ownRelayRuns) refuseRunningSession(id, args.passthrough);
+  if (key === "claude" && !ownRelayRuns) refuseRunningSession(id, args.passthrough, autoSession);
   const cd = path.resolve(args.cd || prev.cd || run.repo);
   if (!fs.existsSync(cd)) refuse(missingDirectory(run, id, prev, cd));
   // The orchestrator chooses the agent and tier by assessing the task; record why. A follow-up
@@ -427,9 +431,11 @@ function prepareStart(args, extra = {}) {
       relayArgs.push("--model", model, ...(effort ? ["--effort", effort] : []));
       relayArgs.push(...net.args);
     }
-    if (automatic?.tier && !args.passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last")) {
+    if (automatic?.tier && !callerHasSession) {
       const session = previousRow?.session;
       if (session) relayArgs.push("--session", session);
+    } else if (returned) {
+      relayArgs.push("--session", returned.session);
     }
     relayArgs.push(...passthrough);
     if (automatic?.tier) {
@@ -461,6 +467,8 @@ function prepareStart(args, extra = {}) {
         : null,
       attemptReason,
       attemptReasons: { ...(prev.attemptReasons || {}), [attempt]: attemptReason },
+      resumedFrom: returned ? returned.attempt : null,
+      ...(returned ? { attemptResumedFrom: { ...(prev.attemptResumedFrom || {}), [attempt]: returned.attempt } } : {}),
       title: args.title ?? prev.title ?? null,
       relay,
       cd,
@@ -525,9 +533,12 @@ function prepareStart(args, extra = {}) {
     const warn =
       (sharesRepo && !args["read-only"] ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
       (waitingWhy(args.why) ? `\n${waitingNote(run.id, id)}` : "");
+    const returnNote = returned
+      ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
+      : null;
     return {
       task,
-      text: `started ${id} → ${key} ${model} (${effort ? `effort ${effort}` : "default effort"}${tier ? `, ${tier} tier` : ""}, ${task.readOnly ? "read-only" : "write"}${task.readOnly ? "" : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push"}${task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox"}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
+      text: `started ${id} → ${key} ${model} (${effort ? `effort ${effort}` : "default effort"}${tier ? `, ${tier} tier` : ""}, ${task.readOnly ? "read-only" : "write"}${task.readOnly ? "" : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push"}${task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox"}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}${returnNote ? `\nnote: ${returnNote}` : ""}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
     };
   };
   // A new start never runs uncounted because another start holds the lock: it waits up to 30 seconds,
@@ -581,14 +592,49 @@ export function compactWindow(env = process.env) {
   return { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: value }, record: { value, from: valid ? "AGENT_ORCH_CLAUDE_COMPACT_WINDOW" : "default" } };
 }
 
+// How long after an agent's earlier attempt ended a task returning to that agent resumes its
+// session: AGENT_ORCH_RESUME_WINDOW (e.g. 60m, 1h, 0 to disable), default 60m. A bad value falls
+// back to the default.
+export const DEFAULT_RESUME_WINDOW_MS = 60 * 60 * 1000;
+export function resumeWindowMs(value = process.env.AGENT_ORCH_RESUME_WINDOW) {
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec(String(value ?? "").trim());
+  return m ? Number(m[1]) * { ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2] || "s"] : DEFAULT_RESUME_WINDOW_MS;
+}
+
+function attemptEndedMs(run, id, prev, attempt) {
+  const parsed = attempt.finishedAt ? Date.parse(attempt.finishedAt) : NaN;
+  if (Number.isFinite(parsed)) return parsed;
+  const stopped = prev.attemptStops?.[attempt.n] ? Date.parse(prev.attemptStops[attempt.n]) : NaN;
+  if (Number.isFinite(stopped)) return stopped;
+  try {
+    return fs.statSync(path.join(taskDir(run, id), `attempt-${attempt.n}`, "events.jsonl")).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+// When a task returns to an agent it ran on earlier (not the immediately previous attempt) and
+// the caller passed no --session of its own, resume that agent's latest earlier session while
+// its prompt cache is likely still warm (ended at most AGENT_ORCH_RESUME_WINDOW ago).
+function returnSession(run, id, prev, previousRow, key) {
+  if (!prev.attempt || prev.agent === key) return null;
+  const windowMs = resumeWindowMs();
+  if (!(windowMs > 0)) return null;
+  const prior = (previousRow?.attempts || []).find((a) => a.agent === key && a.session);
+  if (!prior) return null;
+  const endedMs = attemptEndedMs(run, id, prev, prior);
+  if (endedMs === null || Date.now() - endedMs > windowMs) return null;
+  return { attempt: prior.n, session: prior.session, endedMs, windowMs };
+}
+
 // Refuses a start whose `--session` is a Claude session that a process still runs: a second process
 // on it makes two processes write one session. The caller skips this while the task's own relay
 // runs: the process on the session may be that relay's, and a start then is refused as "already
 // running" anyway (a `--check` passes). It asks `claude agents --json`, and any
 // failure of that, or an id that is not a session id (a name, a path), lets the start go on. A
 // process that was told to end a moment ago, as an interrupt does, gets two seconds to go.
-function refuseRunningSession(id, passthrough) {
-  const wanted = sessionIdPrefix(sessionOf(passthrough));
+function refuseRunningSession(id, passthrough, extraSession = null) {
+  const wanted = sessionIdPrefix(sessionOf(passthrough) || extraSession);
   if (!wanted) return;
   let live = null;
   try {
