@@ -50,6 +50,11 @@ success). These rules hold at every level, main or delegated:
   `references/agents.md`, "Command tasks"), never as an agent of any tier, which spends tokens watching.
   A task that waits and then must judge parks (`$ORCH park-until -- <command>`, last line
   `PARKED: waits for <what>`; `references/messages.md`) and never sleeps or polls for minutes.
+- **Work that must outlive this machine being awake goes to the user's VM,** where the `vm-work`
+  skill is installed: an overnight or multi-hour job, a wait for a time or an event, or a task this
+  machine has no room for (`start` exits 7). Never leave it running here: a sleeping machine stops
+  local tasks. Ask the user for the agent and tier first. **Before you send one, read
+  `references/vm.md`.**
 - **Start every agent through `$ORCH start` or `dispatch`,** never your host's own sub-agent tool
   (Codex's `spawn_agent`, Claude Code's Agent tool) or a script that runs `claude -p`, `codex exec` or `agent -p`
   itself: only then does it show on the board, run your chosen tier, and report back. A script that
@@ -282,6 +287,7 @@ it: **read `references/review.md`, "Reviewing a bigger pull request".**
 | `references/review.md` | Before you review, accept, rework or escalate a result (step 6) |
 | `references/integrate.md` | Before you integrate (step 7) |
 | `references/memory.md` | Before you run, or brief an agent to run, test suites, builds or containers; when `start` exits 7 (the machine is full or short of memory: `wait`, or `start --wait`) |
+| `references/vm.md` | Before you send a task or a session to the user's VM: overnight or multi-hour work, a wait that may outlast this machine being awake, or no room here (needs the `vm-work` skill) |
 | `references/ownership.md` | Before you act on a run you did not launch, after an exit 4, or when you changed another session's task |
 | `references/patterns.md` | When you plan a parallel build, a second opinion, an implement-review-fix loop, competing debugging hypotheses, a research fan-out, a long sequential queue, best of N on a cheap tier, or a team of reviewers for a large or risky diff |
 | `references/troubleshooting.md` | When a command, task or gate fails in a way the step you are on does not cover, and when you find a bug in this skill |
