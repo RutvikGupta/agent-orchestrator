@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Work that must outlive the machine being awake goes to the user's VM. Where the `vm-work` skill is
+  installed, an overnight or multi-hour job, a long wait, or a task the machine has no room for runs
+  on the VM as a task of its orchestrator, with a command task here that waits for it on the board;
+  `vmwork back` returns the worktree for review and integration. The user is asked for the agent and
+  tier first (`references/vm.md`).
+
 - Who gets a task now rests on who has done that kind of task well. `pick` scores each agent for the
   task's type and tier: the model's public benchmark to start with, moving toward the agent's own
   first-try acceptance on this machine as judged tasks accumulate (half at 5 tasks, 80% at 20). Tasks
