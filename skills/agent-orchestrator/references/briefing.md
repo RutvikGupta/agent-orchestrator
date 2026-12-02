@@ -6,7 +6,7 @@ delegate skill’s `references/writing-the-brief.md` if present (`cursor-delegat
 ## What `brief` does
 
 ```bash
-$ORCH brief <run> <task-id> [--type implement|review|research|debug] [--read-only] [--out FILE] [--force]
+$ORCH brief <run> <task-id> [--type implement|review|research|debug] [--read-only] [--out FILE] [--force] [--memory NOTE,NOTE]
 ```
 
 - It writes a draft from `references/briefs/<type>.md` to the plan's `brief` path (by default
@@ -22,9 +22,28 @@ $ORCH brief <run> <task-id> [--type implement|review|research|debug] [--read-onl
   and in their parent folders, each with its section headings.
 - Under "Known traps in this repository", it adds the user's verified lessons for the repository
   (`~/.agents/orch-recipes/lessons/<key>.md`; `references/review.md`, "Lessons").
+- Under "Standing instructions from the user", it copies in whole the user's memory notes the task
+  names: the plan's `memory` list and `--memory a,b`, by file name. See "The user's memory" below.
 - It leaves a `<fill in: ...>` marker wherever a fact is needed, and prints how many.
 
 Before you dispatch, also copy in the house rules that matter, and delete the file list.
+
+## The user's memory
+
+Your session's memory (what the user told you in earlier sessions) reaches no other agent unless
+the brief carries it: a Codex or Gemini agent never loads it, and a Claude agent loads only its own
+folder's.
+
+- For each task, name the notes that would change how its agent works (a convention to hold the
+  code to, a rule on naming, testing or publishing, a fact about the project) in the plan's
+  `memory`, or pass `--memory`. Name few: every note is read on each of the agent's turns.
+- Leave out notes about you and the user (how to report, when to ask), and anything private the
+  task has no use for: a brief goes to another model's provider.
+- The notes come from `AGENT_ORCH_MEMORY_DIR`, or else the `memory` folder of the Claude session
+  that launched the run. `brief` stops on a name it cannot find, and with none named prints how
+  many notes the folder holds.
+- `review` writes its own brief and copies none: put what a reviewer must hold the work to in
+  `--focus`.
 
 ## Testing skills
 
