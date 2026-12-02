@@ -90,10 +90,7 @@ function finish(status = config.status || 'completed', signal = null) {
   fs.renameSync(path.join(out, 'result.json.tmp'), path.join(out, 'result.json'));
   process.exit(exitCode);
 }
-process.on('SIGTERM', () => {
-  if (config.exitWithoutResultOnStop) process.exit(1);
-  finish('stopped', 'SIGTERM');
-});
+process.on('SIGTERM', () => finish('stopped', 'SIGTERM'));
 // Publish readiness only after events and the signal handler are installed.
 fs.writeFileSync(path.join(out, 'ready'), '');
 if (config.hold) {

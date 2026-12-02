@@ -20,7 +20,7 @@ import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange } from "../ownership.mjs";
 import { gitHttpsEnv, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, lowerCeiling, modelFor, readPolicy, strongerThan, tierText } from "../policy.mjs";
-import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, describe, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, snapshotAttempt, taskDir, validTask } from "../runs.mjs";
+import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, describe, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
@@ -458,8 +458,6 @@ function prepareStart(args, extra = {}) {
       why,
       attemptAgents: { ...(prev.attemptAgents || {}), [attempt]: key },
       attemptTiers: { ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.tier])), [attempt]: tier },
-      attemptModels: { ...(prev.attemptModels || {}), ...(prev.attempt && prev.model && !prev.attemptModels?.[prev.attempt] ? { [prev.attempt]: prev.model } : {}), [attempt]: model },
-      ...(prev.attempt ? { attemptAccounting: { ...(prev.attemptAccounting || {}), [prev.attempt]: snapshotAttempt(run, prev) } } : {}),
       attemptStops: { ...(prev.attemptStops || {}), ...(prev.stoppedAt ? { [prev.attempt]: prev.stoppedAt } : {}) },
       automaticEscalations: { ...(prev.automaticEscalations || {}), ...(automatic?.tier ? { [attempt]: { from: prevTier, to: tier } } : {}) },
       ...(compact ? { compactWindows: { ...(prev.compactWindows || {}), [attempt]: compact.record } } : {}),
@@ -786,8 +784,7 @@ function startCommand(run, id, args, extra) {
     effort: null,
     why,
     attemptAgents: { ...(prev.attemptAgents || {}), [attempt]: COMMAND_AGENT },
-    ...(prev.attempt && prev.model && !prev.attemptModels?.[prev.attempt] ? { attemptModels: { ...(prev.attemptModels || {}), [prev.attempt]: prev.model } } : {}),
-    ...(prev.attempt ? { attemptAccounting: { ...(prev.attemptAccounting || {}), [prev.attempt]: snapshotAttempt(run, prev) } } : {}),
+    attemptStops: { ...(prev.attemptStops || {}), ...(prev.stoppedAt ? { [prev.attempt]: prev.stoppedAt } : {}) },
     attemptReason,
     attemptReasons: { ...(prev.attemptReasons || {}), [attempt]: attemptReason },
     // The row's title is the command, unless --title names it.

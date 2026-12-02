@@ -62,8 +62,6 @@ export function prices(file = process.env.AGENT_ORCH_PRICES || PRICES_PATH) {
 // price; else, with a policy, the model of the tier recorded for that attempt; else the task's own,
 // latest model.
 export function attemptModel(task, n, agent, policy = null, dir = null) {
-  const recorded = task.attemptModels?.[n];
-  if (priceOf(recorded)) return recorded;
   const saved = dir ? savedModel(dir) : null;
   if (priceOf(saved)) return saved;
   const tier = task.attemptTiers?.[n];

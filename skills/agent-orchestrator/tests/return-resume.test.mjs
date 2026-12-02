@@ -86,7 +86,7 @@ test('a late result timestamp does not reopen the resume window for an old stopp
   const a1 = await f.start(run, 'task', {
     agent: 'claude',
     flags: ['--read-only', '--', '--session', 'claude-stopped-old'],
-    config: { hold: true, exitWithoutResultOnStop: true },
+    config: { hold: true },
   });
   await f.ready(a1);
   await f.command(['stop', run.id, 'task']);
@@ -100,24 +100,53 @@ test('a late result timestamp does not reopen the resume window for an old stopp
 
   // Publish a late result.json for attempt 1 with a fresh finishedAt.
   writeJson(path.join(a1.outDir, 'result.json'), {
-    schema: 'delegate-relay.result.v1',
-    status: 'stopped',
-    exitCode: 1,
-    signal: 'SIGTERM',
-    finalMessage: 'Late stopped result.',
-    sessionId: 'claude-stopped-old',
-    model: a1.model,
-    effort: null,
-    touchedFiles: [],
-    startedAt: a1.startedAt,
+    ...readJson(path.join(a1.outDir, 'result.json')),
     finishedAt: new Date().toISOString(),
-    readOnlyViolation: false,
-    error: null,
   });
 
   const started = await f.command([
     'start', run.id, 'task', '--agent', 'claude', '--tier', 'complex',
     '--why', 'Returning after an old stop with late result', '--read-only', '--brief', f.brief('old-stop'),
+  ]);
+  assert.doesNotMatch(started.stdout, /resuming attempt/);
+
+  await f.finished(run, 'task');
+  const saved = readJson(taskFile);
+  assert.equal(saved.attempt, 3);
+  assert.equal(saved.resumedFrom, null);
+  assert.equal(sessionFromArgv(readJson(path.join(saved.outDir, 'invocation.json')).argv), null);
+});
+
+test('a command attempt in between preserves attemptStops so a late result does not reopen the window', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  const a1 = await f.start(run, 'task', {
+    agent: 'claude',
+    flags: ['--read-only', '--', '--session', 'claude-stopped-cmd'],
+    config: { hold: true },
+  });
+  await f.ready(a1);
+  await f.command(['stop', run.id, 'task']);
+
+  const taskFile = f.taskFile(run, 'task');
+  writeJson(taskFile, { ...readJson(taskFile), stoppedAt: new Date(Date.now() - 65 * 60 * 1000).toISOString() });
+
+  await f.command([
+    'start', run.id, 'task', '--agent', 'command',
+    '--why', 'Intermediate command check', '--', process.execPath, '-e', 'console.log("ok")',
+  ]);
+  await f.finished(run, 'task');
+  assert.ok(readJson(taskFile).attemptStops?.['1']);
+
+  writeJson(path.join(a1.outDir, 'result.json'), {
+    ...readJson(path.join(a1.outDir, 'result.json')),
+    finishedAt: new Date().toISOString(),
+  });
+
+  const started = await f.command([
+    'start', run.id, 'task', '--agent', 'claude', '--tier', 'complex',
+    '--why', 'Returning after command attempt and old stop', '--read-only', '--brief', f.brief('cmd-stop'),
   ]);
   assert.doesNotMatch(started.stdout, /resuming attempt/);
 
@@ -274,51 +303,41 @@ test('returning to a Codex session still running in another process is refused',
   assert.equal(readJson(f.taskFile(run, 'task')).attempt, 2);
 });
 
-test('a superseded attempt publishing late usage and result does not affect status, wait, result, or cost', async (t) => {
+test('a superseded attempt publishing late result and events does not change state, attempt, final message, or session', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
 
-  // Attempt 1 runs Codex on an expensive model (complex = gpt-6.2-astra), emits model-less usage,
-  // and exits on stop without writing result.json.
   const a1 = await f.start(run, 'fenced', {
     agent: 'codex',
-    flags: ['--tier', 'complex', '--read-only'],
-    config: {
-      hold: true,
-      exitWithoutResultOnStop: true,
-      extraEvents: [{ type: 'turn.completed', usage: { input_tokens: 10000, cached_input_tokens: 0, output_tokens: 2000 } }],
-      finalMessage: 'Attempt 1 initial.',
-    },
+    flags: ['--tier', 'standard', '--read-only', '--', '--session', 'codex-attempt-1'],
+    config: { hold: true, finalMessage: 'Attempt 1 initial.' },
   });
   await f.ready(a1);
 
   // Starting attempt 2 while attempt 1 is still running is refused; stop then start is the supported path.
   const refused = await f.command([
-    'start', run.id, 'fenced', '--agent', 'codex', '--tier', 'light',
+    'start', run.id, 'fenced', '--agent', 'codex', '--tier', 'standard',
     '--why', 'Duplicate while running', '--read-only', '--brief', f.brief('dup'),
   ], { code: 1 });
   assert.match(refused.stderr, /already running/);
 
   await f.command(['stop', run.id, 'fenced']);
-  assert.equal(fs.existsSync(path.join(a1.outDir, 'result.json')), false);
 
-  // Attempt 2 runs on a differently priced model (light = gpt-6-luna) and completes.
-  const a2 = await f.start(run, 'fenced', {
+  await f.start(run, 'fenced', {
     agent: 'codex',
-    flags: ['--tier', 'light', '--read-only'],
+    flags: ['--tier', 'standard', '--read-only', '--', '--session', 'codex-attempt-2'],
     config: { finalMessage: 'Attempt 2 winner.' },
   });
-  assert.notEqual(a1.model, a2.model);
   const before = await f.finished(run, 'fenced');
   assert.equal(before.attempt, 2);
   assert.equal(before.state, 'completed');
+  assert.equal(before.session, 'codex-attempt-2');
   assert.equal(before.result.finalMessage, 'Attempt 2 winner.');
-  assert.equal(typeof before.costUsd, 'number');
 
-  // Attempt 1 publishes late usage events and its result.json (naming its expensive model) after attempt 2 finished.
+  // Attempt 1 writes late events and a late result.json after attempt 2 has finished.
   fs.appendFileSync(
     path.join(a1.outDir, 'events.jsonl'),
-    `${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 50000, cached_input_tokens: 0, output_tokens: 10000 } })}\n`,
+    `${JSON.stringify({ type: 'item.completed', item: { id: 'late-1', type: 'agent_message', text: 'Late attempt 1 failure.' } })}\n`,
   );
   writeJson(path.join(a1.outDir, 'result.json'), {
     schema: 'delegate-relay.result.v1',
@@ -326,7 +345,7 @@ test('a superseded attempt publishing late usage and result does not affect stat
     exitCode: 1,
     signal: null,
     finalMessage: 'Late attempt 1 failure.',
-    threadId: 'fixture-codex',
+    threadId: 'codex-attempt-1',
     model: a1.model,
     effort: null,
     touchedFiles: ['stale.txt'],
@@ -338,32 +357,20 @@ test('a superseded attempt publishing late usage and result does not affect stat
 
   const statusAfter = (await f.json(['status', run.id])).tasks.find((row) => row.id === 'fenced');
   assert.equal(statusAfter.attempt, 2);
-  assert.equal(statusAfter.state, before.state);
-  assert.equal(statusAfter.tokensIn, before.tokensIn);
-  assert.equal(statusAfter.tokensCached, before.tokensCached);
-  assert.equal(statusAfter.tokensOut, before.tokensOut);
-  assert.equal(statusAfter.costUsd, before.costUsd);
-  assert.equal(statusAfter.costExact, before.costExact);
+  assert.equal(statusAfter.state, 'completed');
+  assert.equal(statusAfter.session, 'codex-attempt-2');
   assert.equal(statusAfter.result.finalMessage, 'Attempt 2 winner.');
 
   const waited = await f.json(['wait', run.id, '--timeout', '5s']);
   assert.equal(waited.finished, true);
   assert.equal(waited.tasks[0].attempt, 2);
-  assert.equal(waited.tasks[0].state, before.state);
-  assert.equal(waited.tasks[0].tokensIn, before.tokensIn);
-  assert.equal(waited.tasks[0].tokensCached, before.tokensCached);
-  assert.equal(waited.tasks[0].tokensOut, before.tokensOut);
-  assert.equal(waited.tasks[0].costUsd, before.costUsd);
-  assert.equal(waited.tasks[0].costExact, before.costExact);
+  assert.equal(waited.tasks[0].state, 'completed');
+  assert.equal(waited.tasks[0].session, 'codex-attempt-2');
   assert.equal(waited.tasks[0].result.finalMessage, 'Attempt 2 winner.');
 
   const resultAfter = await f.json(['result', run.id, 'fenced']);
   assert.equal(resultAfter.attempt, 2);
-  assert.equal(resultAfter.state, before.state);
-  assert.equal(resultAfter.tokensIn, before.tokensIn);
-  assert.equal(resultAfter.tokensCached, before.tokensCached);
-  assert.equal(resultAfter.tokensOut, before.tokensOut);
-  assert.equal(resultAfter.costUsd, before.costUsd);
-  assert.equal(resultAfter.costExact, before.costExact);
+  assert.equal(resultAfter.state, 'completed');
+  assert.equal(resultAfter.session, 'codex-attempt-2');
   assert.equal(resultAfter.result.finalMessage, 'Attempt 2 winner.');
 });
