@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fixture, readJson, writeJson } from './helpers.mjs';
+import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
 
 function sessionFromArgv(argv) {
   const at = argv.indexOf('--session');
@@ -78,6 +79,55 @@ test('returning to an agent starts fresh outside the resume window', async (t) =
   assert.equal(sessionFromArgv(invocation.argv), null);
 });
 
+test('a late result timestamp does not reopen the resume window for an old stopped attempt', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  const a1 = await f.start(run, 'task', {
+    agent: 'claude',
+    flags: ['--read-only', '--', '--session', 'claude-stopped-old'],
+    config: { hold: true, exitWithoutResultOnStop: true },
+  });
+  await f.ready(a1);
+  await f.command(['stop', run.id, 'task']);
+
+  // Backdate the recorded stop to 65 minutes ago before attempt 2 copies it into attemptStops.
+  const taskFile = f.taskFile(run, 'task');
+  writeJson(taskFile, { ...readJson(taskFile), stoppedAt: new Date(Date.now() - 65 * 60 * 1000).toISOString() });
+
+  await f.start(run, 'task', { agent: 'codex', flags: ['--read-only'] });
+  await f.finished(run, 'task');
+
+  // Publish a late result.json for attempt 1 with a fresh finishedAt.
+  writeJson(path.join(a1.outDir, 'result.json'), {
+    schema: 'delegate-relay.result.v1',
+    status: 'stopped',
+    exitCode: 1,
+    signal: 'SIGTERM',
+    finalMessage: 'Late stopped result.',
+    sessionId: 'claude-stopped-old',
+    model: a1.model,
+    effort: null,
+    touchedFiles: [],
+    startedAt: a1.startedAt,
+    finishedAt: new Date().toISOString(),
+    readOnlyViolation: false,
+    error: null,
+  });
+
+  const started = await f.command([
+    'start', run.id, 'task', '--agent', 'claude', '--tier', 'complex',
+    '--why', 'Returning after an old stop with late result', '--read-only', '--brief', f.brief('old-stop'),
+  ]);
+  assert.doesNotMatch(started.stdout, /resuming attempt/);
+
+  await f.finished(run, 'task');
+  const saved = readJson(taskFile);
+  assert.equal(saved.attempt, 3);
+  assert.equal(saved.resumedFrom, null);
+  assert.equal(sessionFromArgv(readJson(path.join(saved.outDir, 'invocation.json')).argv), null);
+});
+
 test('AGENT_ORCH_RESUME_WINDOW controls the resume window', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
@@ -146,6 +196,39 @@ test('same-agent follow-ups remain unchanged and start fresh without --session',
   assert.equal(sessionFromArgv(readJson(path.join(saved.outDir, 'invocation.json')).argv), null);
 });
 
+test('same-agent automatic Claude escalation is not blocked by the return-resume guard', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const liveId = '7b2d4e81-9c10-4a3f-b562-1d8e9f0a2b3c';
+
+  await f.start(run, 'task', {
+    agent: 'claude',
+    flags: ['--tier', 'standard', '--read-only', '--', '--session', liveId],
+    config: { status: 'failed', error: 'First failure' },
+  });
+  await f.finished(run, 'task');
+  await f.start(run, 'task', {
+    agent: 'claude',
+    flags: ['--tier', 'standard', '--read-only', '--', '--session', liveId],
+    config: { status: 'failed', error: 'Second failure' },
+  });
+  await f.finished(run, 'task');
+
+  // Even if the previous Claude session appears live, automatic same-agent escalation behaves as before.
+  const bin = fakeClaudeBin(f, [{ sessionId: liveId, name: 'active-worker', pid: process.pid, state: 'idle' }]);
+  const started = await f.command([
+    'start', run.id, 'task', '--agent', 'claude', '--read-only', '--brief', f.brief('escalate'),
+  ], { env: { AGENT_ORCH_CLAUDE_BIN: bin } });
+  assert.match(started.stdout, /escalated/);
+
+  await f.finished(run, 'task');
+  const saved = readJson(f.taskFile(run, 'task'));
+  assert.equal(saved.attempt, 3);
+  assert.notEqual(saved.tier, 'standard');
+  assert.equal(saved.resumedFrom, null);
+  assert.equal(sessionFromArgv(readJson(path.join(saved.outDir, 'invocation.json')).argv), liveId);
+});
+
 test('returning to a Claude session still running in another process is refused', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
@@ -165,47 +248,89 @@ test('returning to a Claude session still running in another process is refused'
   assert.equal(readJson(f.taskFile(run, 'task')).attempt, 2);
 });
 
-test('a superseded attempt writing its result late does not affect status, wait, or result', async (t) => {
+test('returning to a Codex session still running in another process is refused', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const liveId = '4a8c2e10-9f3b-4d6e-8a12-c5b7d9e0f123';
+
+  await f.start(run, 'task', { agent: 'codex', flags: ['--read-only', '--', '--session', liveId] });
+  await f.finished(run, 'task');
+  await f.start(run, 'task', { agent: 'claude', flags: ['--read-only'] });
+  await f.finished(run, 'task');
+
+  // Spawn a dummy node process whose script name starts with `codex` and carries the session UUID.
+  const readyFile = path.join(f.root, 'codex-live.ready');
+  const script = path.join(f.root, 'codex-live.js');
+  fs.writeFileSync(script, `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(readyFile)}, 'ok'); setInterval(() => {}, 10000);\n`);
+  const holder = spawn(process.execPath, [script, 'resume', liveId], { stdio: 'ignore' });
+  t.after(() => { if (holder.exitCode === null && holder.signalCode === null) holder.kill('SIGTERM'); });
+  await eventually(() => fs.existsSync(readyFile), 'fake codex holder did not start');
+
+  const refused = await f.command([
+    'start', run.id, 'task', '--agent', 'codex', '--tier', 'standard',
+    '--why', 'Returning while Codex session is live', '--read-only', '--brief', f.brief('codex-live-guard'),
+  ], { code: 1 });
+  assert.match(refused.stderr, /is still running/);
+  assert.equal(readJson(f.taskFile(run, 'task')).attempt, 2);
+});
+
+test('a superseded attempt publishing late usage and result does not affect status, wait, result, or cost', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
 
+  // Attempt 1 runs Codex on an expensive model (complex = gpt-6.2-astra), emits model-less usage,
+  // and exits on stop without writing result.json.
   const a1 = await f.start(run, 'fenced', {
-    agent: 'claude',
-    flags: ['--read-only'],
-    config: { hold: true, finalMessage: 'Attempt 1 initial.' },
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--read-only'],
+    config: {
+      hold: true,
+      exitWithoutResultOnStop: true,
+      extraEvents: [{ type: 'turn.completed', usage: { input_tokens: 10000, cached_input_tokens: 0, output_tokens: 2000 } }],
+      finalMessage: 'Attempt 1 initial.',
+    },
   });
   await f.ready(a1);
 
   // Starting attempt 2 while attempt 1 is still running is refused; stop then start is the supported path.
   const refused = await f.command([
-    'start', run.id, 'fenced', '--agent', 'claude', '--tier', 'complex',
+    'start', run.id, 'fenced', '--agent', 'codex', '--tier', 'light',
     '--why', 'Duplicate while running', '--read-only', '--brief', f.brief('dup'),
   ], { code: 1 });
   assert.match(refused.stderr, /already running/);
 
   await f.command(['stop', run.id, 'fenced']);
-  await f.start(run, 'fenced', {
-    agent: 'claude',
-    flags: ['--read-only'],
+  assert.equal(fs.existsSync(path.join(a1.outDir, 'result.json')), false);
+
+  // Attempt 2 runs on a differently priced model (light = gpt-6-luna) and completes.
+  const a2 = await f.start(run, 'fenced', {
+    agent: 'codex',
+    flags: ['--tier', 'light', '--read-only'],
     config: { finalMessage: 'Attempt 2 winner.' },
   });
+  assert.notEqual(a1.model, a2.model);
   const before = await f.finished(run, 'fenced');
   assert.equal(before.attempt, 2);
   assert.equal(before.state, 'completed');
   assert.equal(before.result.finalMessage, 'Attempt 2 winner.');
+  assert.equal(typeof before.costUsd, 'number');
 
-  // Attempt 1 writes a late result.json after attempt 2 has finished.
+  // Attempt 1 publishes late usage events and its result.json (naming its expensive model) after attempt 2 finished.
+  fs.appendFileSync(
+    path.join(a1.outDir, 'events.jsonl'),
+    `${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 50000, cached_input_tokens: 0, output_tokens: 10000 } })}\n`,
+  );
   writeJson(path.join(a1.outDir, 'result.json'), {
     schema: 'delegate-relay.result.v1',
     status: 'failed',
     exitCode: 1,
     signal: null,
     finalMessage: 'Late attempt 1 failure.',
-    sessionId: 'fixture-claude',
-    model: before.model,
+    threadId: 'fixture-codex',
+    model: a1.model,
     effort: null,
     touchedFiles: ['stale.txt'],
-    startedAt: before.startedAt,
+    startedAt: a1.startedAt,
     finishedAt: new Date().toISOString(),
     readOnlyViolation: true,
     error: 'late crash from attempt 1',
@@ -217,6 +342,8 @@ test('a superseded attempt writing its result late does not affect status, wait,
   assert.equal(statusAfter.tokensIn, before.tokensIn);
   assert.equal(statusAfter.tokensCached, before.tokensCached);
   assert.equal(statusAfter.tokensOut, before.tokensOut);
+  assert.equal(statusAfter.costUsd, before.costUsd);
+  assert.equal(statusAfter.costExact, before.costExact);
   assert.equal(statusAfter.result.finalMessage, 'Attempt 2 winner.');
 
   const waited = await f.json(['wait', run.id, '--timeout', '5s']);
@@ -226,6 +353,8 @@ test('a superseded attempt writing its result late does not affect status, wait,
   assert.equal(waited.tasks[0].tokensIn, before.tokensIn);
   assert.equal(waited.tasks[0].tokensCached, before.tokensCached);
   assert.equal(waited.tasks[0].tokensOut, before.tokensOut);
+  assert.equal(waited.tasks[0].costUsd, before.costUsd);
+  assert.equal(waited.tasks[0].costExact, before.costExact);
   assert.equal(waited.tasks[0].result.finalMessage, 'Attempt 2 winner.');
 
   const resultAfter = await f.json(['result', run.id, 'fenced']);
@@ -234,5 +363,7 @@ test('a superseded attempt writing its result late does not affect status, wait,
   assert.equal(resultAfter.tokensIn, before.tokensIn);
   assert.equal(resultAfter.tokensCached, before.tokensCached);
   assert.equal(resultAfter.tokensOut, before.tokensOut);
+  assert.equal(resultAfter.costUsd, before.costUsd);
+  assert.equal(resultAfter.costExact, before.costExact);
   assert.equal(resultAfter.result.finalMessage, 'Attempt 2 winner.');
 });

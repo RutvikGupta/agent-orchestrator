@@ -914,6 +914,28 @@ export function taskLastActivity(task) {
   return activityTime(task, result, running, eventTime(task));
 }
 
+// Freeze a superseded attempt's accounting inputs (model, tokens, cost, session, error) before the
+// next attempt starts, so a late result.json or events.jsonl write cannot reprice or mutate totals.
+export function snapshotAttempt(run, task) {
+  if (!task?.attempt) return null;
+  const n = task.attempt;
+  const agent = attemptAgent(task, n);
+  const dir = path.join(taskDir(run, task.id), `attempt-${n}`);
+  const s = summarizeEvents(agent, path.join(dir, "events.jsonl"), task.cd);
+  const tokens = { ...s.tokens };
+  const model = attemptModel(task, n, agent, null, dir);
+  const cost = agent === "gemini" && !s.exact ? null : attemptCost(agent, { ...s, tokens }, model);
+  return {
+    model,
+    tokens,
+    exact: Boolean(s.exact),
+    costUsd: cost ? cost.usd : null,
+    costExact: cost ? Boolean(cost.exact) : !(tokens.input || tokens.output) && !(agent === "gemini" && !s.exact),
+    sessionId: s.sessionId || null,
+    error: s.error || null,
+  };
+}
+
 export function describe(run, task) {
   let { result, running } = taskStatus(task);
   // An interrupt that stopped the relay to resume its session (steer.mjs): the task still runs, and
@@ -949,6 +971,32 @@ export function describe(run, task) {
   const seen = []; // each attempt's summary and tokens, for its line in `attempts`
   const byThread = new Map(); // Codex thread id -> tokens already counted for it
   for (const [i, { dir, agent }] of attempts.entries()) {
+    const n = i + 1;
+    const snap = i < attempts.length - 1 ? task.attemptAccounting?.[n] : null;
+    if (snap) {
+      const t = snap.tokens || { input: 0, cached: 0, output: 0 };
+      if (agent === "codex" && snap.sessionId) {
+        const b = byThread.get(snap.sessionId) || { input: 0, cached: 0, output: 0 };
+        byThread.set(snap.sessionId, { input: b.input + t.input, cached: b.cached + t.cached, output: b.output + t.output });
+      }
+      tokens.input += t.input;
+      tokens.cached += t.cached;
+      tokens.output += t.output;
+      if (agent === "gemini" && !snap.exact) {
+        exact = false;
+        costExact = false;
+      } else {
+        if (snap.costUsd !== null && snap.costUsd !== undefined) {
+          costUsd = (costUsd || 0) + snap.costUsd;
+          if (!snap.costExact) costExact = false;
+        } else if (t.input || t.output) costExact = false;
+        if (!snap.exact && (t.input || t.output)) exact = false;
+      }
+      const summary = { ...newSummary(), sessionId: snap.sessionId || null, model: snap.model || null, error: snap.error || null, tokens: t, exact: Boolean(snap.exact) };
+      current = summary;
+      seen.push({ dir, agent, summary, tokens: t });
+      continue;
+    }
     const s = summarizeEvents(agent, path.join(dir, "events.jsonl"), task.cd);
     let t = s.tokens;
     // `codex exec --json` reports usage only when a turn ends; while one runs, the thread's own

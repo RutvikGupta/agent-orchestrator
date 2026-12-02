@@ -12,7 +12,7 @@ import { startDetached } from "../detach.mjs";
 import { ensureFinishWatcher, runById, startedByCaller, watchForFinish } from "../finish-notice.mjs";
 import { inboxNote, inboxWake } from "../inbox.mjs";
 import { claimParked, reviveParked } from "../park.mjs";
-import { liveClaudeSession, liveSessionReason, processExists, sessionIdPrefix } from "../session-guard.mjs";
+import { liveClaudeSession, liveCodexSession, liveSessionReason, processExists, sessionIdPrefix } from "../session-guard.mjs";
 import { resumeLock } from "../steer.mjs";
 import { phaseMap, reviewRoundsOf } from "../lifecycle.mjs";
 import { escalationFor, failureHint } from "../escalation.mjs";
@@ -20,7 +20,7 @@ import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange } from "../ownership.mjs";
 import { gitHttpsEnv, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, lowerCeiling, modelFor, readPolicy, strongerThan, tierText } from "../policy.mjs";
-import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, describe, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
+import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, describe, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, snapshotAttempt, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
@@ -309,10 +309,12 @@ function prepareStart(args, extra = {}) {
   refuseStronger(key, tier);
   const callerHasSession = args.passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
   const returned = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
-  const autoSession = returned?.session || (automatic?.tier && !callerHasSession ? previousRow?.session : null);
   const ownRelayRuns = relayAlive(prev.pid, null, prev.outDir);
   if (!args.check && ownRelayRuns) refuse(`task ${id} is already running (pid ${prev.pid})`);
-  if (key === "claude" && !ownRelayRuns) refuseRunningSession(id, args.passthrough, autoSession);
+  if (!ownRelayRuns) {
+    if (key === "claude") refuseRunningSession(id, "claude", sessionOf(args.passthrough) || returned?.session);
+    else if (key === "codex" && returned?.session) refuseRunningSession(id, "codex", returned.session);
+  }
   const cd = path.resolve(args.cd || prev.cd || run.repo);
   if (!fs.existsSync(cd)) refuse(missingDirectory(run, id, prev, cd));
   // The orchestrator chooses the agent and tier by assessing the task; record why. A follow-up
@@ -456,6 +458,8 @@ function prepareStart(args, extra = {}) {
       why,
       attemptAgents: { ...(prev.attemptAgents || {}), [attempt]: key },
       attemptTiers: { ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.tier])), [attempt]: tier },
+      attemptModels: { ...(prev.attemptModels || {}), ...(prev.attempt && prev.model && !prev.attemptModels?.[prev.attempt] ? { [prev.attempt]: prev.model } : {}), [attempt]: model },
+      ...(prev.attempt ? { attemptAccounting: { ...(prev.attemptAccounting || {}), [prev.attempt]: snapshotAttempt(run, prev) } } : {}),
       attemptStops: { ...(prev.attemptStops || {}), ...(prev.stoppedAt ? { [prev.attempt]: prev.stoppedAt } : {}) },
       automaticEscalations: { ...(prev.automaticEscalations || {}), ...(automatic?.tier ? { [attempt]: { from: prevTier, to: tier } } : {}) },
       ...(compact ? { compactWindows: { ...(prev.compactWindows || {}), [attempt]: compact.record } } : {}),
@@ -603,8 +607,9 @@ export function resumeWindowMs(value = process.env.AGENT_ORCH_RESUME_WINDOW) {
 
 function attemptEndedMs(run, id, prev, attempt) {
   const parsed = attempt.finishedAt ? Date.parse(attempt.finishedAt) : NaN;
-  if (Number.isFinite(parsed)) return parsed;
   const stopped = prev.attemptStops?.[attempt.n] ? Date.parse(prev.attemptStops[attempt.n]) : NaN;
+  if (Number.isFinite(parsed) && Number.isFinite(stopped)) return Math.min(parsed, stopped);
+  if (Number.isFinite(parsed)) return parsed;
   if (Number.isFinite(stopped)) return stopped;
   try {
     return fs.statSync(path.join(taskDir(run, id), `attempt-${attempt.n}`, "events.jsonl")).mtimeMs;
@@ -633,18 +638,18 @@ function returnSession(run, id, prev, previousRow, key) {
 // running" anyway (a `--check` passes). It asks `claude agents --json`, and any
 // failure of that, or an id that is not a session id (a name, a path), lets the start go on. A
 // process that was told to end a moment ago, as an interrupt does, gets two seconds to go.
-function refuseRunningSession(id, passthrough, extraSession = null) {
-  const wanted = sessionIdPrefix(sessionOf(passthrough) || extraSession);
+function refuseRunningSession(id, key, session) {
+  const wanted = sessionIdPrefix(session);
   if (!wanted) return;
   let live = null;
   try {
-    live = liveClaudeSession(wanted, { timeoutMs: 1900 });
+    live = key === "codex" ? liveCodexSession(wanted, { timeoutMs: 1900 }) : liveClaudeSession(wanted, { timeoutMs: 1900 });
     for (let waited = 0; live && waited < 2000 && processExists(live.pid); waited += 200) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
     if (live && !processExists(live.pid)) live = null;
   } catch {
     live = null;
   }
-  if (live) refuse(`cannot start ${id}: ${liveSessionReason(live)}`);
+  if (live) refuse(`cannot start ${id}: ${liveSessionReason(live, key)}`);
 }
 
 // The session id that relay arguments resume, or null.
@@ -781,6 +786,8 @@ function startCommand(run, id, args, extra) {
     effort: null,
     why,
     attemptAgents: { ...(prev.attemptAgents || {}), [attempt]: COMMAND_AGENT },
+    ...(prev.attempt && prev.model && !prev.attemptModels?.[prev.attempt] ? { attemptModels: { ...(prev.attemptModels || {}), [prev.attempt]: prev.model } } : {}),
+    ...(prev.attempt ? { attemptAccounting: { ...(prev.attemptAccounting || {}), [prev.attempt]: snapshotAttempt(run, prev) } } : {}),
     attemptReason,
     attemptReasons: { ...(prev.attemptReasons || {}), [attempt]: attemptReason },
     // The row's title is the command, unless --title names it.
