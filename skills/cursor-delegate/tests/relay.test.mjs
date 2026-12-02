@@ -63,6 +63,17 @@ if (args[0] === "--version") {
       events.push({ ...result, result: text });
       raw = events.map((e) => JSON.stringify(e)).join("\\n") + "\\n";
     }
+    if (mode === "thinking") {
+      // Cursor streams a think as deltas, then a completed event; the last think here is cut short.
+      const events = raw.trimEnd().split("\\n").map((line) => JSON.parse(line));
+      const at = events.findIndex((e) => e.type === "assistant");
+      events.splice(at, 0,
+        { type: "thinking", subtype: "delta", text: "Reading " },
+        { type: "thinking", subtype: "delta", text: "the brief." },
+        { type: "thinking", subtype: "completed" },
+        { type: "thinking", subtype: "delta", text: "Cut short." });
+      raw = events.map((e) => JSON.stringify(e)).join("\\n") + "\\n";
+    }
     if (mode === "custom-tools") {
       const events = raw.trimEnd().split("\\n");
       const result = events.pop();
@@ -510,4 +521,19 @@ test("a closing message glued to the previous one's closing fence becomes the fi
   const g = fixture(t);
   assert.equal(g.run([], { env: { FAKE_FIXTURE: "simple-text" } }).status, 0);
   assert.equal(g.result().finalMessage, "pong");
+});
+
+test("thinking is written as activity, without an id or usage of its own", (t) => {
+  const f = fixture(t);
+  assert.equal(f.run(["--model", "gemini-4-neon"], { env: { FAKE_MODE: "thinking" } }).status, 0);
+  const events = f.events().filter((e) => e.type === "assistant");
+  const thoughts = events.filter((e) => e.message.content[0].type === "thinking");
+  assert.deepEqual(thoughts.map((e) => e.message.content[0].thinking), ["Reading the brief.", "Cut short."]);
+  for (const e of thoughts) {
+    assert.equal(e.message.id, undefined);
+    assert.equal(e.message.usage, undefined);
+  }
+  // The thinking comes before the text it led to, and the final message is still the text.
+  assert.equal(events.at(-1).message.content[0].type, "text");
+  assert.equal(f.result().finalMessage, events.at(-1).message.content[0].text);
 });

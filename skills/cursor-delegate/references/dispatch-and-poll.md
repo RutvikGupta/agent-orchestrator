@@ -15,7 +15,7 @@ Omit `--brief` to read stdin. The relay sends the brief to Cursor over stdin in 
 `--session ID` with a fresh output directory and a new brief to resume the same chat.
 
 While it runs, follow `events.jsonl` for Claude-shaped progress and `cursor-events.jsonl` for
-Cursor's original output. When the relay exits, read `result.json` for status, session ID, changed
+Cursor's original output. The model's thinking is in `events.jsonl` too, so a long think counts as activity. When the relay exits, read `result.json` for status, session ID, changed
 paths and token counts, `final.txt` for the report, and `stderr.txt` for diagnostics. Cursor's
 `inputTokens` excludes cache reads. In one live session the initial turn reported 15,254 fresh and
 17,710 cache-read tokens, and the resumed turn reported 4,417 fresh and 18,322 cache-read tokens.
