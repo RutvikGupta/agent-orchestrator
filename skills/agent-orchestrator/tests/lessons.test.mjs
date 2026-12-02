@@ -82,3 +82,29 @@ test('lesson adds above thirty and warns to prune', async (t) => {
   assert.match((await add('Thirty one')).stderr, /31 lessons; prune the file/);
   assert.equal((await f.json(['lesson', '--repo', f.repo, '--list'])).lessons.length, 31);
 });
+
+test('brief copies the named user memory notes, and only those', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const dir = path.join(f.root, 'memory');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'MEMORY.md'), '- [Names](no-names.md)\n');
+  fs.writeFileSync(path.join(dir, 'no-names.md'), '---\nname: no-names\ndescription: never name a customer\nmetadata:\n  type: feedback\n---\n\nWrite "a customer" $&.\n');
+  fs.writeFileSync(path.join(dir, 'private.md'), 'Not for agents.\n');
+  const env = { AGENT_ORCH_MEMORY_DIR: dir };
+  const none = await f.command(['brief', run.id, 'plain', '--type', 'implement'], { env });
+  assert.match(none.stdout, /user memory: none copied in; 2 notes in /);
+  const result = await f.json(['brief', run.id, 'named', '--type', 'implement', '--memory', 'no-names.md'], { env });
+  assert.deepEqual(result.memory, ['no-names']);
+  const text = fs.readFileSync(result.path, 'utf8');
+  assert.match(text, /## Standing instructions from the user\n\n.*\n\n### never name a customer\n\nWrite "a customer" \$&\.\n/);
+  assert.doesNotMatch(text, /Not for agents|type: feedback/);
+  assert.ok(text.indexOf('Standing instructions') < text.indexOf('## Gates'));
+  const missing = await f.command(['brief', run.id, 'missing', '--type', 'implement', '--memory', 'nope'], { env, code: 2 });
+  assert.match(missing.stderr, /no user memory note "nope"/);
+  await f.command(['brief', run.id, 'outside', '--type', 'implement', '--memory', '../memory/private'], { env, code: 2 });
+  writeJson(path.join(run.dir, 'plan-draft.json'), { goal: 'g', acceptance: ['a'], tasks: [{ id: 'planned', type: 'implement', goal: 'Do it', agent: 'codex', tier: 'standard', why: 'small', owns: ['src'], memory: ['no-names'], check: 'node --test', brief: 'briefs/planned.md' }] });
+  await f.command(['plan', run.id, path.join(run.dir, 'plan-draft.json')], { env });
+  const planned = await f.json(['brief', run.id, 'planned'], { env });
+  assert.match(fs.readFileSync(planned.path, 'utf8'), /### never name a customer/);
+});

@@ -10,7 +10,7 @@ import { POLICY_AGENTS, loadPolicy } from "./policy.mjs";
 import { readJson } from "./util.mjs";
 
 export const TASK_TYPES = ["implement", "review", "research", "debug"];
-const LIST_FIELDS = ["owns", "uses", "produces", "resources", "dependsOn"];
+const LIST_FIELDS = ["owns", "uses", "produces", "resources", "dependsOn", "memory"];
 
 export function planPath(runDir) {
   return path.join(runDir, "plan.json");

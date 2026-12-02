@@ -153,7 +153,8 @@ fix what it reports. **Before a write task you start by hand, read `references/w
 ## 3. Write one brief per task
 
 **Before you write your first brief in a session, read `references/briefing.md`.** Draft each with
-`$ORCH brief <run> <task-id>` and replace every `<fill in: ...>` marker. Brief the tasks that can
+`$ORCH brief <run> <task-id>` and replace every `<fill in: ...>` marker. No agent has your memory of
+the user: name the notes a task needs in the plan's `memory`, and `brief` copies them in. Brief the tasks that can
 start first, dispatch them, and write the others while they run.
 
 ## 4. Dispatch

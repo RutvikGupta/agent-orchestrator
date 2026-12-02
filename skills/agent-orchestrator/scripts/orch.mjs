@@ -71,7 +71,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   A restored folder stays until a fresh explicit close, or fresh
                                   acceptance and integration.
   brief RUN TASK [--type implement|review|research|debug] [--read-only]
-        [--out FILE] [--force]
+        [--out FILE] [--force] [--memory NOTE,NOTE]
                                   Write a draft brief for TASK from references/briefs/<type>.md,
                                   filled in from the run's plan.json, with the repository's
                                   AGENTS.md and CLAUDE.md files listed under "House rules" and
@@ -419,7 +419,7 @@ const specs = {
   pick: { value: ["type", "tier", "since", "prefer"], multi: ["needs"] },
   cost: {},
   skill: { bool: ["loaded"] },
-  brief: { value: ["type", "out"], bool: ["force", "read-only", "adopt"] },
+  brief: { value: ["type", "out", "memory"], bool: ["force", "read-only", "adopt"] },
   send: { value: ["file"], bool: ["steer", "adopt"] },
   nap: {},
   "park-until": { value: ["every", "for", "why"] },

@@ -10,6 +10,7 @@ import { guard, recordChange } from "../ownership.mjs";
 import { loadRun, loadTask, validTask } from "../runs.mjs";
 import { die, emit, git } from "../util.mjs";
 import { recipeFor, readLessons } from "../lessons.mjs";
+import { memoryCount, memoryDir, readMemory } from "../user-memory.mjs";
 
 const TEMPLATES = path.join(SKILL_DIR, "references", "briefs");
 const TYPES = ["implement", "review", "research", "debug"];
@@ -61,8 +62,9 @@ export function cmdBrief(args) {
   const root = cd && fs.existsSync(cd) ? cd : run.repo;
   const rules = houseRuleFiles(root, entry?.owns || []);
   const testing = TESTING_TYPES.includes(type) ? testingSkills(root, run.repo, entry) : { skills: [], notes: [] };
+  const memory = userMemory(run, entry, args.memory);
   const text = render(type, {
-    lessons: lessonsSection(run.repo),
+    lessons: [memory.section, lessonsSection(run.repo)].filter(Boolean).join("\n\n"),
     role: roleLine(type, readOnly),
     goal: entry?.goal || fill("one sentence with a verifiable outcome"),
     context: contextSection(run, plan, entry),
@@ -85,7 +87,7 @@ export function cmdBrief(args) {
   emit(
     args,
     {
-      path: file, task: id, type, readOnly, fromPlan: Boolean(entry), markers, houseRules: rules, suggestedTier,
+      path: file, task: id, type, readOnly, fromPlan: Boolean(entry), markers, houseRules: rules, suggestedTier, memory: memory.names,
       testingSkills: testing.skills.map(({ name, path: rel, required: req, note }) => ({ name, path: rel, required: req, note })),
     },
     [
@@ -98,6 +100,7 @@ export function cmdBrief(args) {
         ? [`  testing skills: ${testing.skills.length ? `${testing.skills.length} listed${required ? `, ${required} required` : ""}` : "none found"}`]
         : []),
       ...testing.notes.map((note) => `  recipe: ${note}`),
+      ...(memory.line ? [`  ${memory.line}`] : []),
     ].join("\n"),
   );
 }
@@ -493,6 +496,22 @@ function globRe(glob) {
 // briefs with it (review.mjs).
 export function reviewTestingSection(root, repo, entry) {
   return testingSection("review", testingSkills(root, repo, entry).skills);
+}
+
+// The user's standing notes this task needs, copied in whole: the plan's `memory` list and
+// `--memory a,b` (user-memory.mjs). Only named notes go in: the folder also holds what a task has no
+// use for, and a brief is sent to another model. An unknown name stops the brief.
+function userMemory(run, entry, flag) {
+  const names = [...new Set([...(entry?.memory || []), ...String(flag || "").split(",")].map((n) => String(n).trim().replace(/\.md$/, "")).filter(Boolean))];
+  const dir = memoryDir(run);
+  if (!names.length) {
+    const count = dir ? memoryCount(dir) : 0;
+    return { names, section: "", line: count ? `user memory: none copied in; ${count} notes in ${dir} (name what this task needs in the plan's "memory" or --memory a,b)` : "" };
+  }
+  if (!dir) die("no user memory folder found for this run: set AGENT_ORCH_MEMORY_DIR, or drop the task's memory list", 2);
+  const notes = names.map((name) => readMemory(dir, name) || die(`no user memory note "${name}" in ${dir}`, 2));
+  const section = `## Standing instructions from the user\n\nWhat the user told the orchestrating session before, as binding as this brief:\n\n${notes.map((n) => `### ${n.description || n.name}\n\n${n.body}`).join("\n\n")}`;
+  return { names, section, line: `user memory: ${names.join(", ")}` };
 }
 
 export function lessonsSection(repo) {
