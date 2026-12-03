@@ -254,7 +254,9 @@ Usage: node orch.mjs <command> [args] [--json]
                                   accepted task whose branch was merged earlier (by hand, say) as
                                   integrated, without merging again. In this mode --into accepts
                                   any commit ref, such as origin/main. --pr N verifies a merged
-                                  pull request when its commits were squashed.
+                                  pull request when its commits were squashed; on a run with no
+                                  base branch it also targets the PR's base, such as
+                                  origin/development.
   recover [RUN] [--all]           Read-only summary of the runs this session launched (--all: every
                                   run active in the last 24h): tasks by phase, blocked tasks, dirty
                                   worktrees, dead processes, and the next command for each
