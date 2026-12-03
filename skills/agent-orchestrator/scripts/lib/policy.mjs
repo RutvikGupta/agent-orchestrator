@@ -75,6 +75,10 @@ export function policyProblems(policy) {
     }
   }
   if (policy.prefer !== undefined && !["capability", "cost"].includes(policy.prefer)) problems.push('prefer must be "capability" or "cost"');
+  const first = policy.codingFirst;
+  if (first !== undefined && !(isObject(first) && Object.hasOwn(AGENTS, first.agent) && typeof first.share === "number" && first.share > 0 && first.share < 100)) {
+    problems.push("codingFirst must be { agent, share }: an agent's name, and its share of coding tasks in percent (above 0, below 100)");
+  }
   return problems;
 }
 

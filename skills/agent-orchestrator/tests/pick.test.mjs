@@ -214,6 +214,7 @@ test('under a capability preference, work is shared by capability rank: 50%, 30%
   const base = loadPolicy();
   const policy = structuredClone(base);
   policy.prefer = 'capability';
+  delete policy.codingFirst;
   const scores = { claude: 58.2, codex: 45.4, gemini: 58.6 };
   for (const agent of Object.keys(scores)) policy[agent].tiers.strong.capability = { general: 50, coding: scores[agent] };
   const counts = { claude: 0, codex: 0, gemini: 0 };
@@ -244,7 +245,7 @@ test('pick follows the policy by default, and --prefer cost goes back to the cos
   const byDefault = await f.json(['pick', '--type', 'implement', '--tier', 'strong']);
   assert.equal(byDefault.rule, 'capability');
   assert.equal(byDefault.agent, 'gemini');
-  assert.match(byDefault.why, /ranked for implement work by benchmark and record: gemini 50% \(score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 30%/);
+  assert.match(byDefault.why, /ranked for implement work by benchmark and record \(gemini first for coding, by the user's choice\): gemini 60% \(score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 25%/);
   assert.equal((await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'strong'])).rule, 'alternate');
   const bad = await f.command(['pick', '--prefer', 'speed', '--type', 'implement', '--tier', 'strong'], { code: 2 });
   assert.match(bad.stderr, /--prefer must be "capability" or "cost"/);
@@ -253,6 +254,7 @@ test('pick follows the policy by default, and --prefer cost goes back to the cos
 test('history takes over from the benchmark as an agent finishes judged tasks of a kind', () => {
   const policy = structuredClone(loadPolicy());
   policy.prefer = 'capability';
+  delete policy.codingFirst;
   const scores = { claude: 58.2, codex: 45.4, gemini: 58.6 };
   for (const agent of Object.keys(scores)) policy[agent].tiers.strong.capability = { general: 50, coding: scores[agent] };
   const row = (agent, tasks, rate) => ({ agent, tier: 'strong', type: 'debug', tasks, accepted: tasks, firstAttemptAcceptance: rate, costPerAccepted: 2 });
@@ -267,4 +269,27 @@ test('history takes over from the benchmark as an agent finishes judged tasks of
   const proven = rank([row('codex', 20, 0.95), row('gemini', 20, 0.4), row('claude', 5, 0.8)]);
   assert.deepEqual(proven.map((r) => r[0]), ['codex', 'claude', 'gemini']);
   assert.deepEqual(proven.map((r) => r[2]), [86.8, 74.5, 45.9]);
+});
+
+test('codingFirst ranks its agent first for coding at strong and complex, with its share', () => {
+  const policy = structuredClone(loadPolicy());
+  policy.prefer = 'capability';
+  policy.codingFirst = { agent: 'gemini', share: 60 };
+  const scores = { claude: 58.2, codex: 45.4, gemini: 40 };
+  for (const agent of Object.keys(scores)) policy[agent].tiers.strong.capability = { general: scores[agent], coding: scores[agent] };
+  const counts = { claude: 0, codex: 0, gemini: 0 };
+  const rows = (type) => Object.entries(counts).map(([agent, tasks]) => ({ agent, tier: 'strong', type, tasks, firstAttemptAcceptance: 0.7, costPerAccepted: 2 }));
+  const pick = (type = 'implement', tier = 'strong') => chooseAgent({ type, tier, policy, byAgentTierType: rows(type) }).result;
+  const first = pick();
+  assert.equal(first.agent, 'gemini');
+  assert.match(first.why, /\(gemini first for coding, by the user's choice\): gemini 60% .*claude 25% .*codex 15% /);
+  for (let i = 0; i < 100; i++) counts[pick().agent] += 1;
+  assert.deepEqual(counts, { claude: 25, codex: 15, gemini: 60 });
+  // Other work, and the lighter tiers, rank by score alone.
+  Object.assign(counts, { claude: 0, codex: 0, gemini: 0 });
+  assert.equal(pick('research').agent, 'claude');
+  assert.doesNotMatch(pick('research').why, /first for coding/);
+  assert.doesNotMatch(pick('implement', 'standard').why, /first for coding/);
+  // Without the pinned agent among the candidates, the usual shares hold.
+  assert.match(chooseAgent({ type: 'implement', tier: 'strong', needs: ['offline'], policy, byAgentTierType: [] }).result.why, /claude 63%|claude 62%/);
 });
