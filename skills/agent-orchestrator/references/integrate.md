@@ -35,7 +35,9 @@ $ORCH integrate <run> <task-id> [--into <ref>] --already-merged [--pr <number>]
 
 - It records the accepted task as integrated at the target commit when that commit contains
   the accepted commit. Use any ref Git can resolve locally, including `origin/main`, with
-  `--into`. A run started on a detached HEAD requires `--into`.
+  `--into`. A run started on a detached HEAD needs `--into`, or `--pr`: the target is then this
+  repository's remote-tracking copy of the PR's base branch (such as `origin/development`), which
+  must already hold the PR's merge commit (`git fetch` first).
 - For a squash merge, pass `--pr <number>` or name exactly one PR in the task report. The GitHub
   CLI must confirm that the PR was merged and included the accepted commit.
 - This mode records how integration was verified and leaves the target ref and checkout as they are.

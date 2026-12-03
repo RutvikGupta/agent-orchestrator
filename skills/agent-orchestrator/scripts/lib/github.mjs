@@ -17,7 +17,7 @@ export function taskPullRequest(task, report) {
 }
 
 export function viewPullRequest(repo, number) {
-  const result = spawnSync("gh", ["pr", "view", number, "--json", "state,mergedAt,headRefOid,commits"], {
+  const result = spawnSync("gh", ["pr", "view", number, "--json", "state,mergedAt,headRefOid,commits,baseRefName,mergeCommit"], {
     cwd: repo, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"],
   });
   if (result.error?.code === "ENOENT") return { error: "GitHub CLI (gh) is missing" };

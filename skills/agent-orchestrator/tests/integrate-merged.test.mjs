@@ -59,7 +59,8 @@ async function setup(t, { detached = false, accepted = true, finalMessage } = {}
 
 const intoRemote = ['--into', 'origin/development'];
 const explicitPr = [...intoRemote, '--pr', '42'];
-const merged = (headRefOid, commits = []) => ({ state: 'MERGED', mergedAt: '2026-01-01T12:00:00Z', headRefOid, commits });
+const merged = (headRefOid, commits = [], extra = {}) => ({ state: 'MERGED', mergedAt: '2026-01-01T12:00:00Z', headRefOid, commits, ...extra });
+const ghFields = 'state,mergedAt,headRefOid,commits,baseRefName,mergeCommit';
 
 test('--already-merged records reachability from a remote-tracking ref without calling gh', async (t) => {
   const s = await setup(t);
@@ -96,7 +97,7 @@ test('a detached run records a squash-merged PR whose head is the accepted commi
   s.fakeGh(merged(s.tip));
   const out = await s.integrate(explicitPr);
   assert.match(out.stdout, /squash-merged as PR #42/);
-  assert.deepEqual(s.ghCall(), { cwd: s.f.repo, args: ['pr', 'view', '42', '--json', 'state,mergedAt,headRefOid,commits'] });
+  assert.deepEqual(s.ghCall(), { cwd: s.f.repo, args: ['pr', 'view', '42', '--json', ghFields] });
   assert.equal(s.task().integratedInto, 'origin/development');
   assert.equal(s.task().integratedCommit, squash);
   assert.equal(s.task().integratedVerification, 'squash-merged as PR #42');
@@ -116,6 +117,33 @@ test('a detached run records a squash-merged PR whose head is the accepted commi
   assert.deepEqual(dispatched.started.map(({ id }) => id), ['followup']);
   await s.f.finished(s.run, 'followup');
   assert.equal(readJson(s.f.taskFile(s.run, 'followup')).worktree.from, squash);
+});
+
+test('a detached run with --pr alone targets the PR base branch once it holds the merge commit', async (t) => {
+  const s = await setup(t, { detached: true });
+  const sha = await s.f.git(['commit-tree', `${s.tip}^{tree}`, '-p', s.base, '-m', 'Squashed change']);
+  // The branch was updated from the base after review, so the PR head descends from the accepted commit.
+  const head = await s.f.git(['commit-tree', `${s.tip}^{tree}`, '-p', s.tip, '-p', s.base, '-m', 'Merge base']);
+  s.fakeGh(merged(head, [], { baseRefName: 'development', mergeCommit: { oid: sha } }));
+  const stale = await s.integrate(['--pr', '42'], 1);
+  assert.match(stale.stderr, /origin\/development does not have PR #42's merge commit .* git fetch/);
+  assert.equal(s.task().integratedAt, undefined);
+
+  await s.updateRemote(sha);
+  const out = await s.integrate(['--pr', '42']);
+  assert.match(out.stdout, /integrated at origin\/development .*squash-merged as PR #42/);
+  assert.deepEqual(s.ghCall().args, ['pr', 'view', '42', '--json', ghFields]);
+  assert.equal(s.task().integratedInto, 'origin/development');
+  assert.equal(s.task().integratedCommit, sha);
+  assert.equal(await s.f.git(['for-each-ref', 'refs/heads']), '');
+});
+
+test('a detached run with --pr alone refuses a base branch it cannot find here', async (t) => {
+  const s = await setup(t, { detached: true });
+  s.fakeGh(merged(s.tip, [], { baseRefName: 'release', mergeCommit: null }));
+  const out = await s.integrate(['--pr', '42'], 2);
+  assert.match(out.stderr, /PR #42 targets release, and no remote-tracking branch here matches it; pass --into REF/);
+  assert.equal(s.task().integratedAt, undefined);
 });
 
 test('a single PR named in the report can verify a locally available descendant of the accepted commit', async (t) => {

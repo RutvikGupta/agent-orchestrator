@@ -558,7 +558,25 @@ function remoteBaseHint(run) {
   return branches.length === 1 ? ` (try --into ${branches[0]})` : "";
 }
 
-function mergedVerification(run, task, row, args, target, targetHead) {
+// A run started on a detached HEAD has no base branch, but a merged PR names its own: the target is
+// this repository's remote-tracking copy of that branch, once it holds the PR's merge commit.
+function pullRequestTarget(run, number) {
+  const { pr, error } = viewPullRequest(run.repo, number);
+  if (error) die(`cannot verify PR #${number}: ${error}`);
+  const base = pr?.baseRefName;
+  if (typeof base !== "string" || !base) die(`PR #${number} has no base branch; pass --into REF`, 2);
+  const refs = (git(run.repo, ["for-each-ref", "--format=%(refname:strip=2)", "refs/remotes"], { allowFail: true }) || "")
+    .split("\n").filter((ref) => ref.slice(ref.indexOf("/") + 1) === base);
+  if (refs.length !== 1) {
+    const found = refs.length ? `${refs.length} remote-tracking branches match it (${refs.join(", ")})` : "no remote-tracking branch here matches it";
+    die(`PR #${number} targets ${base}, and ${found}; pass --into REF`, 2);
+  }
+  const merge = pr.mergeCommit?.oid;
+  if (merge && !isAncestor(run.repo, merge, refs[0])) die(`${refs[0]} does not have PR #${number}'s merge commit ${short(merge)} yet; run git fetch, then integrate again`);
+  return { target: refs[0], pr };
+}
+
+function mergedVerification(run, task, row, args, target, targetHead, fetched = null) {
   const number = args.pr ?? taskPullRequest(task, row.result?.finalMessage);
   const accepted = task.acceptedCommit;
   if (accepted && isAncestor(run.repo, accepted, targetHead)) return `contained in ${target}`;
@@ -566,7 +584,7 @@ function mergedVerification(run, task, row, args, target, targetHead) {
   const refuse = (reason) => die(`${reason}. Use --already-merged with an --into ref that contains the accepted commit, or --pr N for a squash-merged pull request.`);
   if (!accepted) refuse(`task ${task.id} has no accepted commit to verify`);
   if (number == null) refuse(`${target} does not contain the accepted commit ${short(accepted)}`);
-  const { pr, error } = viewPullRequest(run.repo, number);
+  const { pr, error } = fetched ? { pr: fetched } : viewPullRequest(run.repo, number);
   if (error) refuse(`cannot verify PR #${number}: ${error}`);
   if (pr?.state !== "MERGED" || !pr.mergedAt) refuse(`PR #${number} is not merged`);
 
@@ -607,7 +625,8 @@ export async function cmdIntegrate(args) {
   if (!run.isGit) die("the run's repository is not a git repository");
   const alreadyMerged = Boolean(args["already-merged"]);
   if (args.pr !== undefined && (!alreadyMerged || !/^[1-9]\d*$/.test(args.pr))) die("--pr requires --already-merged and a positive pull request number", 2);
-  const target = args.into || run.baseBranch || die(alreadyMerged
+  const fromPr = !args.into && !run.baseBranch && alreadyMerged && args.pr ? pullRequestTarget(run, args.pr) : null;
+  const target = args.into || run.baseBranch || fromPr?.target || die(alreadyMerged
     ? `the run started on a detached HEAD, so it has no base branch. Pass --into REF${remoteBaseHint(run)} with a ref containing the accepted commit, or add --pr N for a squash-merged pull request.`
     : "the run started on a detached HEAD, so it has no base branch; pass --into BRANCH", 2);
   const targetHead = alreadyMerged
@@ -630,7 +649,7 @@ export async function cmdIntegrate(args) {
   };
 
   if (alreadyMerged) {
-    const verification = mergedVerification(run, task, row, args, target, targetHead);
+    const verification = mergedVerification(run, task, row, args, target, targetHead, fromPr?.pr);
     return record(targetHead, `${dryRun ? "would record" : "recorded"} ${id} as integrated at ${target} @ ${short(targetHead)} (${verification})`, verification);
   }
 
