@@ -115,8 +115,8 @@ prefer an agent because it is the CLI you run in, and none is the default.
   grows. The best score gets 50% of the tasks, the next 30%, the last 20%, whatever the cost; `pick`
   names whose turn it is.
 - **Gemini Neon for coding.** For implementation, debugging and code review at `strong` or `complex`,
-  Gemini 4 Neon is a candidate beside Claude Opus and Codex sol or astra: it leads public agentic
-  coding indexes at a lower price per token, so it starts with the largest share there. Never
+  Gemini 4 Neon ranks first, above Claude Opus and Codex sol or astra, and takes 60% of the tasks
+  (the user's choice, `codingFirst` in `policy.json`); the others split the rest by score. Never
   Gemini for live web research (Codex only), `frontier` work, or `--offline` (`references/tiers.md`).
 - `$ORCH pick --type <type> --tier <tier>` applies this rule and prints the `--why`.
 - **Weigh cost against complexity.** The table sets the lowest tier the task's complexity allows

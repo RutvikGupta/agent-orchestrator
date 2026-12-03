@@ -116,6 +116,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
   // agent keeps building the history the score rests on. Needs a public score for every candidate.
   const pool = records;
   let shared = null;
+  let pinned = null;
   if (policy.prefer === "capability" && records.length > 1 && records.every((c) => c.capability !== null)) {
     const top = Math.max(...records.map((c) => c.capability));
     // The score is an expected first-try acceptance, in percent. The public score sets where an agent
@@ -134,7 +135,16 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       || b.capability - a.capability
       || (a.costPerAccepted ?? Infinity) - (b.costPerAccepted ?? Infinity)
       || a.agent.localeCompare(b.agent));
-    const weights = ranked.map((_, i) => SHARES[Math.min(i, SHARES.length - 1)]);
+    // policy.json `codingFirst` (the user's choice): for coding work at the Neon tiers that agent
+    // ranks first whatever the scores, and takes `share` percent of the tasks; the others keep
+    // their order by score and split the rest in the usual proportions.
+    const first = CODING_TYPES.has(type) && GEMINI_CODING_TIERS.has(tier) ? policy.codingFirst : null;
+    const at = first ? ranked.findIndex((c) => c.agent === first.agent) : -1;
+    if (at >= 0) ranked.unshift(...ranked.splice(at, 1));
+    pinned = at >= 0 ? first.agent : null;
+    const rest = ranked.slice(pinned ? 1 : 0).map((_, i) => SHARES[Math.min(i, SHARES.length - 1)]);
+    const restTotal = rest.reduce((a, b) => a + b, 0);
+    const weights = pinned ? [first.share, ...rest.map((w) => (w / restTotal) * (100 - first.share))] : rest;
     const total = weights.reduce((a, b) => a + b, 0);
     shared = ranked.map((c, i) => ({ ...c, sharePct: Math.round((weights[i] / total) * 100), behind: c.finished / weights[i], order: i }));
   }
@@ -149,7 +159,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
     winner = records.find((c) => c.agent === next.agent);
     const list = shared.map((c) => `${c.agent} ${c.sharePct}% (score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
-    why = `${winner.agent} ${tier}: its turn among the agents ranked for ${type} work by benchmark and record: ${list}`;
+    why = `${winner.agent} ${tier}: its turn among the agents ranked for ${type} work by benchmark and record${pinned ? ` (${pinned} first for coding, by the user's choice)` : ""}: ${list}`;
   } else if (alternate) {
     const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;

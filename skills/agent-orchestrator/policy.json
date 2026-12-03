@@ -161,6 +161,8 @@
     }
   },
   "prefer": "capability",
+  "codingFirst": { "agent": "gemini", "share": 60 },
+  "codingFirstNote": "The user's choice (2026-12-03): for coding work (implement, debug, review) at strong and complex, pick ranks Gemini Neon first, above Claude Opus and Codex sol or astra whatever the scores, and gives it 60% of the tasks; the others keep their order by score and split the rest (25% and 15%). Remove codingFirst to rank by score alone.",
   "capabilityNote": "prefer: \"capability\" makes pick score each agent for the kind of task (its public benchmark to start with, giving way to its own first-try record on this machine as that grows) and share the tasks by that score, whatever it costs (the best gets 50%, the next 30%, the last 20%); \"cost\" goes back to the lowest cost per accepted task. capability holds each tier's public scores: general is the Artificial Analysis Intelligence Index (v5.0.2, at the tier's effort, read 2026-11-30) and coding is its Coding Agent Index (v2.1 snapshot of 2026-11-26, measured at max or xhigh effort with each vendor's own harness, so it is not set for Hydrogen at low effort). Coding ranks implement, debug and review tasks when every candidate has one; general ranks the rest. Among equally capable models, the better first-try acceptance on this kind of task wins, then the lower cost per accepted task.",
   "rankNote": "rank is how strong a tier's model is, on one scale for every agent. A delegated task may start tasks at its own rank or lower, never higher (start refuses it).",
   "budgetNote": "budget: a tier's default cost budget per task in US dollars, used until the tier has 5 finished tasks on this machine; after that the budget is the tier's measured cost per accepted task (orch.mjs cost)."
