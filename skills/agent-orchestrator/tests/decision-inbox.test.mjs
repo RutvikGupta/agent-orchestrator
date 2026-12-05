@@ -7,6 +7,7 @@ import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
 
 const dashboardDir = new URL('../scripts/dashboard/', import.meta.url);
 const appScript = fs.readFileSync(new URL('app.js', dashboardDir), 'utf8');
+const appStyles = fs.readFileSync(new URL('app.css', dashboardDir), 'utf8');
 const indexMarkup = fs.readFileSync(new URL('index.html', dashboardDir), 'utf8');
 
 const asTask = (run, task) => ({ AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: task, AGENT_ORCH_DEPTH: '1' });
@@ -484,8 +485,9 @@ test('dashboard UI renders inbox cards oldest-first above digest and lane, answe
   await flush();
 
   const runs = document.getElementById('runs');
-  // 1. Order: Inbox -> Digest -> Attention lane -> Run section.
-  assert.deepEqual(runs.children.map((c) => c.className), ['inbox', 'digest', 'lane', 'run']);
+  // 1. Order: Inbox (#inbox) -> Digest, Attention lane, Run section (#board).
+  assert.deepEqual(runs.children.map((c) => c.attrs.id), ['inbox', 'board']);
+  assert.deepEqual(runs.querySelectorAll('section.inbox, section.digest, .lane, .run').map((c) => c.className), ['inbox', 'digest', 'lane', 'run']);
 
   // 2. Header count matches open inbox cards (2).
   assert.equal(document.getElementById('need').hidden, false);
@@ -562,6 +564,126 @@ test('dashboard UI renders inbox cards oldest-first above digest and lane, answe
   assert.ok(ansRows.some((r) => r.textContent.includes('opt-b')));
   assert.ok(ansRows.some((r) => r.textContent.includes('Done')));
   assert.ok(ansRows.some((r) => r.textContent.includes('Looks good, ship it.')));
+});
+
+test('inbox UI: single no-key notice, disabled control styling, named inputs, and polls preserve typing', async () => {
+  const now = Date.UTC(2026, 11, 5, 12, 0, 0);
+  const store = new Map(); // no send key initially
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+  const timers = [];
+  const state = [{
+    id: 'run-poll',
+    goal: 'Poll preservation',
+    createdAt: new Date(now - 600_000).toISOString(),
+    running: true,
+    activeMs: now,
+    runs: [{ id: 'run-poll', goal: 'Poll preservation', createdAt: new Date(now - 600_000).toISOString(), parent: null }],
+    totals: { tokensIn: 10, tokensOut: 20, running: 1, finished: 0, exact: true },
+    tasks: [
+      { key: 'worker', id: 'worker', run: 'run-poll', agent: 'claude', model: 'm', modelLabel: 'm', mode: 'write', state: 'running', phase: 'running', health: 'ok', attempt: 1, elapsed: '1m', steps: 2, tokensIn: 10, tokensOut: 20, tokensExact: true, depth: 0, closed: false, now: 'running step 2' },
+    ],
+    attention: [],
+    inbox: [
+      { id: 'q:run-poll:worker:q1', itemId: 'q1', kind: 'question', source: 'task', runId: 'run-poll', runGoal: 'Poll preservation', task: 'worker', taskName: null, agent: 'claude', attempt: 1, targetKey: 'run-poll/worker', title: null, question: 'Pick an option', options: ['alpha', 'beta'], recommend: 'beta', link: null, sinceMs: now - 120_000, time: new Date(now - 120_000).toISOString(), passed: [], agentGone: null, state: 'open' },
+      { id: 'q:run-poll:worker:q2', itemId: 'q2', kind: 'todo', source: 'task', runId: 'run-poll', runGoal: 'Poll preservation', task: 'worker', taskName: null, agent: 'claude', attempt: 1, targetKey: 'run-poll/worker', title: 'Manual check', question: 'Check the preview', options: [], recommend: null, link: null, sinceMs: now - 60_000, time: new Date(now - 60_000).toISOString(), passed: [], agentGone: null, state: 'open' },
+    ],
+    inboxAnswered: [],
+    digest: [
+      { runId: 'run-poll', runGoal: 'Poll preservation', count: 1, latestMs: now - 30_000, tasks: [{ key: 'worker', id: 'worker', name: null, agent: 'claude', outcome: 'done', finishedMs: now - 30_000 }] },
+    ],
+  }];
+
+  const document = parseMarkup(indexMarkup);
+  const fetchFn = async (url) => {
+    if (String(url) === 'api/state') {
+      return { ok: true, status: 200, headers: { get: (k) => (k === 'x-orch-server' ? 's1' : k === 'x-orch-heavy' ? '{"running":0,"waiting":0}' : null) }, text: async () => JSON.stringify(state) };
+    }
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ events: [] }) };
+  };
+
+  class FakeEventSource { constructor(url) { this.url = url; } addEventListener() {} close() {} }
+  const ctx = vm.createContext({
+    document, fetch: fetchFn, localStorage: storage, sessionStorage: storage, EventSource: FakeEventSource,
+    ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} },
+    CSS: { escape: (s) => String(s).replace(/["\\]/g, '\\$&') },
+    URL, AbortSignal: {}, setInterval: () => 0, setTimeout: (fn, ms) => { if (ms === 0) timers.push(fn); return 0; }, clearTimeout() {},
+    addEventListener() {}, matchMedia: () => ({ matches: true }),
+    getSelection: () => ({ isCollapsed: true, anchorNode: null }),
+    history: { replaceState() {} }, location: { hash: '', pathname: '/', search: '', reload() {} },
+    innerWidth: 1200, window: { focus() {} }, Date,
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(appScript, ctx);
+  await flush();
+
+  const inbox = document.getElementById('inbox');
+  const board = document.getElementById('board');
+  const cards = inbox.querySelectorAll('.inbox-card');
+  assert.equal(cards.length, 2);
+
+  // 1. No-key notice appears once at the top of the Inbox section, never under individual cards.
+  const topNotes = inbox.querySelectorAll('.inbox-note');
+  assert.equal(topNotes.length, 1);
+  assert.match(topNotes[0].textContent, /no key for sending/i);
+  assert.equal(inbox.querySelectorAll('.inbox-card .ic-status').length, 0);
+
+  // 2. Option buttons, Done and Send are disabled, and CSS strips accent styling/hover when disabled.
+  for (const btn of inbox.querySelectorAll('.ic-opt, .ic-done, .ic-send')) {
+    assert.equal(btn.disabled, true);
+  }
+  assert.match(appStyles, /\.ic-opt:hover:not\(:disabled\),\.ic-done:hover:not\(:disabled\),\.ic-send:hover:not\(:disabled\)/);
+  assert.match(appStyles, /\.ic-opt:disabled,\.ic-opt\.rec:disabled,\.ic-done:disabled,\.ic-send:disabled,\.ic-input:disabled\{[^}]*opacity:\.5;cursor:default;color:var\(--muted\);border-color:var\(--line\);background:var\(--card\)/);
+  assert.match(appStyles, /\.ic-opt:disabled \.rec-badge\{[^}]*color:var\(--muted\)/);
+
+  // 3. Every inbox input has a name attribute.
+  const inputs = inbox.querySelectorAll('.ic-input');
+  assert.equal(inputs.length, 2);
+  for (const el of inputs) assert.ok(el.attrs.name && el.attrs.name.length > 0, 'inbox input must have a name attribute');
+
+  // 4. Polls that change the board (not the inbox) do not rebuild inbox cards or steal focus/text.
+  const firstCard = cards[0];
+  const firstInput = inputs[0];
+  firstInput.focus();
+  firstInput.value = 'Draft reply in progress';
+  await firstInput.dispatch('input');
+
+  state[0].tasks[0].steps = 9;
+  state[0].tasks[0].now = 'running step 9';
+  await vm.runInContext('refresh()', ctx);
+  await flush();
+
+  assert.equal(inbox.querySelectorAll('.inbox-card')[0], firstCard, 'unchanged inbox card node must not be rebuilt');
+  assert.equal(inbox.querySelectorAll('.ic-input')[0], firstInput, 'inbox input node must stay intact across board polls');
+  assert.equal(document.activeElement, firstInput, 'focus must stay in the inbox reply input');
+  assert.equal(firstInput.value, 'Draft reply in progress', 'typed reply text must survive board polls');
+  assert.match(board.textContent, /running step 9/, 'board below inbox still updates while typing');
+
+  // Toggling the digest also leaves the inbox cards and focus untouched.
+  await board.querySelector('.digest-toggle').click();
+  assert.equal(inbox.querySelectorAll('.ic-input')[0], firstInput);
+  assert.equal(document.activeElement, firstInput);
+
+  // Even when a new inbox card arrives on a poll while typing, active focus/text is not interrupted
+  // until the user leaves the input, after which the deferred card appears with the draft preserved.
+  state[0].inbox.push({
+    id: 'q:run-poll:worker:q3', itemId: 'q3', kind: 'question', source: 'task', runId: 'run-poll', runGoal: 'Poll preservation',
+    task: 'worker', taskName: null, agent: 'claude', attempt: 1, targetKey: 'run-poll/worker', title: null,
+    question: 'Third question while typing', options: [], recommend: null, link: null,
+    sinceMs: now - 10_000, time: new Date(now - 10_000).toISOString(), passed: [], agentGone: null, state: 'open',
+  });
+  await vm.runInContext('refresh()', ctx);
+  await flush();
+  assert.equal(inbox.querySelectorAll('.inbox-card').length, 2, 'inbox holds rebuild while input has focus');
+  assert.equal(document.activeElement, firstInput);
+  assert.equal(firstInput.value, 'Draft reply in progress');
+
+  // Blur the input and run the focusout catch-up timer: the third card appears and the draft stays.
+  firstInput.blur();
+  await document.getElementById('runs').dispatch('focusout');
+  while (timers.length) timers.shift()();
+  await flush();
+  assert.equal(inbox.querySelectorAll('.inbox-card').length, 3);
+  assert.equal(inbox.querySelector('.ic-input[data-inbox-input="q:run-poll:worker:q1"]').value, 'Draft reply in progress');
 });
 
 test('stale card returns 409 once ownership returns to the launching session', async (t) => {

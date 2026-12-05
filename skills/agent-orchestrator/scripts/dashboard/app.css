@@ -137,9 +137,11 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 #need:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 .tick{font-variant-numeric:tabular-nums;color:var(--ask);min-width:5.5em;display:inline-block;text-align:right}
 /* Decision inbox, above everything else, and the collapsed routine-completions digest below it. */
+#inbox[hidden]{display:none}
 .inbox{border:1px solid var(--line);border-radius:8px;background:var(--card);margin-bottom:16px;overflow:hidden}
 .inbox-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:10px 12px 8px}
 .inbox-head h2{font-size:14px;margin:0}
+.inbox-note{margin:0;padding:0 12px 8px;font-size:12px}
 .inbox-empty{margin:0;padding:8px 12px 10px;border-top:1px solid var(--line);font-size:12.5px}
 .inbox-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line);background:var(--bg)}
 .inbox-card.k-question,.inbox-card.k-needs-decision{border-left:3px solid var(--ask)}
@@ -159,15 +161,16 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 .ic-note{font-size:12px}.ic-note.bad{color:var(--bad)}
 .ic-actions{display:flex;flex-wrap:wrap;gap:6px}
 .ic-opt,.ic-done{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:6px;padding:4px 10px;font:12.5px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer}
-.ic-opt.rec,.ic-done{border-color:var(--ask);background:color-mix(in srgb,var(--ask) 10%,var(--card));font-weight:600}
-.ic-done{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,var(--card))}
-.ic-opt:hover,.ic-done:hover{background:var(--sel)}.ic-opt:disabled,.ic-done:disabled{opacity:.5;cursor:default}
+.ic-opt.rec{border-color:var(--ask);background:color-mix(in srgb,var(--ask) 10%,var(--card));font-weight:600}
+.ic-done{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,var(--card));font-weight:600}
 .rec-badge{font-size:11px;font-weight:600;color:var(--ask);padding:0 5px;border-radius:10px;background:color-mix(in srgb,var(--ask) 14%,transparent)}
 .ic-reply{display:flex;gap:6px;align-items:center}
 .ic-input{flex:1;min-width:0;font:12.5px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
 .ic-input:focus{outline:2px solid var(--sel);border-color:var(--muted)}
 .ic-send{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:6px;padding:4px 12px;font:12.5px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer}
-.ic-send:hover{background:var(--sel)}.ic-send:disabled{opacity:.5;cursor:default}
+.ic-opt:hover:not(:disabled),.ic-done:hover:not(:disabled),.ic-send:hover:not(:disabled){background:var(--sel)}
+.ic-opt:disabled,.ic-opt.rec:disabled,.ic-done:disabled,.ic-send:disabled,.ic-input:disabled{opacity:.5;cursor:default;color:var(--muted);border-color:var(--line);background:var(--card)}
+.ic-opt:disabled .rec-badge{color:var(--muted);background:color-mix(in srgb,var(--muted) 14%,transparent)}
 .ic-status{margin:0;font-size:12px}.ic-status.bad{color:var(--bad)}
 .ic-ans-toggle{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:0 2px}.ic-ans-toggle:hover{color:var(--fg)}
 .ic-answered-list{border-top:1px solid var(--line);background:var(--card)}
