@@ -1,4 +1,4 @@
-const $=(t,a={},...kids)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(a)){if(k==="class")e.className=v;else if(k.startsWith("on"))e.addEventListener(k.slice(2),v);else e.setAttribute(k,v)}
+const $=(t,a={},...kids)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(a)){if(k==="class")e.className=v;else if(k==="value")e.value=v;else if(k==="disabled")e.disabled=!!v;else if(k.startsWith("on"))e.addEventListener(k.slice(2),v);else e.setAttribute(k,v)}
 for(const c of kids.flat())if(c!=null)e.append(c.nodeType?c:document.createTextNode(String(c)));return e};
 const fmt=n=>n==null?"-":n<1000?String(n):n<1e6?(n/1000).toFixed(n<1e4?1:0)+"k":(n/1e6).toFixed(1)+"M";
 const outcome=t=>t.phase==="parked"?"parked":t.closed&&t.state==="idle"?"completed":t.state;
@@ -96,6 +96,7 @@ document.getElementById("runs").addEventListener("pointerover",e=>{const row=e.t
 document.getElementById("runs").addEventListener("focusin",e=>{if(refocusing)return;const row=e.target.closest("tbody.session");if(row&&row.dataset.key!==sel)preload(row.dataset.key)});
 document.getElementById("runs").addEventListener("keydown",e=>{if(e.key!=="Enter")return;const a=e.target.closest(".attn[data-key]");if(a)return reveal(a.dataset.key);
   pick(e.target.closest("tbody.session"))});
+document.getElementById("runs").addEventListener("focusout",()=>{setTimeout(catchUp,0)});
 // Ask once, only after a deliberate click on the attention count. Remember a dismissed prompt
 // too, so polling, reconnecting and reloading the dashboard never ask again.
 let notificationAsked=false;
@@ -107,10 +108,10 @@ function askNotifications(){
 const needButton=document.getElementById("need");
 needButton.addEventListener("click",()=>{document.getElementById("runs").scrollTo({top:0});askNotifications()});
 needButton.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();needButton.click()}});
-// Hold a panel still while the user presses in it or has text selected in it, so an update
-// does not wipe the selection; it catches up once the selection is cleared.
+// Hold a panel still while the user presses in it, has text selected in it, or types in an inbox
+// reply field inside it, so an update does not wipe the selection or interrupt typing.
 let pressed=null,behind=false;
-const holding=el=>{if(pressed&&el.contains(pressed))return true;const s=getSelection();return !!s&&!s.isCollapsed&&el.contains(s.anchorNode)};
+const holding=el=>{if(pressed&&el.contains(pressed))return true;const a=document.activeElement;if(a&&el.contains(a)&&/^(INPUT|TEXTAREA)$/.test(a.tagName))return true;const s=getSelection();return !!s&&!s.isCollapsed&&el.contains(s.anchorNode)};
 function catchUp(){if(!behind||holding(document.getElementById("runs"))||holding(document.getElementById("detail")))return;behind=false;lastState="";lastDetail="";refresh().then(detail)}
 // A press holds its panel from pointerdown until pointerup or pointercancel, so the click that follows
 // lands on the very element that was pressed, never on one a redraw put in its place; then one
@@ -146,20 +147,24 @@ async function refresh(){
   const focus=focusedOn(root);
   root.replaceChildren();
   if(!state.length)root.append($("p",{class:"muted empty"},"No runs active recently."));
+  renderInboxAndDigest(root);
   // The attention lane: what needs someone now across every section, in the server's order (most
   // urgent kind first, then the longest waiting); shown only when something does. Items addressed
   // to the user come first and alone make the header's count; items an agent must act on (`to` is
   // "agent") follow, muted, each "for" that agent. An item whose agent is gone is the user's.
   const lane=state.flatMap(run=>(run.attention||[]).map(a=>({...a,run,k:run.id+"/"+a.key}))).sort((a,b)=>a.rank-b.rank||a.sinceMs-b.sinceMs);
-  const forUser=lane.filter(a=>a.to!=="agent"),theirs=lane.filter(a=>a.to==="agent");
-  const need=document.getElementById("need");need.hidden=!forUser.length;need.textContent=forUser.length+(forUser.length===1?" needs":" need")+" attention";
+  const hasInbox=state.some(r=>Array.isArray(r.inbox));
+  const laneItems=hasInbox?lane.filter(a=>!(a.to!=="agent"&&(a.kind==="question"||a.kind==="needs-decision"||a.label==="usage limit"))&&!(a.to==="agent"&&a.kind==="awaiting-review")):lane;
+  const forUser=laneItems.filter(a=>a.to!=="agent"),theirs=laneItems.filter(a=>a.to==="agent");
+  const openCount=hasInbox?state.reduce((n,r)=>n+(r.inbox||[]).length,0):forUser.length;
+  const need=document.getElementById("need");need.hidden=!openCount;need.textContent=openCount+(openCount===1?" needs":" need")+" attention";
   const attn=a=>$("div",{class:"attn a-"+a.kind+(a.to==="agent"?" for-agent":"")+(sel===a.k?" sel":""),"data-key":a.k,tabindex:"0",role:"button",...(a.to==="agent"?{style:"opacity:.6"}:{})},
     $("span",{class:"tag",...(a.kind==="question"?{style:"color:var(--ask)"}:{})},a.label),$("b",{},a.name||a.id),$("span",{class:"where"},a.runGoal||(a.runId?a.runId.replace(/^\d{8}-\d{6}-/,""):sectionTitle(a.run))),
     a.sinceMs?$("span",{class:"tick","data-since":String(a.sinceMs)},dur(Date.now()-a.sinceMs)):null,
     $("span",{class:"why"},a.reason.replace(/^(waiting|no events for) [^·]+(· )?/,"")),
     a.to==="agent"?$("span",{class:"muted",style:"flex:none"},"for "+a.agent)
       :a.gone&&a.agent?$("span",{style:"color:var(--bad)"},a.agent+" "+(a.agentState||"is gone")):null);
-  if(lane.length)root.append($("div",{class:"lane"},...(forUser.length?[$("h2",{},"Needs attention"),...forUser.map(attn)]:[]),
+  if(laneItems.length)root.append($("div",{class:"lane"},...(forUser.length?[$("h2",{},"Needs attention"),...forUser.map(attn)]:[]),
     ...(theirs.length?[$("h2",{class:"muted"},"For agents"),...theirs.map(attn)]:[])));
   tick();
   for(const run of state){tin+=run.totals.tokensIn;tout+=run.totals.tokensOut;running+=run.totals.running;root.append(sectionView(run))}
@@ -230,6 +235,91 @@ function refocus(root,selector){const el=selector&&root.querySelector(selector);
 function redrawSection(id){const root=document.getElementById("runs"),run=state.find(r=>r.id===id),old=root.querySelector('.run[data-run="'+CSS.escape(id)+'"]');
   if(!run||!old){lastState="";refresh();return}
   const focus=focusedOn(root),fresh=sectionView(run);old.replaceWith(fresh);refocus(root,focus);syncPulses(fresh)}
+// Decision inbox UI: open cards oldest first above digest, lane and runs; in-place answering,
+// collapsed Answered list, and collapsed per-run digest of routine completions.
+const inboxDrafts=new Map(),inboxSending=new Set(),inboxError=new Map(),digestOpen=new Set();
+let answeredOpen=false;
+const INBOX_KIND_LABEL={question:"question",todo:"to-do","needs-decision":"decision","usage-limit":"usage limit"};
+function inboxRunLabel(item){return item.runGoal||(item.runId?item.runId.replace(/^\d{8}-\d{6}-/,""):"")}
+function inboxCardView(card){
+  const busy=inboxSending.has(card.id),hasKey=!!sendKey(),err=inboxError.get(card.id);
+  const who=card.task?(card.taskName||card.task):"session";
+  const opts=(card.options||[]).map(opt=>{const rec=card.recommend&&opt===card.recommend;
+    return $("button",{type:"button",class:"ic-opt"+(rec?" rec":""),"data-option":opt,disabled:busy||!hasKey,onclick:()=>answerInbox(card,{answer:opt})},
+      opt,rec?$("span",{class:"rec-badge"},"recommended"):null)});
+  const doneBtn=card.kind==="todo"?$("button",{type:"button",class:"ic-done rec","data-done":card.id,disabled:busy||!hasKey,onclick:()=>answerInbox(card,{done:true})},"Done"):null;
+  const form=$("form",{class:"ic-reply",onsubmit:e=>{e.preventDefault();const v=(inboxDrafts.get(card.id)||"").trim();if(v)answerInbox(card,{answer:v})}},
+    $("input",{type:"text",class:"ic-input","data-inbox-input":card.id,placeholder:card.kind==="todo"?"Optional note or reply…":"Write a reply…",value:inboxDrafts.get(card.id)||"",disabled:busy,oninput:e=>{inboxDrafts.set(card.id,e.target.value)}}),
+    $("button",{type:"submit",class:"ic-send",disabled:busy||!hasKey},busy?"Sending…":"Send"));
+  return $("div",{class:"inbox-card k-"+card.kind,"data-inbox-id":card.id,"data-kind":card.kind},
+    $("div",{class:"ic-head"},
+      $("span",{class:"tag"},INBOX_KIND_LABEL[card.kind]||card.kind),
+      $("b",{class:"ic-who"},who),
+      $("span",{class:"muted"},"· "+card.agent+(inboxRunLabel(card)?" · "+inboxRunLabel(card):"")),
+      card.sinceMs?$("span",{class:"tick","data-since":String(card.sinceMs)},dur(Date.now()-card.sinceMs)):null,
+      card.targetKey?$("button",{type:"button",class:"linkish ic-ctx","data-key":card.targetKey,onclick:()=>reveal(card.targetKey)},card.task?"View task":"View session"):null),
+    card.title?$("div",{class:"ic-title"},card.title):null,
+    $("pre",{class:"ic-q"},card.question),
+    card.link?$("div",{class:"ic-ext"},$("a",{href:card.link,target:"_blank",rel:"noopener noreferrer"},card.link)):null,
+    card.agentGone?$("div",{class:"ic-note bad"},card.agentGone):card.passed?.length?$("div",{class:"ic-note muted"},"passed on: "+card.passed.join("; ")):null,
+    opts.length||doneBtn?$("div",{class:"ic-actions"},...opts,doneBtn):null,
+    form,
+    !hasKey?$("p",{class:"ic-status muted"},NO_KEY):err?$("p",{class:"ic-status bad"},err):null);
+}
+function inboxAnsweredRow(item){
+  const who=item.task?(item.taskName||item.task):"session";
+  return $("div",{class:"ic-ans-row","data-inbox-id":item.id},
+    $("span",{class:"tag"},INBOX_KIND_LABEL[item.kind]||item.kind),
+    $("b",{},who),
+    $("span",{class:"muted"},item.title||item.question),
+    $("span",{class:"ic-ans-val"},item.answer||"Done"),
+    item.answeredAt?$("span",{class:"muted ic-ans-time"},timeText(item.answeredAt)):null);
+}
+function inboxAndDigestNodes(){
+  const nodes=[];
+  const open=state.flatMap(r=>r.inbox||[]).sort((a,b)=>a.sinceMs-b.sinceMs||String(a.id).localeCompare(String(b.id)));
+  const answered=state.flatMap(r=>r.inboxAnswered||[]).sort((a,b)=>(Date.parse(b.answeredAt)||0)-(Date.parse(a.answeredAt)||0));
+  if(open.length||answered.length){
+    const ansToggle=answered.length?$("button",{type:"button",class:"ic-ans-toggle","aria-expanded":String(answeredOpen),onclick:()=>{answeredOpen=!answeredOpen;redrawInboxAndDigest()}},(answeredOpen?"▼ ":"▶ ")+"Answered ("+answered.length+")"):null;
+    nodes.push($("section",{class:"inbox","aria-label":"Inbox"},
+      $("div",{class:"inbox-head"},$("h2",{},"Inbox"+(open.length?" ("+open.length+")":"")),ansToggle),
+      ...(open.length?open.map(inboxCardView):[$("p",{class:"muted inbox-empty"},"Nothing needs your answer right now.")]),
+      ...(answeredOpen&&answered.length?[$("div",{class:"ic-answered-list"},...answered.map(inboxAnsweredRow))]:[])));
+  }
+  const digests=state.flatMap(r=>(r.digest||[]).map(d=>({...d,sectionId:r.id}))).sort((a,b)=>b.latestMs-a.latestMs);
+  if(digests.length){
+    nodes.push($("section",{class:"digest","aria-label":"Routine completions"},
+      ...digests.map(d=>{
+        const isOpen=digestOpen.has(d.runId);
+        const label=d.runGoal||d.runId.replace(/^\d{8}-\d{6}-/,"");
+        return $("div",{class:"digest-run","data-run":d.runId},
+          $("button",{type:"button",class:"digest-toggle","data-run":d.runId,"aria-expanded":String(isOpen),onclick:()=>{if(!digestOpen.delete(d.runId))digestOpen.add(d.runId);redrawInboxAndDigest()}},
+            (isOpen?"▼ ":"▶ ")+d.count+" finished since you looked",$("span",{class:"muted"}," · "+label)),
+          ...(isOpen?[$("div",{class:"digest-list"},...d.tasks.map(t=>$("button",{type:"button",class:"linkish digest-link","data-key":d.sectionId+"/"+t.key,onclick:()=>reveal(d.sectionId+"/"+t.key)},
+            (t.name||t.id)+" · "+t.agent+(t.outcome?" · "+t.outcome:""))))]:[]));
+      })));
+  }
+  return nodes;
+}
+function renderInboxAndDigest(root){for(const n of inboxAndDigestNodes())root.append(n)}
+function redrawInboxAndDigest(){
+  const root=document.getElementById("runs");if(!root)return;
+  const keep=[...root.children].filter(c=>!c.matches?.("section.inbox,section.digest"));
+  root.replaceChildren(...inboxAndDigestNodes(),...keep);
+}
+async function answerInbox(card,{answer="",done=false}){
+  if(!sendKey()){inboxError.set(card.id,NO_KEY);redrawInboxAndDigest();return}
+  if(inboxSending.has(card.id))return;
+  inboxSending.add(card.id);inboxError.delete(card.id);redrawInboxAndDigest();
+  try{
+    const r=await fetch("api/inbox/answer",{method:"POST",headers:{"content-type":"application/json","x-orch-token":sendKey()||""},body:JSON.stringify({run:card.runId,id:card.id,answer,done})});
+    const v=await r.json().catch(()=>({}));
+    if(r.ok){inboxDrafts.delete(card.id);inboxError.delete(card.id)}
+    else{if(v.key==="rejected")try{localStorage.removeItem("orchSendKey")}catch{}
+      inboxError.set(card.id,v.key==="rejected"?NO_KEY:v.error||"HTTP "+r.status)}
+  }catch{inboxError.set(card.id,"The dashboard is not reachable")}
+  finally{inboxSending.delete(card.id);lastState="";refresh().then(detail)}
+}
 // The agent's structured report (its orch-result block) and the files it changed outside its plan.
 // Each check shows the evidence `orch.mjs result` saved for it: the last matching run in the
 // agent's log, as in "pass · ran, exit 0". A check reported as passing without a successful run is
@@ -520,9 +610,9 @@ async function diskSpace(){try{const d=(await (await fetch("api/health")).json()
 // At load this runs before the message box is set up, so only a later fragment repaints the box.
 const takeKey=()=>{const m=/(?:^|&)token=([0-9a-f]{48})(?:&|$)/.exec(location.hash.slice(1));if(!m)return false;
   try{localStorage.setItem("orchSendKey",m[1])}catch{}history.replaceState(null,"",location.pathname+location.search);return true};
-takeKey();addEventListener("hashchange",()=>{if(takeKey()){compose();rekey()}});
+takeKey();addEventListener("hashchange",()=>{if(takeKey()){compose();redrawInboxAndDigest();rekey()}});
 // A key that another tab of this dashboard took reaches this one through storage.
-addEventListener("storage",e=>{if(e.key==="orchSendKey"){compose();rekey()}});
+addEventListener("storage",e=>{if(e.key==="orchSendKey"){compose();redrawInboxAndDigest();rekey()}});
 const sendKey=()=>{try{return localStorage.getItem("orchSendKey")}catch{return null}};
 const NO_KEY="This browser has no key for sending messages yet. Run `orch.mjs dashboard --open --new-tab` once; every tab of this dashboard can send after that.";
 const drafts=new Map();let composeKey=null,sending=false,files=[];
@@ -715,7 +805,7 @@ function showEscalation(event){
   if(!("Notification" in window)||Notification.permission!=="granted")return;
   try{
     const item=JSON.parse(event.data),notice=new Notification("Agent Orchestrator needs attention",{
-      body:item.text,tag:JSON.stringify([item.run,item.task,item.attempt,item.kind])});
+      body:item.text,tag:JSON.stringify([item.run,item.task,item.attempt,item.kind,item.since])});
     notice.onclick=()=>{window.focus();notice.close();refresh().then(()=>reveal(item.key))};
   }catch{}
 }

@@ -15,6 +15,7 @@ import { SendError, deliverMessage, steerQueued } from "./commands/inbox.mjs";
 import { DASHBOARD_CALLER } from "./ownership.mjs";
 import { diskLevelText, diskState, diskSummary, freeSpaceCommands } from "./disk.mjs";
 import { loadTask, readProcessesInBackground } from "./runs.mjs";
+import { answerInboxItem } from "./user-inbox.mjs";
 import { readVendorStatusInBackground } from "./vendor-status.mjs";
 import { die, parseDuration, readJson, writeJson } from "./util.mjs";
 
@@ -526,6 +527,54 @@ export async function serveDashboard({ host, port, args }) {
       }
     });
   };
+  const answerInbox = (req, res, reply) => {
+    if (rejected(req, reply)) return;
+    let text = "";
+    let refused = false;
+    req.on("data", (chunk) => {
+      if (refused) return;
+      if (text.length + chunk.length > MAX_TEXT_CHARS + 4096) {
+        refused = true;
+        reply(413, { error: `the text is limited to ${MAX_TEXT_CHARS / 1024}K characters` });
+        req.destroy();
+        return;
+      }
+      text += chunk;
+    });
+    req.on("error", () => {});
+    req.on("end", () => {
+      if (refused) return;
+      try {
+        let body;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          return reply(400, { error: "the body is not JSON" });
+        }
+        const { run: runId, id, answer, done } = body && typeof body === "object" ? body : {};
+        if (typeof runId !== "string" || !/^\w[\w.-]*$/.test(runId) || typeof id !== "string" || !id) {
+          return reply(400, { error: "bad run or inbox item id" });
+        }
+        if (answer !== undefined && typeof answer !== "string") return reply(400, { error: "the answer must be text" });
+        if (typeof answer === "string" && answer.length > MAX_TEXT_CHARS) {
+          return reply(413, { error: `the text is limited to ${MAX_TEXT_CHARS / 1024}K characters` });
+        }
+        const dir = path.join(RUNS_DIR, runId);
+        if (!fs.existsSync(path.join(dir, "run.json"))) return reply(404, { error: "unknown run" });
+        const result = answerInboxItem({ ...readJson(path.join(dir, "run.json")), dir }, {
+          id,
+          answer: typeof answer === "string" ? answer : "",
+          done: done === true,
+          caller: DASHBOARD_CALLER,
+        });
+        changed();
+        return reply(200, result);
+      } catch (error) {
+        if (error instanceof SendError) return reply(error.status, { error: error.message });
+        return reply(500, { error: String(error?.message || error) });
+      }
+    });
+  };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, `http://${host}`);
     const send = (code, type, body, headers = {}) => {
@@ -537,6 +586,7 @@ export async function serveDashboard({ host, port, args }) {
     if (!servesHost(req.headers.host, host, port)) return send(403, "text/plain", "this dashboard answers only to its own address");
     if (url.pathname === "/api/send") return receiveMessage(req, res, reply);
     if (url.pathname === "/api/steer") return steerNow(req, res, reply);
+    if (url.pathname === "/api/inbox/answer") return answerInbox(req, res, reply);
     try {
       const asset = page.get(url.pathname);
       if (asset) return send(200, asset.type, asset.body);
