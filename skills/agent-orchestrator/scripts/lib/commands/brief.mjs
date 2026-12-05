@@ -67,6 +67,7 @@ export function cmdBrief(args) {
     lessons: [memory.section, lessonsSection(run.repo)].filter(Boolean).join("\n\n"),
     role: roleLine(type, readOnly),
     goal: entry?.goal || fill("one sentence with a verifiable outcome"),
+    checkpoint: checkpointSection(entry, readOnly),
     context: contextSection(run, plan, entry),
     scope: scopeSection(plan, entry, readOnly),
     houseRules: houseRulesSection(root, rules),
@@ -132,12 +133,17 @@ function tierHint(type) {
 function render(type, values) {
   const file = path.join(TEMPLATES, `${type}.md`);
   if (!fs.existsSync(file)) die(`template not found: ${file}`);
-  const text = fs
-    .readFileSync(file, "utf8")
-    .replace(TIER_HINT, "")
+  const raw = fs.readFileSync(file, "utf8").replace(TIER_HINT, "");
+  const hasCheckpoint = /\{\{checkpoint\}\}/.test(raw);
+  let text = raw
     .replace(/\{\{include ([^}]+)\}\}/g, (_, rel) => included(path.resolve(TEMPLATES, rel.trim())))
     .replace(/^\{\{(\w+)\}\}\n\n?/gm, (m, key) => (values[key] === "" ? "" : m))
     .replace(/\{\{(\w+)\}\}/g, (m, key) => values[key] ?? m);
+  if (values.checkpoint && !hasCheckpoint) {
+    text = /^## Context$/m.test(text)
+      ? text.replace(/^## Context$/m, () => `${values.checkpoint}\n\n## Context`)
+      : `${text.trimEnd()}\n\n${values.checkpoint}\n`;
+  }
   const withLessons = values.lessons
     ? /^## Gates$/m.test(text)
       ? text.replace(/^## Gates$/m, () => `${values.lessons}\n\n## Gates`)
@@ -157,6 +163,12 @@ function roleLine(type, readOnly) {
   return readOnly
     ? `${who} Do not modify any file, commit, push, open pull requests, or start other agents. Report your findings in your final message.`
     : `${who} Commit your work on this branch as you go, following the repository's commit rules; push it, or open a pull request, when your task calls for it. Stay inside the files listed under Scope. You may hand parts of the task to other agents as "Delegating further" below describes.`;
+}
+
+function checkpointSection(entry, readOnly) {
+  const cp = !readOnly && typeof entry?.checkpoint === "string" ? entry.checkpoint.trim() : "";
+  if (!cp) return "";
+  return `## First checkpoint\n\n${cp}\n\nCommit your work on this branch as soon as you reach this checkpoint, and send a short note with \`node ${CLI_PATH} tell "checkpoint reached"\` so the orchestrator can check it early and clear the long-hold timer.`;
 }
 
 function contextSection(run, plan, entry) {
