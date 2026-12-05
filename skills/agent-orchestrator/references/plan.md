@@ -45,9 +45,9 @@ Split by independently checkable outcome, along stages and seams:
   or app start that takes more than about 5 minutes, and the review are their own tasks (or command
   tasks) that depend on the builds, never in a builder's foreground.
 - **Integrate yourself:** you review, accept, and merge the pieces in dependency order.
-- **One verifiable outcome and an early checkpoint per task:** every write task has its own `check`
-  and an early `checkpoint` to commit at. Re-split a task that misses its checkpoint instead of
-  letting it keep running whole.
+- **One verifiable outcome per task:** every task — investigation, build, verification, or review —
+  has one clear goal and its own `check`. Every write task also names an early `checkpoint` to
+  commit at; re-split a task that misses its checkpoint instead of letting it keep running whole.
 
 **When not to split:** keep edits together when they are tightly coupled, change fewer than about 5
 files, or cannot be checked apart. A plan of one task for a multi-module request needs a stated

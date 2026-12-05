@@ -10,11 +10,11 @@ import { INBOX_FILE, QUESTIONS_FILE, inboxWake } from "../inbox.mjs";
 import { acceptedNow, lifecycleHints, phaseMap } from "../lifecycle.mjs";
 import { TASK_TYPES, manualMerge, planProgress, readPlan, waitsOnText } from "../plan.mjs";
 import { reviveParked } from "../park.mjs";
-import { reportHints } from "../report.mjs";
+import { heldHint, reportHints } from "../report.mjs";
 import { retryTask } from "../retry.mjs";
 import { taskAttention } from "../escalate.mjs";
 import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, nodeBin } from "../config.mjs";
-import { addresseeOf } from "../dashboard-state.mjs";
+import { addresseeOf, heldAttention } from "../dashboard-state.mjs";
 import { launcherLabel, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, touchOwner, unseenNotices } from "../ownership.mjs";
 import { describe, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, relayAlive, shownName } from "../runs.mjs";
 import { die, emit, handOverText, parseDuration, readJson, writeJson } from "../util.mjs";
@@ -37,7 +37,8 @@ function plannedTasksOf(run, plan, rows) {
   const names = new Map(rows.filter((r) => r.name).map((r) => [r.id, r.name]));
   return plan.tasks.map((t) => {
     const type = t.type === undefined ? "implement" : TASK_TYPES.includes(t.type) ? t.type : "retired";
-    const base = { id: t.id, name: names.get(t.id) || null, goal: t.goal, type, agent: t.agent, tier: t.tier ?? null, readOnly: Boolean(t.readOnly), dependsOn: t.dependsOn || [], ...(t.whole ? { whole: t.whole.trim() } : {}) };
+    const whole = typeof t.whole === "string" ? t.whole.trim() : "";
+    const base = { id: t.id, name: names.get(t.id) || null, goal: t.goal, type, agent: t.agent, tier: t.tier ?? null, readOnly: Boolean(t.readOnly), dependsOn: t.dependsOn || [], ...(whole ? { whole } : {}) };
     if (waiting.has(t.id)) return { ...base, status: "waiting", waitsOn: waiting.get(t.id) };
     if (unbriefed.has(t.id)) return { ...base, status: "ready", briefProblem: unbriefed.get(t.id) };
     const phase = phases.get(t.id);
@@ -61,7 +62,7 @@ function planLines(plan, planned, unplanned, shown = new Map()) {
       : t.briefProblem ? `brief ${t.briefProblem}`
         : t.integratedCommit ? `at ${short(t.integratedCommit)}${t.integratedInto ? ` in ${t.integratedInto}` : ""}`
           : null,
-    t.whole ? `whole: ${shortText(t.whole, 80)}` : null,
+    typeof t.whole === "string" && t.whole.trim() ? `whole: ${shortText(t.whole.trim(), 80)}` : null,
   ].filter(Boolean).join(" · ");
   return [
     `plan: ${shortText(plan.goal, 100)} (${planned.length} task${planned.length === 1 ? "" : "s"}: ${order.map((s) => `${counts.get(s)} ${s}`).join(", ")})`,
@@ -196,13 +197,19 @@ exec "$@" "$file" "$dir"`;
 // `wait` exits 5 for it once per interval per task, recorded in
 // the run's review-reminders.json ({task: {attempt, at}}), and prints the commands that clear it.
 const REMINDERS_FILE = "review-reminders.json";
-// A held task wakes `wait` once per task and attempt, recorded in the run's hold-notices.json
-// ({task: {attempt, at}}), so crossing the threshold between waits still reports it once, and
-// leaving the task alone does not repeat it.
-const HOLD_NOTICES_FILE = "hold-notices.json";
-function holdNotified(run, task, attempt) {
-  const sent = readJson(path.join(run.dir, HOLD_NOTICES_FILE)) || {};
-  return sent[task]?.attempt === attempt;
+// A held task wakes `wait` once per originating run, task and attempt. Claiming creates an
+// exclusive file inside that task's folder before emitting the notice, so concurrent waits race
+// safely and an acknowledged hold is not repeated in later waits' attention or hints.
+function claimHoldNotice(runDir, taskId, attempt) {
+  const file = path.join(runDir, "tasks", taskId, `hold-notice-${attempt}.json`);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ attempt, at: new Date().toISOString() })}\n`, { flag: "wx" });
+    return true;
+  } catch (error) {
+    if (error?.code === "EEXIST") return false;
+    throw error;
+  }
 }
 function reviewsDue(run, tasks, now = Date.now()) {
   const every = reviewRemindMs();
@@ -233,6 +240,7 @@ function passedUp(run, roots) {
     below.set(key, [...(below.get(key) || []), r]);
   }
   const items = [];
+  const heldItems = [];
   const seen = new Set([run.id]);
   const visit = (parentRun, id) => {
     for (const nested of below.get(`${parentRun}/${id}`) || []) {
@@ -242,10 +250,18 @@ function passedUp(run, roots) {
         if (!record.pid) continue;
         const row = record.closedAt ? null : describe(nested, record);
         const item = row && taskAttention(row, false, { review: true });
-        if (item) {
+        if (item && item.kind !== "held") {
           const to = addresseeOf(nested, record, row, item);
           if (to.to === "agent" && to.passed.length) {
             items.push({ ...item, run: nested.id, task: record.id, name: shownName(record), attempt: row.attempt, reason: `${item.reason} (passed on: ${to.passed.join("; ")})`, passed: to.passed });
+          }
+        }
+        // Detect holds independently of any higher-ranked attention item (e.g. silent).
+        const heldItem = row && heldAttention(row, false);
+        if (heldItem) {
+          const to = addresseeOf(nested, record, row, heldItem);
+          if (to.to === "agent" && to.passed.length) {
+            heldItems.push({ ...heldItem, run: nested.id, runDir: nested.dir, task: record.id, name: shownName(record), attempt: row.attempt, held: row.held, reason: `${heldItem.reason} (passed on: ${to.passed.join("; ")})`, passed: to.passed });
           }
         }
         const running = row ? row.state === "running" : relayAlive(record.pid, record.startedAt, record.outDir) || isParked(nested, record);
@@ -254,7 +270,7 @@ function passedUp(run, roots) {
     }
   };
   for (const t of roots) if (t.state !== "running") visit(run.id, t.id);
-  return items;
+  return { items, heldItems };
 }
 
 function remindText(run, t) {
@@ -300,11 +316,23 @@ export async function cmdWait(args, resumed = null) {
     // stopped task with no result yet may be such a relay, too.
     return rows.some((t) => ["aborted", "stopped"].includes(t.state) && !t.result && t.health === "ok") ? listTasks(run) : rows;
   };
-  // This run's tasks' items, then those passed up to it from below its tasks that are not running.
-  const attention = (tasks) => [...tasks.flatMap((t) => {
-    const item = taskAttention(t, Boolean(loadTask(run, t.id)?.closedAt));
-    return item ? [{ task: t.id, attempt: t.attempt, ...item }] : [];
-  }), ...passedUp(run, tasks)];
+  // This run's tasks' non-hold items, then those passed up to it from below its tasks that are not
+  // running. Holds are detected independently and claimed once per originating (run, task, attempt).
+  const collectAttention = (tasks) => {
+    const passed = passedUp(run, tasks);
+    const items = [...tasks.flatMap((t) => {
+      const item = taskAttention(t, Boolean(loadTask(run, t.id)?.closedAt));
+      return item && item.kind !== "held" ? [{ task: t.id, attempt: t.attempt, ...item }] : [];
+    }), ...passed.items];
+    const heldItems = [
+      ...tasks.flatMap((t) => {
+        const item = heldAttention(t, Boolean(loadTask(run, t.id)?.closedAt));
+        return item ? [{ ...item, task: t.id, attempt: t.attempt, runDir: run.dir }] : [];
+      }),
+      ...passed.heldItems,
+    ];
+    return { items, heldItems };
+  };
   const key = (item) => JSON.stringify([item.run ? `${item.run}/${item.task}` : item.task, item.attempt, item.kind]);
   let previous = resumed ? new Set(resumed.previous) : null;
   let polled = Boolean(resumed);
@@ -326,7 +354,7 @@ export async function cmdWait(args, resumed = null) {
     let tasks = snapshot().filter((t) => ids.length ? ids.includes(t.id) : !["prepared", "closed"].includes(t.state));
     if (!tasks.length) die(ids.length ? `no tasks named ${ids.join(", ")}` : "no started tasks in this run");
     // Snapshot before retries, so attention already present at entry never wakes a repeated wait.
-    previous ??= new Set(attention(tasks).map(key));
+    previous ??= new Set(collectAttention(tasks).items.map(key));
     let retried = false;
     for (const task of mine ? tasks : []) {
       const message = retryTask(run, task);
@@ -341,14 +369,19 @@ export async function cmdWait(args, resumed = null) {
     // wait started: the owner learns of it without asking (ownership.mjs).
     const notices = unseenNotices(run);
     const changed = notices.map((n) => ({ task: n.task, attempt: n.attempt, kind: "changed-by-other", label: `${n.action} by ${n.user ? "the user" : "someone else"}`, reason: noticeText(n), notice: n.id }));
-    const needing = [...attention(tasks), ...changed];
-    const heldNew = may ? needing.filter((item) => item.kind === "held" && !item.run && !holdNotified(run, item.task, item.attempt)) : [];
-    const newAttention = needing.some((item) => {
-      if (item.kind === "changed-by-other") return true;
-      if (item.kind === "held" && !item.run && may) return !holdNotified(run, item.task, item.attempt);
-      return !previous.has(key(item));
-    });
-    previous = new Set(needing.map(key));
+    const { items: baseItems, heldItems } = collectAttention(tasks);
+    const claimedHolds = [];
+    if (may) {
+      for (const candidate of heldItems) {
+        if (claimHoldNotice(candidate.runDir, candidate.task, candidate.attempt)) {
+          const { runDir: _runDir, held: heldInfo, ...item } = candidate;
+          claimedHolds.push({ item, heldInfo });
+        }
+      }
+    }
+    const needing = [...baseItems, ...claimedHolds.map((c) => c.item), ...changed];
+    const newAttention = claimedHolds.length > 0 || baseItems.some((item) => !previous.has(key(item))) || changed.length > 0;
+    previous = new Set(baseItems.map(key));
     const running = tasks.filter((t) => t.state === "running");
     const done = running.length === 0 || (!args.all && finishedNow.length > 0);
     // A finish notice about a task this wait watches is no reason to wake: the finished result
@@ -371,13 +404,17 @@ export async function cmdWait(args, resumed = null) {
       // Questions this wait does not own: for the user, or, in a wait that an orch task runs, any.
       const questions = needing.filter((item) => item.kind === "question" && !item.run && !asked.some((t) => t.id === item.task)).map((item) => label(item.task));
       const limited = tasks.filter((t) => t.limitHit).map((t) => `${shownName(t)} (${t.agent})`);
+      const claimedOwnHeld = new Set(claimedHolds.filter((c) => !c.item.run).map((c) => c.item.task));
+      const passedHeldHints = claimedHolds
+        .filter((c) => c.item.run && c.heldInfo)
+        .map((c) => heldHint(c.item.run, c.item.task, `${c.item.run}/${c.item.name || c.item.task}`, c.heldInfo));
       const hint =
         // A change someone else made shows in statusText(), once.
         needing.filter((item) => item.kind !== "changed-by-other").map((item) => `\n${itemLabel(item)}: ${item.label} — ${item.reason}`).join("") +
         (questions.length ? `\n${questions.join(", ")} asked ${main ? "the user" : "a question"} and ${questions.length > 1 ? "keep" : "keeps"} working: ${main ? "it waits on the dashboard for the user's answer" : `answer what your brief covers with \`node ${CLI_PATH} send ${run.id} <task> "<answer>"\``} (SKILL.md, "Decisions agents hand back"). Read ${questions.length > 1 ? "them" : "it"} in full with \`node ${CLI_PATH} questions ${run.id}\`` : "") +
         (asking.length ? `\n${asking.join(", ")} handed back a decision: read \`result\`, decide, and resume (SKILL.md, "Decisions agents hand back")` : "") +
         (limited.length ? `\n${limited.join(", ")} stopped on a usage limit: ping the user, and ${handOverText(tasks.filter((t) => t.limitHit).map((t) => t.agent))} (SKILL.md, "Usage limits")` : "") +
-        [...lifecycleHints(run, tasks), ...reportHints(run, tasks)].map((line) => `\n${line}`).join("") +
+        [...lifecycleHints(run, tasks), ...reportHints(run, tasks, { heldIds: claimedOwnHeld }), ...passedHeldHints].map((line) => `\n${line}`).join("") +
         due.map((t) => `\n${remindText(run, t)}`).join("");
       const unreadText = finishedNow.length ? `\n(${finishedNow.map(shownName).join(", ")} finished and nobody has read ${finishedNow.length > 1 ? "their results" : "its result"}: review ${finishedNow.length > 1 ? "them" : "it"} now with \`result\`, or \`close\` what you handled another way${running.length ? `, then wait again for ${running.map(shownName).join(", ")}` : ""})` : "";
       const reminded = `\n(review overdue: ${due.map(shownName).join(", ")})${done ? unreadText : ""}`;
@@ -400,11 +437,6 @@ export async function cmdWait(args, resumed = null) {
           const file = path.join(run.dir, REMINDERS_FILE);
           const at = new Date().toISOString();
           writeJson(file, { ...readJson(file), ...Object.fromEntries(due.map((t) => [t.id, { attempt: t.attempt, at }])) });
-        }
-        if (heldNew.length) {
-          const file = path.join(run.dir, HOLD_NOTICES_FILE);
-          const at = new Date().toISOString();
-          writeJson(file, { ...readJson(file), ...Object.fromEntries(heldNew.map((item) => [item.task, { attempt: item.attempt, at }])) });
         }
         markNotesRead(run, notes.map((n) => n.id));
         markNoticesSeen(run, notices); // each owner acknowledges a change for itself (ownership.mjs)

@@ -120,7 +120,12 @@ export function validatePlan(plan, held = new Map()) {
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
     if (task.readOnly !== undefined && typeof task.readOnly !== "boolean") bad("readOnly must be true or false");
     if (task.readOnly && Array.isArray(task.owns) && task.owns.length) bad("is read-only, so it owns nothing: empty owns, and list what it reads under uses");
-    if (task.files !== undefined && (!Number.isInteger(task.files) || task.files < 1)) bad("files must be a positive whole number");
+    if (task.files !== undefined) {
+      const min = task.readOnly ? 0 : 1;
+      if (!Number.isInteger(task.files) || task.files < min) {
+        bad(task.readOnly ? "files must be a non-negative whole number" : "files must be a positive whole number");
+      }
+    }
     if (task.whole !== undefined && (!filled(task.whole) || /[\r\n]/.test(task.whole.trim()))) bad("whole must be a single non-empty line saying why the task cannot be split");
     if (task.checkpoint !== undefined && (!filled(task.checkpoint) || /[\r\n]/.test(task.checkpoint.trim()))) bad("checkpoint must be a single non-empty line naming the first result to check");
     const hasCheckpoint = filled(task.checkpoint) && !/[\r\n]/.test(task.checkpoint.trim());

@@ -96,11 +96,11 @@ export function cmdPlan(args) {
   const readOnly = plan.tasks.filter((t) => t.readOnly).length;
   // Write tasks without a check, checkpoint (on lighter tiers), or file count, and large write tasks
   // without `whole`: noted, never refused.
-  const unchecked = plan.tasks.filter((t) => !t.readOnly && !String(t.check ?? "").trim()).map((t) => t.id);
-  const noCheckpoint = plan.tasks.filter((t) => !t.readOnly && !String(t.checkpoint ?? "").trim()).map((t) => t.id);
+  const unchecked = plan.tasks.filter((t) => !t.readOnly && !(typeof t.check === "string" && t.check.trim())).map((t) => t.id);
+  const noCheckpoint = plan.tasks.filter((t) => !t.readOnly && !(typeof t.checkpoint === "string" && t.checkpoint.trim())).map((t) => t.id);
   const unestimated = plan.tasks.filter((t) => !t.readOnly && t.files === undefined).map((t) => t.id);
   const large = plan.tasks
-    .filter((t) => !t.readOnly && !String(t.whole ?? "").trim() && (t.files > MAX_TASK_FILES || (t.owns || []).length > MAX_TASK_OWNS))
+    .filter((t) => !t.readOnly && !(typeof t.whole === "string" && t.whole.trim()) && (t.files > MAX_TASK_FILES || (t.owns || []).length > MAX_TASK_OWNS))
     .map((t) => {
       const reasons = [
         t.files > MAX_TASK_FILES ? `${t.files} files` : null,
@@ -108,7 +108,7 @@ export function cmdPlan(args) {
       ].filter(Boolean);
       return { id: t.id, reasons };
     });
-  const whole = plan.tasks.filter((t) => !t.readOnly && String(t.whole ?? "").trim()).map((t) => ({ id: t.id, whole: t.whole.trim() }));
+  const whole = plan.tasks.filter((t) => !t.readOnly && typeof t.whole === "string" && t.whole.trim()).map((t) => ({ id: t.id, whole: t.whole.trim() }));
   emit(
     args,
     { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },

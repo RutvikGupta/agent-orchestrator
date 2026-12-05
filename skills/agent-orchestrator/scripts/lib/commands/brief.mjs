@@ -133,12 +133,17 @@ function tierHint(type) {
 function render(type, values) {
   const file = path.join(TEMPLATES, `${type}.md`);
   if (!fs.existsSync(file)) die(`template not found: ${file}`);
-  const text = fs
-    .readFileSync(file, "utf8")
-    .replace(TIER_HINT, "")
+  const raw = fs.readFileSync(file, "utf8").replace(TIER_HINT, "");
+  const hasCheckpoint = /\{\{checkpoint\}\}/.test(raw);
+  let text = raw
     .replace(/\{\{include ([^}]+)\}\}/g, (_, rel) => included(path.resolve(TEMPLATES, rel.trim())))
     .replace(/^\{\{(\w+)\}\}\n\n?/gm, (m, key) => (values[key] === "" ? "" : m))
     .replace(/\{\{(\w+)\}\}/g, (m, key) => values[key] ?? m);
+  if (values.checkpoint && !hasCheckpoint) {
+    text = /^## Context$/m.test(text)
+      ? text.replace(/^## Context$/m, () => `${values.checkpoint}\n\n## Context`)
+      : `${text.trimEnd()}\n\n${values.checkpoint}\n`;
+  }
   const withLessons = values.lessons
     ? /^## Gates$/m.test(text)
       ? text.replace(/^## Gates$/m, () => `${values.lessons}\n\n## Gates`)
@@ -163,7 +168,7 @@ function roleLine(type, readOnly) {
 function checkpointSection(entry, readOnly) {
   const cp = !readOnly && typeof entry?.checkpoint === "string" ? entry.checkpoint.trim() : "";
   if (!cp) return "";
-  return `## First checkpoint\n\n${cp}\n\nCommit your work on this branch as soon as you reach this checkpoint, and say so with \`node ${CLI_PATH} tell "checkpoint reached: ${cp.replaceAll('"', '\\"')}"\` so the orchestrator can check it early and clear the long-hold timer.`;
+  return `## First checkpoint\n\n${cp}\n\nCommit your work on this branch as soon as you reach this checkpoint, and send a short note with \`node ${CLI_PATH} tell "checkpoint reached"\` so the orchestrator can check it early and clear the long-hold timer.`;
 }
 
 function contextSection(run, plan, entry) {

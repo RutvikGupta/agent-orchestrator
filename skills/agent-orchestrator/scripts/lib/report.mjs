@@ -570,13 +570,52 @@ function stuck(run, task, row) {
 function taskCheckpoint(run, task) {
   const fromTask = typeof task.plan?.checkpoint === "string" ? task.plan.checkpoint.trim() : "";
   if (fromTask) return fromTask;
-  const entry = run?.dir ? readPlan(run.dir)?.tasks?.find((t) => t.id === task.id) : null;
+  const plan = run?.dir ? readPlan(run.dir) : null;
+  const entry = Array.isArray(plan?.tasks) ? plan.tasks.find((t) => t?.id === task.id) : null;
   return typeof entry?.checkpoint === "string" ? entry.checkpoint.trim() : "";
 }
 
-// A running write task whose branch or checkout has had no new commit for longer than
-// AGENT_ORCH_HOLD_AFTER (default 45m; 0 turns it off): { since, sinceMs, ms, checkpoint? }, or null.
-// Parked, read-only and command tasks are never flagged, and a new commit clears it.
+// The task's own branch ref to watch for hold timing: the recorded worktree branch when it has one,
+// else the attached branch of the task's own checkout. Never falls back to run.repo or detached HEAD.
+function taskBranch(task, run) {
+  const dir = task.worktree?.path && fs.existsSync(task.worktree.path)
+    ? task.worktree.path
+    : task.cd && fs.existsSync(task.cd)
+      ? task.cd
+      : null;
+  if (task.worktree?.branch) {
+    const gitDir = dir || (run?.repo && fs.existsSync(run.repo) ? run.repo : null);
+    return gitDir ? { dir: gitDir, ref: `refs/heads/${task.worktree.branch}` } : null;
+  }
+  if (!dir) return null;
+  const sym = spawnSync("git", ["-C", dir, "symbolic-ref", "--quiet", "HEAD"], { encoding: "utf8", timeout: 5000 });
+  const ref = sym.status === 0 ? sym.stdout.trim() : "";
+  return ref.startsWith("refs/heads/") ? { dir, ref } : null;
+}
+
+// Current SHA of `ref` and when that branch tip last moved on disk (ref or reflog mtime, independent
+// of commit author/committer dates).
+function branchTip(dir, ref) {
+  const shaOut = spawnSync("git", ["-C", dir, "rev-parse", "--verify", "--quiet", ref], { encoding: "utf8", timeout: 5000 });
+  if (shaOut.status !== 0) return null;
+  const sha = shaOut.stdout.trim();
+  if (!sha) return null;
+  let changedMs = null;
+  for (const rel of [ref, `logs/${ref}`]) {
+    const p = spawnSync("git", ["-C", dir, "rev-parse", "--git-path", rel], { encoding: "utf8", timeout: 5000 });
+    if (p.status !== 0) continue;
+    const full = path.resolve(dir, p.stdout.trim());
+    try {
+      changedMs = fs.statSync(full).mtimeMs;
+      break;
+    } catch {}
+  }
+  return { sha, changedMs };
+}
+
+// A running write task whose branch has had no tip change for longer than AGENT_ORCH_HOLD_AFTER
+// (default 45m; 0 turns it off): { since, sinceMs, ms, checkpoint? }, or null.
+// Parked, read-only, command, and branchless tasks are never flagged, and a tip change clears it.
 function held(run, task, row, now = Date.now()) {
   const after = holdAfterMs();
   if (!(after > 0)) return null;
@@ -585,15 +624,12 @@ function held(run, task, row, now = Date.now()) {
   if (agent === COMMAND_AGENT) return null;
   const started = task.startedAt ? Date.parse(task.startedAt) : null;
   if (!started || now - started <= after) return null;
-  const dir = task.cd || task.worktree?.path || run.repo;
-  if (!dir || !fs.existsSync(dir)) return null;
-  const tip = spawnSync("git", ["-C", dir, "log", "-1", "--format=%H %ct"], { encoding: "utf8", timeout: 5000 });
-  if (tip.status !== 0) return null;
-  const [sha, sec] = tip.stdout.trim().split(" ");
-  const commitMs = Number(sec) * 1000;
-  if (!sha || !Number.isFinite(commitMs)) return null;
+  const target = taskBranch(task, run);
+  if (!target) return null;
+  const tip = branchTip(target.dir, target.ref);
+  if (!tip) return null;
   const base = task.worktree?.restoredCommit || task.worktree?.from || run.baseCommit || null;
-  const sinceMs = base && sha === base ? started : Math.max(started, commitMs);
+  const sinceMs = base && tip.sha === base ? started : tip.changedMs ? Math.max(started, tip.changedMs) : started;
   const ms = now - sinceMs;
   if (ms <= after) return null;
   const checkpoint = taskCheckpoint(run, task);
@@ -615,7 +651,8 @@ export function reportFields(run, task, row) {
   }
   const prose = String(row.result?.finalMessage || "").split(/^[\t ]*```orch-result[\t ]*\r?$/m)[0];
   const reportLines = prose ? prose.split(/\r?\n/).length - (prose.endsWith("\n") ? 1 : 0) : 0;
-  const fields = { reportLines, report, scopeViolations: scopeViolations(run, task, row, report), health: health(task, row), stuck: stuck(run, task, row), held: held(run, task, row) };
+  const hold = held(run, task, row);
+  const fields = { reportLines, report, scopeViolations: scopeViolations(run, task, row, report), health: health(task, row), stuck: stuck(run, task, row), ...(hold ? { held: hold } : {}) };
   if (report?.decisions?.length && ["completed", "needs-decision"].includes(row.state)) {
     fields.state = "needs-decision";
     fields.decisions = report.decisions.map((decision) => {
@@ -641,18 +678,21 @@ export function resumeCommand(run, task) {
   return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} --agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}${task.mode?.split("+")[0] === "read-only" ? " --read-only" : ""} --brief <delta> -- --session ${task.session ? quote(task.session) : "<id>"}`;
 }
 
+export function heldHint(runId, taskId, label, hold) {
+  const target = `${quote(runId)} ${quote(taskId)}`;
+  const missed = hold.checkpoint ? ` (missed checkpoint: ${shortText(hold.checkpoint, 120)})` : "";
+  return `${label}: held for ${formatElapsed(hold.ms)} with no new commit${missed}; split it, steer it (node ${quote(CLI_PATH)} send ${target} "<hint>" --steer), or leave it`;
+}
+
 // Extra lines that `wait` prints for these task rows, for example a dead or silent task.
-export function reportHints(run, tasks) {
+export function reportHints(run, tasks, { heldIds = null } = {}) {
   const lines = [];
   for (const task of tasks) {
     const target = `${quote(run.id)} ${quote(task.id)}`;
     const label = task.name || task.id; // a task's name (`rename`) shows in place of its id
     if (task.health === "dead") lines.push(`${label}: dead (relay exited without result.json); read the log: node ${quote(CLI_PATH)} log ${target}`);
     if (task.health === "silent") lines.push(`${label}: silent; quiet for ${formatElapsed(task.quietMs)}`);
-    if (task.held) {
-      const missed = task.held.checkpoint ? ` (missed checkpoint: ${shortText(task.held.checkpoint, 120)})` : "";
-      lines.push(`${label}: held for ${formatElapsed(task.held.ms)} with no new commit${missed}; split it, steer it (node ${quote(CLI_PATH)} send ${target} "<hint>" --steer), or leave it`);
-    }
+    if (task.held && (heldIds === null || heldIds.has(task.id))) lines.push(heldHint(run.id, task.id, label, task.held));
     if (task.health === "transient-error") lines.push(`${label}: transient error; resume with: ${resumeCommand(run, task)}`);
     if (task.scopeViolations?.length) lines.push(`${label}: scope violations: ${task.scopeViolations.join(", ")}`);
     if (task.reportLines > 60) lines.push(`${label}: long report (${task.reportLines} lines)`);

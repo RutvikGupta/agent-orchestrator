@@ -60,7 +60,28 @@ const boardRow = ({ result, activeMs, ...t }) => ({
 const ATTENTION = { question: 0.5, "needs-decision": 1, failed: 2, stuck: 2.5, unreachable: 2.7, "resume-blocked": 2.8, "awaiting-review": 3, silent: 4, held: 4.5 };
 const UNFAILED = new Set(["running", "prepared", "completed", "needs-decision", "idle"]);
 
+export function heldReason(info, now = Date.now()) {
+  const heldMs = info.sinceMs ? Math.max(0, now - info.sinceMs) : info.ms;
+  const missed = info.checkpoint ? `; missed checkpoint: ${shortText(info.checkpoint, 120)}` : "";
+  return `no new commit for ${formatElapsed(heldMs)}${missed}`;
+}
+
+export function heldAttention(t, closed, now = Date.now()) {
+  if (closed || !t || t.main || t.native || t.phase === "parked" || t.state !== "running" || !t.held) return null;
+  return { kind: "held", rank: ATTENTION.held, label: "held", reason: heldReason(t.held, now), sinceMs: t.held.sinceMs || t.lastActiveMs || 0 };
+}
+
 export function attentionOf(t, closed, now = Date.now()) {
+  const primary = primaryAttention(t, closed, now);
+  if (!primary) return heldAttention(t, closed, now);
+  // Preserve the primary dashboard reason and show an active hold alongside it.
+  if (t.state === "running" && t.phase !== "parked" && t.held && primary.kind !== "held") {
+    return { ...primary, reason: `${primary.reason} · held: ${heldReason(t.held, now)}` };
+  }
+  return primary;
+}
+
+function primaryAttention(t, closed, now = Date.now()) {
   if (t.main || closed) return null;
   const item = (kind, label, reason) => ({ kind, rank: ATTENTION[kind], label, reason, sinceMs: t.lastActiveMs || 0 });
   if (t.state === "running" && t.question?.text) {
@@ -106,11 +127,6 @@ export function attentionOf(t, closed, now = Date.now()) {
   if (t.health === "silent") {
     const doing = String(t.now || "").replace(/^quiet \S+ · /, "");
     return item("silent", "silent", `no events for ${formatElapsed(t.quietMs)}${doing ? ` · ${doing}` : ""}`);
-  }
-  if (t.state === "running" && t.held) {
-    const heldMs = t.held.sinceMs ? Math.max(0, now - t.held.sinceMs) : t.held.ms;
-    const missed = t.held.checkpoint ? `; missed checkpoint: ${shortText(t.held.checkpoint, 120)}` : "";
-    return { ...item("held", "held", `no new commit for ${formatElapsed(heldMs)}${missed}`), sinceMs: t.held.sinceMs || t.lastActiveMs || 0 };
   }
   return null;
 }
