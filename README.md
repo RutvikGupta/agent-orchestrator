@@ -1,7 +1,7 @@
 # Agent Orchestrator
 
 Agent Orchestrator runs Claude Code, Codex CLI and Gemini through Cursor’s `agent` sessions as background agents on one machine.
-An orchestrating session, usually your own Claude Code or Codex session, plans the work, briefs and
+An orchestrating session, usually your own Claude Code or Codex session (the main session), plans the work, briefs and
 dispatches agents (each writer in its own git worktree), then reviews and integrates their results.
 Everything shows on a live local dashboard.
 
@@ -27,16 +27,22 @@ The attention lane: decisions, failures, results awaiting review and silent task
 
 ## Features
 
-- **Plan as data**: a JSON plan of tasks with owned paths, shared resources, dependencies and a `check` for each; `brief` drafts each brief from a template.
+- **Plan as data**: a JSON plan of tasks with owned paths, shared resources, dependencies and a `check` for each. A write task also names its expected `files`, a `checkpoint`, and, when it cannot be split, a `whole` reason. `brief` drafts each brief from a template.
+- **Task splitting**: a multi-part job splits along stages and seams: an investigation first, one builder per seam, and tests, gates, slow runs and review as tasks of their own, never inside a builder. `plan` refuses a write task at `strong`, `complex` or `frontier` with no `checkpoint`, and a lone `complex` or `frontier` write task with no `whole`. It only notes a missing `files` count, more than 5 files or 3 owned paths, and a missing `checkpoint` at a lighter tier. The agent commits at its checkpoint and says so with `tell`.
+- **Held tasks**: a running write task with no new commit for 45 minutes (`AGENT_ORCH_HOLD_AFTER`, `0` turns it off) is flagged. `wait` returns it once, so you can split it, steer it or leave it.
+- **Coordinator tasks**: `start --coordinator` runs a background Claude task at the main session's level, on the main session's model, read again at each attempt. It plans, dispatches, reviews and integrates a whole job with several tasks while the main session stays free to answer you.
 - **Dispatch**: `dispatch` starts every ready task, up to 8 per run and the machine's limits on live agents and free memory. Each writer gets its own worktree and branch.
 - **Three agents, tiers by complexity**: Claude `light`, `standard`, `strong`, `complex` and `frontier`; Codex and Gemini 4 `light`, `standard`, `strong` and `complex`. `pick` shares tasks between agents by public benchmark and measured first-try record, with Gemini Neon first for coding. Each start records why.
 - **Cost**: every task has a budget. `cost` and `stats` show cost per accepted task by agent, tier and task type.
 - **Command tasks and parking**: a command that only runs or waits needs no model (`start --agent command`). A task that must judge after a wait ends its turn with `park-until`, and a watcher with no model wakes it.
 - **Monitoring**: `wait` returns when a task finishes or needs you, `status` lists tasks, and `recover` summarizes a run after a restart.
-- **Review**: `result` matches reported checks to the agent's log, `verify` reruns them, `review` starts a read-only reviewer on another model, `rework` sends the findings back, `verdict` records rounds, and `accept --note` says why. A bigger pull request gets an independent review first.
+- **Review**: `result` matches reported checks to the agent's log, `verify` reruns them, `review` starts a read-only reviewer on another model, `rework` sends the findings back, `verdict` records rounds, and `accept --note` says why. `review` is a fast pass: about 15 minutes, at most 5 defects that break behavior, and one-line notes for the human reviewer. `review --full` is the thorough review, and follows the user's review method file when one exists.
+- **Bigger pull requests**: the orchestrator judges whether a pull request is big enough, never asking you: more than about 400 changed lines or 8 files, or a real risk. It then runs one fast-pass review before it reports the link, passes the notes for the human reviewer into the description, and runs the full gates before a merge.
+- **Decision inbox**: the dashboard's inbox holds one card for each question, to-do, handed-back decision or usage-limit stop that needs you. You answer in place. Each card notifies once, and routine completions are a digest line only. `ask --user` and `ask --todo` post cards, and `--done` and `--withdraw` close them.
 - **Messaging**: `send`, `steer` and `reply` talk to a running agent. `ask` and `tell` let a delegated agent reach whoever started it.
-- **Nested delegation**: agents can start their own agents through the same CLI, up to four levels deep, with fewer slots at each level and never a stronger tier than their own.
-- **Dashboard**: task tree, attention lane with notifications, stuck-loop detection, and a message box.
+- **Nested delegation**: agents can start their own agents through the same CLI, up to four levels deep, with fewer slots at each level and never a stronger tier than their own. A coordinator counts as depth 0 for its own starts.
+- **Landing work**: `integrate` merges an accepted branch with `--no-ff`. `integrate --already-merged` records a branch that landed some other way, such as a squash-merged pull request; with `--pr N` it also works on a run started on a detached HEAD, with no base branch.
+- **Dashboard**: inbox, task tree, attention lane with notifications, stuck-loop and held-task detection, and a message box.
 - **Outside agents**: headless `codex exec` and `claude -p` agents started by skill scripts appear on the board too.
 - **Agents outlive the terminal**: on macOS, relays start through launchd, so quitting the terminal does not end them.
 - **Long jobs**: an optional `vm-work` skill moves overnight or multi-hour work to a VM.
@@ -48,9 +54,11 @@ The attention lane: decisions, failures, results awaiting review and silent task
 
 ```mermaid
 flowchart TB
-    U([You]) --> Orch["Orchestrating session<br/>Claude Code or Codex"]
+    U([You]) --> Orch["Main session<br/>Claude Code or Codex"]
     Orch -->|"shell commands"| CLI["orch.mjs CLI"]
-    CLI <-->|"plan, tasks, inbox"| State[("Run state on disk")]
+    Orch -.->|"start --coordinator"| Coord["Coordinator<br/>a Claude task on the main session's model"]
+    Coord -->|"the same commands"| CLI
+    CLI <-->|"plan, tasks, inbox items"| State[("Run state on disk")]
     CLI -->|"creates"| WT["Git worktrees<br/>one branch per writer"]
     subgraph Relays["One relay process per task"]
         RC["claude-delegate"]
@@ -66,24 +74,39 @@ flowchart TB
     Codex -->|"edits in"| WT
     Cursor -->|"edits in"| WT
     Relays -->|"events and result"| State
-    Dash["Dashboard<br/>127.0.0.1:4777"] <-->|"board and messages"| State
+    subgraph Dash["Dashboard, 127.0.0.1:4777"]
+        Board["Board and messages"]
+        Inbox["Inbox<br/>cards and a digest"]
+    end
+    Board <-->|"tasks and messages"| State
+    Inbox <-->|"cards and your answers"| State
     Hooks["Hooks"] -.->|"guard"| Orch
     Hooks -.->|"deliver messages"| Claude
     Hooks -.->|"deliver messages"| Codex
 ```
 
-You talk to one orchestrating session, which runs `orch.mjs` commands. The CLI keeps all run state in
-files, by default under `~/.local/state/agent-orchestrator`, makes a git worktree for each writer and
-starts one relay process per task. Each relay runs one agent CLI (Claude Code, Codex CLI, or Gemini
-through Cursor's `agent`) and writes its events and result back to the state folder; a command task
-runs a plain command through `command-relay` with no model. The dashboard reads the same files and can
-message running tasks, and the hooks guard the orchestrating session and deliver messages to agents.
+You talk to one session, the main session, which runs `orch.mjs` commands. For a job with several
+tasks it can start a coordinator, a background Claude task that runs the same commands in its place.
+The CLI keeps all run state in files, by default under `~/.local/state/agent-orchestrator`, makes a
+git worktree for each writer and starts one relay process per task. Each relay runs one agent CLI
+(Claude Code, Codex CLI, or Gemini through Cursor's `agent`) and writes its events and result back to
+the state folder; a command task runs a plain command through `command-relay` with no model. The
+dashboard reads the same files: its board shows the tasks and messages them, and its inbox holds the
+cards that need you and writes your answers back. The hooks guard the main session and deliver
+messages to agents.
 
 ### A task's life cycle
 
 ```mermaid
 stateDiagram-v2
     state "Needs decision" as NeedsDecision
+    state Running {
+        [*] --> Working
+        Working --> Checkpointed: first checkpoint committed
+        Working --> Held: no new commit for 45 minutes
+        Checkpointed --> Held: no new commit for 45 minutes
+        Held --> Working: new commit
+    }
     [*] --> Planned
     Planned --> Running: dispatch or start
     Running --> Parked: park-until
@@ -104,11 +127,15 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-A plan entry waits until its prerequisites are integrated, then `dispatch` starts it. A finished task
-waits for review: `review` or `verdict` records a round, and a `changes` round sends it back to running
-as a rework attempt. `accept` marks the reviewed work, `integrate` merges its branch, and `close`
-retires the session, which the board keeps, dimmed. A running task can park while it waits, or hand back
-a decision; a failed one starts again with `start`, one tier up after two counted failures.
+A plan entry waits until its prerequisites are integrated, then `dispatch` starts it. A write task's
+brief names a first checkpoint, where the agent commits and says so with `tell`, so its parent can
+check that early result; a running write task with no new commit for 45 minutes
+(`AGENT_ORCH_HOLD_AFTER`) is held, and `wait` returns it once, so the parent can split it, steer it
+or leave it. A finished task waits for review: `review` or `verdict` records a round, and a `changes`
+round sends it back to running as a rework attempt, until `accept` marks the reviewed work,
+`integrate` merges its branch and `close` retires the session, which the board keeps, dimmed. A
+running task can also park while it waits or hand back a decision, and a failed one starts again with
+`start`, one tier up after two counted failures.
 
 ### One request, start to finish
 
@@ -148,6 +175,117 @@ as claims to check: `result` matches the reported checks to the agent's log. A r
 model reads the work, and findings go back to the author with `rework` until a round is clean. After
 `accept` and `integrate`, the orchestrator runs the full gates on the merged tree, checks every
 acceptance item and opens the pull request.
+
+### Working through a coordinator
+
+```mermaid
+sequenceDiagram
+    actor U as You
+    participant M as Main session
+    participant K as Coordinator
+    participant W as Workers
+    participant I as Inbox
+    U->>M: Request for a job with several tasks
+    M->>K: start --coordinator, with the job brief
+    Note over M: One wait runs in the background, the main session stays quiet
+    K->>W: plan, dispatch, one agent per task
+    W-->>K: checkpoints, results, questions
+    K->>W: review, rework, integrate
+    Note over K,W: Checkpoints, results and review rounds stay between them
+    opt A decision beyond the brief
+        K-->>M: ask or NEEDS DECISION, which wakes the wait
+        M->>U: the question
+        U->>M: the answer
+        M->>K: send the answer
+    end
+    opt A question or a step for you alone
+        K->>I: ask --user or --todo posts a card
+        I-->>U: one notification
+        U->>I: answer or Done, in place
+        I-->>K: the answer reaches its inbox
+    end
+    K->>W: close the workers
+    K-->>M: hand-back: pull request link, tests and result, decisions, steps only the main session can do
+    M->>U: a short report
+```
+
+The coordinator runs at the main session's level, on the main session's model, read again at each
+attempt, and it works through the whole job: plan, dispatch, review, integrate and pull request. The
+main session keeps one `wait` running and stays quiet. Only what needs you reaches you: a decision
+the coordinator passes up through the main session, a card in the inbox for something only you can
+answer or do, and the coordinator's short hand-back when it finishes. Use one for a job with several
+tasks, never for a single task, which needs no middleman.
+
+### How a plan is split and checked
+
+```mermaid
+flowchart TD
+    RQ["Request"] --> J{"Tightly coupled, under about 5 files, or cannot be checked apart?"}
+    J -->|"yes"| WH["One task, with a whole reason at complex or frontier"]
+    J -->|"no"| INV["Investigate first when the area is unknown: a read-only task"]
+    INV --> CTR["Settle the contract: the interface in both briefs, or a failing test committed"]
+    CTR --> BLD["One build task per seam, each with files, a check and a checkpoint"]
+    BLD --> VER["Tests, gates, slow runs and review as their own tasks, after the builds"]
+    WH --> PL
+    VER --> PL["plan validates and records"]
+    PL --> RF{"Refused?"}
+    RF -->|"yes"| FIX["Fix the plan: no checkpoint at strong or above, a lone complex or frontier write task with no whole, a conflict"]
+    FIX --> PL
+    RF -->|"no"| NT["Notes only: no files count, over 5 files or 3 owned paths, no checkpoint at a lighter tier"]
+    NT --> DP["dispatch starts the builders"]
+    DP --> CP["A builder commits at its checkpoint and tells its parent"]
+    CP --> CK["The parent checks that first result early"]
+    DP --> HD{"No new commit for 45 minutes?"}
+    CK --> HD
+    HD -->|"yes, held"| RS["wait returns it: split it, steer it or leave it"]
+    RS --> RP["Re-split it into smaller tasks, then plan again"]
+    RP --> PL
+    HD -->|"no"| OK["Review, accept and integrate in dependency order"]
+```
+
+Work is split by independently checkable outcome, along stages and seams: an investigation first
+when the area is unknown, one builder per seam, and tests, gates, slow runs and review as tasks of
+their own, so that no builder waits on a long run in its foreground. `plan` refuses a write task at
+`strong`, `complex` or `frontier` with no `checkpoint`, a plan whose only write task is `complex` or
+`frontier` with no `whole`, and conflicts between tasks that can run at once; a missing `files`
+count, a task over 5 files or 3 owned paths without `whole`, and a missing `checkpoint` at a lighter
+tier only print notes. A builder commits at its checkpoint and tells its parent, so a wrong turn
+shows early. A held task can be split again: its parent plans smaller tasks in its place.
+
+### The decision inbox
+
+```mermaid
+flowchart LR
+    subgraph Posters["Who posts a card"]
+        S["Main session<br/>ask --user --run"]
+        A["Delegated agent or coordinator<br/>ask --user or --todo"]
+        H["A handed-back decision that reaches you"]
+        UL["A usage-limit stop"]
+        PU["A question no agent will read, passed up"]
+    end
+    IB["Inbox<br/>one card each, oldest first"]
+    S --> IB
+    A --> IB
+    H --> IB
+    UL --> IB
+    PU --> IB
+    Posters -.->|"ask --withdraw or --done"| IB
+    IB --> NO["One notification per card, never repeated"]
+    NO --> U([You])
+    U -->|"option, Done or free text, in place"| IB
+    IB -->|"answer to a delegated agent"| AI["Its inbox, as send delivers it"]
+    IB -->|"answer to a session item, decision or usage limit"| WK["wait on the run wakes, exit 6"]
+    FT["Finished task awaiting review"] --> DG["Digest: one collapsed line per run, no notification"]
+    AG["Items that belong to an agent"] --> LN["Attention lane, not the inbox"]
+```
+
+A card is posted by a session or an agent with `ask --user`, or with `--todo` for a step only you can
+do, or raised by the board itself for a handed-back decision, a usage-limit stop or a question that no
+agent will read. Each open card notifies you once and is answered in place: an agent gets the answer
+in its inbox, and a session's `wait` on the run wakes with it. The poster can close its own card with
+`ask --withdraw` or `ask --done`. Finished tasks that only await their orchestrator's review raise no
+notification and show as one digest line per run, and items that belong to an agent stay in the
+attention lane.
 
 ### Choosing the agent and the tier
 
@@ -193,38 +331,45 @@ its share goes next. For coding at `strong` and `complex`, Gemini Neon ranks fir
 
 ```mermaid
 flowchart TD
-    A["Author finished the pull request"] --> B{"Big enough? Judge size, spread and risk"}
+    A["Author finished the pull request"] --> B{"Big enough? About 400 lines or 8 files, or a real risk"}
     B -->|"no"| C["Your own check is enough"]
-    B -->|"yes"| M["Read the user's review method file, if one exists"]
-    M --> P["Prepare: record head, base and merge base, collect the claims"]
-    P --> R1["review: the whole diff, read-only, another agent"]
-    P --> R2["2 or 3 single-focus reviewers for a large or risky diff"]
-    R1 --> V["Validate every finding yourself"]
-    R2 --> V
-    V --> D{"Any confirmed finding?"}
-    D -->|"yes"| FX["rework: the author fixes, gates run again"]
-    FX --> RR["Re-review the delta only"]
-    RR --> K{"Round clean, or two rounds done?"}
-    K -->|"no"| V
-    K -->|"yes"| REF
-    D -->|"no"| REF["Reflect: what it caught, dropped and could not check"]
-    REF --> L["Report the pull request link and the reflection"]
+    B -->|"yes"| P["Prepare: record head, base and merge base"]
+    P --> R["review: one fast-pass reviewer, read-only, another agent<br/>about 15 minutes, at most 5 defects"]
+    P --> T["Local tests run at the same time"]
+    R --> V["Validate every defect yourself"]
+    T --> V
+    V --> D{"Any confirmed defect?"}
+    D -->|"yes"| FX["rework: the author fixes, you check the fix"]
+    FX --> Q{"Fix large, over about 50 lines, or a new risk?"}
+    Q -->|"yes"| RR["One more round, on the delta only"]
+    Q -->|"no"| N
+    RR --> N
+    D -->|"no"| N["Paste the notes for the human reviewer into the pull request description, unfixed"]
+    N --> G["Full gates once on the merged result, before any merge"]
+    G --> REF["Reflect in at most three lines"]
+    REF --> L["Report the pull request link"]
     C --> L
 ```
 
-The orchestrator judges for itself whether a pull request is big enough, and never asks: more than
-about 150 changed lines or 3 files, or a risk such as security or a data migration, is big enough.
-Reviewers run read-only and in parallel, on agents other than the author, and follow the user's review
-method file when one exists (`AGENT_ORCH_REVIEW_METHOD`, else `~/.agents/code-review/METHOD.md`). The
-orchestrator validates every finding, has the author fix the confirmed ones, and re-reviews only the
-delta, for at most two rounds. It ends with a short reflection in its report.
+The orchestrator judges for itself, and never asks, whether a pull request is big enough: more than
+about 400 changed lines or 8 files, or a real risk such as security, a data migration, billing or
+concurrency. One fast-pass reviewer reads it on another agent while the local tests run, and reports
+at most 5 defects that break behavior; `review --full`, which follows the user's review method file
+(`AGENT_ORCH_REVIEW_METHOD`, else `~/.agents/code-review/METHOD.md`), is for a real risk or when the
+user asks. The orchestrator validates each defect and has the author fix the confirmed ones, and a
+second round, on the delta only, runs only when the fix is large or touches a new risk. Everything
+else goes to the human reviewer as notes in the pull request description, unfixed, and the full gates
+run once on the merged result before any merge.
 
 ### Nested delegation
 
 ```mermaid
 flowchart TD
     D0["Depth 0: the user's session<br/>starts up to 8 tasks at once<br/>any tier"]
+    CO["A coordinator it started<br/>counts as depth 0 for its own starts<br/>up to 8 at once, any tier"]
+    D0 -->|"start --coordinator"| CO
     D0 -->|"starts"| D1["Depth 1: a delegated agent<br/>starts up to 6 at once<br/>tier at or below its own"]
+    CO -->|"starts"| D1
     D1 -->|"starts"| D2["Depth 2<br/>starts up to 4 at once"]
     D2 -->|"starts"| D3["Depth 3<br/>starts up to 2 at once"]
     D3 -->|"starts"| D4["Depth 4<br/>cannot start agents"]
@@ -233,12 +378,13 @@ flowchart TD
 ```
 
 Each level gets fewer slots, since every level multiplies the agents: 8 for the user's session
-(`AGENT_ORCH_MAX_PARALLEL`), then 6, 4 and 2, and agents at depth `AGENT_ORCH_MAX_DEPTH` (default 4)
-cannot start agents at all. A delegated agent may start a tier at its own rank or lower on any
-agent, never higher, and `start` refuses the rest. A command task has no model, but the agents its
-command starts get a ceiling, set in `AGENT_ORCH_MAX_TIER` and in model and effort limits that
-`orch.mjs model` prints for a script. The ceiling is a default, not a lock: an explicit `--model` on a
-script's own `claude` or `codex` is not stopped.
+(`AGENT_ORCH_MAX_PARALLEL`), then 6, 4 and 2, and a start at depth `AGENT_ORCH_MAX_DEPTH` (default 4)
+is refused. A delegated agent may start a tier at its own rank or lower on any agent, never higher,
+and `start` refuses the rest. A coordinator, which only a main session can start, counts as depth 0
+for its own starts: it has 8 slots, any tier and no inherited ceiling, and the agents it starts are
+depth 1. A command task has no model, but the agents its command starts get a ceiling, set in
+`AGENT_ORCH_MAX_TIER` and in model and effort limits that `orch.mjs model` prints for a script; it is
+a default, not a lock, and an explicit `--model` on a script's own `claude` or `codex` is not stopped.
 
 ## Commands
 
@@ -253,8 +399,8 @@ usage. `RUN` is a run id, a run directory, or `latest`.
 | `pick` | Choose the agent for a task type and tier, and print a ready `--why` line |
 | `model` | Print `--model` and `--effort` for a script's own agent, lowered to the ceiling |
 | `new` | Create a run |
-| `plan` | Validate and record the task plan |
-| `brief` | Draft a task's brief from its template |
+| `plan` | Validate and record the task plan; refuses a write task with no `checkpoint` or `whole` where one is required |
+| `brief` | Draft a task's brief from its template, with its first checkpoint |
 | `lesson` | Record a repository trap that later briefs include |
 | `worktree` | Create a worktree and branch for a task |
 
@@ -263,11 +409,11 @@ usage. `RUN` is a run id, a run directory, or `latest`.
 | Command | What it does |
 | --- | --- |
 | `dispatch` | Start every task whose prerequisites are integrated |
-| `start` | Launch one agent, or one command with no model, in the background |
-| `wait` | Block until a task finishes, needs attention, or a message arrives |
-| `status` | Every task's state, activity and tokens |
+| `start` | Launch one agent, one command with no model (`--agent command`), or a coordinator (`--coordinator`), in the background |
+| `wait` | Block until a task finishes, needs attention, is held with no new commit, or a message or inbox answer arrives |
+| `status` | Every task's state, activity and tokens, and which tasks are held |
 | `watch` | Live tree in the terminal |
-| `dashboard` | Live tree as a local web page |
+| `dashboard` | Live tree and decision inbox as a local web page |
 | `log` | Tail of a task's relay output |
 | `runs` | List runs, newest first |
 | `recover` | Read-only summary and next steps after a restart |
@@ -283,12 +429,12 @@ usage. `RUN` is a run id, a run directory, or `latest`.
 | --- | --- |
 | `result` | Final report, checks with evidence, touched files |
 | `verify` | Rerun a gate in a finished task's directory |
-| `review` | Start a read-only reviewer on another model |
+| `review` | Start a read-only reviewer on another model: a fast pass, or the thorough review with `--full` |
 | `verdict` | Record a review round: clean, changes or reject |
 | `rework` | Resume the author with the latest review's findings |
 | `accept` | Record a reviewed, committed task as accepted |
 | `resolve` | Mark a handed-back decision as handled |
-| `integrate` | Merge an accepted task's branch with `--no-ff` |
+| `integrate` | Merge an accepted task's branch with `--no-ff`, or record one that landed by other means with `--already-merged [--pr N]` |
 
 ### Messages
 
@@ -298,8 +444,8 @@ usage. `RUN` is a run id, a run directory, or `latest`.
 | `steer` | Deliver a task's queued messages now |
 | `inbox` | A task's unread messages |
 | `reply` | An agent's answer to the user's message |
-| `ask` | A delegated agent asks whoever started it, and keeps working |
-| `questions` | Open questions of a run's agents, in full |
+| `ask` | Ask whoever started you and keep working; `--user` and `--todo` post a card to the user's inbox, `--withdraw` and `--done` close one |
+| `questions` | Open questions and to-dos of a run's agents, in full |
 | `tell` | A delegated agent's one-way note to whoever started it |
 
 ### Measure and tidy up

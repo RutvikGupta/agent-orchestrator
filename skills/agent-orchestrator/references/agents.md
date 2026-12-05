@@ -252,8 +252,8 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
 A ceiling limits the model and effort of the agents that a command task's command starts. Only a
 command task has one.
 
-- **Set it** with `--max-tier <tier>`, a Claude tier (`light`, `standard`, `complex` or
-  `frontier`). `start` refuses any other name, and refuses `--max-tier` on an agent task. For Codex,
+- **Set it** with `--max-tier <tier>`, a Claude tier (`light`, `standard`, `strong`,
+  `complex` or `frontier`). `start` refuses any other name, and refuses `--max-tier` on an agent task. For Codex,
   the cap is the strongest Codex tier whose `rank` in `policy.json` is at or below that tier's.
 - **Default.** A command that a delegated task starts is capped at that task's own tier, rounded
   down to a Claude tier by `rank`. One that a main session starts has no cap, so the ceiling sets
@@ -264,8 +264,8 @@ command task has one.
   names another.
 - **What the command gets.** The ceiling reads the environment as the command will see it,
   including `agent-env.json` (`references/memory.md`), and sets or lowers these:
-  - `AGENT_ORCH_MAX_TIER`, `AGENT_ORCH_MAX_MODEL_CLAUDE` and `AGENT_ORCH_MAX_MODEL_CODEX`: the
-    ceiling, and the strongest model it allows each agent.
+  - `AGENT_ORCH_MAX_TIER`, `AGENT_ORCH_MAX_MODEL_CLAUDE`, `AGENT_ORCH_MAX_MODEL_CODEX` and
+    `AGENT_ORCH_MAX_MODEL_GEMINI`: the ceiling, and the strongest model it allows each agent.
   - `AGENT_ORCH_MAX_EFFORT`: the highest effort. It is the ceiling tier's own effort, lowered to
     the effort of the delegated task that started the command and to an inherited
     `AGENT_ORCH_MAX_EFFORT`. Efforts rise `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; a
