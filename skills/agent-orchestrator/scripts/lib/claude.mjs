@@ -36,8 +36,11 @@ function applyLocalCommand(s, text, own = true) {
   const named = /\b(fable|mythos|opus|sonnet|haiku)\s+(\d+)(?:\.(\d+))?/i.exec(name);
   const next = id || (named ? `claude-${named[1].toLowerCase()}-${named[2]}${named[3] ? `-${named[3]}` : ""}` : null);
   if (!next) return;
-  if (own) { s.ownModel = next; s.model = next; }
-  else if (!s.ownModel) s.model = next;
+  // The context-window suffix (`[1m]`) is kept only for a coordinator's launch (ownModel): the
+  // model everything else shows and prices is the plain id.
+  const plain = next.replace(/\[[^\]]*\]$/, "");
+  if (own) { s.ownModel = next; s.model = plain; }
+  else if (!s.ownModel) s.model = plain;
 }
 
 // Where the relay's session is in its turn, for steering (steer.mjs) and the idle state (runs.mjs).
