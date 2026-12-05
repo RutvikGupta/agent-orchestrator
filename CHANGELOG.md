@@ -2,6 +2,83 @@
 
 ## Unreleased
 
+## 3.0.0 - 2026-12-05
+
+- A main session can hand a whole job to a coordinator and stay free to answer the user.
+- Plans are split by outcome with checkpoints, and the dashboard has an inbox for what needs the user.
+- `review` is a fast pass by default, and `review --full` keeps the thorough one.
+
+### Changes you may notice
+
+- `plan` refuses a write task at `strong`, `complex` or `frontier` with no `checkpoint`, and a plan
+  whose only write task is at `complex` or `frontier` with no `whole`. A plan that passed in 2.x may
+  now fail until it names one.
+- `review` is a fast pass unless you pass `--full`: about 15 minutes, a 20-minute default timeout, at
+  most 5 defects and 5 notes for the human reviewer, and the user's review method file is not used.
+  The thorough review of 2.x is now `review --full`.
+- The independent review of a bigger pull request moved from about 150 changed lines or 3 files to
+  about 400 lines or 8 files, or a real risk. It is one fast-pass reviewer, and a second round runs
+  only when a fix is large or touches a new risk.
+- `wait` returns a running write task that has had no new commit for 45 minutes (exit 5), once per
+  task and attempt. `AGENT_ORCH_HOLD_AFTER=0` turns this off.
+- The dashboard board starts with an Inbox, and the header's `N need attention` badge counts its open
+  cards.
+
+### Changes
+
+- `start --coordinator` runs a background Claude task at the main session's level, on the main
+  session's model, to manage a whole job (plan, dispatch, review, integrate, pull request) while the
+  main session stays quiet. The model is read from the main session again at each attempt and saved in
+  `attemptModels`. A coordinator takes no `--agent`, `--tier`, `--model` or `--effort`, only a main
+  Claude session may start one, and it counts as depth 0 for its own starts: up to 8 tasks at once,
+  any tier, and the agents it starts are depth 1. It shows on the board and in `status` as
+  `coordinator`, and `stop` or `close` on it stops the tasks it started (`references/coordinator.md`).
+
+- Work is split by independently checkable outcome. A plan task may name `files` (how many files it
+  expects to change), a `checkpoint` (the first result its parent can check early) and `whole` (why it
+  cannot be split). `plan` refuses a write task at `strong`, `complex` or `frontier` with no
+  `checkpoint`, and a lone `complex` or `frontier` write task with no `whole`. It only notes a missing
+  `files` count, more than 5 files or more than 3 owned paths without `whole`, and a missing
+  `checkpoint` at a lighter tier. `brief` puts the checkpoint in the brief, and the agent commits at
+  it and says so with `tell`. Tests, gates, slow runs and review are tasks of their own, never inside
+  a builder (`references/plan.md`, "How to split the work").
+
+- A running write task with no new commit for longer than `AGENT_ORCH_HOLD_AFTER` (default `45m`,
+  `0` turns it off) is held. `status`, `watch` and the dashboard's attention lane mark it, and `wait`
+  returns it once per task and attempt, saying to split it, steer it or leave it, and noting the missed
+  checkpoint when the plan names one. A parked, read-only or command task is never flagged, and a new commit clears the flag
+  (`references/monitor.md`).
+
+- The dashboard has a decision inbox above the board. Each open item that needs the user is one card:
+  a question or to-do posted with `ask --user` (or `--todo`), a handed-back decision, a usage-limit stop,
+  or a question passed up because no agent will read it. The user answers in place with an option,
+  **Done** or free text, and the answer reaches the agent's inbox or wakes the session's `wait` on the
+  run (exit 6). Each card notifies once, and routine completions show as a digest line with no
+  notification. `ask` gains `--run` (a main session posts with `ask --user --run RUN`), `--title`,
+  `--link`, `--todo`, `--withdraw`, `--done` and `--note`, and `/api/state` gains `inbox`,
+  `inboxAnswered` and `digest` (`references/dashboard.md`, "The inbox").
+
+- `review` is a fast pass by default, for a human to read next: about 15 minutes, a 20-minute default
+  `--timeout`, at most 5 defects that break behavior, and at most 5 one-line notes under "For the human
+  reviewer" for everything else. `rework` sends only the defects back. A diff over 150 lines or 3 files
+  with no shared module steps down to a `strong` reviewer where the agent has that tier.
+  `review --full` keeps the thorough review (no defect cap, no default timeout, the full checklist) for
+  a risky change or when the user asks. A bigger pull request gets one fast-pass reviewer beside the
+  local tests, validated and fixed by the orchestrator, a second round on the delta only when a fix is
+  large (over about 50 lines) or touches a new risk, the notes pasted into the pull request description
+  unfixed, and the full gates run once on the merged result before any merge (`references/review.md`,
+  "Reviewing a bigger pull request"). This replaces the 2.x flow of 2 or 3 parallel reviewers and up
+  to two re-review rounds.
+
+- `review --full` names the user's review method file in the reviewer's brief: the file
+  `AGENT_ORCH_REVIEW_METHOD` names, or `~/.agents/code-review/METHOD.md` when it exists. The fast pass
+  does not use it.
+
+- `integrate --already-merged --pr N` works on a run with no base branch. A run started on a detached
+  HEAD no longer needs `--into`: with `--pr`, the target is this repository's remote-tracking copy of the
+  pull request's base branch (such as `origin/development`), which must already hold its merge commit,
+  so run `git fetch` first (`references/integrate.md`).
+
 - Returning a task to an agent that ran an earlier attempt (for example agent A, then B, then A
   again) now resumes that agent's latest earlier session automatically when that attempt ended at
   most 60 minutes ago (`AGENT_ORCH_RESUME_WINDOW`), unless `--session` is passed. `start` notes

@@ -264,8 +264,8 @@ command task has one.
   names another.
 - **What the command gets.** The ceiling reads the environment as the command will see it,
   including `agent-env.json` (`references/memory.md`), and sets or lowers these:
-  - `AGENT_ORCH_MAX_TIER`, `AGENT_ORCH_MAX_MODEL_CLAUDE` and `AGENT_ORCH_MAX_MODEL_CODEX`: the
-    ceiling, and the strongest model it allows each agent.
+  - `AGENT_ORCH_MAX_TIER`, `AGENT_ORCH_MAX_MODEL_CLAUDE`, `AGENT_ORCH_MAX_MODEL_CODEX` and
+    `AGENT_ORCH_MAX_MODEL_GEMINI`: the ceiling, and the strongest model it allows each agent.
   - `AGENT_ORCH_MAX_EFFORT`: the highest effort. It is the ceiling tier's own effort, lowered to
     the effort of the delegated task that started the command and to an inherited
     `AGENT_ORCH_MAX_EFFORT`. Efforts rise `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; a

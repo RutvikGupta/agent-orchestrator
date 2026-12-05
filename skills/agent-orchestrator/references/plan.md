@@ -83,9 +83,11 @@ starts.
 
 - At most 8 tasks run at once in a run by default. `AGENT_ORCH_MAX_PARALLEL` overrides it. It is a
   ceiling, not a target: start a task only after the delegation test (`SKILL.md`, "Delegate well").
-- Runs that delegated agents start allow fewer: 6 at the second level, 4 at the third, and 2 at the
-  fourth.
-- Agents below the fourth level (`AGENT_ORCH_MAX_DEPTH`, default 4) cannot delegate.
+- Each level of delegation allows fewer, counted by the depth of the session that starts the tasks:
+  depth 0 (the user's session) allows 8 at once, depth 1 (an agent it started) 6, depth 2 allows 4,
+  and depth 3 allows 2. A start at depth 4 (`AGENT_ORCH_MAX_DEPTH`, default 4) is refused.
+- A coordinator (`references/coordinator.md`) counts as depth 0 for its own starts: it allows 8, and
+  the agents it starts are depth 1.
 - The machine has its own limit beside this per-run one. It counts the live Claude, Codex and Gemini agents
   of every run, and requires enough available memory: `AGENT_ORCH_MAX_TOTAL` (default 75% of RAM in
   GiB, at least 4) and `AGENT_ORCH_MIN_FREE_AGENT` (default `1.5GB`). A start must pass both limits.
