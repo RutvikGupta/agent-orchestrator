@@ -221,17 +221,24 @@ Usage: node orch.mjs <command> [args] [--json]
                                   reviews.jsonl, with the verifications since the last round.
                                   changes: the next attempt is a rework; reject: close the task
                                   as rejected
-  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT]
+  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full] [--timeout DUR]
                                   Start another model (Codex on Claude's or Gemini's work, Claude
                                   on Codex's; --agent names another) as a read-only reviewer of a
                                   finished task, named review-TASK (review-TASK-2 and on for later
                                   rounds), with a brief
                                   built from the task's brief, its diff since its work started
                                   (uncommitted changes and new files included) and its final report.
-                                  A Codex reviewer also gets the git diff command to run. The diff
-                                  sets the tier: up to 150 changed lines in up to 3 files, none of
-                                  them a module that other files import (new or not), is standard;
-                                  more is complex. --tier overrides it; --why records the judgment.
+                                  Defaults to a fast pass (~15m, 20m default --timeout, at most 5
+                                  behavior-breaking defects, at most 5 one-line notes under "For
+                                  the human reviewer", no review method file). --full runs the
+                                  thorough brief with no cap, no default timeout, and the user's
+                                  review method file when it exists. A Codex reviewer also gets the
+                                  git diff command to run. The diff sets the tier: up to 150
+                                  changed lines in up to 3 files, none of them a module that other
+                                  files import (new or not), is standard; a shared module is
+                                  complex; over the limit with no shared module is strong on a fast
+                                  pass (when the agent has strong) and complex with --full. --tier
+                                  overrides it; --why records the judgment.
                                   A diff too large for the brief (about 200 KB) is cut at file
                                   boundaries, and the brief names each file left out or cut short,
                                   with its size and how to read it.
@@ -240,9 +247,10 @@ Usage: node orch.mjs <command> [args] [--json]
                                   TASK (as by verdict) when status, wait, result, accept, verdict or
                                   start next runs on the run
   rework RUN TASK [--from REVIEW_TASK] [--note TEXT] [--tier TIER [--why TEXT]]
-                                  Resume TASK's own session with the findings of its latest review
+                                  Resume TASK's own session with the defects of its latest review
                                   (or REVIEW_TASK's, which may be a reviewer started by hand): its
-                                  prose and the findings of its orch-result block, with TASK's scope
+                                  defects prose (without "For the human reviewer" notes) and the
+                                  findings of its orch-result block, with TASK's scope
                                   and gates restated, as a rework attempt; records the review round
                                   first. --note adds your decisions on which findings to fix. --tier
                                   passes to start; --why defaults to a line naming the review and
@@ -272,7 +280,8 @@ Usage: node orch.mjs <command> [args] [--json]
                                   worktrees, dead processes, and the next command for each
   result RUN TASK                 Final report, touched files, session id, artifact paths; each
                                   reported check with its evidence from the agent's log, the
-                                  review rounds and the verifications
+                                  review rounds, any "For the human reviewer" notes, and the
+                                  verifications
   send RUN TASK (MESSAGE | --file FILE) [--steer]
                                   Send a message to a running agent, which it reads at its next step
                                   (an idle agent, waiting on its own background command, only once
