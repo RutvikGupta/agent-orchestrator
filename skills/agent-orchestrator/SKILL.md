@@ -96,10 +96,10 @@ $ORCH agents --refresh                        # which agents are ready (READY ye
 
 ## 1. Plan
 
-Read the repository's `AGENTS.md`, `CLAUDE.md`, contribution or test docs, and the code the request
-touches. **Before you write the plan, read `references/plan.md`.** Write it as data, with an
-`acceptance` list and one entry per task, and show the user its tasks in a few lines. Dispatch
-without asking unless the plan changes the scope, the user asked to approve it, or no agent is ready.
+Read the repo's `AGENTS.md`, `CLAUDE.md`, test docs, and touched code. **Before you write the plan,
+read `references/plan.md`, "How to split the work".** Write it as data, with `acceptance` and one
+entry per task, and show the user its tasks in a few lines. Dispatch without asking unless the plan
+changes scope, the user asked to approve it, or no agent is ready.
 
 ### Choose the agent and model
 

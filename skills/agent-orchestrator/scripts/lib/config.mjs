@@ -60,6 +60,15 @@ export const MAX_NEST_DEPTH = Number(process.env.AGENT_ORCH_MAX_DEPTH || 4);
 export const parallelAt = (depth) => [DEFAULT_MAX_PARALLEL, 6, 4, 2][depth] ?? 1;
 export const TASK_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 export const QUIET_AFTER_MS = 5 * 60000; // a running task with no new events for this long is flagged
+export const HOLD_AFTER_MS = 45 * 60000; // a running write task with no new commit for this long is flagged
+// How long a running write task may run with no new commit before it is flagged as held:
+// AGENT_ORCH_HOLD_AFTER (45m, 1h, ...; 0 turns it off), default 45 minutes.
+export function holdAfterMs(value = process.env.AGENT_ORCH_HOLD_AFTER) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return HOLD_AFTER_MS;
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec(raw);
+  return m ? Number(m[1]) * { ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2] || "s"] : HOLD_AFTER_MS;
+}
 // A session or sub-agent (Claude or Codex) whose transcript is silent this long, longer than a
 // tool call normally blocks, with its turn still open was cut off: its process was killed.
 export const TURN_SILENT_MS = 30 * 60000;

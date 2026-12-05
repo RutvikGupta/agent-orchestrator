@@ -11,6 +11,11 @@ import { readJson } from "./util.mjs";
 
 export const TASK_TYPES = ["implement", "review", "research", "debug"];
 const LIST_FIELDS = ["owns", "uses", "produces", "resources", "dependsOn", "memory"];
+export const MAX_TASK_FILES = 5;
+export const MAX_TASK_OWNS = 3;
+const CHECKPOINT_TIERS = new Set(["strong", "complex", "frontier"]);
+const HEAVY_TIERS = new Set(["complex", "frontier"]);
+export const SPLIT_HINT = 'references/plan.md, "How to split the work"';
 
 export function planPath(runDir) {
   return path.join(runDir, "plan.json");
@@ -115,8 +120,24 @@ export function validatePlan(plan, held = new Map()) {
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
     if (task.readOnly !== undefined && typeof task.readOnly !== "boolean") bad("readOnly must be true or false");
     if (task.readOnly && Array.isArray(task.owns) && task.owns.length) bad("is read-only, so it owns nothing: empty owns, and list what it reads under uses");
+    if (task.files !== undefined && (!Number.isInteger(task.files) || task.files < 1)) bad("files must be a positive whole number");
+    if (task.whole !== undefined && (!filled(task.whole) || /[\r\n]/.test(task.whole.trim()))) bad("whole must be a single non-empty line saying why the task cannot be split");
+    if (task.checkpoint !== undefined && (!filled(task.checkpoint) || /[\r\n]/.test(task.checkpoint.trim()))) bad("checkpoint must be a single non-empty line naming the first result to check");
+    const hasCheckpoint = filled(task.checkpoint) && !/[\r\n]/.test(task.checkpoint.trim());
+    if (!task.readOnly && CHECKPOINT_TIERS.has(task.tier) && !hasCheckpoint) {
+      bad(`at ${task.tier} tier needs a "checkpoint": one line naming the first result its parent can check early (a failing test, a committed interface, or one slice working)`);
+    }
     if (!filled(task.brief)) bad("brief is empty: the path of its brief file, relative to the run directory");
   });
+  const writeTasks = plan.tasks.filter((task) => task && typeof task === "object" && !Array.isArray(task) && !task.readOnly);
+  if (writeTasks.length === 1) {
+    const sole = writeTasks[0];
+    const whole = filled(sole.whole) && !/[\r\n]/.test(sole.whole.trim());
+    if (HEAVY_TIERS.has(sole.tier) && !whole) {
+      const name = typeof sole.id === "string" && sole.id ? sole.id : "#1";
+      errors.push(`task ${name}: is the plan's only write task at ${sole.tier} tier; split it into smaller tasks along stages and seams (${SPLIT_HINT}), or add "whole": "<why it cannot be split>"`);
+    }
+  }
   if (!graphReadable) return { errors, conflicts: [] };
   const depErrors = [];
   for (const task of plan.tasks) {

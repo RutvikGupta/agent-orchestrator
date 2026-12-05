@@ -8,9 +8,10 @@ the user's choices, and when to ask before dispatching.
 ```json
 {"goal": "one line: the user's original request", "acceptance": ["required behavior 1", "..."],
  "tasks": [{"id": "parser-fix", "goal": "one sentence with a verifiable outcome", "type": "implement",
-   "owns": ["src/parser/"], "uses": ["token-api"], "produces": ["parse-error-format"], "resources": ["port:8080"],
+   "owns": ["src/parser/"], "files": 3, "uses": ["token-api"], "produces": ["parse-error-format"], "resources": ["port:8080"],
    "dependsOn": ["lexer"], "agent": "codex", "tier": "standard", "why": "a well-specified 3-file change",
-   "readOnly": false, "check": "pytest tests/test_parser.py; check bad.json prints the error", "brief": "briefs/parser-fix.md"}]}
+   "readOnly": false, "checkpoint": "failing test for bad.json error format committed",
+   "check": "pytest tests/test_parser.py; check bad.json prints the error", "brief": "briefs/parser-fix.md"}]}
 ```
 
 | Field | Meaning |
@@ -19,6 +20,9 @@ the user's choices, and when to ask before dispatching.
 | `acceptance` | The request restated as checkable behaviors; step 7 checks every one before you report |
 | `id`, `type` | A short lowercase slug; `implement`, `review`, `research`, or `debug`, which picks the brief template |
 | `owns`, `readOnly` | Files or directories the task may change; `readOnly: true` (reviews, investigations, research, second opinions) owns nothing |
+| `checkpoint` | For a write task: one line naming the first result its parent can check early (a failing test written, an interface committed, one slice working). Required at `strong`, `complex` and `frontier`; noted on lighter tiers. `brief` puts it in the brief so the agent commits at it and says so |
+| `files` | For a write task: how many files it expects to change (a positive whole number). Above 5 prints a note unless `whole` is set; omitting it prints a note |
+| `whole` | One line saying why a write task cannot be split. Required when the plan's only write task is at `complex` or `frontier`; also silences the size note when `files` is above 5 or `owns` lists more than 3 paths |
 | `uses`, `produces` | The interfaces or contracts the task relies on, and those it creates or changes |
 | `resources` | Shared runtime state it needs: `port:8080`, `db:local-postgres`, `file:generated/schema.json` |
 | `dependsOn` | Task ids that must be integrated before this task starts. `dispatch` waits for them, `start` refuses without them, and `integrate` takes tasks in this order |
@@ -26,6 +30,30 @@ the user's choices, and when to ask before dispatching.
 | `memory` | The user's memory notes this task's agent needs, by file name; `brief` copies them into the brief (`references/briefing.md`, "The user's memory") |
 | `check` | How the task's result will be verified: the command, test or comparison that tells a right result from a wrong one, fast and local where possible. `plan` names the write tasks that have none. Without a reliable check, keep the task small or do it yourself: agents move only as fast as their work can be verified |
 | `brief` | The brief file, relative to the run directory |
+
+## How to split the work
+
+Never hand a whole multi-part job (investigate, build, test, fix, open a pull request) to one agent.
+Split by independently checkable outcome, along stages and seams:
+
+- **Investigate first** when the area is unknown: a short read-only `research` or `debug` task whose
+  summary feeds the build briefs.
+- **Settle the contract before fanning out:** agree on the shared interface shape in both briefs, or
+  write and commit the failing test first, before starting parallel builders.
+- **Build along seams:** one write task per independent module, layer, or interface side.
+- **Keep verification and slow side work out of builders:** tests or gates, a local-app run, a build
+  or app start that takes more than about 5 minutes, and the review are their own tasks (or command
+  tasks) that depend on the builds, never in a builder's foreground.
+- **Integrate yourself:** you review, accept, and merge the pieces in dependency order.
+- **One verifiable outcome and an early checkpoint per task:** every write task has its own `check`
+  and an early `checkpoint` to commit at. Re-split a task that misses its checkpoint instead of
+  letting it keep running whole.
+
+**When not to split:** keep edits together when they are tightly coupled, change fewer than about 5
+files, or cannot be checked apart. A plan of one task for a multi-module request needs a stated
+reason in `whole`. `plan` refuses a write task at `strong`, `complex` or `frontier` with no
+`checkpoint` and refuses a plan whose only write task is `complex` or `frontier` with no `whole`;
+`files` above 5 or more than 3 paths in `owns` prints a note unless `whole` is set.
 
 ## Tiers in the plan
 

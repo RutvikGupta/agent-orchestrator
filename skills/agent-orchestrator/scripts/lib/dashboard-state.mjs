@@ -57,7 +57,7 @@ const boardRow = ({ result, activeMs, ...t }) => ({
 // reason its last check recorded) is `resume-blocked`, at 2.8, once the first refusal of the streak
 // (`resumeWaitsSince`) is AGENT_ORCH_RESUME_BLOCKED_AFTER (10m) old: the watcher keeps retrying, but
 // nothing resumes the task until someone clears the reason.
-const ATTENTION = { question: 0.5, "needs-decision": 1, failed: 2, stuck: 2.5, unreachable: 2.7, "resume-blocked": 2.8, "awaiting-review": 3, silent: 4 };
+const ATTENTION = { question: 0.5, "needs-decision": 1, failed: 2, stuck: 2.5, unreachable: 2.7, "resume-blocked": 2.8, "awaiting-review": 3, silent: 4, held: 4.5 };
 const UNFAILED = new Set(["running", "prepared", "completed", "needs-decision", "idle"]);
 
 export function attentionOf(t, closed, now = Date.now()) {
@@ -106,6 +106,11 @@ export function attentionOf(t, closed, now = Date.now()) {
   if (t.health === "silent") {
     const doing = String(t.now || "").replace(/^quiet \S+ · /, "");
     return item("silent", "silent", `no events for ${formatElapsed(t.quietMs)}${doing ? ` · ${doing}` : ""}`);
+  }
+  if (t.state === "running" && t.held) {
+    const heldMs = t.held.sinceMs ? Math.max(0, now - t.held.sinceMs) : t.held.ms;
+    const missed = t.held.checkpoint ? `; missed checkpoint: ${shortText(t.held.checkpoint, 120)}` : "";
+    return { ...item("held", "held", `no new commit for ${formatElapsed(heldMs)}${missed}`), sinceMs: t.held.sinceMs || t.lastActiveMs || 0 };
   }
   return null;
 }

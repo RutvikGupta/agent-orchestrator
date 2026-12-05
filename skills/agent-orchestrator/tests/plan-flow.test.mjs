@@ -6,7 +6,7 @@ import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
 
 function entry(f, id, extra = {}, config = {}) {
   return { id, goal: `Build ${id}`, type: 'implement', owns: [`src/${id}`], dependsOn: [],
-    agent: 'claude', tier: 'complex', why: 'Fixture plan', brief: f.brief(id, config), ...extra };
+    agent: 'claude', tier: 'complex', why: 'Fixture plan', checkpoint: 'Fixture checkpoint', brief: f.brief(id, config), ...extra };
 }
 async function plan(f, run, tasks) {
   const file = path.join(f.root, 'plan-input.json');
@@ -122,7 +122,7 @@ test('dispatch skips runtime ownership conflicts and fills available slots with 
 test('status and recover flag hand merges; --already-merged checks reachability and records integration', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  await plan(f, run, [entry(f, 'writer')]);
+  await plan(f, run, [entry(f, 'writer', { whole: 'Fixture single-task plan' })]);
   await f.command(['dispatch', run.id]);
   await f.finished(run, 'writer');
   const task = readJson(f.taskFile(run, 'writer'));
@@ -166,7 +166,7 @@ for (const [name, config, phase, code] of [
 ]) test(`dispatch --follow stops for a ${name}`, async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  await plan(f, run, [entry(f, name, {}, config)]);
+  await plan(f, run, [entry(f, name, { whole: 'Fixture single-task plan' }, config)]);
   const result = await f.json(['dispatch', run.id, '--follow'], { code });
   assert.equal(result.attention[0].phase, phase);
 });
@@ -222,7 +222,7 @@ global.setTimeout = (callback, ms, ...args) => {
 test('a prior integration receipt does not hide later commits merged by hand', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  await plan(f, run, [entry(f, 'writer')]);
+  await plan(f, run, [entry(f, 'writer', { whole: 'Fixture single-task plan' })]);
   await f.command(['dispatch', run.id]);
   await f.finished(run, 'writer');
   const task = readJson(f.taskFile(run, 'writer'));
@@ -246,7 +246,7 @@ test('a prior integration receipt does not hide later commits merged by hand', a
 test('review starts its reviewer in a run with a plan, though the reviewer is not a plan entry', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  await plan(f, run, [entry(f, 'writer')]);
+  await plan(f, run, [entry(f, 'writer', { whole: 'Fixture single-task plan' })]);
   await f.command(['dispatch', run.id]);
   await f.finished(run, 'writer');
   await commit(f, readJson(f.taskFile(run, 'writer')).cd);
@@ -259,7 +259,7 @@ test('review starts its reviewer in a run with a plan, though the reviewer is no
 test('dispatch --follow --timeout stops with exit 3 while its task still runs, and --timeout needs --follow', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  await plan(f, run, [entry(f, 'slow', {}, { hold: true })]);
+  await plan(f, run, [entry(f, 'slow', { whole: 'Fixture single-task plan' }, { hold: true })]);
   const out = await f.command(['dispatch', run.id, '--follow', '--timeout', '2s', '--json'], { code: 3 });
   const data = JSON.parse(out.stdout);
   assert.deepEqual([data.reason, data.complete, data.started.map((s) => s.id ?? s)], ['timeout', false, ['slow']]);

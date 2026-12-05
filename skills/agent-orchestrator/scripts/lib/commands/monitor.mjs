@@ -37,7 +37,7 @@ function plannedTasksOf(run, plan, rows) {
   const names = new Map(rows.filter((r) => r.name).map((r) => [r.id, r.name]));
   return plan.tasks.map((t) => {
     const type = t.type === undefined ? "implement" : TASK_TYPES.includes(t.type) ? t.type : "retired";
-    const base = { id: t.id, name: names.get(t.id) || null, goal: t.goal, type, agent: t.agent, tier: t.tier ?? null, readOnly: Boolean(t.readOnly), dependsOn: t.dependsOn || [] };
+    const base = { id: t.id, name: names.get(t.id) || null, goal: t.goal, type, agent: t.agent, tier: t.tier ?? null, readOnly: Boolean(t.readOnly), dependsOn: t.dependsOn || [], ...(t.whole ? { whole: t.whole.trim() } : {}) };
     if (waiting.has(t.id)) return { ...base, status: "waiting", waitsOn: waiting.get(t.id) };
     if (unbriefed.has(t.id)) return { ...base, status: "ready", briefProblem: unbriefed.get(t.id) };
     const phase = phases.get(t.id);
@@ -55,11 +55,14 @@ function planLines(plan, planned, unplanned, shown = new Map()) {
   const counts = new Map();
   for (const t of planned) counts.set(t.status, (counts.get(t.status) || 0) + 1);
   const order = [...STATUS_ORDER, ...[...counts.keys()].filter((s) => !STATUS_ORDER.includes(s))].filter((s) => counts.has(s));
-  const note = (t) => (t.waitsOn
-    ? `waits on ${waitsOnText(t.waitsOn.map((w) => ({ ...w, id: shown.get(w.id) || w.id })))}`
-    : t.briefProblem ? `brief ${t.briefProblem}`
-      : t.integratedCommit ? `at ${short(t.integratedCommit)}${t.integratedInto ? ` in ${t.integratedInto}` : ""}`
-        : "");
+  const note = (t) => [
+    t.waitsOn
+      ? `waits on ${waitsOnText(t.waitsOn.map((w) => ({ ...w, id: shown.get(w.id) || w.id })))}`
+      : t.briefProblem ? `brief ${t.briefProblem}`
+        : t.integratedCommit ? `at ${short(t.integratedCommit)}${t.integratedInto ? ` in ${t.integratedInto}` : ""}`
+          : null,
+    t.whole ? `whole: ${shortText(t.whole, 80)}` : null,
+  ].filter(Boolean).join(" · ");
   return [
     `plan: ${shortText(plan.goal, 100)} (${planned.length} task${planned.length === 1 ? "" : "s"}: ${order.map((s) => `${counts.get(s)} ${s}`).join(", ")})`,
     table(planned.map((t) => ({ id: t.name || t.id, status: t.status, note: note(t) })), ["id", "status", "note"]),
@@ -193,6 +196,14 @@ exec "$@" "$file" "$dir"`;
 // `wait` exits 5 for it once per interval per task, recorded in
 // the run's review-reminders.json ({task: {attempt, at}}), and prints the commands that clear it.
 const REMINDERS_FILE = "review-reminders.json";
+// A held task wakes `wait` once per task and attempt, recorded in the run's hold-notices.json
+// ({task: {attempt, at}}), so crossing the threshold between waits still reports it once, and
+// leaving the task alone does not repeat it.
+const HOLD_NOTICES_FILE = "hold-notices.json";
+function holdNotified(run, task, attempt) {
+  const sent = readJson(path.join(run.dir, HOLD_NOTICES_FILE)) || {};
+  return sent[task]?.attempt === attempt;
+}
 function reviewsDue(run, tasks, now = Date.now()) {
   const every = reviewRemindMs();
   if (!(every > 0)) return [];
@@ -331,7 +342,12 @@ export async function cmdWait(args, resumed = null) {
     const notices = unseenNotices(run);
     const changed = notices.map((n) => ({ task: n.task, attempt: n.attempt, kind: "changed-by-other", label: `${n.action} by ${n.user ? "the user" : "someone else"}`, reason: noticeText(n), notice: n.id }));
     const needing = [...attention(tasks), ...changed];
-    const newAttention = needing.some((item) => item.kind === "changed-by-other" || !previous.has(key(item)));
+    const heldNew = may ? needing.filter((item) => item.kind === "held" && !item.run && !holdNotified(run, item.task, item.attempt)) : [];
+    const newAttention = needing.some((item) => {
+      if (item.kind === "changed-by-other") return true;
+      if (item.kind === "held" && !item.run && may) return !holdNotified(run, item.task, item.attempt);
+      return !previous.has(key(item));
+    });
     previous = new Set(needing.map(key));
     const running = tasks.filter((t) => t.state === "running");
     const done = running.length === 0 || (!args.all && finishedNow.length > 0);
@@ -384,6 +400,11 @@ export async function cmdWait(args, resumed = null) {
           const file = path.join(run.dir, REMINDERS_FILE);
           const at = new Date().toISOString();
           writeJson(file, { ...readJson(file), ...Object.fromEntries(due.map((t) => [t.id, { attempt: t.attempt, at }])) });
+        }
+        if (heldNew.length) {
+          const file = path.join(run.dir, HOLD_NOTICES_FILE);
+          const at = new Date().toISOString();
+          writeJson(file, { ...readJson(file), ...Object.fromEntries(heldNew.map((item) => [item.task, { attempt: item.attempt, at }])) });
         }
         markNotesRead(run, notes.map((n) => n.id));
         markNoticesSeen(run, notices); // each owner acknowledges a change for itself (ownership.mjs)

@@ -468,7 +468,7 @@ test('review: a waiting start checks the plan again before each try', async (t) 
   const file = path.join(f.root, 'plan.json');
   writeJson(file, { goal: 'Plan recheck', tasks: [
     { id: 'dep', goal: 'Inspect', type: 'research', owns: [], dependsOn: [], agent: 'codex', tier: 'standard', why: 'Fixture', readOnly: true, brief: f.brief('dep') },
-    { id: 'sit', goal: 'Build', type: 'implement', owns: ['src/sit'], dependsOn: ['dep'], agent: 'claude', tier: 'complex', why: 'Fixture', brief: f.brief('sit', { hold: true }) },
+    { id: 'sit', goal: 'Build', type: 'implement', owns: ['src/sit'], dependsOn: ['dep'], agent: 'claude', tier: 'complex', why: 'Fixture', checkpoint: 'Fixture checkpoint', whole: 'Fixture single-task plan', brief: f.brief('sit', { hold: true }) },
   ] });
   await f.command(['plan', run.id, file]);
   // A read-only dependency counts as integrated once it has finished and is closed.

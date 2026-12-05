@@ -3,11 +3,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { CACHE_PATH, CLI_PATH } from "./config.mjs";
+import { CACHE_PATH, CLI_PATH, holdAfterMs } from "./config.mjs";
 import { commandRuns, stuckOf, summarizeEvents } from "./events.mjs";
-import { formatElapsed } from "./format.mjs";
+import { formatElapsed, shortText } from "./format.mjs";
 import { attemptReasonOf } from "./lifecycle.mjs";
 import { asksDecision } from "./briefs.mjs";
+import { readPlan } from "./plan.mjs";
+import { COMMAND_AGENT } from "./policy.mjs";
 import { commandText } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
@@ -565,6 +567,39 @@ function stuck(run, task, row) {
   return stuckOf(task.attemptAgents?.[task.attempt] || task.agent, file, task.cd);
 }
 
+function taskCheckpoint(run, task) {
+  const fromTask = typeof task.plan?.checkpoint === "string" ? task.plan.checkpoint.trim() : "";
+  if (fromTask) return fromTask;
+  const entry = run?.dir ? readPlan(run.dir)?.tasks?.find((t) => t.id === task.id) : null;
+  return typeof entry?.checkpoint === "string" ? entry.checkpoint.trim() : "";
+}
+
+// A running write task whose branch or checkout has had no new commit for longer than
+// AGENT_ORCH_HOLD_AFTER (default 45m; 0 turns it off): { since, sinceMs, ms, checkpoint? }, or null.
+// Parked, read-only and command tasks are never flagged, and a new commit clears it.
+function held(run, task, row, now = Date.now()) {
+  const after = holdAfterMs();
+  if (!(after > 0)) return null;
+  if (row.state !== "running" || row.parked || task.readOnly) return null;
+  const agent = task.attemptAgents?.[task.attempt] || task.agent;
+  if (agent === COMMAND_AGENT) return null;
+  const started = task.startedAt ? Date.parse(task.startedAt) : null;
+  if (!started || now - started <= after) return null;
+  const dir = task.cd || task.worktree?.path || run.repo;
+  if (!dir || !fs.existsSync(dir)) return null;
+  const tip = spawnSync("git", ["-C", dir, "log", "-1", "--format=%H %ct"], { encoding: "utf8", timeout: 5000 });
+  if (tip.status !== 0) return null;
+  const [sha, sec] = tip.stdout.trim().split(" ");
+  const commitMs = Number(sec) * 1000;
+  if (!sha || !Number.isFinite(commitMs)) return null;
+  const base = task.worktree?.restoredCommit || task.worktree?.from || run.baseCommit || null;
+  const sinceMs = base && sha === base ? started : Math.max(started, commitMs);
+  const ms = now - sinceMs;
+  if (ms <= after) return null;
+  const checkpoint = taskCheckpoint(run, task);
+  return { since: new Date(sinceMs).toISOString(), sinceMs, ms, ...(checkpoint ? { checkpoint } : {}) };
+}
+
 // Extra fields for one task row from describe(); `row` is the row built so far.
 export function reportFields(run, task, row) {
   let report = parseReport(row.result?.finalMessage);
@@ -580,7 +615,7 @@ export function reportFields(run, task, row) {
   }
   const prose = String(row.result?.finalMessage || "").split(/^[\t ]*```orch-result[\t ]*\r?$/m)[0];
   const reportLines = prose ? prose.split(/\r?\n/).length - (prose.endsWith("\n") ? 1 : 0) : 0;
-  const fields = { reportLines, report, scopeViolations: scopeViolations(run, task, row, report), health: health(task, row), stuck: stuck(run, task, row) };
+  const fields = { reportLines, report, scopeViolations: scopeViolations(run, task, row, report), health: health(task, row), stuck: stuck(run, task, row), held: held(run, task, row) };
   if (report?.decisions?.length && ["completed", "needs-decision"].includes(row.state)) {
     fields.state = "needs-decision";
     fields.decisions = report.decisions.map((decision) => {
@@ -614,6 +649,10 @@ export function reportHints(run, tasks) {
     const label = task.name || task.id; // a task's name (`rename`) shows in place of its id
     if (task.health === "dead") lines.push(`${label}: dead (relay exited without result.json); read the log: node ${quote(CLI_PATH)} log ${target}`);
     if (task.health === "silent") lines.push(`${label}: silent; quiet for ${formatElapsed(task.quietMs)}`);
+    if (task.held) {
+      const missed = task.held.checkpoint ? ` (missed checkpoint: ${shortText(task.held.checkpoint, 120)})` : "";
+      lines.push(`${label}: held for ${formatElapsed(task.held.ms)} with no new commit${missed}; split it, steer it (node ${quote(CLI_PATH)} send ${target} "<hint>" --steer), or leave it`);
+    }
     if (task.health === "transient-error") lines.push(`${label}: transient error; resume with: ${resumeCommand(run, task)}`);
     if (task.scopeViolations?.length) lines.push(`${label}: scope violations: ${task.scopeViolations.join(", ")}`);
     if (task.reportLines > 60) lines.push(`${label}: long report (${task.reportLines} lines)`);

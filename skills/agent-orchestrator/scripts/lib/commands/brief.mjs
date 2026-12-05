@@ -67,6 +67,7 @@ export function cmdBrief(args) {
     lessons: [memory.section, lessonsSection(run.repo)].filter(Boolean).join("\n\n"),
     role: roleLine(type, readOnly),
     goal: entry?.goal || fill("one sentence with a verifiable outcome"),
+    checkpoint: checkpointSection(entry, readOnly),
     context: contextSection(run, plan, entry),
     scope: scopeSection(plan, entry, readOnly),
     houseRules: houseRulesSection(root, rules),
@@ -157,6 +158,12 @@ function roleLine(type, readOnly) {
   return readOnly
     ? `${who} Do not modify any file, commit, push, open pull requests, or start other agents. Report your findings in your final message.`
     : `${who} Commit your work on this branch as you go, following the repository's commit rules; push it, or open a pull request, when your task calls for it. Stay inside the files listed under Scope. You may hand parts of the task to other agents as "Delegating further" below describes.`;
+}
+
+function checkpointSection(entry, readOnly) {
+  const cp = !readOnly && typeof entry?.checkpoint === "string" ? entry.checkpoint.trim() : "";
+  if (!cp) return "";
+  return `## First checkpoint\n\n${cp}\n\nCommit your work on this branch as soon as you reach this checkpoint, and say so with \`node ${CLI_PATH} tell "checkpoint reached: ${cp.replaceAll('"', '\\"')}"\` so the orchestrator can check it early and clear the long-hold timer.`;
 }
 
 function contextSection(run, plan, entry) {
