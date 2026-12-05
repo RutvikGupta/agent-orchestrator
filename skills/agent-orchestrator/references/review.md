@@ -249,12 +249,19 @@ and files it changes, how many modules it spans, whether other code depends on w
 whether it touches a risk from the `complex` tier list (`SKILL.md`, "Choose the agent and model"). As a
 guide, more than about 150 changed lines or 3 files, or any such risk, is big enough; a small,
 contained change needs only your own check. Say in your report which you chose and why, in one line.
+**When the user keeps a review method, it governs the review.** It is the file
+`AGENT_ORCH_REVIEW_METHOD` names, or else `~/.agents/code-review/METHOD.md`. Read it whole before
+step 1 and follow it: which reviewer tasks to run and what each gets, its checklists, how to validate
+a finding, what not to report, and its report. The steps below say how to run that through `$ORCH`,
+and are the whole workflow when no such file exists. The method wins where the two differ, except
+step 5: a re-review covers the delta only. `$ORCH review` names the file in each reviewer's brief;
+put it in the brief of any reviewer you start another way.
+
 Run the review once per pull request, as one coordinated workflow:
 
 1. **Prepare.** Record the head, the base and the merge base, so every reviewer reads the same
    commits. Collect what a reviewer cannot find quickly: the description's claims, the stack, and what
-   the base gained that touches the same behavior. Follow the user's review method where one exists
-   (`~/.agents/code-review/METHOD.md`).
+   the base gained that touches the same behavior.
 2. **Review in parallel, independently of the author.** Start the reviewers at once, read-only, on
    agents other than the author:
    - `$ORCH review <run> <task>` for the whole diff: real bugs, each with a failing input;
