@@ -81,7 +81,7 @@ function plan(f, run, id) {
   const file = path.join(f.root, 'plan.json');
   fs.writeFileSync(file, JSON.stringify({ goal: 'Prepared lifecycle fixture', tasks: [{
     id, goal: 'Build the fixture', type: 'implement', owns: ['src/'], dependsOn: [],
-    agent: 'claude', tier: 'complex', why: 'Fixture assessment', readOnly: false, brief: f.brief(id),
+    agent: 'claude', tier: 'complex', why: 'Fixture assessment', readOnly: false, checkpoint: 'Fixture checkpoint', whole: 'Fixture single-task plan', brief: f.brief(id),
   }] }));
   return f.command(['plan', run.id, file]);
 }

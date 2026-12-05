@@ -17,7 +17,7 @@ export function nestingNote(depth) {
 Delegate only where an agent pays for its cost, through the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its SKILL.md first, above all "Delegate well", then \`new\` a run and \`start\` each agent):
 
 - When the task has two or more independent parts, split it and start one agent per part.
-- When it has slow side work (test suites, gates, builds, deploys, long runs, reviews, the other model's opinion), start an agent for it and keep working.
+- When it has slow side work — any gate, test suite, build, app start, deploy or long run taking more than about 5 minutes, or a review / second opinion — run it as a command task (\`start ... --agent command\`) or its own agent while you keep working, never in your foreground.
 - Never start an agent to wait or to run a command: make it one command task (\`start <run> <task> --agent command -- sh -c 'until <check>; do sleep 30; done; <commands>'\`). To judge after a wait, park (\`park-until -- <check>\`).
 
 Size each piece on its own: the lightest tier that does it as well as the top one (its SKILL.md, "Choose the agent and model"). Running tests or gates, reproducing a bug, lookups, and mechanical edits fit \`light\`; small well-specified changes, docs, and reviews of small diffs fit \`standard\`. Name the deciding factor in \`--why\`. Do a few-minute or tightly coupled edit yourself. Do not weigh usage limits.

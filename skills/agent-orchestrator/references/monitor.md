@@ -41,8 +41,8 @@ untouched.
   until every task has finished. A task that finished while no `wait` ran wakes the next `wait` at
   once.
 - **Exit 3:** the timeout passed.
-- **Exit 5:** a task newly needs **attention**: a decision, a question, a failure, a dead or silent
-  task, or a transient error with no retries left.
+- **Exit 5:** a task newly needs **attention**: a decision, a question, a failure, a dead, stuck,
+  silent or held task, or a transient error with no retries left.
   - A question for you wakes every `wait` until you answer it with `send`, even one asked before
     that `wait` started. `wait` shows a line of it and the command that prints it whole, with its
     options and recommendation: `$ORCH questions <run> <task-id>` (`references/messages.md`).
@@ -225,6 +225,12 @@ timeout and a usage limit are never retried.
   in between. Any edit, other command or success ends it. It shows in the dashboard's attention
   lane, `status` and `watch`, and wakes `wait`; nothing acts on the agent. Read its log, then `send`
   a hint, steer it, or stop it.
+- A running write task is **held** when its branch or checkout has had no new commit for longer than
+  `AGENT_ORCH_HOLD_AFTER` (default `45m`, a duration; `0` turns it off). A parked task, a read-only
+  task and a command task are never flagged. `status` and `watch` mark it with how long, the
+  dashboard lists it in its attention lane, and `wait` returns it once per task and attempt (exit 5,
+  saying to split it, steer it, or leave it, and noting the missed `checkpoint` when the plan names
+  one). A new commit clears the flag.
 
 ## What `status` shows
 

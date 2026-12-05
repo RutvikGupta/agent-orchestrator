@@ -7,6 +7,8 @@
 
 <fill in: what the answer is for, and which decision it feeds>
 
+{{checkpoint}}
+
 ## Context
 
 {{context}}

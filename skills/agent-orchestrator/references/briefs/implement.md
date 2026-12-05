@@ -10,6 +10,8 @@ Done when:
 - <fill in: each condition that must hold at the end, stated so that a test or a command can check it>
 - For a bug fix: a test that fails on the code before your fix and passes after it. Run it both ways and report both results.
 
+{{checkpoint}}
+
 ## Context
 
 {{context}}
@@ -29,6 +31,9 @@ Done when:
 Run these in this directory before you finish, and fix what fails:
 
 - <fill in: the project's real test, lint, and build commands, scoped to this task>
+
+Run any gate, test suite, build or app start that takes more than about 5 minutes as a command task
+(`start ... --agent command`) or its own agent while you keep working, never in your foreground.
 
 If this brief has a "Testing skills" section, the skill from it that applies to your change is a
 gate too: use it as that section says, and report it as a check.

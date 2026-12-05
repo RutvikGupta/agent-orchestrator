@@ -12,7 +12,7 @@ import { CACHE_PATH, CLI_PATH, DEPTH, MAX_NEST_DEPTH, QUIET_AFTER_MS, nodeBin, p
 import { agoText, formatElapsed, table } from "../format.mjs";
 import { taskPullRequest, viewPullRequest } from "../github.mjs";
 import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
-import { briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
+import { MAX_TASK_FILES, MAX_TASK_OWNS, SPLIT_HINT, briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
 import { guard, launcherLabel, ownershipOf, readOnlyMark, recordChange, touchOwner } from "../ownership.mjs";
 import { describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, taskLastActivity, validTask } from "../runs.mjs";
 import { die, emit, git, parseDuration, writeJson } from "../util.mjs";
@@ -94,21 +94,40 @@ export function cmdPlan(args) {
     after: (t.dependsOn || []).join(", ") || "-",
   }));
   const readOnly = plan.tasks.filter((t) => t.readOnly).length;
-  // A write task with no named way to verify its result: noted, never refused.
-  const unchecked = plan.tasks.filter((t) => !t.readOnly && !String(t.check ?? "").trim()).map((t) => t.id);
+  // Write tasks without a check, checkpoint (on lighter tiers), or file count, and large write tasks
+  // without `whole`: noted, never refused.
+  const unchecked = plan.tasks.filter((t) => !t.readOnly && !(typeof t.check === "string" && t.check.trim())).map((t) => t.id);
+  const noCheckpoint = plan.tasks.filter((t) => !t.readOnly && !(typeof t.checkpoint === "string" && t.checkpoint.trim())).map((t) => t.id);
+  const unestimated = plan.tasks.filter((t) => !t.readOnly && t.files === undefined).map((t) => t.id);
+  const large = plan.tasks
+    .filter((t) => !t.readOnly && !(typeof t.whole === "string" && t.whole.trim()) && (t.files > MAX_TASK_FILES || (t.owns || []).length > MAX_TASK_OWNS))
+    .map((t) => {
+      const reasons = [
+        t.files > MAX_TASK_FILES ? `${t.files} files` : null,
+        (t.owns || []).length > MAX_TASK_OWNS ? `${t.owns.length} owned paths` : null,
+      ].filter(Boolean);
+      return { id: t.id, reasons };
+    });
+  const whole = plan.tasks.filter((t) => !t.readOnly && typeof t.whole === "string" && t.whole.trim()).map((t) => ({ id: t.id, whole: t.whole.trim() }));
   emit(
     args,
-    { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, dropped: kept, pendingBriefs: pending },
+    { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },
     [
       `plan for ${run.id}: ${plural(plan.tasks.length, "task")}${readOnly ? ` (${readOnly} read-only)` : ""}, no conflicts`,
       `goal: ${plan.goal}`,
       table(listed, ["id", "agent", "mode", "after"]),
+      whole.length ? `kept whole:\n${whole.map((w) => `  ${w.id}: ${w.whole}`).join("\n")}` : null,
       args.check ? "checked only (--check): nothing recorded" : `recorded ${planPath(run.dir)}`,
       kept.length ? `dropped from the previous plan, records kept: ${kept.join(", ")}` : null,
       pending.length
         ? `briefs not ready (dispatch starts these tasks once they are): ${pending.map((p) => `${p.id} (${p.problem})`).join(", ")}; draft one with: ${CLI} brief ${run.id} <task>`
         : null,
       unchecked.length ? `no check named (add "check": how the result will be verified): ${unchecked.join(", ")}` : null,
+      noCheckpoint.length ? `no checkpoint named (add "checkpoint": the first result to commit and check early): ${noCheckpoint.join(", ")}` : null,
+      unestimated.length ? `no file count named (add "files": expected files to change): ${unestimated.join(", ")}` : null,
+      large.length
+        ? `large write ${large.length === 1 ? "task" : "tasks"} (split along seams — ${SPLIT_HINT} — or add "whole": "<why>"): ${large.map((l) => `${l.id} (${l.reasons.join(", ")})`).join(", ")}`
+        : null,
       args.check ? null : `next: ${CLI} dispatch ${run.id} --dry-run`,
     ]
       .filter(Boolean)
@@ -891,7 +910,7 @@ function recoverRun(run, rows, own, dirty) {
       key: "running",
       label: "running",
       items: phase("running"),
-      show: (r) => `${label(r)} (${r.agent}, ${r.elapsed}${r.quietMs > QUIET_AFTER_MS ? `, quiet ${formatElapsed(r.quietMs)}` : ""})`,
+      show: (r) => `${label(r)} (${r.agent}, ${r.elapsed}${r.quietMs > QUIET_AFTER_MS ? `, quiet ${formatElapsed(r.quietMs)}` : ""}${r.held ? `, held ${formatElapsed(r.held.ms)}` : ""})`,
       next: () => `${CLI} wait ${run.id} --timeout 0 (in the background)`,
     },
     {

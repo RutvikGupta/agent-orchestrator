@@ -10,7 +10,7 @@ import { fixture, readJson, writeJson } from './helpers.mjs';
 function entry(f, id, extra = {}, config = {}) {
   return {
     id, goal: `Build ${id}`, type: 'implement', owns: [`src/${id}`], dependsOn: [],
-    agent: 'claude', tier: 'complex', why: 'Fixture plan', brief: f.brief(id, config), ...extra,
+    agent: 'claude', tier: 'complex', why: 'Fixture plan', checkpoint: 'Fixture checkpoint', brief: f.brief(id, config), ...extra,
   };
 }
 

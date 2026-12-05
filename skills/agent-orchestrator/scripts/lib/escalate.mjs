@@ -16,7 +16,7 @@ import { agoText } from "./format.mjs";
 import { parseDuration, writeJson } from "./util.mjs";
 
 // What an item of each kind waits for, after "<task> has waited 25m".
-const WAITS_FOR = { "awaiting-review": "for review", question: "for an answer", "needs-decision": "for a decision", stuck: "while stuck", silent: "while silent", unreachable: "with messages it cannot read", "resume-blocked": "while its resume is blocked", dead: "since its relay died" };
+const WAITS_FOR = { "awaiting-review": "for review", question: "for an answer", "needs-decision": "for a decision", stuck: "while stuck", silent: "while silent", held: "with no new commit", unreachable: "with messages it cannot read", "resume-blocked": "while its resume is blocked", dead: "since its relay died" };
 
 // The notice for an item that went to the user because its agent is gone or cannot take it:
 // "orchestrator session 425c2bc2 is gone (its process has ended); review-me has waited 25m for
@@ -36,6 +36,7 @@ export function agentNoticeText(run, task, item, waitedMs) {
     "needs-decision": `Read it with ${cmd("result")}, decide what your brief covers, and resume it; pass a decision beyond your brief up at once with \`node ${CLI_PATH} ask "<question>"\`.`,
     stuck: `Read its log with ${cmd("log")}, then give it a hint with ${cmd("send").replace(/`$/, ' "<hint>" --steer`')}, or ${cmd("stop")} it.`,
     silent: `Check it with ${cmd("log")}, then nudge it with ${cmd("send").replace(/`$/, ' "<message>"`')}, or ${cmd("stop")} it.`,
+    held: `Check its progress with ${cmd("status")} or ${cmd("log")}, then split it, steer it with ${cmd("send").replace(/`$/, ' "<hint>" --steer`')}, or leave it.`,
     unreachable: `Deliver its messages now with ${cmd("steer")}, which resumes its session with them.`,
     "resume-blocked": `Its watcher keeps trying and a message you send waits for the resume. See what blocks it with ${cmd("status")}; then give the task its own worktree, resume it yourself with ${cmd("start").replace(/`$/, " ... --force`")}, or wait for the other writer to finish.`,
     question: `Answer it with ${cmd("send").replace(/`$/, ' "<answer>"`')}.`,

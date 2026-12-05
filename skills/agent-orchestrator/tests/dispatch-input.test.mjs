@@ -26,7 +26,7 @@ for (const bad of ['abc', '1.5']) {
     const run = await f.newRun();
     const file = path.join(f.root, 'plan-input.json');
     const entry = { id: 'retry', goal: 'Build retry', type: 'implement', owns: ['src/retry'], dependsOn: [], agent: 'claude', tier: 'complex',
-      why: 'Fixture plan', brief: f.brief('retry', { status: 'failed', error: 'HTTP 503' }) };
+      why: 'Fixture plan', checkpoint: 'Fixture checkpoint', whole: 'Fixture single-task plan', brief: f.brief('retry', { status: 'failed', error: 'HTTP 503' }) };
     writeJson(file, { goal: 'Reject a bad --max', tasks: [entry] });
     await f.command(['plan', run.id, file]);
     await f.command(['dispatch', run.id]);

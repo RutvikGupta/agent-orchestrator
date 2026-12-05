@@ -5,6 +5,8 @@
 
 {{goal}}
 
+{{checkpoint}}
+
 ## Symptom
 
 <fill in: what fails, the exact error or output, how to reproduce it, and since when>

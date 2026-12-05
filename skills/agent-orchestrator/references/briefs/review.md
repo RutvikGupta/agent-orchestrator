@@ -16,6 +16,8 @@ requirements or the surrounding code. Leave out style preferences, and say when 
 
 {{diff}}
 
+{{checkpoint}}
+
 ## Context
 
 {{context}}
