@@ -65,7 +65,7 @@ test('review starts Codex on Claude work at the standard tier for a small diff, 
   assert.equal(brief.split('\n## Decisions\n').length, 2);
 });
 
-test('a Claude reviewer of Codex work gets the diff in its brief; a large diff gets the complex tier, and a later round its own name', async (t) => {
+test('a Claude reviewer of Codex work gets the diff in its brief; a large diff gets strong on a fast pass, complex on --full, and a later round its own name', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   await f.start(run, 'big', { agent: 'codex', config: { finalMessage: report('Wrote the table.') } });
@@ -73,18 +73,23 @@ test('a Claude reviewer of Codex work gets the diff in its brief; a large diff g
   write(f.repo, 'table.txt', numbered(200));
 
   const first = await f.json(['review', run.id, 'big']);
-  assert.deepEqual([first.review, first.agent, first.tier, first.size.lines, first.size.files], ['review-big', 'claude', 'complex', 200, 1]);
-  assert.match(first.started.why, /200 changed lines in 1 file, more than the standard tier's 150 lines in 3 files: complex tier$/);
+  assert.deepEqual([first.review, first.agent, first.tier, first.size.lines, first.size.files, first.mode, first.timeout], ['review-big', 'claude', 'strong', 200, 1, 'fast', '20m']);
+  assert.match(first.started.why, /200 changed lines in 1 file, more than the standard tier's 150 lines in 3 files \(fast pass\): strong tier$/);
   const brief = briefOf(first.started);
   assert.match(brief, /^\+line 200$/m);
   assert.match(brief, /no shell, so the diff follows/);
   assert.doesNotMatch(brief, /git -C /);
 
   await f.finished(run, 'review-big');
-  const second = await f.json(['review', run.id, 'big', '--tier', 'standard']);
-  assert.deepEqual([second.review, second.round, second.tier, second.size.tier], ['review-big-2', 2, 'standard', 'complex']);
-  assert.match(second.started.why, /complex tier; --tier standard given$/);
+  const second = await f.json(['review', run.id, 'big', '--full']);
+  assert.deepEqual([second.review, second.round, second.tier, second.size.tier, second.mode, second.timeout], ['review-big-2', 2, 'complex', 'complex', 'full', undefined]);
+  assert.match(second.started.why, /200 changed lines in 1 file, more than the standard tier's 150 lines in 3 files: complex tier$/);
   assert.deepEqual(readJson(f.taskFile(run, 'review-big-2')).reviews, { task: 'big', attempt: 1, round: 2 });
+
+  await f.finished(run, 'review-big-2');
+  const third = await f.json(['review', run.id, 'big', '--full', '--tier', 'standard']);
+  assert.deepEqual([third.review, third.round, third.tier, third.size.tier], ['review-big-3', 3, 'standard', 'complex']);
+  assert.match(third.started.why, /complex tier; --tier standard given$/);
 });
 
 test('a small change to a module that other files import is reviewed at the complex tier', async (t) => {
@@ -336,7 +341,7 @@ test('a second rework of a Codex task moves it one tier up, as start does for an
   }
 });
 
-test("a reviewer's brief names the user's review method only when its file exists", async (t) => {
+test("a reviewer's brief names the user's review method only with --full when its file exists", async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   const wt = (await f.json(['worktree', run.id, 'work', '--no-prep'])).path;
@@ -345,7 +350,7 @@ test("a reviewer's brief names the user's review method only when its file exist
   write(wt, 'greet.mjs', 'export const greet = (name) => `hi ${name}`;\n');
   await commit(f, wt, 'Add greet');
 
-  await f.json(['review', run.id, 'work']);
+  await f.json(['review', run.id, 'work', '--full']);
   await f.finished(run, 'review-work');
   assert.doesNotMatch(briefOf(readJson(f.taskFile(run, 'review-work'))), /review method/);
 
@@ -353,7 +358,112 @@ test("a reviewer's brief names the user's review method only when its file exist
   fs.writeFileSync(method, '# Code review method\n');
   await f.json(['review', run.id, 'work'], { env: { AGENT_ORCH_REVIEW_METHOD: method } });
   await f.finished(run, 'review-work-2');
-  const brief = briefOf(readJson(f.taskFile(run, 'review-work-2')));
+  assert.doesNotMatch(briefOf(readJson(f.taskFile(run, 'review-work-2'))), /review method/, 'fast pass does not include the review method');
+
+  await f.json(['review', run.id, 'work', '--full'], { env: { AGENT_ORCH_REVIEW_METHOD: method } });
+  await f.finished(run, 'review-work-3');
+  const brief = briefOf(readJson(f.taskFile(run, 'review-work-3')));
   assert.match(brief, /## The user's review method/);
   assert.ok(brief.includes(method));
+});
+
+test('review defaults to a fast-pass brief with a 20m timeout, and --full restores the thorough brief with no default timeout', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'solo.txt', 'hello\n');
+
+  const fast = await f.json(['review', run.id, 'work']);
+  await f.finished(run, 'review-work');
+  const fastArgv = readJson(path.join(fast.started.outDir, 'invocation.json')).argv;
+  assert.equal(fastArgv[fastArgv.indexOf('--timeout') + 1], '20m', 'fast pass defaults to 20m timeout');
+  const fastBrief = briefOf(fast.started);
+  for (const text of [
+    'This is a fast pass before a human reviews. Spend about 15 minutes',
+    'Report at most 5 defects, and only ones that break behavior',
+    'a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed',
+    'Leave out style, naming, structure, formatting and test-organisation findings',
+    'one list of at most 5 one-line notes under a `## For the human reviewer` heading, and do not expand on them',
+    'Behavior-breaking defects against the brief\'s goal and done criteria',
+    'Edits to existing tests that weaken or drop what they checked before.',
+    'Whether the checks the author reported cover the change.',
+  ]) assert.ok(fastBrief.includes(text), `fast brief includes: ${text}`);
+  assert.doesNotMatch(fastBrief, /Error paths and edge cases: empty, missing and malformed input/);
+
+  const customTimeout = await f.json(['review', run.id, 'work', '--timeout', '12m']);
+  await f.finished(run, 'review-work-2');
+  const customArgv = readJson(path.join(customTimeout.started.outDir, 'invocation.json')).argv;
+  assert.equal(customArgv[customArgv.indexOf('--timeout') + 1], '12m', 'caller --timeout overrides the 20m default');
+
+  const full = await f.json(['review', run.id, 'work', '--full']);
+  await f.finished(run, 'review-work-3');
+  const fullArgv = readJson(path.join(full.started.outDir, 'invocation.json')).argv;
+  assert.equal(fullArgv.includes('--timeout'), false, '--full sets no default timeout');
+  const fullBrief = briefOf(full.started);
+  assert.ok(fullBrief.includes("against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code."));
+  assert.ok(fullBrief.includes(`## What to check
+
+- Each goal and done criterion of the brief: implemented, connected to its callers, and covered by a test that fails without the change.
+- Edits to existing tests: each must still check what it checked before.
+- Error paths and edge cases: empty, missing and malformed input, failures of what the code calls, and concurrent use.
+- Files changed outside the brief's scope.
+- The checks the author reported: whether they cover the change, and whether their results support it.`));
+  assert.ok(fullBrief.includes(`## Report
+
+Report only defects you reproduced, or can show from the code. Leave out style, naming and formatting notes, and anything you only suspect. For each defect, most severe first, give:
+
+- the file and line;
+- its severity: high (wrong results, lost data, a crash or a security hole), medium (a requirement not met, or an edge case that fails), or low (a minor defect with little effect);
+- a failing input: the command, input or sequence that shows it, and what happens instead of what should;
+- the fix you would make.
+
+Say plainly when you found none. Then list the commands you ran, and what you could not check.`));
+  assert.doesNotMatch(fullBrief, /fast pass|For the human reviewer/);
+});
+
+test('a large diff that touches a shared module stays at complex even on a fast pass', async (t) => {
+  const f = await fixture(t);
+  write(f.repo, 'lib/util.mjs', 'export const one = 1;\n');
+  write(f.repo, 'main.mjs', "import { one } from './lib/util.mjs';\nconsole.log(one);\n");
+  await commit(f, f.repo, 'Add shared module');
+  const run = await f.newRun();
+  await f.start(run, 'big-shared');
+  await f.finished(run, 'big-shared');
+  fs.appendFileSync(path.join(f.repo, 'lib/util.mjs'), numbered(200));
+  const review = await f.json(['review', run.id, 'big-shared']);
+  assert.equal(review.tier, 'complex');
+  assert.match(review.size.text, /with a shared module \(lib\/util\.mjs, imported by main\.mjs\): complex tier/);
+});
+
+test('rework sends only defects, not For the human reviewer notes, and result on the author shows those notes', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'parse.mjs', 'export const parse = (s) => s.split(",");\n');
+  const defect = 'parse.mjs:1 (high): parse("") returns [""] instead of [].';
+  const note1 = '- Consider whether parse should trim whitespace around commas.';
+  const note2 = '- Check whether callers expect a frozen array.';
+  const message = verdict(
+    `1. ${defect}\n\n## For the human reviewer\n\n${note1}\n${note2}\n\n## Commands run\n\n- node --test`,
+    'changes',
+    [defect],
+  );
+  await f.json(['review', run.id, 'work', '--focus', controls({ finalMessage: message })]);
+  await f.finished(run, 'review-work');
+
+  const rework = await f.json(['rework', run.id, 'work']);
+  await f.finished(run, 'work');
+  const reworkBrief = briefOf(readJson(f.taskFile(run, 'work')));
+  assert.ok(reworkBrief.includes(defect), 'rework carries the defect');
+  assert.ok(!reworkBrief.includes('For the human reviewer'), 'rework strips the human reviewer heading');
+  assert.ok(!reworkBrief.includes('trim whitespace'), 'rework strips the human reviewer notes');
+  assert.ok(!reworkBrief.includes('frozen array'), 'rework strips all human reviewer notes');
+
+  const resultText = (await f.command(['result', run.id, 'work'])).stdout;
+  assert.match(resultText, /## For the human reviewer\n- Consider whether parse should trim whitespace around commas\.\n- Check whether callers expect a frozen array\./);
+  const resultJson = await f.json(['result', run.id, 'work']);
+  assert.deepEqual(resultJson.humanReviewerNotes, [note1, note2]);
+  assert.equal(rework.from, 'review-work');
 });

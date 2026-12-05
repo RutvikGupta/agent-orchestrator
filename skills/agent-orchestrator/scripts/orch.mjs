@@ -449,7 +449,7 @@ const specs = {
   accept: { value: ["commit", "note", "unverified"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
-  review: { value: ["agent", "tier", "focus"], bool: ["adopt"] },
+  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full"] },
   rework: { value: ["from", "note", "tier", "why"], bool: ["adopt"] },
   resolve: { value: ["note"], bool: ["adopt"] },
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },
