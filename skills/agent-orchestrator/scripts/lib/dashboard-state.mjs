@@ -13,11 +13,13 @@ import { CLAUDE_PROJECTS, HOME, RUNS_DIR } from "./config.mjs";
 import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
+import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
 import { claudeNativeAgents, listNative, mainRow, mainTranscript } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
 import { DASHBOARD_CALLER, ownershipOf, resetHostView, sessionsEnded } from "./ownership.mjs";
 import { ceilingFor, modelExceedsCeiling, readPolicy } from "./policy.mjs";
 import { exists, isParked, listRuns, listTasks, loadTask, processSnapshot, relayAlive, resumeBlockedMs } from "./runs.mjs";
+import { INBOX_HANDLED_FILE, buildSectionInbox, hasOpenSessionInbox } from "./user-inbox.mjs";
 import { parseDuration, tailText } from "./util.mjs";
 import { totals, totalsText, treeOrder } from "./views.mjs";
 
@@ -254,8 +256,17 @@ function runStamp(run, ownsMain) {
     } catch {}
   };
   stamp(path.join(run.dir, "run.json"));
+  stamp(path.join(run.dir, QUESTIONS_FILE));
+  stamp(path.join(run.dir, ANSWERS_FILE));
+  stamp(path.join(run.dir, INBOX_HANDLED_FILE));
   const dir = path.join(run.dir, "tasks");
-  if (fs.existsSync(dir)) for (const id of fs.readdirSync(dir)) stamp(path.join(dir, id, "task.json"));
+  if (fs.existsSync(dir)) {
+    for (const id of fs.readdirSync(dir)) {
+      stamp(path.join(dir, id, "task.json"));
+      stamp(path.join(dir, id, QUESTIONS_FILE));
+      stamp(path.join(dir, id, ANSWERS_FILE));
+    }
+  }
   if (ownsMain) stamp(mainTranscript(run));
   return latest;
 }
@@ -263,6 +274,7 @@ function runStamp(run, ownsMain) {
 // Whether a run past the board's cap still has a task nobody closed that changed within the idle
 // window: a result awaiting review or a decision that waits on someone. Reads task records only.
 function openWork(run, idleMs, now) {
+  if (hasOpenSessionInbox(run)) return true;
   let ids = [];
   try { ids = fs.readdirSync(path.join(run.dir, "tasks")); } catch { return false; }
   return ids.some((id) => {
@@ -294,6 +306,7 @@ function anyRelayAlive(run) {
 }
 
 function boardIdle(run, tasks, ownsMain, idleMs) {
+  if (hasOpenSessionInbox(run)) return false;
   const counted = tasks.filter((t) => !t.main || ownsMain);
   if (counted.some((t) => t.state === "running")) return false;
   const last = Math.max(Date.parse(run.createdAt) || 0, ...counted.map((t) => t.lastActiveMs || 0));
@@ -633,7 +646,7 @@ export function buildDashboardState() {
   const sectionOf = (run) => {
     const o = rootOf(run).orchestrator;
     const id = o?.sessionId ? `${o.agent}-${o.sessionId}` : run.id;
-    if (!sections.has(id)) sections.set(id, { id, runs: [], main: null, rows: [] });
+    if (!sections.has(id)) sections.set(id, { id, runs: [], main: null, rows: [], records: new Map() });
     return sections.get(id);
   };
   // Runs with a live process (a relay, a park watcher, a wait) are always shown, however old: the
@@ -659,7 +672,7 @@ export function buildDashboardState() {
     // A run whose files haven't changed for AGENT_ORCH_BOARD_IDLE and that has no live relay is
     // idle: skip it without describing its tasks, which reads every task's event log. A new
     // process (a restarted dashboard) would otherwise read every run ever made.
-    if (now - stamp >= idleMs && !anyRelayAlive(run)) {
+    if (now - stamp >= idleMs && !anyRelayAlive(run) && !hasOpenSessionInbox(run)) {
       idleRuns.set(run.id, { stamp, checkedMs: now });
       continue;
     }
@@ -685,6 +698,7 @@ export function buildDashboardState() {
     const p = run.orchestrator?.parentRun && run.orchestrator.parentTask ? { run: run.orchestrator.parentRun, id: run.orchestrator.parentTask }
       : agentHost ? { run: agentHost.run, id: agentHost.task, session: run.orchestrator.sessionId } : null;
     const records = new Map(described.map((t) => [t.id, loadTask(run, t.id)]));
+    for (const [taskId, record] of records) section.records.set(`${run.id}/${taskId}`, record);
     section.rows.push(
       ...described.map((d) => {
         const record = records.get(d.id);
@@ -745,10 +759,11 @@ export function buildDashboardState() {
     });
   }
   for (const sec of sections.values()) sec.rows = foldCommandAgents(sec.rows);
-  const shown = [...sections.values()].map(({ id, runs: secRuns, main, rows }) => {
+  const shown = [...sections.values()].map(({ id, runs: secRuns, main, rows, records }) => {
     const newest = secRuns.find((r) => !nestedIn(r)) || secRuns[0];
     const tasks = markOlder(treeOrder([...(main ? [{ ...main, attention: null }] : []), ...rows]), rowIdle, now).map(boardRow);
     const work = tasks.filter((t) => !t.main);
+    const { inbox, inboxAnswered, digest } = buildSectionInbox({ sectionId: id, secRuns, tasks, records, now, table: table(), liveness, addresseeOf });
     // `parent` names the task that started a nested run, or whose shell started the agent that launched it.
     const parentOf = (r) => (r.orchestrator?.parentRun && r.orchestrator.parentTask ? { run: r.orchestrator.parentRun, task: r.orchestrator.parentTask } : agentHostOf(r));
     return {
@@ -766,6 +781,9 @@ export function buildDashboardState() {
       // (addresseeOf); the page counts and leads with the user's items only. `name` is the task's
       // name (`rename`), which the lane shows in place of its id.
       attention: tasks.filter((t) => t.attention).map((t) => ({ key: t.key, id: t.id, name: t.native ? null : t.name || null, runId: t.run || null, runGoal: secRuns.find((r) => r.id === t.run)?.goal || null, ...t.attention })).sort(byUrgency),
+      inbox,
+      inboxAnswered,
+      digest,
       totals: totals(work),
       totalsText: `${totalsText(totals(work))}${main ? " (without the main session)" : ""}`,
     };

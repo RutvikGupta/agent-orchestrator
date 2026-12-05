@@ -313,22 +313,24 @@ Usage: node orch.mjs <command> [args] [--json]
                                   command task
   inbox RUN TASK [--ack] [--all]  A task's unread messages (--all: every one), with when the agent
                                   reads them; --ack marks them read
-  questions RUN [TASK] [--all]    Every open question that the run's agents (or TASK) asked with ask,
-                                  in full: its id, the task and attempt that asked, when, to whom,
-                                  the whole text, every option and the recommendation, and how to
-                                  answer it. --all also lists the answered ones, each with when and
-                                  by which message, and those whose attempt ended unanswered. With
-                                  no open question it says so; exit 0 either way
+  questions RUN [TASK] [--all]    Every open question or to-do that the run's session or agents
+                                  (or TASK) posted with ask, in full: its id, who asked, when, to
+                                  whom, the whole text, title, link, options, recommendation, and
+                                  how to answer it. --all also lists answered, withdrawn, and
+                                  unanswered items. With none open it says so; exit 0 either way
   reply RUN TASK (TEXT | --file FILE) [--to ID]
                                   The agent answers the user's message (default: the latest it read);
                                   the dashboard shows the answer under it and in the agent's log
-  ask QUESTION [--options "a|b|c"] [--recommend a] [--user]
-                                  A delegated agent asks whoever started it, and keeps working: into
-                                  the parent task's inbox, or, in a top-level run, as a "question"
-                                  for the launching session that wakes its wait on the run (exit 5).
-                                  The user gets it with --user, when the parent cannot take it, or
-                                  once that session is gone. The answer arrives in the asker's inbox
-                                  (the parent runs send); wait for it with nap
+  ask QUESTION [--options "a|b|c"] [--recommend a] [--user] [--run RUN]
+      [--title TEXT] [--link URL] [--todo]
+  ask [--run RUN] (--withdraw ID | --done ID) [--note TEXT]
+                                  Post a question or to-do and keep working. Inside a task, asks
+                                  the parent (or the launching session, waking wait with exit 5);
+                                  with --user or --todo (or at depth 0 with --user --run RUN),
+                                  posts a card to the user's dashboard inbox. A session's wait on
+                                  RUN wakes (exit 6) when the user answers it; an agent gets the
+                                  answer in its inbox. --withdraw withdraws an open item; --done
+                                  marks a to-do done
   tell (TEXT | --file FILE)       A delegated agent sends whoever started it a one-way note, such as
                                   a status update: into the parent task's inbox, or, in a top-level
                                   run, to the launching session's wait on the run, which prints it
@@ -450,7 +452,7 @@ const specs = {
   inbox: { bool: ["ack", "all"] },
   questions: { bool: ["all"] },
   reply: { value: ["to", "file"] },
-  ask: { value: ["options", "recommend"], bool: ["user"] },
+  ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"] },
   tell: { value: ["file"] },
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },

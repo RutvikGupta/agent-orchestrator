@@ -92,7 +92,7 @@ function deliver(command, input, done) {
 // How long an item waits before it goes to the user. A decision or a question stalls an agent that
 // waits on someone, so it goes after AGENT_ORCH_DECISION_ESCALATE_AFTER (default 2 minutes, or the
 // general delay when that is shorter); every other kind after AGENT_ORCH_ESCALATE_AFTER (10 minutes).
-const DECISION_KINDS = new Set(["needs-decision", "question"]);
+const DECISION_KINDS = new Set(["needs-decision", "question", "todo"]);
 export function escalationDelays() {
   const after = parseDuration(process.env.AGENT_ORCH_ESCALATE_AFTER ?? "10m");
   const set = process.env.AGENT_ORCH_DECISION_ESCALATE_AFTER;
@@ -188,6 +188,28 @@ export function createEscalator({ url, broadcast }) {
       if (record.escalatedAt != null || !due) continue;
       changed = true;
       pending.push(notice(item.agent && (item.agentState || item.gone) ? goneText(task.id, item, now - (item.sinceMs || record.since)) : item.reason));
+    }
+    // Inbox cards not already tracked above (session-posted items, task to-dos, extra open --user
+    // questions) notify once through the same path and ledger, never repeated for the same item.
+    for (const section of sections) for (const card of section.inbox || []) {
+      if (card.kind !== "question" && card.kind !== "todo") continue;
+      const run = card.runId || section.id;
+      const taskId = card.task || "session";
+      const key = JSON.stringify([run, taskId, card.attempt || 0, card.kind, card.itemId ?? null]);
+      if (active.has(key)) continue;
+      active.add(key);
+      const reason = card.title ? `${card.title}: ${card.question}` : card.question;
+      if (!records[key]) {
+        records[key] = { run, task: taskId, attempt: card.attempt || 0, kind: card.kind, reason, since: now };
+        changed = true;
+      }
+      const record = records[key];
+      const due = now - record.since >= escalationDelay(card.kind, delays);
+      if (record.escalatedAt != null || !due) continue;
+      changed = true;
+      const title = card.runGoal || section.goal || run;
+      Object.assign(record, { reason, waited: now - record.since, escalatedAt: now, deliveries: {} });
+      pending.push([key, { ...record, url, key: card.targetKey || `${section.id}/${taskId}`, text: `${taskId} · ${title} · ${reason}` }]);
     }
     for (const [key, record] of Object.entries(records)) {
       if (record.escalatedAt == null && record.agentNoticeAt == null && !active.has(key)) {

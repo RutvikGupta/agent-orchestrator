@@ -95,6 +95,45 @@ The box under a task's details sends it a message (`references/messages.md`).
   "Not interrupted: …" with the reason. When another interrupt is already resuming the session, it
   says so.
 
+## The inbox
+
+The **Inbox** sits at the top of the board, above every digest, lane and run table. It holds one card
+for each open item that needs the user:
+
+- questions posted with `$ORCH ask --user`, and task questions passed up to the user by the
+  addressee rules;
+- handed-back decisions (`needs-decision`) that reach the user;
+- usage-limit stops;
+- user questions and to-dos posted by a session or task with `$ORCH ask --user --run <run>` or
+  `--todo` (`references/messages.md`, "Questions").
+
+Open cards sort oldest first so a decision never sits below routine updates. Each card shows who
+asks (run, task or session, agent), the whole question without truncation, an optional title and
+link, each option as a button with the recommendation marked, a **Done** button on to-dos, its age,
+one context link to jump to the asking task's row (or main session row), and a free-text reply box.
+Items belonging to an agent stay in the attention lane, not in the inbox.
+
+- **Answering in place.** Clicking an option, clicking **Done**, or submitting the reply box posts
+  to `POST /api/inbox/answer` (using the same send key, `Origin`, loopback `Host` and JSON checks as
+  `/api/send`). An answer to a delegated agent reaches its inbox exactly as `send` delivers it; an
+  answer to a session item, handed-back decision, or session-owned usage limit writes a message that
+  wakes `wait` on the run (exit 6) in full with the item's id. The card then moves into the
+  collapsed **Answered** list with its answer and time.
+- **One notification and a digest.** Each open inbox card notifies the user once through the
+  existing escalation path (`escalations.json`, browser notification, macOS notification, and
+  `notify.json`) and is never repeated for the same item. Routine completions (finished tasks
+  awaiting their orchestrator's review) raise no user notification and appear below the inbox as one
+  collapsed digest line per run (`N finished since you looked`) that expands to task links.
+- **API shape (`/api/state`).** Each section keeps all existing fields and adds:
+  - `inbox`: open user cards, oldest first, each `{id, itemId, kind, source, runId, runGoal, task,
+    taskName, agent, attempt, targetKey, title, question, options, recommend, link, sinceMs, time,
+    passed, agentGone, state}` (`kind` is `"question"`, `"todo"`, `"needs-decision"` or
+    `"usage-limit"`; `source` is `"session"` or `"task"`).
+  - `inboxAnswered`: answered cards, newest first, adding `answeredAt`, `answer` and `answeredVia`.
+  - `digest`: per-run routine completions, each `{runId, runGoal, count, latestMs, tasks}` where
+    each task has `{key, id, name, agent, outcome, finishedMs}`.
+  - The header's `N need attention` badge counts open inbox cards.
+
 ## The attention lane
 
 It lists what needs someone: questions from running agents, decisions, failures, results awaiting

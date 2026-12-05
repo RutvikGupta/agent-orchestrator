@@ -149,7 +149,7 @@ function shownToUser(run, task, dir) {
 // with { id, delivery, reaches }: the message's id and how it would reach the agent. `ask` records
 // its question there, so the question exists before its notice can be read. If it throws, nothing
 // is written and the error propagates.
-export function deliverMessage(run, id, text, { from = null, images = [], steer = false, wakeIdle = false, kind = null, about = null, caller = null, prepare = null } = {}) {
+export function deliverMessage(run, id, text, { from = null, images = [], steer = false, wakeIdle = false, kind = null, about = null, caller = null, prepare = null, forQuestion = null } = {}) {
   const task = loadTask(run, id);
   if (!task) throw new SendError(`no task ${id} in run ${run.id}`, 404);
   text = String(text ?? "").trim();
@@ -193,7 +193,7 @@ export function deliverMessage(run, id, text, { from = null, images = [], steer 
   const plan = alive && (steer || (wakeIdle && row?.idle)) ? planSteer(task, row) : null;
   const g = plan?.stop || plan?.resume ? guard(run, `steer task ${id} of run ${run.id}`, caller ? { caller } : {}) : null;
   const claim = plan?.resume ? claimResume(task, "interrupt", { by: actorLabel(g.actor), ...plan.resume }) : null;
-  const answers = from === "user" ? shownToUser(run, task, dir) : [];
+  const answers = forQuestion ? [forQuestion] : !kind && from === "user" ? shownToUser(run, task, dir) : [];
   // A parked task's watcher resumes it within seconds, unless its last try was refused: then the
   // message is only stored, and the note says why instead of promising a resume.
   const blocked = parked ? resumeBlock(task) : null;
@@ -215,7 +215,7 @@ export function deliverMessage(run, id, text, { from = null, images = [], steer 
   }
   // The orch task whose shell sends the message, if any (finish-notice.mjs, callerTask).
   const by = !from && !kind && process.env.AGENT_ORCH_RUN && process.env.AGENT_ORCH_TASK ? `${process.env.AGENT_ORCH_RUN}/${process.env.AGENT_ORCH_TASK}` : null;
-  const message = appendMessage(dir, task.attempt || 1, sent, { id: messageId, from, by: by === `${run.id}/${id}` ? null : by, body: text, images: paths, steered: plan?.stop ? plan.stop.command : null, steeredBy: g?.actor ?? null, kind, about, answers });
+  const message = appendMessage(dir, task.attempt || 1, sent, { id: messageId, from, by: by === `${run.id}/${id}` ? null : by, body: text, images: paths, steered: plan?.stop ? plan.stop.command : null, steeredBy: g?.actor ?? null, kind, about, answers, forQuestion });
   // A typed message may answer the task's questions: append the answers it gives to answers.jsonl
   // now (recordAnswers). A notice (`kind`) never answers. A failed write loses nothing, since
   // answerOf finds the answer from the messages, so it never fails the send.
