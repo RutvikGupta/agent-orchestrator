@@ -3,7 +3,7 @@
 
 import path from "node:path";
 import { CLI_PATH } from "./config.mjs";
-import { compact, shortText, table } from "./format.mjs";
+import { compact, formatElapsed, shortText, table } from "./format.mjs";
 import { listNative, mainRow } from "./native.mjs";
 import { noticeText, ownershipOf, readOnlyMark, unseenNotices } from "./ownership.mjs";
 import { reviveParked } from "./park.mjs";
@@ -50,7 +50,7 @@ function statusRows(tasks) {
     elapsed: t.elapsed,
     steps: t.steps,
     tokens: t.tokensIn || t.tokensOut ? `${t.tokensExact ? "" : "~"}${compact(t.tokensIn)}/${compact(t.tokensOut)}` : noTokens(t),
-    now: shortText(`${stuckMarker(t)}${t.now ?? ""}`, 70),
+    now: shortText(`${stuckMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
   }));
 }
 
@@ -63,6 +63,11 @@ function noTokens(t) {
 // "stuck: `npm test` failed 3× · " before a stuck task's activity; empty otherwise.
 function stuckMarker(t) {
   return t.stuck ? `stuck: \`${shortText(t.stuck.command, 30)}\` failed ${t.stuck.failures}× · ` : "";
+}
+
+// "held 47m00s · " before a held write task's activity; empty otherwise.
+function heldMarker(t) {
+  return t.held ? `held ${formatElapsed(t.held.ms)} · ` : "";
 }
 
 // `notices` are the owner's unseen notices (ownership.mjs) that `wait` already read; by default

@@ -7,7 +7,7 @@ import { runningConflicts } from '../scripts/lib/plan.mjs';
 
 function entry(f, id, extra = {}, config = { hold: true }) {
   return { id, goal: `Build ${id}`, owns: [`src/${id}`], dependsOn: [], agent: 'claude', tier: 'complex',
-    why: 'Fixture plan', brief: f.brief(id, config), ...extra };
+    why: 'Fixture plan', checkpoint: 'Fixture checkpoint', brief: f.brief(id, config), ...extra };
 }
 async function plan(f, run, tasks) {
   const file = path.join(f.root, 'plan-input.json');
@@ -74,7 +74,7 @@ test('later attempts bypass plan membership and dependency checks while first st
     await f.start(run, id, { flags: ['--read-only'] });
     await f.finished(run, id);
   }
-  await plan(f, run, [entry(f, 'producer'), entry(f, 'waiting', { dependsOn: ['producer'], readOnly: true, owns: [] }),
+  await plan(f, run, [entry(f, 'producer', { whole: 'Fixture single-task plan' }), entry(f, 'waiting', { dependsOn: ['producer'], readOnly: true, owns: [] }),
     entry(f, 'new', { dependsOn: ['producer'], readOnly: true, owns: [] })]);
   for (const id of ['old', 'waiting']) {
     const resumed = await f.start(run, id, { flags: ['--read-only'] });
@@ -136,7 +136,7 @@ test('follow retries a transient failure from a task started before its plan, an
   const run = await f.newRun();
   await f.start(run, 'retry-old', { flags: ['--read-only'], config: { status: 'failed', error: 'HTTP 503' } });
   await f.finished(run, 'retry-old');
-  await plan(f, run, [entry(f, 'writer')]);
+  await plan(f, run, [entry(f, 'writer', { whole: 'Fixture single-task plan' })]);
   const first = await f.command(['dispatch', run.id, '--follow', '--json']);
   assert.match(first.stderr, /retried retry-old/);
   assert.equal(task(f, run, 'retry-old').attempt, 2);
@@ -173,7 +173,7 @@ test('follow revives a parked watcher appearing during a poll', async (t) => {
   const run = await f.newRun();
   const sitter = await f.start(run, 'sitter');
   await f.finished(run, 'sitter');
-  await plan(f, run, [entry(f, 'writer')]);
+  await plan(f, run, [entry(f, 'writer', { whole: 'Fixture single-task plan' })]);
   await follow(f, run, [async () => {
     seedPark(f, run, sitter);
   }, async () => {
@@ -199,7 +199,7 @@ test('a park watcher resumes a parked task that started before the run acquired 
     const row = (await f.json(['status', run.id])).tasks.find((x) => x.id === 'sitter');
     return row?.phase === 'parked' && row.parked.watcher === 'alive';
   }, 'task did not park');
-  await plan(f, run, [entry(f, 'writer')]);
+  await plan(f, run, [entry(f, 'writer', { whole: 'Fixture single-task plan' })]);
   await f.command(['dispatch', run.id]);
   await f.ready(task(f, run, 'writer'));
   await f.command(['send', run.id, 'sitter', 'Check the latest update']);

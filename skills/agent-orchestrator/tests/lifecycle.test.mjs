@@ -17,7 +17,7 @@ function entry(run, id, extra = {}, config = {}) {
   return {
     id, goal: `Build ${id}`, type: 'implement', owns: [`src/${id}/`], uses: [], produces: [], resources: [],
     dependsOn: [], agent: 'claude', tier: 'complex', why: 'Fixture assessment', readOnly: false,
-    brief: brief(run, id, config), ...extra,
+    checkpoint: 'Fixture checkpoint', brief: brief(run, id, config), ...extra,
   };
 }
 
@@ -526,7 +526,7 @@ test('a refused task uses no slot: dispatch starts the next ready task instead',
 test('re-planning keeps the owned paths and resources a running task started with', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  const first = entry(run, 'first', { owns: ['src/first/'], resources: ['port:8080'] }, { delayMs: 30_000 });
+  const first = entry(run, 'first', { owns: ['src/first/'], resources: ['port:8080'], whole: 'Fixture single-task plan' }, { delayMs: 30_000 });
   await f.command(['plan', run.id, planFile(f, 'one', { goal: 'Reserve', tasks: [first] })]);
   await f.command(['dispatch', run.id]);
   await f.ready(readJson(f.taskFile(run, 'first')));
@@ -591,7 +591,7 @@ test('dispatch refuses a read-only task whose checkout lacks work integrated int
   const run = await f.newRun();
   await f.command(['plan', run.id, planFile(f, 'plan', {
     goal: 'Review the producer',
-    tasks: [entry(run, 'producer'), entry(run, 'review', { type: 'review', readOnly: true, owns: [], dependsOn: ['producer'] })],
+    tasks: [entry(run, 'producer', { whole: 'Fixture single-task plan' }), entry(run, 'review', { type: 'review', readOnly: true, owns: [], dependsOn: ['producer'] })],
   })]);
   await f.command(['dispatch', run.id]);
   await f.finished(run, 'producer');

@@ -109,7 +109,7 @@ test('a detached run records a squash-merged PR whose head is the accepted commi
   const plan = path.join(s.f.root, 'plan.json');
   const entry = (id, dependsOn = []) => ({
     id, dependsOn, goal: `Build ${id}`, type: 'implement', owns: [`${id}/`],
-    agent: 'claude', tier: 'complex', why: 'Fixture plan', brief: s.f.brief(id),
+    agent: 'claude', tier: 'complex', why: 'Fixture plan', checkpoint: 'Fixture checkpoint', brief: s.f.brief(id),
   });
   writeJson(plan, { goal: 'Use the integrated work', tasks: [entry('writer'), entry('followup', ['writer'])] });
   await s.f.command(['plan', s.run.id, plan]);

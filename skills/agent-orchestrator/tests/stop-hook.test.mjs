@@ -247,7 +247,7 @@ test('a closed task never blocks, accepted or not, even a write task of the plan
     const brief = `briefs/${id}.md`;
     fs.writeFileSync(path.join(run.dir, brief), `Planned task ${id}.\n<!-- fake-relay {} -->\n`);
     return { id, goal: `Build ${id}`, type: 'implement', owns: [`src/${id}/`], uses: [], produces: [], resources: [],
-      dependsOn: [], agent: 'claude', tier: 'complex', why: 'Fixture assessment', readOnly: false, brief };
+      dependsOn: [], agent: 'claude', tier: 'complex', why: 'Fixture assessment', readOnly: false, checkpoint: 'Fixture checkpoint', brief };
   });
   fs.writeFileSync(planFile, JSON.stringify({ goal: 'Ship it', tasks }));
   await f.command(['plan', run.id, planFile]);
