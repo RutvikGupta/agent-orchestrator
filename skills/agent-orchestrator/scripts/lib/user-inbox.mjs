@@ -14,6 +14,7 @@ import path from "node:path";
 import { asksDecision } from "./briefs.mjs";
 import { SendError, deliverMessage } from "./commands/inbox.mjs";
 import { TASK_ID } from "./config.mjs";
+import { addresseeOf as currentAddresseeOf } from "./dashboard-state.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine } from "./format.mjs";
 import { ANSWERS_FILE, QUESTIONS_FILE, answerOf, readInbox, readQuestions } from "./inbox.mjs";
@@ -136,22 +137,29 @@ export function markTodoDone(dir, id, { note = null } = {}) {
 }
 
 // Extract the full question, options and recommendation from a needs-decision task row.
-function decisionDetails(t) {
+// Each handed-back decision of an attempt gets its own index, question, options and recommendation.
+function decisionItems(t) {
   const structured = Array.isArray(t.report?.decisions) ? t.report.decisions.filter(asksDecision) : [];
   if (structured.length) {
-    const first = structured[0];
-    if (first && typeof first === "object") {
-      const question = structured.map((d) => (typeof d === "string" ? d : d?.question || "")).filter(Boolean).join("\n\n");
-      const options = Array.isArray(first.options) ? first.options.map((o) => String(o).trim()).filter(Boolean) : [];
-      const recommend = first.recommendation ? String(first.recommendation).trim() : null;
-      return { question: question || "Read its final message", options, recommend };
-    }
-    return { question: structured.map(String).join("\n\n"), options: [], recommend: null };
+    return structured.map((d, index) => {
+      if (d && typeof d === "object") {
+        const question = String(d.question || "").trim() || "Read its final message";
+        const options = Array.isArray(d.options) ? d.options.map((o) => String(o).trim()).filter(Boolean) : [];
+        const recommend = d.recommendation ? String(d.recommendation).trim() : null;
+        return { index, question, options, recommend };
+      }
+      return { index, question: String(d).trim() || "Read its final message", options: [], recommend: null };
+    });
   }
   if (Array.isArray(t.decisions) && t.decisions.length) {
-    return { question: t.decisions.join("\n"), options: [], recommend: null };
+    return t.decisions.map((line, index) => ({
+      index,
+      question: String(line).trim() || "Read its final message",
+      options: [],
+      recommend: null,
+    }));
   }
-  return { question: String(t.finalMessage || t.attention?.reason || "Read its final message"), options: [], recommend: null };
+  return [{ index: 0, question: String(t.finalMessage || t.attention?.reason || "Read its final message"), options: [], recommend: null }];
 }
 
 const agentGoneLine = (to) => (to?.agent && (to.agentState || to.gone) ? `${to.agent} ${to.agentState || `is gone (${to.gone})`}` : null);
@@ -311,31 +319,36 @@ export function buildSectionInbox({ sectionId, secRuns, tasks, records, now, tab
     }
 
     if (t.attention?.kind === "needs-decision" && t.attention?.to === "user") {
-      const { question, options, recommend } = decisionDetails(t);
+      const handled = handledByRun.get(t.run);
       const sinceMs = t.attention.sinceMs || t.lastActiveMs || 0;
-      open.push({
-        id: `d:${t.run}:${t.id}:${t.attempt || 1}`,
-        itemId: `${t.id}:${t.attempt || 1}`,
-        kind: "needs-decision",
-        source: "task",
-        runId: t.run,
-        runGoal: run?.goal || null,
-        task: t.id,
-        taskName: t.name || null,
-        agent: t.agent,
-        attempt: t.attempt || 1,
-        targetKey,
-        title: null,
-        question,
-        options,
-        recommend,
-        link: null,
-        sinceMs,
-        time: sinceMs ? new Date(sinceMs).toISOString() : null,
-        passed: t.attention.passed || [],
-        agentGone: agentGoneLine(t.attention),
-        state: "open",
-      });
+      const attempt = t.attempt || 1;
+      for (const d of decisionItems(t)) {
+        const cardId = `d:${t.run}:${t.id}:${attempt}:${d.index}`;
+        if (handled?.has(cardId)) continue;
+        open.push({
+          id: cardId,
+          itemId: `${t.id}:${attempt}:${d.index}`,
+          kind: "needs-decision",
+          source: "task",
+          runId: t.run,
+          runGoal: run?.goal || null,
+          task: t.id,
+          taskName: t.name || null,
+          agent: t.agent,
+          attempt,
+          targetKey,
+          title: null,
+          question: d.question,
+          options: d.options,
+          recommend: d.recommend,
+          link: null,
+          sinceMs,
+          time: sinceMs ? new Date(sinceMs).toISOString() : null,
+          passed: t.attention.passed || [],
+          agentGone: agentGoneLine(t.attention),
+          state: "open",
+        });
+      }
     }
 
     if (t.attention?.label === "usage limit") {
@@ -402,11 +415,11 @@ export function buildSectionInbox({ sectionId, secRuns, tasks, records, now, tab
 }
 
 // Answer an inbox card from the dashboard (POST /api/inbox/answer).
-export function answerInboxItem(run, { id, answer = "", done = false, caller = DASHBOARD_CALLER }) {
+export function answerInboxItem(run, { id, answer = "", done = false, caller = DASHBOARD_CALLER, addresseeOf = currentAddresseeOf }) {
   if (typeof id !== "string" || !id) throw new SendError("missing inbox item id", 400);
   const parts = id.split(":");
-  if (parts.length !== 4) throw new SendError("bad inbox item id", 400);
-  const [prefix, runId, target, rest] = parts;
+  if (parts.length !== 4 && !(parts.length === 5 && parts[0] === "d")) throw new SendError("bad inbox item id", 400);
+  const [prefix, runId, target, rest, extra] = parts;
   if (runId !== run.id) throw new SendError("inbox item does not belong to this run", 400);
   const rawAnswer = typeof answer === "string" ? answer.trim() : "";
 
@@ -449,6 +462,15 @@ export function answerInboxItem(run, { id, answer = "", done = false, caller = D
     if (q.withdrawnAt) throw new SendError(`inbox item ${rest} was withdrawn`, 409);
     if (answerOf(q, readInbox(dir))) throw new SendError(`inbox item ${rest} is already answered`, 409);
     const isTodo = q.kind === "todo";
+    if (!isTodo) {
+      if (task.closedAt || (Number.isInteger(q.attempt) && q.attempt !== (task.attempt || 1))) {
+        throw new SendError(`inbox item ${rest} is no longer open on the current attempt`, 409);
+      }
+      if (q.to !== "user") {
+        const to = addresseeOf(run, task, { question: { to: q.to } }, { kind: "question", label: "question", reason: q.question });
+        if (to.to !== "user") throw new SendError(`inbox item ${rest} now belongs to ${to.agent || "an agent"}`, 409);
+      }
+    }
     const text = rawAnswer || (done && isTodo ? "Done" : "");
     if (!text) throw new SendError("the answer is empty", 400);
     const alive = relayAlive(task.pid, task.startedAt, task.outDir);
@@ -461,6 +483,18 @@ export function answerInboxItem(run, { id, answer = "", done = false, caller = D
         caller,
         forQuestion: q.id,
       });
+      // Persist completion against the original item id even if the task changed attempts.
+      if (!readQuestions(dir).find((x) => x.id === q.id)?.answeredAt) {
+        const entry = {
+          question: q.id,
+          answeredAt: sent.message.time,
+          answerMessage: sent.message.id,
+          answer: text,
+          via: "dashboard",
+          ...(isTodo ? { done: true } : {}),
+        };
+        fs.appendFileSync(path.join(dir, ANSWERS_FILE), `${JSON.stringify(entry)}\n`);
+      }
       return {
         id,
         itemId: q.id,
@@ -481,7 +515,9 @@ export function answerInboxItem(run, { id, answer = "", done = false, caller = D
 
   // Handed-back decision reaching the user.
   if (prefix === "d") {
-    if (!TASK_ID.test(target) || !/^[1-9]\d*$/.test(rest)) throw new SendError("bad decision item id", 400);
+    if (!TASK_ID.test(target) || !/^[1-9]\d*$/.test(rest) || (extra !== undefined && !/^\d+$/.test(extra))) {
+      throw new SendError("bad decision item id", 400);
+    }
     const attempt = Number(rest);
     const task = loadTask(run, target);
     if (!task) throw new SendError(`no task ${target} in run ${run.id}`, 404);
@@ -490,41 +526,57 @@ export function answerInboxItem(run, { id, answer = "", done = false, caller = D
     if (row.state !== "needs-decision" || row.attempt !== attempt) {
       throw new SendError(`task ${target} has no open decision on attempt ${attempt}`, 409);
     }
-    const details = decisionDetails(row);
-    const g = guard(run, `resolve task ${target} of run ${run.id}`, { caller });
+    const to = addresseeOf(run, task, row, { kind: "needs-decision", label: "needs decision", reason: "" });
+    if (to.to !== "user") throw new SendError(`decision ${id} now belongs to ${to.agent || "an agent"}`, 409);
+    const items = decisionItems(row);
+    if (extra === undefined && items.length > 1) {
+      throw new SendError(`decision ${id} has multiple open questions; specify the decision index`, 400);
+    }
+    const index = extra === undefined ? 0 : Number(extra);
+    const item = items[index];
+    if (!item) throw new SendError(`unknown decision ${id}`, 404);
+    const cardId = `d:${run.id}:${target}:${attempt}:${index}`;
+    const handled = readInboxHandled(run);
+    if (handled.has(cardId)) throw new SendError(`decision ${cardId} is already answered`, 409);
     const answeredAt = new Date().toISOString();
-    const note = firstLine(rawAnswer, 200) || "Answered on dashboard";
-    saveTask(run, {
-      ...task,
-      decisionResolvedAt: answeredAt,
-      decisionResolvedAttempt: attempt,
-      decisionNote: note,
-      resolvedBy: USER_DASHBOARD,
-    });
-    recordChange(run, g, { task: target, attempt, action: "marked resolved" });
+    const allDone = items.every((d) => d.index === index || handled.has(`d:${run.id}:${target}:${attempt}:${d.index}`));
+    if (allDone) {
+      const g = guard(run, `resolve task ${target} of run ${run.id}`, { caller });
+      const combined = items.map((d) => (d.index === index ? rawAnswer : handled.get(`d:${run.id}:${target}:${attempt}:${d.index}`)?.answer || "")).filter(Boolean).join("; ");
+      const note = firstLine(combined || rawAnswer, 200) || "Answered on dashboard";
+      saveTask(run, {
+        ...task,
+        decisionResolvedAt: answeredAt,
+        decisionResolvedAttempt: attempt,
+        decisionNote: note,
+        resolvedBy: USER_DASHBOARD,
+      });
+      recordChange(run, g, { task: target, attempt, action: "marked resolved" });
+    }
     const msg = appendSessionMessage(run, {
-      item: id,
+      item: cardId,
       task: target,
       kind: "inbox-answer",
+      question: item.question,
       text: rawAnswer,
     });
     appendInboxHandled(run, {
-      id,
-      itemId: `${target}:${attempt}`,
+      id: cardId,
+      itemId: `${target}:${attempt}:${index}`,
       kind: "needs-decision",
       task: target,
       agent: task.agent,
       attempt,
-      question: details.question,
-      options: details.options,
-      recommend: details.recommend,
+      question: item.question,
+      options: item.options,
+      recommend: item.recommend,
       since: row.lastActiveMs ? new Date(row.lastActiveMs).toISOString() : answeredAt,
       answeredAt,
       answer: rawAnswer,
       via: "dashboard",
       message: msg.id,
     });
-    return { id, itemId: `${target}:${attempt}`, answeredAt, answer: rawAnswer, message: msg.id };
+    return { id: cardId, itemId: `${target}:${attempt}:${index}`, answeredAt, answer: rawAnswer, message: msg.id, resolved: allDone };
   }
 
   // Usage-limit item.
@@ -538,6 +590,9 @@ export function answerInboxItem(run, { id, answer = "", done = false, caller = D
     const text = rawAnswer || (done ? "Acknowledged" : "");
     if (!text) throw new SendError("the answer is empty", 400);
     const row = describe(run, task);
+    if (row.attempt !== attempt || !row.limitHit) {
+      throw new SendError(`task ${target} has no open usage-limit stop on attempt ${attempt}`, 409);
+    }
     const answeredAt = new Date().toISOString();
     let msgId = null;
     const parent = parentOf(run, task);
@@ -547,6 +602,8 @@ export function answerInboxItem(run, { id, answer = "", done = false, caller = D
         try {
           const sent = deliverMessage(parentRun, parent.task, `User response on usage limit for ${run.id}/${target}: ${text}`, {
             from: "user",
+            kind: "usage-limit",
+            about: { run: run.id, task: target, attempt, item: id },
             wakeIdle: true,
             caller,
           });

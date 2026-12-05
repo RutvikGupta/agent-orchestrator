@@ -222,14 +222,14 @@ test('answering cards in place reaches a delegated agent inbox and wakes a sessi
     return found?.inbox.some((c) => c.kind === 'needs-decision') && found?.inbox.some((c) => c.kind === 'usage-limit') ? found : null;
   }, 'decision and usage-limit cards did not appear');
 
-  const resDec = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: `d:${run.id}:decider:1`, answer: 'keep' }, { token });
+  const resDec = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: `d:${run.id}:decider:1:0`, answer: 'keep' }, { token });
   assert.equal(resDec.status, 200);
   const resLim = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: `l:${run.id}:limited:1`, answer: 'Switch to codex' }, { token });
   assert.equal(resLim.status, 200);
   // Close both finished tasks so wait sees the session messages cleanly (exit 6).
   await f.command(['close', run.id, 'decider', 'limited']);
   const waitBoth = JSON.parse((await f.command(['wait', run.id, '--timeout', '15s', '--json'], { code: 6 })).stdout);
-  assert.ok(waitBoth.inboxAnswers.some((m) => m.item === `d:${run.id}:decider:1` && m.text === 'keep'));
+  assert.ok(waitBoth.inboxAnswers.some((m) => m.item === `d:${run.id}:decider:1:0` && m.text === 'keep'));
   assert.ok(waitBoth.inboxAnswers.some((m) => m.item === `l:${run.id}:limited:1` && m.text === 'Switch to codex'));
 
   const afterAll = await eventually(async () => {
@@ -562,4 +562,204 @@ test('dashboard UI renders inbox cards oldest-first above digest and lane, answe
   assert.ok(ansRows.some((r) => r.textContent.includes('opt-b')));
   assert.ok(ansRows.some((r) => r.textContent.includes('Done')));
   assert.ok(ansRows.some((r) => r.textContent.includes('Looks good, ship it.')));
+});
+
+test('stale card returns 409 once ownership returns to the launching session', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('stale-card');
+  const sessEnv = f.launchingSession(run, 'staleses-0001', 'claude');
+  // Session is away (last wait well past grace), so its question passes up to the user.
+  const staleAt = new Date(Date.now() - 3_600_000).toISOString();
+  writeJson(path.join(run.dir, 'main-wait.json'), { pid: process.pid, at: staleAt });
+  const meta = readJson(path.join(run.dir, 'run.json'));
+  writeJson(path.join(run.dir, 'run.json'), { ...meta, createdAt: staleAt });
+
+  const asker = await f.start(run, 'asker', { config: { hold: true }, flags: ['--read-only'], env: sessEnv });
+  await f.ready(asker);
+  const q = await f.json(['ask', 'Should I drop the cache?'], { env: asTask(run, 'asker') });
+
+  const dash = await f.dashboard();
+  const token = tokenOf(f);
+  const cardId = `q:${run.id}:asker:${q.id}`;
+  await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    return sections.flatMap((s) => s.inbox || []).some((c) => c.id === cardId);
+  }, 'passed-up question card did not appear while session was away');
+
+  // Launching session resumes waiting -> ownership returns to the agent.
+  waitedNow(run);
+  await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    return !sections.flatMap((s) => s.inbox || []).some((c) => c.id === cardId);
+  }, 'question card did not return to the agent after wait resumed');
+
+  // Submitting the stale card must fail with 409 and leave the question open.
+  const staleRes = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: cardId, answer: 'yes' }, { token });
+  assert.equal(staleRes.status, 409);
+  const listed = await f.json(['questions', run.id, 'asker']);
+  assert.equal(listed.questions.find((x) => x.id === q.id)?.state, 'open');
+  const inbox = await f.json(['inbox', run.id, 'asker']);
+  assert.equal(inbox.messages.length, 0);
+});
+
+test('usage-limit reply on nested child wakes parent without answering parent open question', async (t) => {
+  const f = await fixture(t);
+  const parent = await f.newRun('parent-limit');
+  f.launchingSession(parent, null, 'terminal');
+  const lead = await f.start(parent, 'lead', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(lead);
+  const leadEnv = asTask(parent, 'lead');
+  const parentQ = await f.json(['ask', 'May I remove the old files?', '--user'], { env: leadEnv });
+
+  const child = await f.newRun('child-limit', leadEnv);
+  await f.start(child, 'sub', { config: { status: 'failed', error: 'Usage limit reached for this window' }, flags: ['--read-only'], env: leadEnv });
+  await f.finished(child, 'sub');
+
+  const dash = await f.dashboard();
+  const token = tokenOf(f);
+  const limitId = `l:${child.id}:sub:1`;
+  await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    const open = sections.flatMap((s) => s.inbox || []);
+    return open.some((c) => c.id === limitId) && open.some((c) => c.itemId === parentQ.id);
+  }, 'child usage-limit and parent question cards did not appear');
+
+  const res = await postJson(dash.url, '/api/inbox/answer', { run: child.id, id: limitId, answer: 'Use the other agent' }, { token });
+  assert.equal(res.status, 200);
+
+  // Parent received the usage-limit notice, while its unrelated open question remains open.
+  const leadInbox = await f.json(['inbox', parent.id, 'lead']);
+  assert.ok(leadInbox.messages.some((m) => m.text.includes('Use the other agent')));
+  const leadQs = await f.json(['questions', parent.id, 'lead']);
+  assert.equal(leadQs.questions.find((x) => x.id === parentQ.id)?.state, 'open');
+  const sec = await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    const found = sections.find((s) => s.runs.some((r) => r.id === parent.id));
+    return found && !found.inbox.some((c) => c.id === limitId) ? found : null;
+  }, 'usage-limit card did not leave inbox');
+  assert.ok(sec.inbox.some((c) => c.itemId === parentQ.id), 'parent open question must remain open in inbox');
+});
+
+test('multiple handed-back decisions produce separate cards and resolve only when all are answered', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('multi-decision');
+  f.launchingSession(run, null, 'terminal');
+  await f.start(run, 'decider', {
+    config: {
+      finalMessage: 'NEEDS DECISION:\nWhich region?\nWhen to release?\n```orch-result\n{"outcome":"partial","changed":[],"checks":[],"decisions":[{"question":"Which region?","options":["east","west"],"recommendation":"east"},{"question":"When to release?","options":["now","later"],"recommendation":"later"}],"unresolved":[]}\n```',
+    },
+    flags: ['--read-only'],
+  });
+  await f.finished(run, 'decider');
+
+  const dash = await f.dashboard();
+  const token = tokenOf(f);
+  const cards = await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    const found = sections.flatMap((s) => s.inbox || []).filter((c) => c.kind === 'needs-decision' && c.task === 'decider');
+    return found.length === 2 ? found : null;
+  }, 'two separate decision cards did not appear');
+
+  const regionCard = cards.find((c) => c.question === 'Which region?');
+  const releaseCard = cards.find((c) => c.question === 'When to release?');
+  assert.ok(regionCard && releaseCard);
+  assert.notEqual(regionCard.id, releaseCard.id);
+  assert.deepEqual(regionCard.options, ['east', 'west']);
+  assert.equal(regionCard.recommend, 'east');
+  assert.deepEqual(releaseCard.options, ['now', 'later']);
+  assert.equal(releaseCard.recommend, 'later');
+
+  // Answering the first decision must leave the second open and keep the task unresolved.
+  const r1 = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: regionCard.id, answer: 'east' }, { token });
+  assert.equal(r1.status, 200);
+  const mid = await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    const found = sections.find((s) => s.runs.some((r) => r.id === run.id));
+    return found && found.inboxAnswered.some((c) => c.id === regionCard.id) ? found : null;
+  }, 'first decision did not move to inboxAnswered');
+  assert.deepEqual(mid.inbox.map((c) => c.id), [releaseCard.id]);
+  const taskMid = readJson(path.join(run.dir, 'tasks', 'decider', 'task.json'));
+  assert.equal(taskMid.decisionResolvedAt ?? null, null);
+
+  // Answering the second decision resolves the attempt and leaves zero open cards.
+  const r2 = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: releaseCard.id, answer: 'now' }, { token });
+  assert.equal(r2.status, 200);
+  const after = await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    const found = sections.find((s) => s.runs.some((r) => r.id === run.id));
+    return found && found.inbox.length === 0 && found.inboxAnswered.length === 2 ? found : null;
+  }, 'second decision did not complete resolution');
+  assert.ok(after.inboxAnswered.some((c) => c.id === regionCard.id && c.answer === 'east'));
+  assert.ok(after.inboxAnswered.some((c) => c.id === releaseCard.id && c.answer === 'now'));
+  const taskAfter = readJson(path.join(run.dir, 'tasks', 'decider', 'task.json'));
+  assert.ok(taskAfter.decisionResolvedAt, 'task should be resolved once all decisions are answered');
+});
+
+test('delegated to-do completed after task retry closes the card and rejects duplicate delivery', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('todo-retry');
+  f.launchingSession(run, null, 'terminal');
+
+  const w1 = await f.start(run, 'worker', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(w1);
+  const todo = await f.json(['ask', 'Verify staging deploy', '--todo', '--title', 'Staging check'], { env: asTask(run, 'worker') });
+  f.release(w1);
+  await f.finished(run, 'worker');
+
+  // Resume the worker into attempt 2 while the attempt-1 to-do is still open.
+  const w2 = await f.start(run, 'worker', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(w2);
+
+  const dash = await f.dashboard();
+  const token = tokenOf(f);
+  const cardId = `q:${run.id}:worker:${todo.id}`;
+  await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    return sections.flatMap((s) => s.inbox || []).some((c) => c.id === cardId);
+  }, 'attempt-1 to-do did not stay visible in attempt 2');
+
+  const first = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: cardId, done: true }, { token });
+  assert.equal(first.status, 200);
+  const sec = await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    const found = sections.find((s) => s.runs.some((r) => r.id === run.id));
+    return found && found.inbox.length === 0 && found.inboxAnswered.some((c) => c.id === cardId) ? found : null;
+  }, 'to-do card did not close after Done in attempt 2');
+  assert.equal(sec.inbox.length, 0);
+
+  // Clicking Done again must fail with 409 and NOT deliver a second copy.
+  const second = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: cardId, done: true }, { token });
+  assert.equal(second.status, 409);
+  const inbox = await f.json(['inbox', run.id, 'worker']);
+  assert.equal(inbox.messages.filter((m) => m.text === 'Done').length, 1);
+});
+
+test('wait keeps session inbox answers pending until wait exits 6', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('wait-precedence');
+  f.launchingSession(run, null, 'terminal');
+  await f.start(run, 'limited', { config: { status: 'failed', error: 'Usage limit reached' }, flags: ['--read-only'] });
+  await f.finished(run, 'limited');
+
+  const dash = await f.dashboard();
+  const token = tokenOf(f);
+  const limitId = `l:${run.id}:limited:1`;
+  await eventually(async () => {
+    const sections = await dash.json('/api/state');
+    return sections.flatMap((s) => s.inbox || []).some((c) => c.id === limitId);
+  }, 'usage-limit card did not appear');
+
+  const answered = await postJson(dash.url, '/api/inbox/answer', { run: run.id, id: limitId, answer: 'Use codex instead' }, { token });
+  assert.equal(answered.status, 200);
+
+  // First wait must exit 0 for the unread failed result without consuming the session answer.
+  const firstWait = JSON.parse((await f.command(['wait', run.id, '--timeout', '5s', '--json'], { code: 0 })).stdout);
+  assert.equal(firstWait.inboxAnswers, undefined, 'exit 0 must not consume inboxAnswers');
+
+  // After reading the failed result, the next wait exits 6 and delivers the pending answer.
+  await f.command(['result', run.id, 'limited']);
+  const secondWait = JSON.parse((await f.command(['wait', run.id, '--timeout', '5s', '--json'], { code: 6 })).stdout);
+  assert.equal(secondWait.inboxAnswers.length, 1);
+  assert.equal(secondWait.inboxAnswers[0].item, limitId);
+  assert.equal(secondWait.inboxAnswers[0].text, 'Use codex instead');
 });

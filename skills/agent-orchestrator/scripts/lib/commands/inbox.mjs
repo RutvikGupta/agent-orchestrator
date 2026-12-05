@@ -193,7 +193,7 @@ export function deliverMessage(run, id, text, { from = null, images = [], steer 
   const plan = alive && (steer || (wakeIdle && row?.idle)) ? planSteer(task, row) : null;
   const g = plan?.stop || plan?.resume ? guard(run, `steer task ${id} of run ${run.id}`, caller ? { caller } : {}) : null;
   const claim = plan?.resume ? claimResume(task, "interrupt", { by: actorLabel(g.actor), ...plan.resume }) : null;
-  const answers = forQuestion ? [forQuestion] : from === "user" ? shownToUser(run, task, dir) : [];
+  const answers = forQuestion ? [forQuestion] : !kind && from === "user" ? shownToUser(run, task, dir) : [];
   // A parked task's watcher resumes it within seconds, unless its last try was refused: then the
   // message is only stored, and the note says why instead of promising a resume.
   const blocked = parked ? resumeBlock(task) : null;

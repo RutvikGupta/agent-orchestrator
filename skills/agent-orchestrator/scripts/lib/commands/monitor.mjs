@@ -426,14 +426,16 @@ export async function cmdWait(args, resumed = null) {
       const reminded = `\n(review overdue: ${due.map(shownName).join(", ")})${done ? unreadText : ""}`;
       // A line per asking task, cut short; `questions` prints each question whole, with its options.
       const open = asked.map((t) => `\n${shownName(t)} asked you, ${agoText(Date.now() - Date.parse(t.sessionQuestion.time))} ago, and keeps working: "${shortText(t.sessionQuestion.text, 300)}"${t.sessionQuestion.open > 1 ? ` (+${t.sessionQuestion.open - 1} more)` : ""}. Answer it now with \`node ${CLI_PATH} send ${run.id} ${shownName(t)} "<answer>"\`: wait exits 5 until you do.\n  Read ${t.sessionQuestion.open > 1 ? "them" : "it"} in full, with the options and the recommendation: \`node ${CLI_PATH} questions ${run.id} ${shownName(t)}\``).join("");
-      const tail = newAttention ? "\n(a task needs attention)" : due.length ? reminded : asked.length ? `\n(${asked.map(shownName).join(", ")} ${asked.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : done ? unreadText : message || noteWake || sessionWake ? "" : "\n(still running: wait timed out)";
+      const exitCode = wakes ? 5 : done && (!sessionWake || finishedNow.length) ? 0 : message || noteWake || sessionWake ? 6 : 3;
+      const deliverSession = exitCode === 6 && sessionMessages.length > 0;
+      const tail = newAttention ? "\n(a task needs attention)" : due.length ? reminded : asked.length ? `\n(${asked.map(shownName).join(", ")} ${asked.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || deliverSession ? "" : "\n(still running: wait timed out)";
       const noted = notes.length ? `\n${notes.map(noteText).join("\n")}\n(${notes.length > 1 ? "notes" : "a note"} from your tasks, sent with \`tell\`: no answer needed)` : "";
-      const answeredText = sessionMessages.length ? `\n${sessionMessages.map(sessionMessageText).join("\n")}` : "";
+      const answeredText = deliverSession ? `\n${sessionMessages.map(sessionMessageText).join("\n")}` : "";
       emit(args, {
         run: run.id, finished: done, tasks, attention: needing, ...(message ? { message } : {}),
         ...(due.length ? { reminders: due.map((t) => ({ task: t.id, attempt: t.attempt, waitedMs: t.awaitingReviewMs })) } : {}),
         ...(notes.length ? { notes } : {}),
-        ...(sessionMessages.length ? { inboxAnswers: sessionMessages } : {}),
+        ...(deliverSession ? { inboxAnswers: sessionMessages } : {}),
         ...(asked.length ? { questions: asked.map((t) => ({ task: t.id, ...t.sessionQuestion })) } : {}),
       }, `${statusText(run, tasks, notices)}${hint}${open}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${noted}`);
       if (message) {
@@ -447,12 +449,12 @@ export async function cmdWait(args, resumed = null) {
           writeJson(file, { ...readJson(file), ...Object.fromEntries(due.map((t) => [t.id, { attempt: t.attempt, at }])) });
         }
         markNotesRead(run, notes.map((n) => n.id));
-        markSessionMessagesRead(run, sessionMessages.map((m) => m.id));
+        if (deliverSession) markSessionMessagesRead(run, sessionMessages.map((m) => m.id));
         markNoticesSeen(run, notices); // each owner acknowledges a change for itself (ownership.mjs)
       } catch (error) {
         process.stderr.write(`orch: could not record the reminders or notes as shown (${error.message}); they will show again\n`);
       }
-      process.exit(wakes ? 5 : done && (!sessionWake || finishedNow.length) ? 0 : message || noteWake || sessionWake ? 6 : 3);
+      process.exit(exitCode);
     }
     if (polled) {
       // A held note is read again at the next poll; only a wait that a note ends watches the file.

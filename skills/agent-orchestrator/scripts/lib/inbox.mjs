@@ -165,8 +165,8 @@ export function appendQuestion(dir, entry) {
 // `answerFrom` existed is answered by any later message that is not such a notice.
 export function answersQuestion(q, m) {
   if (!(Date.parse(m?.time) >= Date.parse(q?.time)) || m.kind) return false;
-  if (Number.isInteger(m.attempt) && Number.isInteger(q.attempt) && m.attempt !== q.attempt) return false;
   if (typeof m.forQuestion === "string") return m.forQuestion === q.id;
+  if (Number.isInteger(m.attempt) && Number.isInteger(q.attempt) && m.attempt !== q.attempt) return false;
   if (q.answerFrom === "user") return m.from === "user";
   if (q.answerFrom === "orchestrator") return !m.from || (m.from === "user" && Array.isArray(m.answers) && m.answers.includes(q.id));
   if (String(q.to || "").startsWith("agent:")) return !m.from;
@@ -198,7 +198,7 @@ export function recordAnswers(dir, { message = null, question = null } = {}) {
   const lines = [];
   for (const q of open) {
     const m = messages.find((m) => answersQuestion(q, m));
-    if (m && (!message || m.id === message)) lines.push({ question: q.id, answeredAt: m.time, answerMessage: m.id });
+    if (m && (!message || m.id === message)) lines.push({ question: q.id, answeredAt: m.time, answerMessage: m.id, ...(q.kind === "todo" ? { done: true } : {}) });
   }
   if (lines.length) fs.appendFileSync(path.join(dir, ANSWERS_FILE), lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
   return lines.map((line) => line.question);
