@@ -18,7 +18,7 @@ function treeCost(run, task, seen = new Set()) {
   seen.add(key);
   const row = describe(run, task);
   const ownPriced = row.costUsd !== null;
-  let usd = row.costUsd || 0, exact = ownPriced && row.costExact !== false, tasks = 1, priced = ownPriced;
+  let usd = row.costUsd || 0, exact = row.costExact !== false, tasks = 1, priced = ownPriced;
   for (const child of childrenOf(run, task.id)) {
     try {
       const childRun = loadRun(child.run);
@@ -77,10 +77,11 @@ export function cmdCost(args) {
   const policy = loadPolicy();
   const budget = tier ? budgetFor(task.agent, tier, tierEvidence(policy), EVIDENCE_MIN_TASKS, policy) : null;
   const over = budget && tree.usd > budget.usd;
-  const est = tree.exact ? "" : "~";
+  const exact = task.coordinator ? (tree.priced && tree.exact) : tree.exact;
+  const est = exact ? "" : "~";
   const role = task.coordinator ? `coordinator, ${task.model || "unknown model"}` : `${task.agent} ${tier || "no tier"}`;
-  const ownText = tree.ownPriced ? `${est}${usdText(tree.own)}` : "unknown";
-  const totalText = tree.priced ? `${est}${usdText(tree.usd)}` : "unknown";
+  const ownText = !task.coordinator || tree.ownPriced ? `${est}${usdText(tree.own)}` : "unknown";
+  const totalText = !task.coordinator || tree.priced ? `${est}${usdText(tree.usd)}` : "unknown";
   const lines = [
     `${task.name || task.id} (${role}, attempt ${task.attempt}): ${ownText} itself${tree.tasks > 1 ? `, ${totalText} with the ${tree.tasks - 1} task${tree.tasks === 2 ? "" : "s"} it started` : ""}`,
     budget ? `budget: ${usdText(budget.usd)}, ${budget.from}; ${Math.round((tree.usd / budget.usd) * 100)}% used`
@@ -91,5 +92,8 @@ export function cmdCost(args) {
   } else if (budget) {
     lines.push("Re-reading a large context is most of the cost: keep long output out of your session, and start lighter agents (or command tasks) for side work.");
   }
-  emit(args, { run: run.id, task: task.id, coordinator: Boolean(task.coordinator), model: task.model || null, tier, usd: tree.priced ? tree.usd : null, ownUsd: tree.ownPriced ? tree.own : null, exact: tree.exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) }, `${lines.join("\n")}\n(API-equivalent dollars${tree.exact ? "" : "; ~ marks an estimate from token counts"}.)`);
+  const json = task.coordinator
+    ? { run: run.id, task: task.id, coordinator: true, model: task.model || null, tier, usd: tree.priced ? tree.usd : null, ownUsd: tree.ownPriced ? tree.own : null, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) }
+    : { run: run.id, task: task.id, tier, usd: tree.usd, ownUsd: tree.own, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) };
+  emit(args, json, `${lines.join("\n")}\n(API-equivalent dollars${exact ? "" : "; ~ marks an estimate from token counts"}.)`);
 }

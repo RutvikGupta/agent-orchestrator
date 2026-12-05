@@ -176,12 +176,13 @@ const transcriptCache = new Map();
 export function mainTranscript(run) {
   const o = run.orchestrator;
   if (!o?.sessionId || !["claude", "codex"].includes(o.agent)) return null;
-  if (transcriptCache.has(o.sessionId)) return transcriptCache.get(o.sessionId);
+  const cacheKey = `${o.agent}:${o.hostRoot || ""}:${o.sessionId}`;
+  if (transcriptCache.has(cacheKey)) return transcriptCache.get(cacheKey);
   let file = null;
   if (o.agent === "codex") {
     file = codexRolloutsSince(codexThreadStart(o.sessionId) || 0).find((f) => f.endsWith(`-${o.sessionId}.jsonl`)) || null;
   } else {
-    const roots = [...new Set([CLAUDE_PROJECTS, o.hostRoot ? path.join(o.hostRoot, "projects") : null].filter(Boolean))];
+    const roots = [...new Set([o.hostRoot ? path.join(o.hostRoot, "projects") : null, CLAUDE_PROJECTS].filter(Boolean))];
     for (const projects of roots) {
       try {
         file = fs.readdirSync(projects).map((p) => path.join(projects, p, `${o.sessionId}.jsonl`)).find((f) => fs.existsSync(f)) || null;
@@ -191,7 +192,7 @@ export function mainTranscript(run) {
       if (file) break;
     }
   }
-  if (file) transcriptCache.set(o.sessionId, file);
+  if (file) transcriptCache.set(cacheKey, file);
   return file;
 }
 
@@ -213,12 +214,17 @@ export function launcherClaudeModel(run) {
   if (!file) {
     return { ok: false, reason: `cannot read the launching Claude Code session's model: transcript for session ${o.sessionId} was not found` };
   }
-  const summary = summarizeEvents("claude", file, run.repo);
-  const model = typeof summary.model === "string" && CLAUDE_MODEL_NAME.test(summary.model) ? summary.model : null;
+  let summary;
+  try {
+    summary = summarizeEvents("claude", file, run.repo);
+  } catch (error) {
+    return { ok: false, reason: `cannot read the launching Claude Code session's model from ${file}: ${error.message}` };
+  }
+  const model = typeof summary.ownModel === "string" && CLAUDE_MODEL_NAME.test(summary.ownModel) ? summary.ownModel : null;
   if (!model) {
     return { ok: false, reason: `cannot read the launching Claude Code session's model from ${file}: no assistant model entry found` };
   }
-  const effort = typeof summary.effort === "string" && CLAUDE_EFFORTS.has(summary.effort) ? summary.effort : null;
+  const effort = typeof summary.ownEffort === "string" && CLAUDE_EFFORTS.has(summary.ownEffort) ? summary.ownEffort : null;
   return { ok: true, model, effort, file };
 }
 

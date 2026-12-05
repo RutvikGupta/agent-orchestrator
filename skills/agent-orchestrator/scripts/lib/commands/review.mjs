@@ -39,7 +39,8 @@ const VERDICT_FILE = "verdict-recorded.json";
 const VERDICT_LINE = /^[\t >*_#-]*VERDICT\b[*_]*[ \t]*:?[ \t]*[*_`]*(clean|changes)\b.*$/gim;
 const ORCH_RESULT = /^[\t ]*```orch-result[\t ]*\r?\n([\s\S]*?)^[\t ]*```[\t ]*(?=\r?$)/gm;
 // The notes `start` appends to every brief, after the brief the orchestrator wrote.
-const APPENDED = /\n+---[ \t]*\n+## (?:Delegating further|Working as a coordinator|Publishing|How to work|Decisions|Messages from your orchestrator)\b[\s\S]*$/;
+const APPENDED = /\n+---[ \t]*\n+## (?:Delegating further|Publishing|Decisions|Messages from your orchestrator)\b[\s\S]*$/;
+const COORDINATOR_APPENDED = /\n+---[ \t]*\n+## Working as a coordinator\b[\s\S]*$/;
 // The parts of an author's brief that a rework restates.
 const RESTATED = /^(?:scope|gates?|house rules)\b/i;
 const JS_FILE = /\.(?:[cm]?[jt]sx?)$/;
@@ -414,6 +415,7 @@ function authorBriefs(run, task) {
     } catch {
       continue;
     }
+    if (task.coordinator) text = text.replace(COORDINATOR_APPENDED, "");
     text = text.replace(APPENDED, "").trim();
     if (text) out.push({ attempt: n, reason: attemptReasonOf(task, n), text });
   }
@@ -743,6 +745,7 @@ export function cmdRework(args) {
     die(`${reviewer.id} found nothing to fix (${verdict ? "VERDICT: clean" : "no verdict line, and no finding under unresolved"}), so there is nothing to rework. Accept ${id} instead: ${CLI} accept ${run.id} ${id} --note "<why>"`);
   }
   if (!row.session) die(`${id} has no session id recorded, so its session cannot be resumed; start it again with a brief of the findings`);
+  if (author.coordinator && args.tier) die(`task ${id} is a coordinator and follows the main session's model, not a tier; omit --tier`, 2);
 
   // The round is recorded before the resume: `start` counts the attempt after a `changes` round as a rework.
   const r = recordRound(run, g, reviewer, id, reviewed, "changes", roundNote("changes", unresolved) || (verdict ? null : "no verdict line; acted on its findings"));
@@ -755,7 +758,6 @@ export function cmdRework(args) {
   // --tier passes through to `start`. Without it `start` chooses: the task keeps its tier, on either
   // agent, until two counted failures move it one tier up. A new tier needs a reason: --why, or else
   // the facts of this rework.
-  if (author.coordinator && args.tier) die(`task ${id} is a coordinator and follows the main session's model, not a tier; omit --tier`, 2);
   const tier = args.tier || undefined;
   const why = args.why ?? (args.tier && args.tier !== author.tier ? `rework of ${reviewer.id}'s findings on attempt ${reviewed}, which ran the ${author.tier || "default"} tier, at the ${args.tier} tier` : undefined);
   let started;

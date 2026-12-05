@@ -45,16 +45,18 @@ function outcome(run, task, dir, results) {
   // Local paths matter for archived/copied runs, whose task.outDir can point at live state.
   const local = { ...task, outDir: path.join(dir, `attempt-${task.attempt}`) };
   if (result?.status !== "completed") return describe(run, local);
-  let tokensIn = 0, tokensOut = 0, costUsd = 0;
+  let tokensIn = 0, tokensOut = 0, costUsd = null, costPartial = false;
   for (let n = 1; n <= task.attempt; n++) {
     const agent = attemptAgent(task, n);
     const summary = summarizeEvents(agent, path.join(dir, `attempt-${n}`, "events.jsonl"), task.cd);
     tokensIn += summary.tokens.input;
     tokensOut += summary.tokens.output;
-    costUsd += attemptCost(agent, summary, attemptModel(task, n, agent, tierPolicy(), path.join(dir, `attempt-${n}`)))?.usd || 0;
+    const priced = attemptCost(agent, summary, attemptModel(task, n, agent, tierPolicy(), path.join(dir, `attempt-${n}`)));
+    if (priced) costUsd = (costUsd || 0) + priced.usd;
+    else costPartial = true;
   }
   const state = decisionsIn(result.finalMessage) ? "needs-decision" : "completed";
-  const row = { state, result, tokensIn, tokensOut, costUsd, limitHit: false, phase: phaseOf(task, state) };
+  const row = { state, result, tokensIn, tokensOut, costUsd, costPartial: costUsd !== null && costPartial, limitHit: false, phase: phaseOf(task, state) };
   return { ...row, ...reportFields(run, local, row) };
 }
 
@@ -65,21 +67,31 @@ function group(items, identity) {
     const key = JSON.stringify(labels);
     if (!groups.has(key)) groups.set(key, { ...labels, tasks: 0, attempts: 0, firstAttemptAccepted: 0,
       accepted: 0, integrated: 0, failed: 0, limitHits: 0, transientErrors: 0,
-      tokensIn: 0, tokensOut: 0, costUsd: 0, elapsed: [], reviewWait: [] });
+      tokensIn: 0, tokensOut: 0, costUsd: 0, hasPriced: false, hasUnpriced: false, elapsed: [], reviewWait: [] });
     const g = groups.get(key);
     g.tasks++;
     g.attempts += item.attempts;
-    for (const field of ["firstAttemptAccepted", "accepted", "integrated", "failed", "limitHits", "transientErrors", "tokensIn", "tokensOut", "costUsd"]) g[field] += item[field] || 0;
+    for (const field of ["firstAttemptAccepted", "accepted", "integrated", "failed", "limitHits", "transientErrors", "tokensIn", "tokensOut"]) g[field] += item[field] || 0;
+    if (item.costUsd !== null && item.costUsd !== undefined) {
+      g.costUsd += item.costUsd;
+      g.hasPriced = true;
+      if (item.costPartial) g.hasUnpriced = true;
+    } else {
+      g.hasUnpriced = true;
+    }
     if (item.elapsedMs !== null) g.elapsed.push(item.elapsedMs);
     if (item.reviewWaitMs !== null) g.reviewWait.push(item.reviewWaitMs);
   }
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, g]) => {
-    const { elapsed, reviewWait, ...numbers } = g;
+    const { elapsed, reviewWait, hasPriced, hasUnpriced, ...numbers } = g;
+    const costUsd = hasPriced ? g.costUsd : null;
+    const costPartial = hasPriced && hasUnpriced;
     // What an accepted task cost: every input token the group's tasks used, accepted or not, over the accepted ones.
-    return { ...numbers, firstAttemptAcceptance: g.accepted ? g.firstAttemptAccepted / g.accepted : null,
+    return { ...numbers, costUsd, ...(costPartial ? { costPartial: true } : {}),
+      firstAttemptAcceptance: g.accepted ? g.firstAttemptAccepted / g.accepted : null,
       tokensInPerAccepted: g.accepted ? Math.round(g.tokensIn / g.accepted) : null,
       // The same for dollars: what each accepted task cost, its failed and reworked attempts included.
-      costPerAccepted: g.accepted ? g.costUsd / g.accepted : null,
+      costPerAccepted: g.accepted && costUsd !== null ? costUsd / g.accepted : null,
       medianFirstAttemptMs: median(elapsed), medianReviewWaitMs: median(reviewWait) };
   });
 }
@@ -131,7 +143,7 @@ function taskItems(runs) {
       failed: Number(!["completed", "needs-decision", "running", "prepared"].includes(row.state)),
       limitHits: Number(Boolean(row.limitHit)), transientErrors: Number(row.health === "transient-error" || task.retries > 0),
       reviewWaitMs: task.acceptedAt ? interval(results[task.acceptedAttempt]?.finishedAt, task.acceptedAt) : null,
-      tokensIn: row.tokensIn, tokensOut: row.tokensOut, costUsd: row.costUsd || 0 });
+      tokensIn: row.tokensIn, tokensOut: row.tokensOut, costUsd: row.costUsd ?? null, costPartial: Boolean(row.costPartial) });
   }
   return items;
 }

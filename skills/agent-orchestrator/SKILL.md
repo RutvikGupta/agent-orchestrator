@@ -61,16 +61,16 @@ success). These rules hold at every level, main or delegated:
   must start its own agent runs as a command task (`references/agents.md`, "Model ceilings").
 - **Size each piece on its own** ("Choose the agent and model"), never by its parent's tier, and tell
   each agent with independent parts or slow side work to delegate them (`start` appends how).
-- **Use a coordinator** (`$ORCH start <run> <task> --coordinator`) for a multi-task job so the main
-  session stays quiet for the user; never for a single task. Read `references/coordinator.md` first.
+- **Use a coordinator** (`$ORCH start <run> <task> --coordinator`) from a main session (depth 0)
+  for a multi-task job so it stays quiet; never for a single task (`references/coordinator.md`).
 
-**Inside a delegated agent** (`AGENT_ORCH_DEPTH` is set), also:
+**Inside a delegated agent** (`AGENT_ORCH_DEPTH` is set, and not a coordinator), also:
 
 - **Never forward your whole task to a single agent:** split it, or do it yourself. Do a tightly
-  coupled edit yourself too. (A main session may hand a whole task to one agent.)
+  coupled edit yourself too. (A main session or coordinator may hand a whole task to one agent.)
 - **Never hand your task to a stronger model,** directly or through a script; say so with `$ORCH
   ask` or `NEEDS DECISION:`. `start` refuses a tier above your task's `rank` in `policy.json`, on
-  any agent. (A main session starts any tier.)
+  any agent. (A main session or coordinator starts any tier.)
 - Review, integrate and close your agents' work before you finish, and cover it in your report.
 
 ## Setup

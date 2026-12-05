@@ -64,3 +64,5 @@ its agents before finishing, and ends with a fixed hand-back.
 - **Still a task of its parent run.** It shows on the board and in `status` as `coordinator` with
   its model, its spend is priced by its model in `stats` and `cost`, its result returns through
   `wait` and `result`, and `stop` or `close` on it stops the tasks it started too.
+- **Advisory environment guards.** Depth and coordinator standing are read from the process
+  environment, so these caps are advisory against a process that edits its own environment.

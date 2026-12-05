@@ -1035,7 +1035,7 @@ export function describe(run, task) {
     costExact: costUsd === null ? null : costExact,
     model: task.model || result?.model || current.model || null,
     tier: task.tier || null,
-    coordinator: Boolean(task.coordinator),
+    ...(task.coordinator ? { coordinator: true } : {}),
     startedAt: task.startedAt || null,
     lastActiveMs,
     modelLabel: modelLabel(task),
@@ -1116,16 +1116,18 @@ export function agentOfCommand(command) {
 }
 
 // Whether the calling process holds main-level coordinator standing: its environment carries
-// AGENT_ORCH_COORDINATOR=1, and if AGENT_ORCH_RUN / AGENT_ORCH_TASK name a task, that task's
-// record confirms it is a coordinator (a child task cannot forge standing by setting the flag).
+// AGENT_ORCH_COORDINATOR=1, its run/task/attempt identity is complete, and that coordinator task's
+// current attempt is still running (fails closed on missing identity, stale attempt, or exited task).
 export function isCoordinatorCaller() {
   if (!COORDINATOR) return false;
   const runId = process.env.AGENT_ORCH_RUN;
   const taskId = process.env.AGENT_ORCH_TASK;
-  if (!runId || !taskId) return true;
+  if (!runId || !taskId) return false;
   const dir = path.join(RUNS_DIR, runId);
   const record = fs.existsSync(path.join(dir, "run.json")) ? loadTask({ dir, id: runId }, taskId) : null;
-  return Boolean(record?.coordinator);
+  if (!record?.coordinator) return false;
+  if (Number(process.env.AGENT_ORCH_COORDINATOR_ATTEMPT) !== record.attempt) return false;
+  return Boolean(record.pid && relayAlive(record.pid, record.startedAt, record.outDir));
 }
 
 // Effective nesting depth for delegation limits (parallel limit, child depth, max nest depth):

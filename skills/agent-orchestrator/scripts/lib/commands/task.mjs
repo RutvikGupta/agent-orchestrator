@@ -365,7 +365,7 @@ export async function cmdClose(args) {
     lines.push(`${shownName(task)}: ${closeTask(run, task, explicitlyClosed ? {} : { closedBy: g.actor })}`);
     // The owner hears of a task that was open; one it had closed already changed nothing.
     if (!explicitlyClosed) recordChange(run, g, { task: task.id, attempt: task.attempt || null, action: "closed" });
-    if (!ran) continue;
+    if (!ran && !task.coordinator) continue;
     const below = stopBelow(run, task.id, g);
     lines.push(...belowLines(below).map((line) => `${shownName(task)}: ${line}`));
     stoppedBelow.push(...below.stopped.map((b) => ({ below: task.id, run: b.run, task: b.task })));
