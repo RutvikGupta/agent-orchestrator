@@ -18,12 +18,22 @@ the watcher of a parked task. The user's session gets none; its `wait` wakes on 
   as a `question` that wakes its `wait` (exit 5).
 - It goes to the user only with `--user`, when the parent will not read it, or once that agent is
   gone.
-- Answer with `$ORCH send <run> <task-id> "<answer>"`. A question clears once its own addressee
-  answers: the session or the parent task with `send`, or the user from the dashboard's box. The
-  other's message never clears it.
+- **Posting to the user's inbox (sessions and agents).** A launching session (depth 0) can post a
+  question or a to-do directly to the dashboard's decision inbox with
+  `$ORCH ask --user --run <run> "<question or step>" [--options "a|b|c"] [--recommend a] [--title TEXT] [--link URL] [--todo]`.
+  A delegated agent can also pass `--title`, `--link` (must be `http://` or `https://`), and
+  `--todo` (which always goes to the user). Passing `--title` without options or `--recommend` posts
+  a to-do; otherwise it posts a question.
+- **Answering, marking done, and withdrawing.**
+  - Answer an agent's question with `$ORCH send <run> <task-id> "<answer>"`, or from the dashboard's
+    inbox card (for user items). A question clears once its own addressee answers.
+  - When the user answers a session-posted item from the dashboard inbox, `$ORCH wait <run>` wakes
+    (exit 6) and prints the full answer with the item's id (and `inboxAnswers` under `--json`).
+  - The poster can withdraw an open item with `$ORCH ask [--run <run>] --withdraw <id> [--note TEXT]`
+    or mark a to-do done from the CLI with `$ORCH ask [--run <run>] --done <id> [--note TEXT]`.
 - A session's question shown to the user, because that session is gone, clears on the user's reply.
-- `wait`, the dashboard and the Stop hook show only a line of each question. Read them whole with
-  `$ORCH questions` (below).
+- `wait` and the Stop hook show only a line of each question; the dashboard's inbox card shows the
+  whole question. Read every item whole from the CLI with `$ORCH questions` (below).
 
 ### Reading questions in full
 
@@ -31,15 +41,15 @@ the watcher of a parked task. The user's session gets none; its `wait` wakes on 
 $ORCH questions <run> [<task-id>] [--all] [--json]
 ```
 
-- It prints every open question of the run, or of one task: its id, the task and attempt that
-  asked, when, to whom, the whole text, every option, the recommendation, and the command that
-  answers it. Nothing is cut short.
-- A question is **open** while nobody has answered it and the attempt that asked it still runs.
-- `--all` also lists the answered questions, each with when it was answered and the id of the
-  answering message. It also lists the questions whose attempt ended before an answer came.
-- With no open question it says so. It exits 0 either way.
-- `--json` gives `{run, task, counts, questions}`. Each question has `state`: `open`, `answered`
-  or `unanswered` (its attempt ended first).
+- It prints every open question and to-do of the run (both session-posted and task-posted), or of
+  one task: its id, who posted it, when, to whom, title, link, the whole text, every option, the
+  recommendation, and how to answer it. Nothing is cut short.
+- A question is **open** while nobody has answered or withdrawn it and, for a task question, the
+  attempt that asked it still runs. A to-do stays open until marked done or withdrawn.
+- `--all` also lists answered, withdrawn, and unanswered items.
+- With no open item it says so. It exits 0 either way.
+- `--json` gives `{run, task, counts, questions}`. Each item has `state`: `open`, `answered`,
+  `unanswered` (its attempt ended first), or `withdrawn`.
 
 ### The answer record
 

@@ -29,14 +29,40 @@ function questionsOf(run, task) {
   const running = relayAlive(task.pid, task.startedAt, task.outDir) || isParked(run, task);
   const attempt = task.attempt || 1;
   return questions.map((q) => {
-    const answer = answerOf(q, messages);
+    const answer = q.withdrawnAt ? null : answerOf(q, messages);
     const by = answer?.message ? messages.find((m) => m.id === answer.message) : null;
+    const isTodo = q.kind === "todo";
+    const state = q.withdrawnAt ? "withdrawn" : answer ? "answered" : isTodo || (running && q.attempt === attempt) ? "open" : "unanswered";
+    const answeredVia = by ? (by.from === "user" ? "dashboard" : "send") : (q.answeredVia ?? null);
     return {
       task: task.id, name: task.name || null, id: q.id, attempt: q.attempt ?? null, time: q.time, to: q.to ?? null,
+      ...(isTodo ? { kind: "todo" } : {}),
+      ...(q.title ? { title: q.title } : {}),
+      ...(q.link ? { link: q.link } : {}),
       question: q.question, options: Array.isArray(q.options) ? q.options : [], recommend: q.recommend ?? null,
-      state: answer ? "answered" : running && q.attempt === attempt ? "open" : "unanswered",
-      ...(answer ? { answeredAt: answer.at, answerMessage: answer.message, answeredVia: by ? (by.from === "user" ? "dashboard" : "send") : null } : {}),
+      state,
+      ...(answer ? { answeredAt: answer.at, answerMessage: answer.message, answeredVia, ...(q.answerText ? { answer: q.answerText } : {}) } : {}),
+      ...(q.withdrawnAt ? { withdrawnAt: q.withdrawnAt, ...(q.withdrawnNote ? { withdrawnNote: q.withdrawnNote } : {}) } : {}),
       ...(q.fallback ? { fallback: q.fallback } : {}),
+    };
+  });
+}
+
+function sessionQuestionsOf(run) {
+  const questions = readQuestions(run.dir);
+  if (!questions.length) return [];
+  return questions.map((q) => {
+    const isTodo = q.kind === "todo";
+    const state = q.withdrawnAt ? "withdrawn" : q.answeredAt ? "answered" : "open";
+    return {
+      task: null, name: null, source: "session", id: q.id, attempt: null, time: q.time, to: q.to ?? "user",
+      ...(isTodo ? { kind: "todo" } : {}),
+      ...(q.title ? { title: q.title } : {}),
+      ...(q.link ? { link: q.link } : {}),
+      question: q.question, options: Array.isArray(q.options) ? q.options : [], recommend: q.recommend ?? null,
+      state,
+      ...(q.answeredAt ? { answeredAt: q.answeredAt, answerMessage: q.answerMessage ?? null, answeredVia: q.answeredVia ?? null, ...(q.answerText ? { answer: q.answerText } : {}) } : {}),
+      ...(q.withdrawnAt ? { withdrawnAt: q.withdrawnAt, ...(q.withdrawnNote ? { withdrawnNote: q.withdrawnNote } : {}) } : {}),
     };
   });
 }
@@ -67,16 +93,27 @@ function addressee(to) {
 
 // One question as the command prints it: nothing is cut short.
 function block(run, q) {
-  const who = q.name ? `${q.name} (task ${q.task})` : q.task;
-  const lines = [`[${q.id}] ${who}, attempt ${q.attempt ?? "?"}, asked ${addressee(q.to)} at ${q.time}${ago(q.time)}:`, q.question];
+  const who = q.source === "session" ? "session" : (q.name ? `${q.name} (task ${q.task})` : q.task);
+  const tag = q.kind === "todo" ? " (to-do)" : "";
+  const head = q.source === "session"
+    ? `[${q.id}] ${who}${tag}, posted for ${addressee(q.to)} at ${q.time}${ago(q.time)}:`
+    : `[${q.id}] ${who}, attempt ${q.attempt ?? "?"}${tag}, asked ${addressee(q.to)} at ${q.time}${ago(q.time)}:`;
+  const lines = [head];
+  if (q.title) lines.push(`Title: ${q.title}`);
+  lines.push(q.question);
+  if (q.link) lines.push(`Link: ${q.link}`);
   if (q.options.length) lines.push("Options:", ...q.options.map((o) => `  - ${o}`));
   if (q.recommend) lines.push(`Recommended: ${q.recommend}`);
   if (q.fallback) lines.push(`It went to the user because its parent could not take it: ${q.fallback}`);
-  if (q.state === "answered") {
-    const via = q.answeredVia === "dashboard" ? ", from the user on the dashboard" : q.answeredVia === "send" ? ", sent with `send`" : "";
-    lines.push(`Answered at ${q.answeredAt}${ago(q.answeredAt)}${q.answerMessage ? ` by message ${q.answerMessage}` : ""}${via}.`);
+  if (q.state === "withdrawn") {
+    lines.push(`Withdrawn at ${q.withdrawnAt}${ago(q.withdrawnAt)}${q.withdrawnNote ? ` (${q.withdrawnNote})` : ""}.`);
+  } else if (q.state === "answered") {
+    const via = q.answeredVia === "dashboard" ? ", from the user on the dashboard"
+      : q.answeredVia === "send" ? ", sent with `send`"
+        : q.answeredVia === "cli" ? ", marked done from the CLI" : "";
+    lines.push(`Answered at ${q.answeredAt}${ago(q.answeredAt)}${q.answerMessage ? ` by message ${q.answerMessage}` : ""}${via}${q.answer ? `: ${q.answer}` : "."}`);
   } else if (q.state === "unanswered") lines.push(`Not answered: attempt ${q.attempt ?? "?"} ended first.`);
-  else if (q.to === "user") lines.push("The user answers it from the message box on the dashboard.");
+  else if (q.to === "user") lines.push(q.source === "session" || q.kind === "todo" ? "The user answers it from the inbox on the dashboard." : "The user answers it from the message box on the dashboard.");
   else lines.push(`Answer it with: node ${CLI_PATH} send ${run.id} ${q.name || q.task} "<answer>"`);
   return lines.join("\n");
 }
@@ -84,22 +121,27 @@ function block(run, q) {
 export function cmdQuestions(args) {
   const run = loadRun(args._[0]);
   const tasks = tasksOf(run, args._[1]);
-  const all = tasks.flatMap((task) => questionsOf(run, task)).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const sessionItems = args._[1] ? [] : sessionQuestionsOf(run);
+  const all = [...sessionItems, ...tasks.flatMap((task) => questionsOf(run, task))]
+    .sort((a, b) => String(a.time).localeCompare(String(b.time)));
   const counts = Object.fromEntries(STATES.map((s) => [s, all.filter((q) => q.state === s).length]));
+  const withdrawn = all.filter((q) => q.state === "withdrawn").length;
+  if (withdrawn) counts.withdrawn = withdrawn;
   const shown = args.all ? all : all.filter((q) => q.state === "open");
   const where = `${args._[1] ? `for ${shownName(tasks[0])} ` : ""}in run ${run.id}`;
   const lines = [];
   if (!args.all) {
-    const others = counts.answered + counts.unanswered;
+    const others = counts.answered + counts.unanswered + withdrawn;
     const rest = others ? ` (${plural(others, "earlier question")}: --all lists ${others === 1 ? "it" : "them"} with ${others === 1 ? "its" : "their"} answers)` : "";
     lines.push(shown.length ? `${plural(shown.length, "open question")} ${where}:` : `no open questions ${where}${rest}`);
     for (const q of shown) lines.push("", block(run, q));
     if (shown.length && rest) lines.push("", rest.trim().replace(/^\(|\)$/g, ""));
   } else if (!all.length) lines.push(`no questions ${where}`);
   else {
-    lines.push(`${plural(all.length, "question")} ${where}: ${counts.open} open, ${counts.answered} answered, ${counts.unanswered} not answered before their attempt ended`);
-    const titles = { open: "Open:", answered: "Answered:", unanswered: "Not answered (the attempt that asked has ended):" };
-    for (const state of STATES) {
+    const withdrawnNote = withdrawn ? `, ${withdrawn} withdrawn` : "";
+    lines.push(`${plural(all.length, "question")} ${where}: ${counts.open} open, ${counts.answered} answered, ${counts.unanswered} not answered before their attempt ended${withdrawnNote}`);
+    const titles = { open: "Open:", answered: "Answered:", unanswered: "Not answered (the attempt that asked has ended):", withdrawn: "Withdrawn:" };
+    for (const state of [...STATES, ...(withdrawn ? ["withdrawn"] : [])]) {
       const list = all.filter((q) => q.state === state);
       if (!list.length) continue;
       lines.push("", `== ${titles[state]}`);

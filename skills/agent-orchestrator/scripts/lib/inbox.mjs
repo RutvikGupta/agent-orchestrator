@@ -93,11 +93,11 @@ export function logSize(dir, attempt) {
 // `answers` lists the questions a message from the user answers beyond its own (openQuestions).
 // `by` is the orch task, "<run>/<task>", whose shell sent a message with `send`; a message from the
 // launching session has none.
-export function appendMessage(dir, attempt, text, { id = randomUUID().slice(0, 8), from = null, by = null, body = null, images = [], logOffset = logSize(dir, attempt), steered = null, steeredBy = null, kind = null, about = null, answers = [] } = {}) {
+export function appendMessage(dir, attempt, text, { id = randomUUID().slice(0, 8), from = null, by = null, body = null, images = [], logOffset = logSize(dir, attempt), steered = null, steeredBy = null, kind = null, about = null, answers = [], forQuestion = null } = {}) {
   const message = {
     id, time: new Date().toISOString(), attempt, text,
     ...(from === "user" || fromAgent({ from }) ? { from } : {}), ...(by ? { by } : {}), ...(body != null && body !== text ? { body } : {}), ...(images.length ? { images } : {}), logOffset,
-    ...(steered ? { steered } : {}), ...(steered && steeredBy ? { steeredBy } : {}), ...(kind ? { kind } : {}), ...(about ? { about } : {}), ...(answers.length ? { answers } : {}),
+    ...(steered ? { steered } : {}), ...(steered && steeredBy ? { steeredBy } : {}), ...(kind ? { kind } : {}), ...(about ? { about } : {}), ...(answers.length ? { answers } : {}), ...(forQuestion ? { forQuestion } : {}),
   };
   fs.appendFileSync(path.join(dir, INBOX_FILE), `${JSON.stringify(message)}\n`);
   return message;
@@ -128,11 +128,20 @@ export function readQuestions(dir) {
   if (!questions.length) return questions;
   const answers = new Map();
   for (const a of readLines(path.join(dir, ANSWERS_FILE))) {
-    if (typeof a?.question === "string" && typeof a.answeredAt === "string" && !answers.has(a.question)) answers.set(a.question, a);
+    if (typeof a?.question === "string" && (typeof a.answeredAt === "string" || typeof a.withdrawnAt === "string") && !answers.has(a.question)) answers.set(a.question, a);
   }
   return questions.map((q) => {
     const a = answers.get(q.id);
-    return a ? { ...q, answeredAt: a.answeredAt, answerMessage: typeof a.answerMessage === "string" ? a.answerMessage : null } : q;
+    if (!a) return q;
+    if (typeof a.withdrawnAt === "string") return { ...q, withdrawnAt: a.withdrawnAt, ...(typeof a.note === "string" ? { withdrawnNote: a.note } : {}) };
+    return {
+      ...q,
+      answeredAt: a.answeredAt,
+      answerMessage: typeof a.answerMessage === "string" ? a.answerMessage : null,
+      ...(typeof a.answer === "string" ? { answerText: a.answer } : {}),
+      ...(a.done ? { done: true } : {}),
+      ...(typeof a.via === "string" ? { answeredVia: a.via } : {}),
+    };
   });
 }
 
@@ -156,6 +165,7 @@ export function appendQuestion(dir, entry) {
 // `answerFrom` existed is answered by any later message that is not such a notice.
 export function answersQuestion(q, m) {
   if (!(Date.parse(m?.time) >= Date.parse(q?.time)) || m.kind) return false;
+  if (typeof m.forQuestion === "string") return m.forQuestion === q.id;
   if (Number.isInteger(m.attempt) && Number.isInteger(q.attempt) && m.attempt !== q.attempt) return false;
   if (q.answerFrom === "user") return m.from === "user";
   if (q.answerFrom === "orchestrator") return !m.from || (m.from === "user" && Array.isArray(m.answers) && m.answers.includes(q.id));
@@ -182,13 +192,13 @@ export function answerOf(q, messages) {
 // once; the duplicate line names the same message, and readQuestions keeps the first. Returns the
 // ids of the questions it recorded.
 export function recordAnswers(dir, { message = null, question = null } = {}) {
-  const open = readQuestions(dir).filter((q) => typeof q.answeredAt !== "string" && (!question || q.id === question));
+  const open = readQuestions(dir).filter((q) => typeof q.answeredAt !== "string" && typeof q.withdrawnAt !== "string" && (!question || q.id === question));
   if (!open.length) return [];
   const messages = readInbox(dir);
   const lines = [];
   for (const q of open) {
     const m = messages.find((m) => answersQuestion(q, m));
-    if (m && (!message || m.id === message)) lines.push({ question: q.id, answeredAt: m.time, answerMessage: m.id });
+    if (m && (!message || m.id === message)) lines.push({ question: q.id, answeredAt: m.time, answerMessage: m.id, ...(q.kind === "todo" ? { done: true } : {}) });
   }
   if (lines.length) fs.appendFileSync(path.join(dir, ANSWERS_FILE), lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
   return lines.map((line) => line.question);
@@ -198,7 +208,7 @@ export function recordAnswers(dir, { message = null, question = null } = {}) {
 // run ("orchestrator", addressee.mjs), and are still open: nobody has answered them (answerOf). A
 // sent answer closes a question at once; the agent reads it at its next tool call.
 export function openQuestions(questions, messages, attempt) {
-  return questions.filter((q) => (q.to === "user" || q.to === "orchestrator") && q.attempt === attempt && !answerOf(q, messages));
+  return questions.filter((q) => q.kind !== "todo" && (q.to === "user" || q.to === "orchestrator") && q.attempt === attempt && !q.withdrawnAt && !answerOf(q, messages));
 }
 
 // What the agent is told about a message from the user: it comes before the work in hand.

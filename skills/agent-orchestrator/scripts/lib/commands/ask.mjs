@@ -15,43 +15,127 @@ import { ORCHESTRATOR, mainSession, sessionLabel } from "../addressee.mjs";
 import { CLI_PATH } from "../config.mjs";
 import { callerTask, parentOf, runById } from "../finish-notice.mjs";
 import { appendQuestion, recordAnswers } from "../inbox.mjs";
-import { loadTask, taskDir } from "../runs.mjs";
+import { guard } from "../ownership.mjs";
+import { loadRun, loadTask, taskDir } from "../runs.mjs";
+import { markTodoDone, validLink, withdrawQuestion } from "../user-inbox.mjs";
 import { die, emit } from "../util.mjs";
 import { SendError, deliverMessage, messageReach } from "./inbox.mjs";
 
 // What the parent task receives.
-function questionText(run, task, attempt, question, options, recommend) {
+function questionText(run, task, attempt, question, options, recommend, { title = null, link = null } = {}) {
   return [
     `Question from agent ${run.id}/${task.id} (attempt ${attempt}), which keeps working meanwhile:`,
+    ...(title ? [`Title: ${title}`] : []),
     question,
+    ...(link ? [`Link: ${link}`] : []),
     ...(options.length ? [`Options: ${options.join(" | ")}`] : []),
     ...(recommend ? [`Recommended: ${recommend}`] : []),
     `Answer it now with \`node ${CLI_PATH} send ${run.id} ${task.id} "<answer>"\` if your brief covers it. If it is beyond your brief, ask your own parent at once with \`node ${CLI_PATH} ask "<question>"\`, and pass the answer down when it comes.`,
   ].join("\n");
 }
 
+function handleUpdate(args, me) {
+  if (args.withdraw && args.done) die("use either --withdraw ID or --done ID, not both", 2);
+  const action = args.withdraw ? "withdraw" : "done";
+  const id = String(args[action]).trim();
+  if (!id) die(`--${action} requires an item id`, 2);
+  let run;
+  let task = null;
+  let dir;
+  if (args.run) {
+    run = loadRun(args.run);
+    guard(run, `${action === "withdraw" ? "withdraw" : "mark done"} inbox item ${id} of run ${run.id}`, { adopt: args.adopt });
+    dir = run.dir;
+  } else if (me) {
+    run = runById(me.run) || die(`unknown run "${me.run}" (from AGENT_ORCH_RUN)`, 2);
+    task = loadTask(run, me.task) || die(`no task ${me.task} in run ${run.id} (from AGENT_ORCH_TASK)`, 2);
+    dir = taskDir(run, task.id);
+  } else {
+    die(`--${action} outside a delegated task requires --run RUN`, 2);
+  }
+  try {
+    const result = action === "withdraw"
+      ? withdrawQuestion(dir, id, { note: args.note })
+      : markTodoDone(dir, id, { note: args.note });
+    const text = action === "withdraw"
+      ? `withdrew inbox item ${result.id}${result.note ? ` (${result.note})` : ""}`
+      : `marked to-do ${result.id} done${result.answer && result.answer !== "Done" ? ` (${result.answer})` : ""}`;
+    emit(args, { run: run.id, task: task?.id || null, ...result }, text);
+  } catch (error) {
+    if (error instanceof SendError) die(error.message, error.status === 400 || error.status === 404 ? 2 : 1);
+    throw error;
+  }
+}
+
 export function cmdAsk(args) {
   const me = callerTask();
-  if (!me) die("ask is for a delegated agent, whose AGENT_ORCH_RUN and AGENT_ORCH_TASK name its task; in your own session, ask the user directly", 2);
-  const run = runById(me.run) || die(`unknown run "${me.run}" (from AGENT_ORCH_RUN)`, 2);
-  const task = loadTask(run, me.task) || die(`no task ${me.task} in run ${run.id} (from AGENT_ORCH_TASK)`, 2);
-  const question = args._.join(" ").trim();
-  if (!question) die('missing the question: ask "<question>" [--options "a|b|c"] [--recommend a] [--user]', 2);
+  if (args.withdraw !== undefined || args.done !== undefined) return handleUpdate(args, me);
+  const title = String(args.title ?? "").trim() || null;
+  const linkCheck = validLink(args.link);
+  if (linkCheck?.error) die(linkCheck.error, 2);
+  const link = linkCheck?.url || null;
   const options = String(args.options ?? "").split("|").map((o) => o.trim()).filter(Boolean);
   const recommend = String(args.recommend ?? "").trim() || null;
   if (recommend && options.length && !options.includes(recommend)) die(`--recommend must be one of the options: ${options.join(", ")}`, 2);
+  const isTodo = Boolean(args.todo) || Boolean(title && !options.length && !recommend);
+  const question = args._.join(" ").trim();
+
+  // At depth 0 (or with --run explicitly named by a session), `ask --user --run RUN` posts a
+  // question or to-do directly to the user's decision inbox.
+  if (!me || args.run) {
+    if (!me && !args.user && !args.todo) {
+      die("ask is for a delegated agent, whose AGENT_ORCH_RUN and AGENT_ORCH_TASK name its task; in your own session, ask the user directly (or post to the dashboard inbox with ask --user --run RUN)", 2);
+    }
+    if (!args.run) die('ask --user outside a delegated task requires --run RUN', 2);
+    if (!question) die('missing the text: ask --user --run RUN "<question or step>" [--title TEXT] [--link URL] [--options "a|b|c"] [--recommend a] [--todo]', 2);
+    const run = loadRun(args.run);
+    guard(run, `post to the inbox of run ${run.id}`, { adopt: args.adopt });
+    let entry;
+    try {
+      entry = appendQuestion(run.dir, {
+        attempt: null,
+        question,
+        options,
+        recommend,
+        to: "user",
+        answerFrom: "user",
+        source: "session",
+        ...(isTodo ? { kind: "todo" } : {}),
+        ...(title ? { title } : {}),
+        ...(link ? { link } : {}),
+      });
+    } catch (error) {
+      die(`could not post to the inbox (${error.message})`, 1);
+    }
+    const kindLabel = isTodo ? "to-do" : "question";
+    const text = [
+      `posted ${kindLabel} ${entry.id} for the user on run ${run.id}'s dashboard inbox`,
+      `When the user answers it, \`node ${CLI_PATH} wait ${run.id}\` wakes (exit 6) with the answer and item id.`,
+      isTodo
+        ? `Mark done: \`node ${CLI_PATH} ask --run ${run.id} --done ${entry.id}\`; withdraw: \`node ${CLI_PATH} ask --run ${run.id} --withdraw ${entry.id}\`.`
+        : `Withdraw: \`node ${CLI_PATH} ask --run ${run.id} --withdraw ${entry.id}\`.`,
+    ].join("\n");
+    emit(args, { run: run.id, task: null, ...entry }, text);
+    return;
+  }
+
+  const run = runById(me.run) || die(`unknown run "${me.run}" (from AGENT_ORCH_RUN)`, 2);
+  const task = loadTask(run, me.task) || die(`no task ${me.task} in run ${run.id} (from AGENT_ORCH_TASK)`, 2);
+  if (!question) die('missing the question: ask "<question>" [--options "a|b|c"] [--recommend a] [--user] [--title TEXT] [--link URL] [--todo]', 2);
   const attempt = task.attempt || 1;
-  const parent = args.user ? null : parentOf(run, task);
-  const session = !args.user && !parent ? mainSession(run) : null;
+  const forUser = Boolean(args.user || isTodo);
+  const parent = forUser ? null : parentOf(run, task);
+  const session = !forUser && !parent ? mainSession(run) : null;
   let to = session ? ORCHESTRATOR : "user";
   let sent = null;
   let fallback = null;
   let entry = null;
   const dir = taskDir(run, task.id);
+  const meta = { ...(isTodo ? { kind: "todo" } : {}), ...(title ? { title } : {}), ...(link ? { link } : {}) };
   // Only its addressee's side answers it: the user from the dashboard, or the session with `send`.
   const record = (addressee, extra) => {
     const answerFrom = addressee === "user" ? "user" : addressee === ORCHESTRATOR ? ORCHESTRATOR : null;
-    return appendQuestion(dir, { attempt, question, options, recommend, to: addressee, ...(answerFrom ? { answerFrom } : {}), ...extra });
+    return appendQuestion(dir, { attempt, question, options, recommend, to: addressee, ...(answerFrom ? { answerFrom } : {}), ...meta, ...extra });
   };
   try {
     if (parent) {
@@ -66,7 +150,7 @@ export function cmdAsk(args) {
         const target = `agent:${parent.run}/${parent.task}`;
         try {
           // The question is recorded once the parent can take it, before its notice is written.
-          sent = deliverMessage(parentRun, parent.task, questionText(run, task, attempt, question, options, recommend), {
+          sent = deliverMessage(parentRun, parent.task, questionText(run, task, attempt, question, options, recommend, { title, link }), {
             from: `agent:${run.id}/${task.id}`, kind: "question", about: { run: run.id, task: task.id, attempt },
             prepare: ({ id, delivery, reaches }) => {
               if (!reaches) throw new SendError(unread(delivery), 409);
@@ -93,12 +177,19 @@ export function cmdAsk(args) {
     ? `asked your parent, ${parent.run}/${parent.task}, in its inbox`
     : to === ORCHESTRATOR
       ? `asked your orchestrator, ${sessionLabel(session)}: its \`wait\` on run ${run.id} wakes with it, and the user gets it only if that session is gone`
-      : `asked the user on the dashboard${fallback ? ` (your parent ${parent.run}/${parent.task} cannot take it: ${fallback})` : ""}`;
-  const text = [
-    `${where} (question ${entry.id})`,
-    "Keep working on everything that does not depend on the answer. The answer arrives as a message in your inbox: Claude gets it after a tool call; otherwise read it with",
-    `\`node ${CLI_PATH} inbox ${run.id} ${task.id} --ack\`. To wait for it, run \`node ${CLI_PATH} nap 5m\`, which exits 6 when a message arrives.`,
-    "End with NEEDS DECISION: only when nothing else is left and no answer has come.",
-  ].join("\n");
+      : isTodo
+        ? `posted to-do ${entry.id} for the user on the dashboard inbox`
+        : `asked the user on the dashboard${fallback ? ` (your parent ${parent.run}/${parent.task} cannot take it: ${fallback})` : ""}`;
+  const text = isTodo
+    ? [
+      where,
+      `Mark done: \`node ${CLI_PATH} ask --done ${entry.id}\`; withdraw: \`node ${CLI_PATH} ask --withdraw ${entry.id}\`.`,
+    ].join("\n")
+    : [
+      `${where} (question ${entry.id})`,
+      "Keep working on everything that does not depend on the answer. The answer arrives as a message in your inbox: Claude gets it after a tool call; otherwise read it with",
+      `\`node ${CLI_PATH} inbox ${run.id} ${task.id} --ack\`. To wait for it, run \`node ${CLI_PATH} nap 5m\`, which exits 6 when a message arrives.`,
+      "End with NEEDS DECISION: only when nothing else is left and no answer has come.",
+    ].join("\n");
   emit(args, { run: run.id, task: task.id, ...entry, ...(sent ? { delivery: sent.delivery } : {}) }, text);
 }
