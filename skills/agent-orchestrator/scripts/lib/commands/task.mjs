@@ -12,6 +12,7 @@ import { stopResume } from "../steer.mjs";
 import { guard, ownershipOf, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
+import { humanReviewerNotesOf } from "./review.mjs";
 import { attemptAgent, describe, earlierNames, interruptHeld, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, tail } from "../util.mjs";
 
@@ -78,7 +79,7 @@ function reportText(row) {
 }
 
 // The review rounds (`verdict`) and coordinator reruns (`verify`) on file for a task.
-function reviewText(run, row) {
+function reviewText(run, row, humanNotes = []) {
   const verifications = verificationsOf(run, row.id);
   const lines = [];
   if (row.reviewRounds?.length) {
@@ -86,6 +87,9 @@ function reviewText(run, row) {
     for (const r of row.reviewRounds) {
       lines.push(`  round ${r.round} (attempt ${r.attempt}): ${r.verdict} by ${r.reviewer}, ${r.at}${r.verifications.length ? ` · verified by ${r.verifications.join(", ")}` : ""}${r.note ? ` — ${r.note}` : ""}`);
     }
+  }
+  if (humanNotes.length) {
+    lines.push("", "## For the human reviewer", ...humanNotes);
   }
   if (verifications.length) {
     lines.push("", "Verifications (coordinator reruns):");
@@ -120,6 +124,7 @@ export function cmdResult(args) {
   const session = d.session;
   // A named task (`rename`) shows its name, then its id and the names it had before.
   const earlier = earlierNames(task);
+  const humanNotes = humanReviewerNotesOf(run, id, d.reviewRounds || []);
   const lines = [
     `task ${shownName(d)} → ${d.coordinator ? "coordinator" : d.agent} (${d.mode}), attempt ${d.attempt}: ${d.phase === "parked" ? "parked" : d.state}${r?.exitCode != null ? ` (exit ${r.exitCode})` : ""}`,
     d.name || earlier.length ? `id: ${id}${d.name ? ` · name: ${d.name}` : ""}${earlier.length ? ` · earlier names: ${earlier.join(", ")}` : ""}` : null,
@@ -139,10 +144,10 @@ export function cmdResult(args) {
     "",
     r ? r.finalMessage || "(empty final message: treat as failed)" : `no result.json yet; log tail:\n${tail(path.join(d.outDir || "", "relay.log"), 30)}`,
     reportText(d),
-    reviewText(run, d),
+    reviewText(run, d, humanNotes),
     r && d.state !== "completed" && r.stderrTail ? `\nstderr tail:\n${r.stderrTail}` : null,
   ].filter((l) => l !== null);
-  emit(args, { ...d }, lines.join("\n"));
+  emit(args, { ...d, ...(humanNotes.length ? { humanReviewerNotes: humanNotes } : {}) }, lines.join("\n"));
 }
 
 export function cmdLog(args) {

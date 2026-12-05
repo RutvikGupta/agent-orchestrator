@@ -137,7 +137,7 @@ prefer an agent because it is the CLI you run in, and none is the default.
 | Small judgment calls: a change or test from a clear spec in 1 to 5 files, follow-on fixes, lint or type fixes, docs and config edits; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; status reports; a first review of a small diff | `standard` (Gemini: Hydrogen); `strong` for bounded work that needs more judgment (reviews of medium diffs, debugging in a known area; live web research: Codex only): Claude Opus `high`, Codex sol, Gemini Neon |
 | **Any** of: implementation across several modules or more than about 5 files, or an interface other code depends on; costly or subtle mistakes (concurrency, security or authentication, data migrations or schemas, billing, performance-critical paths, integration between systems); a large, unfamiliar subsystem; an independent review of a large or risky diff; a failed `standard` attempt | `complex` (Gemini: Neon) |
 | Design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed `complex` attempt. Never routine or mechanical work, small reviews or waiting. Read `references/tiers.md` before you choose it | Claude `frontier` (`--effort medium` for less hard work) |
-| A review, verification or second opinion of another agent's work | An agent other than the author: `standard` for a small diff, `complex` for a large or risky one, `frontier` when the review itself is difficult |
+| A review, verification or second opinion of another agent's work | An agent other than the author: `standard` for a small diff, `strong` for a larger fast pass, `complex` for a shared module or `--full` risky diff, `frontier` when the review itself is difficult |
 
 
 ### Usage limits
@@ -233,11 +233,11 @@ Open a pull request when the user's request or the repository's rules call for o
 link. Then the task is done: never watch its checks or reviews afterwards. Its review belongs to the
 user and the repository's own reviewers.
 
-**A bigger pull request gets an independent review first, as part of your work.** You judge whether
-it is big enough, from its size, spread and risk; never ask the user. Before you report its link, run the
-review workflow (prepare, parallel reviewers, validate, fix, re-review the delta), by the user's own
-review method where they keep one, and then reflect on it: **read `references/review.md`, "Reviewing
-a bigger pull request".**
+**A bigger pull request gets a fast independent review first, as part of your work.** You judge
+whether it warrants one (over ~400 lines or 8 files, or a real risk); never ask the user. Run one
+fast-pass reviewer in parallel with local tests (`review --full` and the user's review method only
+for a real risk or when asked), fix confirmed defects, paste human-reviewer notes into the PR, and
+reflect in at most three lines: **read `references/review.md`, "Reviewing a bigger pull request".**
 
 ## 9. Close what you no longer need, clean up, and report
 

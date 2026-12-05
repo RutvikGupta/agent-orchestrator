@@ -79,7 +79,7 @@ round (next section).
 ## Review with the other model
 
 ```bash
-$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"]
+$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--timeout <dur>]
 ```
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
@@ -88,18 +88,29 @@ with `result <run> review-<task-id>`, and verify each defect it reports before y
 
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
+- **Fast pass by default.** Without `--full`, `review` runs a fast pass before a human reviews:
+  about 15 minutes, a 20-minute default `--timeout`, at most 5 behavior-breaking defects (a wrong
+  result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an
+  existing caller or command whose output or exit code changed), and at most 5 one-line notes under
+  `## For the human reviewer` for everything else. Style, naming, structure and test-organisation
+  findings are excluded, and the user's review method file is not included.
+- **`--full`** keeps the thorough brief (no defect cap, no default timeout, full checklist, and the
+  user's review method file when it exists), for a risky change or when the user asks. `--timeout`
+  overrides the time limit in either mode.
 - **Brief.** The author's brief, the diff of all the author's work since it started (commits,
   uncommitted changes and new files), then the author's final report, which the reviewer must check
   and not trust. It also gets the repository's testing skills and lessons, and the report to
   write: only defects it reproduced or can show from the code, each with its file and line,
   severity, a failing input and a fix.
 - **Tier.** The diff sets it. `standard` is for at most 150 changed lines (added plus removed) in at
-  most 3 files, none of them a module that other files import. Anything more is `complex`. Only
-  relative imports of JavaScript and TypeScript files and the imports of Python files are read: a
-  file in another language never counts as imported. `--tier` overrides the choice, for example
-  `frontier` when the review itself is difficult. `review` takes no `--why`: it records the size and
-  the other-model reason as the reviewer's `--why`, and adds `--tier X given` when you overrode the
-  choice.
+  most 3 files, none of them a module that other files import. A diff that touches a shared module
+  is `complex` in either mode. Over the 150-line / 3-file limit with no shared module, a fast pass
+  steps down one tier to `strong` (when the reviewing agent has a `strong` tier), while `--full`
+  uses `complex`. Only relative imports of JavaScript and TypeScript files and the imports of Python
+  files are read: a file in another language never counts as imported. `--tier` overrides the
+  choice, for example `frontier` when the review itself is difficult. `review` takes no `--why`: it
+  records the size and the other-model reason as the reviewer's `--why`, and adds `--tier X given`
+  when you overrode the choice.
 - **A delegated agent** cannot start a reviewer stronger than its own task (`SKILL.md`, "Delegate
   well"). When the diff's tier is above it, `review` refuses and says so: pass a lower `--tier`.
 - **A large diff.** The brief holds about 200 KB of diff, in whole files, in git's order. Each file
@@ -140,10 +151,13 @@ $ORCH rework <run> <task-id> [--from <review-task>] [--note "<decisions>"] [--ti
 latest review, as a rework attempt (the attempt number goes up). It records the review's round
 first. Write no delta brief.
 
-- **What the author gets.** The reviewer's prose without its verdict line, and the findings of its
-  `orch-result` block: `unresolved`, and any `findings`, `defects`, `issues`, `problems` or `bugs`.
-  It also gets the scope, gates and house rules of its first brief. It is told to check each
-  finding against the code first, add a test for each fix, and report what it did for each finding.
+- **What the author gets.** The reviewer's defects prose without its verdict line or any
+  "For the human reviewer" notes, plus the findings of its `orch-result` block: `unresolved`, and
+  any `findings`, `defects`, `issues`, `problems` or `bugs`. (`$ORCH result <run> <task-id>` on the
+  author's task shows the "For the human reviewer" notes under `## For the human reviewer` so you
+  can paste them into the pull request description.) It also gets the scope, gates and house rules
+  of its first brief. It is told to check each finding against the code first, add a test for each
+  fix, and report what it did for each finding.
 - **`--from REVIEW_TASK`** names the reviewer when it is not the latest `review-<task-id>`, such as
   one started by hand. `rework` treats a hand-started reviewer as having reviewed the task's
   latest attempt. A review of an earlier attempt is refused: review again.
@@ -243,46 +257,41 @@ $ORCH accept <run> <task-id> --note "<why>" [--commit <sha>] [--unverified "<rea
 
 ## Reviewing a bigger pull request
 
-A bigger pull request gets an independent review that you run yourself, before you report its link.
-**You decide whether it is big enough; never ask the user.** Judge it from the diff: how many lines
-and files it changes, how many modules it spans, whether other code depends on what it changes, and
-whether it touches a risk from the `complex` tier list (`SKILL.md`, "Choose the agent and model"). As a
-guide, more than about 150 changed lines or 3 files, or any such risk, is big enough; a small,
-contained change needs only your own check. Say in your report which you chose and why, in one line.
-**When the user keeps a review method, it governs the review.** It is the file
-`AGENT_ORCH_REVIEW_METHOD` names, or else `~/.agents/code-review/METHOD.md`. Read it whole before
-step 1 and follow it: which reviewer tasks to run and what each gets, its checklists, how to validate
-a finding, what not to report, and its report. The steps below say how to run that through `$ORCH`,
-and are the whole workflow when no such file exists. The method wins where the two differ, except
-step 5: a re-review covers the delta only. `$ORCH review` names the file in each reviewer's brief;
-put it in the brief of any reviewer you start another way.
+A bigger pull request gets a fast independent review that you run yourself, before you report its
+link. **You decide whether it warrants one; never ask the user.** Run it for more than about 400
+changed lines or 8 files, or a real risk (security or authentication, data migration or schema,
+billing, concurrency); below that, your own check is enough. Say in your report which you chose and
+why, in one line.
 
-Run the review once per pull request, as one coordinated workflow:
+The user's review method file (`AGENT_ORCH_REVIEW_METHOD`, or `~/.agents/code-review/METHOD.md`)
+governs a full review of someone else's pull request, and `$ORCH review --full`; it does not govern
+the fast pass. `$ORCH review --full` names the file in the reviewer's brief; put it in the brief of
+any full reviewer you start another way.
 
-1. **Prepare.** Record the head, the base and the merge base, so every reviewer reads the same
-   commits. Collect what a reviewer cannot find quickly: the description's claims, the stack, and what
-   the base gained that touches the same behavior.
-2. **Review in parallel, independently of the author.** Start the reviewers at once, read-only, on
-   agents other than the author:
-   - `$ORCH review <run> <task>` for the whole diff: real bugs, each with a failing input;
-   - for a large or risky diff, 2 or 3 single-focus reviewers besides (the team of reviewers in `references/patterns.md`): for example correctness, security or data handling, and tests.
+Run the review once per pull request:
 
-   Give facts, not verdicts, and do not tell a reviewer what you already decided is fine.
-3. **Validate every finding** yourself before you act on it (above, "Check it"): reproduce it or show
-   it from the code. Drop one only with a stated reason.
-4. **Fix.** `$ORCH rework <run> <task>` sends the confirmed findings to the author, and its gates run
-   again.
-5. **Re-review the delta only:** resume the same reviewer on the new commits, not the whole pull
-   request. Stop when a round is clean, or after two rounds, with what is still open listed in the
-   pull request description.
-6. **Reflect.** Before you report, write a short reflection in your report to the user, a few lines:
-   - what the review caught, and at which step the author should have caught it;
-   - what you dropped, and why;
-   - what the review could not check;
-   - any mistake that is likely to recur, captured three ways once verified: a rule later agents
-     read first (`$ORCH lesson`, below, so later briefs for the repository carry it), a search for
-     the same mistake elsewhere in the code (fix what the pull request owns, list the rest), and a
-     test that fails on it.
+1. **Prepare.** Record the head, the base and the merge base so the reviewer reads the right
+   commits.
+2. **One fast-pass reviewer, in parallel with the local test run.** Start `$ORCH review <run> <task>`
+   read-only on another agent while your local tests run (about 15 minutes, 20-minute timeout, at
+   most 5 behavior-breaking defects). Do not add extra single-focus reviewers unless `--full` is
+   warranted (one of the risks above, or the user asks; see `references/patterns.md`). Give facts,
+   not verdicts, and do not tell a reviewer what you already decided is fine.
+3. **Validate and fix.** Validate each defect yourself before acting on it (above, "Check it");
+   drop one only with a stated reason. `$ORCH rework <run> <task>` sends only the defects to the
+   author, not the "For the human reviewer" notes. Check the fixes yourself by running the failing
+   input.
+4. **Re-review only when the fix is large or risky.** Run a second reviewer round only when the fix
+   is large (more than about 50 changed lines) or touches a new risk, and then on the delta only;
+   never a third.
+5. **Pass notes to the human reviewer.** Paste the "For the human reviewer" notes (shown by
+   `$ORCH result <run> <task>`) into the pull request description under that heading, unfixed. Do
+   not hold the pull request for them.
+6. **Full gates before merge.** Before merging any branch into the base, run the repository's full
+   gates once on the merged result, however small the change: related tests alone have missed breaks.
+7. **Reflect (at most three lines).** Before you report, write at most three lines in your report to
+   the user: what the review caught, what you dropped or could not check, and any recurring mistake
+   captured with `$ORCH lesson`.
 
 Post findings on the pull request only when the user asks. Never watch the pull request afterwards,
 and never ask anyone else for a review unless the user names them.

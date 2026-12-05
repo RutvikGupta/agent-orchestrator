@@ -43,15 +43,15 @@ conditions below say when it usually does.
   Start N at most 3. As `wait` returns each result, run the test on it, accept the
   first that passes, and stop the others at once (`$ORCH stop`): attempts still running after a winner
   are pure cost. When none passes, do not start another round of N: move the task up one tier.
-- **Team of reviewers, for a large or risky diff:** 2 or 3 read-only reviewers in parallel, each
+- **Team of reviewers, when `--full` is warranted:** 2 or 3 read-only reviewers in parallel, each
   with one focus (for example correctness, security, data handling), in place of one generalist.
   Reviewers that each look for one kind of mistake find more than the same number sharing one
-  checklist. Use it only for a diff over about 500 changed lines, or one touching security,
-  authentication, data migrations, billing or money; any other diff gets one reviewer (`$ORCH
-  review`). Run each at the cheapest tier that reviews its focus well: in November 2026 a reviewed
-  diff cost about $0.24 on Codex `standard`, $0.93 on `strong` and $3.68 on Claude `complex`, so a
-  team of three Codex `standard` reviewers costs less than one Opus review. `review` starts one
-  reviewer per task, so start the team by hand (`references/review.md`, "A reviewer started by
-  hand"): one `brief --type review` per focus, the focus first in each brief. Merge their findings,
-  verify each yourself, drop duplicates, and record one verdict (`verdict --reviewer` with the
-  reviewer whose findings decided it).
+  checklist. Use it only when `--full` is warranted — a diff touching security or authentication,
+  data migrations or schemas, billing, or concurrency, or when the user asks; any other diff gets
+  one fast-pass reviewer (`$ORCH review`). Run each at the cheapest tier that reviews its focus
+  well: in November 2026 a reviewed diff cost about $0.24 on Codex `standard`, $0.93 on `strong`
+  and $3.68 on Claude `complex`, so a team of three Codex `standard` reviewers costs less than one
+  Opus review. `review` starts one reviewer per task, so start the team by hand
+  (`references/review.md`, "A reviewer started by hand"): one `brief --type review` per focus, the
+  focus first in each brief. Merge their findings, verify each yourself, drop duplicates, and record
+  one verdict (`verdict --reviewer` with the reviewer whose findings decided it).

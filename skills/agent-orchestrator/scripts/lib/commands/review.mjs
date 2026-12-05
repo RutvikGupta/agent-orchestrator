@@ -18,15 +18,18 @@ import path from "node:path";
 import { CACHE_PATH, CLI_PATH, TASK_ID } from "../config.mjs";
 import { attemptReasonOf, reviewRoundsOf, reviewsPath, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { callerIdentity, guard, mayAct, ownershipOf, recordChange, runNamed } from "../ownership.mjs";
-import { COMMAND_AGENT, POLICY_AGENTS, peerAgent } from "../policy.mjs";
+import { COMMAND_AGENT, POLICY_AGENTS, peerAgent, tierOrder } from "../policy.mjs";
 import { describe, loadRun, loadTask, relayAlive, taskDir, validTask } from "../runs.mjs";
 import { die, emit, readJson } from "../util.mjs";
 import { lessonsSection, reviewTestingSection } from "./brief.mjs";
 import { StartRefused, startTask } from "./start.mjs";
 
 const CLI = `node ${CLI_PATH}`;
+// Default time limit for a fast-pass review; `--full` has none unless `--timeout` is passed.
+const FAST_TIMEOUT = "20m";
 // The standard tier reviews a diff of at most this many changed lines (added plus removed) in at
-// most this many files, none of them a module that other files import; anything more is complex.
+// most this many files, none of them a module that other files import; anything more is complex
+// (or strong for a fast pass with no shared module).
 const STANDARD_MAX_LINES = 150;
 const STANDARD_MAX_FILES = 3;
 // The diff goes into the brief up to about this many characters, cut at a file's boundary.
@@ -60,6 +63,10 @@ export function cmdReview(args) {
   const author = loadTask(run, id) || die(`no task ${id} in run ${run.id}`);
   const g = guard(run, `start a review of task ${id} in run ${run.id}`, { adopt: args.adopt, refused: [id] });
   const focus = args.focus === undefined ? null : String(args.focus).trim() || die("--focus needs text: what the reviewer should look at hardest", 2);
+  const full = Boolean(args.full);
+  const timeout = args.timeout !== undefined
+    ? String(args.timeout).trim() || die("--timeout needs a duration such as 20m", 2)
+    : full ? undefined : FAST_TIMEOUT;
   const notReviewable = authorProblem(author);
   if (notReviewable) die(notReviewable, 2);
   const row = describe(run, author);
@@ -69,15 +76,15 @@ export function cmdReview(args) {
 
   const change = changeOf(run, author);
   if (!change.files.length) die(`${id} has no changes since ${short(change.base)} (committed, uncommitted or new files), so there is nothing to review`);
-  const size = sizeOf(change);
   const agent = reviewerOf(author, args.agent);
+  const size = sizeOf(change, { full, agent });
   const tier = args.tier || size.tier;
   const { round, name } = nextReview(run, id);
   const chosen = args.agent === undefined ? "the other model" : "chosen with --agent";
   const why = `${agent} reviews ${id}'s ${author.agent} work, ${chosen}; ${size.text}${args.tier && args.tier !== size.tier ? `; --tier ${args.tier} given` : ""}`;
   const file = path.join(run.dir, "reviews", `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change, focus, root: change.cwd || run.repo }));
+  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change, focus, root: change.cwd || run.repo, full }));
 
   let started;
   try {
@@ -86,6 +93,7 @@ export function cmdReview(args) {
         // The reviewer works where the author worked, or in the run's repository once that is gone.
         // A reviewer is never a plan entry: it reads one task's work and reserves nothing.
         _: [run.dir, name], agent, tier, why, brief: file, cd: change.dir || run.repo, "read-only": true, unplanned: true,
+        ...(timeout ? { timeout } : {}),
         title: `review of ${id}${round > 1 ? ` (round ${round})` : ""}`, passthrough: [],
       },
       { reviews: { task: id, attempt: row.attempt, round } },
@@ -99,11 +107,13 @@ export function cmdReview(args) {
     args,
     {
       review: name, task: id, round, attempt: row.attempt, agent, tier, brief: file,
+      mode: full ? "full" : "fast",
+      ...(timeout ? { timeout } : {}),
       size: { lines: size.lines, files: size.files, shared: size.shared, tier: size.tier, text: size.text },
       started: started.task,
     },
     [
-      `${name} reviews ${id} (attempt ${row.attempt}, ${author.agent}), round ${round}`,
+      `${name} reviews ${id} (attempt ${row.attempt}, ${author.agent}), round ${round}${full ? " (full)" : " (fast pass)"}`,
       `  size:  ${size.text}${args.tier && args.tier !== size.tier ? `; --tier ${args.tier} given` : ""}`,
       `  brief: ${file}`,
       started.text,
@@ -257,24 +267,35 @@ function changeOf(run, task) {
 // The tier
 
 // The tier the diff calls for: standard for at most STANDARD_MAX_LINES changed lines in at most
-// STANDARD_MAX_FILES files, none of them a shared module; complex for anything more. A shared module
-// is a changed file that another file imports: a change to it reaches code the diff does not show,
-// and a new one, such as a new module under a shared library folder, becomes part of that code.
-function sizeOf(change) {
+// STANDARD_MAX_FILES files, none of them a shared module. Anything more is complex for --full or
+// when it touches a shared module (a changed file that another file imports: a change to it reaches
+// code the diff does not show). For a fast pass with no shared module, a diff over the standard
+// limit steps down one tier to strong when the reviewing agent has a strong tier.
+function sizeOf(change, { full = false, agent = null } = {}) {
   const lines = change.files.reduce((n, f) => n + f.added + f.deleted, 0);
   const files = change.files.length;
   const what = `${plural(lines, "changed line")} in ${plural(files, "file")}`;
-  if (lines > STANDARD_MAX_LINES || files > STANDARD_MAX_FILES) {
+  const overLimit = lines > STANDARD_MAX_LINES || files > STANDARD_MAX_FILES;
+  if (full && overLimit) {
     return { lines, files, shared: null, tier: "complex", text: `${what}, more than the standard tier's ${STANDARD_MAX_LINES} lines in ${STANDARD_MAX_FILES} files: complex tier` };
   }
   const shared = [];
   for (const f of change.files) {
     const by = importerOf(change, f.path) || (f.from ? importerOf(change, f.from) : null);
     if (by) shared.push({ path: f.path, importedBy: by });
+    if (overLimit && shared.length) break;
   }
   if (shared.length) {
     const list = shared.map((s) => `${s.path}, imported by ${s.importedBy}`).join("; ");
     return { lines, files, shared, tier: "complex", text: `${what}, with a shared module (${list}): complex tier` };
+  }
+  if (overLimit) {
+    const hasStrong = !agent || tierOrder(agent).includes("strong");
+    const tier = hasStrong ? "strong" : "complex";
+    return {
+      lines, files, shared, tier,
+      text: `${what}, more than the standard tier's ${STANDARD_MAX_LINES} lines in ${STANDARD_MAX_FILES} files${hasStrong ? " (fast pass)" : ""}: ${tier} tier`,
+    };
   }
   return { lines, files, shared, tier: "standard", text: `${what}, no shared module: standard tier` };
 }
@@ -538,12 +559,14 @@ export function reviewMethodPath(env = process.env) {
   try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
 }
 
-function reviewBrief({ run, author, row, agent, change, focus, root }) {
+function reviewBrief({ run, author, row, agent, change, focus, root, full = false }) {
   const q = quoter();
   const id = author.id;
   const s = [];
   s.push("You are a delegated reviewer working in this directory. Do not modify any file, commit, push, open pull requests, or start other agents. Report your findings in your final message.");
-  s.push(`## Goal\n\nReview the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code.`);
+  s.push(full
+    ? `## Goal\n\nReview the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code.`
+    : `## Goal\n\nThis is a fast pass before a human reviews. Spend about 15 minutes reviewing the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it. Report at most 5 defects, and only ones that break behavior: a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed.`);
   const { text: diff, missing } = inlineDiff(change);
   if (missing.length) s.push(missingSection(missing, change, agent));
   if (focus) s.push(`## Focus\n\nYour orchestrator asks you to look hardest at:\n\n${q.text(focus)}`);
@@ -580,16 +603,24 @@ function reviewBrief({ run, author, row, agent, change, focus, root }) {
   if (testing) s.push(testing);
   const lessons = lessonsSection(run.repo);
   if (lessons) s.push(lessons);
-  const method = reviewMethodPath();
-  if (method) s.push(`## The user's review method\n\nThe user's method for code reviews is in ${code(method)}. Read it before you review, and follow what it says about a single reviewer's work: what to check, how to validate a finding, what not to report, and how to report. Its steps on deciding whether to review and on delegating reviewers are your orchestrator's. This brief wins where the two differ.`);
+  if (full) {
+    const method = reviewMethodPath();
+    if (method) s.push(`## The user's review method\n\nThe user's method for code reviews is in ${code(method)}. Read it before you review, and follow what it says about a single reviewer's work: what to check, how to validate a finding, what not to report, and how to report. Its steps on deciding whether to review and on delegating reviewers are your orchestrator's. This brief wins where the two differ.`);
+  }
 
-  s.push(`## What to check
+  s.push(full
+    ? `## What to check
 
 - Each goal and done criterion of the brief: implemented, connected to its callers, and covered by a test that fails without the change.
 - Edits to existing tests: each must still check what it checked before.
 - Error paths and edge cases: empty, missing and malformed input, failures of what the code calls, and concurrent use.
 - Files changed outside the brief's scope.
-- The checks the author reported: whether they cover the change, and whether their results support it.`);
+- The checks the author reported: whether they cover the change, and whether their results support it.`
+    : `## What to check
+
+- Behavior-breaking defects against the brief's goal and done criteria: wrong results, crashes, lost or corrupted data, security holes, or broken existing callers or commands.
+- Edits to existing tests that weaken or drop what they checked before.
+- Whether the checks the author reported cover the change.`);
 
   s.push(agent === "codex"
     ? "## How to confirm a finding\n\nYou run in a read-only sandbox. Run the tests, or any command that writes no file, to reproduce a finding. A command that must write may fail there: then show the defect from the code, and say that you could not run it."
@@ -597,7 +628,8 @@ function reviewBrief({ run, author, row, agent, change, focus, root }) {
       ? "## How to confirm a finding\n\nYou run read-only. Show each defect from the code: the input that makes it fail, and the path the code takes on it. Run a command only if it writes no file; when one is refused, rely on the code."
     : "## How to confirm a finding\n\nYou have no shell. Show each defect from the code: the input that makes it fail, and the path the code takes on it.");
 
-  s.push(`## Report
+  s.push(full
+    ? `## Report
 
 Report only defects you reproduced, or can show from the code. Leave out style, naming and formatting notes, and anything you only suspect. For each defect, most severe first, give:
 
@@ -608,7 +640,19 @@ Report only defects you reproduced, or can show from the code. Leave out style, 
 
 Say plainly when you found none. Then list the commands you ran, and what you could not check.
 
-List each defect in one line under \`unresolved\` in the \`orch-result\` block, and leave \`changed\` empty. Just before that block, put your verdict on a line of its own: \`VERDICT: changes\` when you report at least one defect, or \`VERDICT: clean\` when you report none.`);
+List each defect in one line under \`unresolved\` in the \`orch-result\` block, and leave \`changed\` empty. Just before that block, put your verdict on a line of its own: \`VERDICT: changes\` when you report at least one defect, or \`VERDICT: clean\` when you report none.`
+    : `## Report
+
+Report at most 5 defects, only ones that break behavior (a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed) and that you reproduced or can show from the code. Leave out style, naming, structure, formatting and test-organisation findings, and anything you only suspect. For each defect, most severe first, give:
+
+- the file and line;
+- its severity: high (wrong results, lost data, a crash or a security hole) or medium (a requirement not met, or an existing caller or command broken);
+- a failing input: the command, input or sequence that shows it, and what happens instead of what should;
+- the fix you would make.
+
+Say plainly when you found none. Put everything else worth flagging in one list of at most 5 one-line notes under a \`## For the human reviewer\` heading, and do not expand on them. Then list the commands you ran, and what you could not check.
+
+List each defect (not the notes for the human reviewer) in one line under \`unresolved\` in the \`orch-result\` block, and leave \`changed\` empty. Just before that block, put your verdict on a line of its own: \`VERDICT: changes\` when you report at least one defect, or \`VERDICT: clean\` when you report none.`);
   if (q.changed) s.push("(In the quoted text above, a zero-width space follows the `<` of each `<fill in:`, so that it is not read as a part of this brief left to fill in.)");
   return `${s.join("\n\n")}\n`;
 }
@@ -823,9 +867,92 @@ function sectionsOf(text, names) {
   return out;
 }
 
-// The reviewer's final message before its orch-result block, without its verdict line.
+const HUMAN_NOTES_HEADING = /^(#{1,6})[ \t]+[*_]*For the human reviewer[*_]*:?[ \t#]*$/i;
+const HUMAN_NOTES_LABEL = /^(?:[*_]{2})?For the human reviewer(?:[*_]{2})?:[ \t]*$/i;
+const HUMAN_NOTES_BOLD = /^[*_]{2}For the human reviewer[*_]{2}[ \t]*$/i;
+const POST_NOTES_LINE = /^[*_]*(?:Commands?\s+run|What\s+(?:I|we)\s+could\s+not\s+check)\b/i;
+
+// Split a reviewer's prose (before its orch-result block, without its verdict line) into the
+// defects prose sent to `rework` and any one-line notes under "For the human reviewer" shown by
+// `result` on the author's task.
+export function splitHumanNotes(message) {
+  const beforeBlock = String(message || "").split(/^[\t ]*```orch-result[\t ]*\r?$/m)[0].replace(VERDICT_LINE, "");
+  const kept = [];
+  const notes = [];
+  let inNotes = false;
+  let noteLevel = 0;
+  let fence = null;
+  for (const line of beforeBlock.split("\n")) {
+    const f = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (f) {
+      if (!fence) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+    }
+    if (!fence) {
+      const trimmed = line.trim();
+      const h = /^(#{1,6})[ \t]+(.*?)[ \t#]*$/.exec(line);
+      if (inNotes) {
+        if ((h && (!noteLevel || h[1].length <= noteLevel)) || POST_NOTES_LINE.test(trimmed) || /^---+[ \t]*$/.test(trimmed)) {
+          inNotes = false;
+          noteLevel = 0;
+        } else {
+          notes.push(line);
+          continue;
+        }
+      }
+      const hm = HUMAN_NOTES_HEADING.exec(trimmed);
+      if (hm) {
+        inNotes = true;
+        noteLevel = hm[1].length;
+        continue;
+      }
+      if (HUMAN_NOTES_LABEL.test(trimmed) || HUMAN_NOTES_BOLD.test(trimmed)) {
+        inNotes = true;
+        noteLevel = 0;
+        continue;
+      }
+    }
+    if (inNotes) notes.push(line);
+    else kept.push(line);
+  }
+  const prose = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const noteLines = notes.map((l) => l.trim()).filter((l) => l && !/^[-*•]?\s*none\.?$/i.test(l));
+  return { prose, notes: noteLines };
+}
+
+// Notes under "For the human reviewer" from completed reviewers of task `id`, in round order.
+export function humanReviewerNotesOf(run, id, rounds = reviewRoundsOf(run, id)) {
+  const seen = new Set();
+  const reviewers = [];
+  const add = (task) => {
+    if (!task || seen.has(task.id)) return;
+    seen.add(task.id);
+    reviewers.push(task);
+  };
+  for (const r of rounds) {
+    if (r.reviewer && TASK_ID.test(r.reviewer)) add(loadTask(run, r.reviewer));
+  }
+  for (const t of reviewTasks(run, id)) add(t);
+  const notes = [];
+  const seenNotes = new Set();
+  for (const reviewer of reviewers) {
+    if (!reviewer.outDir) continue;
+    const result = readJson(path.join(reviewer.outDir, "result.json"));
+    if (result?.status !== "completed" || !result.finalMessage) continue;
+    for (const line of splitHumanNotes(result.finalMessage).notes) {
+      if (!seenNotes.has(line)) {
+        seenNotes.add(line);
+        notes.push(line);
+      }
+    }
+  }
+  return notes;
+}
+
+// The reviewer's final message before its orch-result block, without its verdict line or any
+// "For the human reviewer" notes.
 function findingsProse(message) {
-  return String(message || "").split(/^[\t ]*```orch-result[\t ]*\r?$/m)[0].replace(VERDICT_LINE, "").trim();
+  return splitHumanNotes(message).prose;
 }
 
 // One finding field of the orch-result block, as Markdown: a list stays a list, one item per line.
