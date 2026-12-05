@@ -335,3 +335,25 @@ test('a second rework of a Codex task moves it one tier up, as start does for an
     assert.deepEqual([saved.attempt, saved.tier], [n + 1, n === 1 ? 'standard' : 'strong'], `after rework ${n}`);
   }
 });
+
+test("a reviewer's brief names the user's review method only when its file exists", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const wt = (await f.json(['worktree', run.id, 'work', '--no-prep'])).path;
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(wt, 'greet.mjs', 'export const greet = (name) => `hi ${name}`;\n');
+  await commit(f, wt, 'Add greet');
+
+  await f.json(['review', run.id, 'work']);
+  await f.finished(run, 'review-work');
+  assert.doesNotMatch(briefOf(readJson(f.taskFile(run, 'review-work'))), /review method/);
+
+  const method = path.join(f.root, 'method.md');
+  fs.writeFileSync(method, '# Code review method\n');
+  await f.json(['review', run.id, 'work'], { env: { AGENT_ORCH_REVIEW_METHOD: method } });
+  await f.finished(run, 'review-work-2');
+  const brief = briefOf(readJson(f.taskFile(run, 'review-work-2')));
+  assert.match(brief, /## The user's review method/);
+  assert.ok(brief.includes(method));
+});

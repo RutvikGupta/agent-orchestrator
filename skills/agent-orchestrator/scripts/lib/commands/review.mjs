@@ -13,6 +13,7 @@
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { CACHE_PATH, CLI_PATH, TASK_ID } from "../config.mjs";
 import { attemptReasonOf, reviewRoundsOf, reviewsPath, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
@@ -529,6 +530,12 @@ ${items.join("\n")}
 ${read} Review them as fully as the rest of the change.`;
 }
 
+// The user's own review method, when they keep one: AGENT_ORCH_REVIEW_METHOD, or the default file.
+export function reviewMethodPath(env = process.env) {
+  const file = env.AGENT_ORCH_REVIEW_METHOD || path.join(env.HOME || os.homedir(), ".agents", "code-review", "METHOD.md");
+  try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
+}
+
 function reviewBrief({ run, author, row, agent, change, focus, root }) {
   const q = quoter();
   const id = author.id;
@@ -571,6 +578,8 @@ function reviewBrief({ run, author, row, agent, change, focus, root }) {
   if (testing) s.push(testing);
   const lessons = lessonsSection(run.repo);
   if (lessons) s.push(lessons);
+  const method = reviewMethodPath();
+  if (method) s.push(`## The user's review method\n\nThe user's method for code reviews is in ${code(method)}. Read it before you review, and follow what it says about a single reviewer's work: what to check, how to validate a finding, what not to report, and how to report. Its steps on deciding whether to review and on delegating reviewers are your orchestrator's. This brief wins where the two differ.`);
 
   s.push(`## What to check
 
