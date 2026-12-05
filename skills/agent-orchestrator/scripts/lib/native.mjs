@@ -176,19 +176,56 @@ const transcriptCache = new Map();
 export function mainTranscript(run) {
   const o = run.orchestrator;
   if (!o?.sessionId || !["claude", "codex"].includes(o.agent)) return null;
-  if (transcriptCache.has(o.sessionId)) return transcriptCache.get(o.sessionId);
+  const cacheKey = `${o.agent}:${o.hostRoot || ""}:${o.sessionId}`;
+  if (transcriptCache.has(cacheKey)) return transcriptCache.get(cacheKey);
   let file = null;
   if (o.agent === "codex") {
     file = codexRolloutsSince(codexThreadStart(o.sessionId) || 0).find((f) => f.endsWith(`-${o.sessionId}.jsonl`)) || null;
   } else {
-    try {
-      file = fs.readdirSync(CLAUDE_PROJECTS).map((p) => path.join(CLAUDE_PROJECTS, p, `${o.sessionId}.jsonl`)).find((f) => fs.existsSync(f)) || null;
-    } catch {
-      file = null;
+    const roots = [...new Set([o.hostRoot ? path.join(o.hostRoot, "projects") : null, CLAUDE_PROJECTS].filter(Boolean))];
+    for (const projects of roots) {
+      try {
+        file = fs.readdirSync(projects).map((p) => path.join(projects, p, `${o.sessionId}.jsonl`)).find((f) => fs.existsSync(f)) || null;
+      } catch {
+        file = null;
+      }
+      if (file) break;
     }
   }
-  if (file) transcriptCache.set(o.sessionId, file);
+  if (file) transcriptCache.set(cacheKey, file);
   return file;
+}
+
+const CLAUDE_MODEL_NAME = /^[A-Za-z0-9._:@/[\]-]+$/;
+const CLAUDE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultracode"]);
+
+// The model (and effort, when recorded) that the launching main Claude Code session uses now,
+// read from its transcript. Used by `start --coordinator` on every new attempt so a model change
+// in the main session reaches the coordinator. Model ids outside policy.json are accepted as is.
+export function launcherClaudeModel(run) {
+  const o = run.orchestrator;
+  if (!o || o.agent !== "claude") {
+    return { ok: false, reason: `cannot start a coordinator: run ${run.id} was launched by ${o?.agent || "an unknown host"}, not Claude Code` };
+  }
+  if (!o.sessionId) {
+    return { ok: false, reason: `cannot start a coordinator: run ${run.id} has no launching Claude Code session id recorded` };
+  }
+  const file = mainTranscript(run);
+  if (!file) {
+    return { ok: false, reason: `cannot read the launching Claude Code session's model: transcript for session ${o.sessionId} was not found` };
+  }
+  let summary;
+  try {
+    summary = summarizeEvents("claude", file, run.repo);
+  } catch (error) {
+    return { ok: false, reason: `cannot read the launching Claude Code session's model from ${file}: ${error.message}` };
+  }
+  const model = typeof summary.ownModel === "string" && CLAUDE_MODEL_NAME.test(summary.ownModel) ? summary.ownModel : null;
+  if (!model) {
+    return { ok: false, reason: `cannot read the launching Claude Code session's model from ${file}: no assistant model entry found` };
+  }
+  const effort = typeof summary.ownEffort === "string" && CLAUDE_EFFORTS.has(summary.ownEffort) ? summary.ownEffort : null;
+  return { ok: true, model, effort, file };
 }
 
 // The session that launched the run, read from its own transcript: Codex's rollout, or Claude

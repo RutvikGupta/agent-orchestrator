@@ -61,14 +61,16 @@ success). These rules hold at every level, main or delegated:
   must start its own agent runs as a command task (`references/agents.md`, "Model ceilings").
 - **Size each piece on its own** ("Choose the agent and model"), never by its parent's tier, and tell
   each agent with independent parts or slow side work to delegate them (`start` appends how).
+- **Use a coordinator** (`$ORCH start <run> <task> --coordinator`) from a main session (depth 0)
+  for a multi-task job so it stays quiet; never for a single task (`references/coordinator.md`).
 
-**Inside a delegated agent** (`AGENT_ORCH_DEPTH` is set), also:
+**Inside a delegated agent** (`AGENT_ORCH_DEPTH` is set, and not a coordinator), also:
 
 - **Never forward your whole task to a single agent:** split it, or do it yourself. Do a tightly
-  coupled edit yourself too. (A main session may hand a whole task to one agent.)
+  coupled edit yourself too. (A main session or coordinator may hand a whole task to one agent.)
 - **Never hand your task to a stronger model,** directly or through a script; say so with `$ORCH
   ask` or `NEEDS DECISION:`. `start` refuses a tier above your task's `rank` in `policy.json`, on
-  any agent. (A main session starts any tier.)
+  any agent. (A main session or coordinator starts any tier.)
 - Review, integrate and close your agents' work before you finish, and cover it in your report.
 
 ## Setup
@@ -283,6 +285,7 @@ a bigger pull request".**
 | `references/worktrees.md` | Before you start a write task by hand, when a gate fails in a worktree or a task's folder is gone, and before `gc` or `cleanup`; a worktree is refused while free disk is under `AGENT_ORCH_MIN_FREE_DISK` (15GB), after an automatic collection, so remove any worktree you make by hand as soon as you are done |
 | `references/briefing.md` | Before you write your first brief in a session (step 3) |
 | `references/dispatch.md` | Before your first `dispatch` or `start` in a session, and when `start` refuses a task the plan does not allow (step 4) |
+| `references/coordinator.md` | Before you start a coordinator task (`start --coordinator`) to hand a multi-task job off so the main session stays quiet |
 | `references/monitor.md` | When `wait` exits 5, or shows a state you do not know (step 5); after `recover`, to read its summary; in Codex, before your first command |
 | `references/messages.md` | Before you steer or message a running agent, or answer one |
 | `references/dashboard.md` | When the user asks about the dashboard, or it escalates an item |

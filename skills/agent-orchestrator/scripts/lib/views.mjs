@@ -43,7 +43,7 @@ function statusRows(tasks) {
   return tasks.map((t) => ({
     // A named task shows its name in place of its id (`rename`).
     id: t.native && t.parent !== "orchestrator" ? `${t.parent}/${t.id}` : shownName(t),
-    agent: t.agent,
+    agent: t.coordinator ? "coordinator" : t.agent,
     model: t.modelLabel,
     mode: t.mode,
     state: `${stateLabel(t)}${attemptsLabel(t)}`,
@@ -94,7 +94,7 @@ export function statusText(run, tasks, notices = unseenNotices(run)) {
       : `${names.get(r.id) || r.id}: parked, and its watcher was not running; started a new one (pid ${r.pid})`)),
     ...nestedLines(run, names),
     ...whyLines(tasks),
-    ...tasks.filter((t) => t.state !== "closed").map((t) => `  ${shownName(t)}: ${t.failureCount || 0} counted failures; attempts: ${(t.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${a.tier || "no tier"}`).join(", ") || "none"}`),
+    ...tasks.filter((t) => t.state !== "closed").map((t) => `  ${shownName(t)}: ${t.failureCount || 0} counted failures; attempts: ${(t.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${t.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`),
     ...(changed.length ? ["changed by someone other than you, the owner:", ...changed.map((line) => `  ${line}`)] : []),
   ].join("\n");
 }
@@ -113,7 +113,7 @@ function whyLines(tasks) {
   const chosen = tasks.filter((t) => t.why);
   if (!chosen.length) return [];
   const width = Math.max(...chosen.map((t) => shownName(t).length));
-  return ["why:", ...chosen.map((t) => `  ${shownName(t).padEnd(width)}  ${t.agent}${t.tier ? ` ${t.tier}` : ""}: ${shortText(t.why, 110)}`)];
+  return ["why:", ...chosen.map((t) => `  ${shownName(t).padEnd(width)}  ${t.agent}${t.coordinator ? " coordinator" : t.tier ? ` ${t.tier}` : ""}: ${shortText(t.why, 110)}`)];
 }
 
 function orchestratorLabel(run) {

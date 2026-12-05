@@ -23,16 +23,24 @@ function userText(e) {
 // saved ..." and "Set effort level to high (saved ...): ...". A model is named for display, so
 // its id is built from the family and version; a name with neither leaves the model as it was.
 const LOCAL_OUTPUT = "<local-command-stdout>";
-function applyLocalCommand(s, text) {
+function applyLocalCommand(s, text, own = true) {
   const out = text.slice(LOCAL_OUTPUT.length).replace(/\x1b\[[0-9;]*m/g, "");
   const effort = /^Set effort level to ([a-z]+)\b/.exec(out)?.[1];
-  if (effort) s.effort = effort;
+  if (effort) {
+    if (own) { s.ownEffort = effort; s.effort = effort; }
+    else if (!s.ownEffort) s.effort = effort;
+  }
   const name = /^Set model to `?([^`<\n]+)/.exec(out)?.[1];
   if (!name) return;
-  const id = /\bclaude-[a-z0-9.-]*[a-z0-9]/.exec(name)?.[0];
+  const id = /\bclaude-[a-z0-9.-]*[a-z0-9](?:\[[a-z0-9._-]+\])?/i.exec(name)?.[0];
   const named = /\b(fable|mythos|opus|sonnet|haiku)\s+(\d+)(?:\.(\d+))?/i.exec(name);
-  if (id) s.model = id;
-  else if (named) s.model = `claude-${named[1].toLowerCase()}-${named[2]}${named[3] ? `-${named[3]}` : ""}`;
+  const next = id || (named ? `claude-${named[1].toLowerCase()}-${named[2]}${named[3] ? `-${named[3]}` : ""}` : null);
+  if (!next) return;
+  // The context-window suffix (`[1m]`) is kept only for a coordinator's launch (ownModel): the
+  // model everything else shows and prices is the plain id.
+  const plain = next.replace(/\[[^\]]*\]$/, "");
+  if (own) { s.ownModel = next; s.model = plain; }
+  else if (!s.ownModel) s.model = plain;
 }
 
 // Where the relay's session is in its turn, for steering (steer.mjs) and the idle state (runs.mjs).
@@ -106,18 +114,29 @@ export function applyClaudeEvent(s, e, cwd) {
   }
   if (text.startsWith(LOCAL_OUTPUT) || text.startsWith("<local-command-stderr>")) {
     if (before) Object.assign(s, before);
-    if (text.startsWith(LOCAL_OUTPUT)) applyLocalCommand(s, text);
+    if (text.startsWith(LOCAL_OUTPUT)) applyLocalCommand(s, text, own);
     return;
   }
   if (text.startsWith("<command-name>")) s.beforeCommand = { busy: s.busy, ended: s.ended, interrupted: s.interrupted };
-  // The session id is the task's own: a sub-agent's events name another session.
+  // The session id, model and effort of the main session come only from its own events: a
+  // sub-agent's events name another session/model, while its usage still counts in s.messages.
   if (e.type === "system" && e.subtype === "init") {
-    if (own) s.sessionId = e.session_id || s.sessionId;
-    s.model = e.model || s.model;
+    if (own) {
+      s.sessionId = e.session_id || s.sessionId;
+      if (e.model && e.model !== "<synthetic>") { s.ownModel = e.model; s.model = e.model; }
+    } else if (!s.ownModel && e.model && e.model !== "<synthetic>") {
+      s.model = e.model;
+    }
   } else if (e.type === "assistant" && e.message) {
     const m = e.message;
-    s.model = m.model || s.model;
-    s.effort = e.perTurnEffort || e.effort || s.effort; // Claude Code records each reply's effort
+    const eff = e.perTurnEffort || e.effort || null;
+    if (own) {
+      if (m.model && m.model !== "<synthetic>") { s.ownModel = m.model; s.model = m.model; }
+      if (eff) { s.ownEffort = eff; s.effort = eff; }
+    } else {
+      if (!s.ownModel && m.model && m.model !== "<synthetic>") s.model = m.model;
+      if (!s.ownEffort && eff) s.effort = eff;
+    }
     // A message's usage can be recorded more than once while it streams; keep the largest counts.
     if (m.id && m.usage) {
       const prev = s.messages.get(m.id) || {};

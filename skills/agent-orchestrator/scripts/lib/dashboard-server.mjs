@@ -171,7 +171,7 @@ function diskReading() {
 // This environment without the session variables, so a child acts as the user at a terminal.
 function userEnv() {
   const env = { ...process.env };
-  for (const name of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "AGENT_ORCH_DEPTH", "AGENT_ORCH_RUN", "AGENT_ORCH_TASK"]) delete env[name];
+  for (const name of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "AGENT_ORCH_DEPTH", "AGENT_ORCH_RUN", "AGENT_ORCH_TASK", "AGENT_ORCH_COORDINATOR", "AGENT_ORCH_COORDINATOR_ATTEMPT"]) delete env[name];
   return env;
 }
 

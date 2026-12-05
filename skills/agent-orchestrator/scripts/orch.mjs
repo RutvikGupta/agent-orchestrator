@@ -124,6 +124,16 @@ Usage: node orch.mjs <command> [args] [--json]
                                   does not name needs --unplanned, which --force does not imply.
                                   Later attempts skip plan checks; parked tasks and command tasks
                                   hold no plan reservation.
+  start RUN TASK --coordinator --why TEXT --brief FILE [--cd DIR] [--sandbox] [--confine] [--offline]
+        [--no-publish] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
+        [-- RELAY_ARGS...]
+                                  Launch a main-level coordinator task on Claude, with no --agent or
+                                  --tier. Reads the launching main Claude session's current model
+                                  (and effort when recorded) from its transcript, and resolves it
+                                  again on every new attempt. Only a main session (depth 0) may
+                                  start one. Inside it, start and dispatch run with main-session
+                                  standing (any tier, parallel limit 8, nesting counted from it),
+                                  which never passes down to its children. See references/coordinator.md
   start RUN TASK --agent command --why TEXT [--max-tier TIER] [--done MARKER] [--timeout DUR] [--cd DIR] [--title TEXT]
         [--max-parallel N] [--force] [--unplanned] -- COMMAND [ARG...]
                                   --max-tier uses a Claude policy tier; defaults to the delegated
@@ -404,7 +414,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["read-only", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "read-only", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
