@@ -39,7 +39,7 @@ const VERDICT_FILE = "verdict-recorded.json";
 const VERDICT_LINE = /^[\t >*_#-]*VERDICT\b[*_]*[ \t]*:?[ \t]*[*_`]*(clean|changes)\b.*$/gim;
 const ORCH_RESULT = /^[\t ]*```orch-result[\t ]*\r?\n([\s\S]*?)^[\t ]*```[\t ]*(?=\r?$)/gm;
 // The notes `start` appends to every brief, after the brief the orchestrator wrote.
-const APPENDED = /\n+---[ \t]*\n+## (?:Delegating further|Publishing|Decisions|Messages from your orchestrator)\b[\s\S]*$/;
+const APPENDED = /\n+---[ \t]*\n+## (?:Delegating further|Working as a coordinator|Publishing|How to work|Decisions|Messages from your orchestrator)\b[\s\S]*$/;
 // The parts of an author's brief that a rework restates.
 const RESTATED = /^(?:scope|gates?|house rules)\b/i;
 const JS_FILE = /\.(?:[cm]?[jt]sx?)$/;
@@ -755,13 +755,14 @@ export function cmdRework(args) {
   // --tier passes through to `start`. Without it `start` chooses: the task keeps its tier, on either
   // agent, until two counted failures move it one tier up. A new tier needs a reason: --why, or else
   // the facts of this rework.
+  if (author.coordinator && args.tier) die(`task ${id} is a coordinator and follows the main session's model, not a tier; omit --tier`, 2);
   const tier = args.tier || undefined;
   const why = args.why ?? (args.tier && args.tier !== author.tier ? `rework of ${reviewer.id}'s findings on attempt ${reviewed}, which ran the ${author.tier || "default"} tier, at the ${args.tier} tier` : undefined);
   let started;
   try {
     started = startTask(
       {
-        _: [run.dir, id], agent: author.agent, ...(tier ? { tier } : {}), ...(why !== undefined ? { why } : {}),
+        _: [run.dir, id], ...(author.coordinator ? { coordinator: true } : { agent: author.agent, ...(tier ? { tier } : {}) }), ...(why !== undefined ? { why } : {}),
         brief: file, cd: author.cd || undefined, "read-only": false, passthrough: ["--session", row.session],
       },
       { resumedBy: g.actor, reworkFrom: { ...(author.reworkFrom || {}), [attempt]: reviewer.id } },

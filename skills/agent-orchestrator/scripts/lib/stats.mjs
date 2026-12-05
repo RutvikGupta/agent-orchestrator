@@ -124,7 +124,7 @@ function taskItems(runs) {
     const results = attemptResults(dir, task);
     const row = outcome(run, task, dir, results);
     items.push({ ...baseItem(task, results[1]), modelLabel: modelLabel(task),
-      tier: task.attemptTiers?.[1] || task.tier || "unknown",
+      tier: task.coordinator ? "coordinator" : task.attemptTiers?.[1] || task.tier || "unknown",
       // Older records may hold the retired "babysit" plan type; treat them as ordinary tasks.
       type: (TASK_TYPES.includes(task.plan?.type) ? task.plan.type : null) || (task.readOnly ? "read-only" : "write"),
       integrated: Number(Boolean(task.integratedAt) || row.phase === "integrated"),
@@ -262,7 +262,7 @@ function firstRan(task, result, summary) {
 // time alone: its event logs are not read.
 function tierItem(dir, cutoff) {
   const task = dispatchedTask(dir);
-  if (!task) return { settled: true, at: null, item: null };
+  if (!task || task.coordinator) return { settled: true, at: null, item: null };
   const attempts = Array.from({ length: task.attempt }, (_, i) => attemptState(dir, task, i + 1));
   const [first] = attempts;
   const last = attempts[attempts.length - 1];

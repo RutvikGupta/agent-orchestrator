@@ -78,7 +78,7 @@ const attemptDir = (run, id, n) => path.join(taskDir(run, id), `attempt-${n}`);
 // parent at the same depth whether the finish watcher, `status` or the dashboard started the watcher.
 export function parkEnv(task, base = process.env) {
   const env = { ...base };
-  for (const key of ["AGENT_ORCH_DEPTH", "AGENT_ORCH_RUN", "AGENT_ORCH_TASK"]) delete env[key];
+  for (const key of ["AGENT_ORCH_DEPTH", "AGENT_ORCH_RUN", "AGENT_ORCH_TASK", "AGENT_ORCH_COORDINATOR"]) delete env[key];
   const map = task.attemptStartedBy;
   const parent = map && Object.hasOwn(map, task.attempt) ? map[task.attempt] : task.startedBy || null;
   if (parent?.run && parent?.task) Object.assign(env, { AGENT_ORCH_RUN: parent.run, AGENT_ORCH_TASK: parent.task });
@@ -456,7 +456,7 @@ export function conditionEnv(run, task, condition, base = process.env, agentEnv 
   const clean = attemptAgent(task, task.attempt) === "codex" && argv.includes("--clean-env");
   const keep = clean ? [...CLEAN_ENV, ...argv.flatMap((a, i) => (a === "--keep-env" && argv[i + 1] ? [argv[i + 1]] : []))] : null;
   const env = keep ? Object.fromEntries(keep.filter((key) => full[key] !== undefined).map((key) => [key, full[key]])) : full;
-  return { ...env, AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: task.id, AGENT_ORCH_DEPTH: String((Number.isInteger(task.startDepth) ? task.startDepth : 0) + 1) };
+  return { ...env, AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: task.id, AGENT_ORCH_DEPTH: String((Number.isInteger(task.startDepth) ? task.startDepth : 0) + 1), ...(task.coordinator ? { AGENT_ORCH_COORDINATOR: "1" } : {}) };
 }
 
 // Names of variables whose values are secrets, and shapes of tokens that give themselves away.
@@ -692,7 +692,7 @@ export async function checkPark(dir, generation) {
     // interrupt does.
     const keep = { relayFrom: Array.isArray(task.argv) ? task.argv : [], "no-escalate": true, ...(task.readOnly ? { "read-only": true } : {}) };
     ({ task: started } = startTask({
-      _: [run.dir, id], agent: task.agent, brief, briefData: data, passthrough: [...resumeSandbox(task), "--session", session], parkClaim: claim,
+      _: [run.dir, id], ...(task.coordinator ? { coordinator: true } : { agent: task.agent }), brief, briefData: data, passthrough: [...resumeSandbox(task), "--session", session], parkClaim: claim,
       ...keep,
       attemptFiles: messages.length ? { [PARK_MESSAGES_FILE]: messagesText(messages) } : {},
     }));

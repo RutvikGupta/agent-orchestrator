@@ -116,7 +116,7 @@ export function applyClaudeEvent(s, e, cwd) {
     s.model = e.model || s.model;
   } else if (e.type === "assistant" && e.message) {
     const m = e.message;
-    s.model = m.model || s.model;
+    if (m.model && m.model !== "<synthetic>") s.model = m.model;
     s.effort = e.perTurnEffort || e.effort || s.effort; // Claude Code records each reply's effort
     // A message's usage can be recorded more than once while it streams; keep the largest counts.
     if (m.id && m.usage) {

@@ -8,13 +8,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { computeEvidence, evidenceWarning } from "../report.mjs";
 import fs from "node:fs";
 import path from "node:path";
-import { CACHE_PATH, CLI_PATH, DEPTH, MAX_NEST_DEPTH, QUIET_AFTER_MS, nodeBin, parallelAt } from "../config.mjs";
+import { CACHE_PATH, CLI_PATH, MAX_NEST_DEPTH, QUIET_AFTER_MS, nodeBin, parallelAt } from "../config.mjs";
 import { agoText, formatElapsed, table } from "../format.mjs";
 import { taskPullRequest, viewPullRequest } from "../github.mjs";
 import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
 import { guard, launcherLabel, ownershipOf, readOnlyMark, recordChange, touchOwner } from "../ownership.mjs";
-import { describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, taskLastActivity, validTask } from "../runs.mjs";
+import { delegateDepth, describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, taskLastActivity, validTask } from "../runs.mjs";
 import { die, emit, git, parseDuration, writeJson } from "../util.mjs";
 import { retryTask } from "../retry.mjs";
 import { reviveParked } from "../park.mjs";
@@ -213,13 +213,14 @@ function dispatchWave(args, until = null) {
   const rows = listTasks(run);
   const progress = planProgress(plan, phaseMap(run, rows, plan));
   const running = rows.filter((r) => r.state === "running" && r.phase !== "parked").length; // a parked task holds no agent
-  const limit = parallelAt(DEPTH);
+  const dDepth = delegateDepth();
+  const limit = parallelAt(dDepth);
   const planned = new Set(plan.tasks.map((task) => task.id));
   const plannedRunning = rows.filter((r) => r.state === "running" && r.phase !== "parked" && planned.has(r.id)).length;
   const maxSlots = args.max === undefined ? Infinity : Number(args.max) - (args.follow ? plannedRunning : 0);
   const slots = Math.max(0, Math.min(limit - running, maxSlots));
-  if (progress.ready.length && slots && !dryRun && DEPTH >= MAX_NEST_DEPTH) {
-    die(`refusing to dispatch: this agent is ${DEPTH} levels below the user's session, the most allowed (AGENT_ORCH_MAX_DEPTH=${MAX_NEST_DEPTH}); do the work yourself`);
+  if (progress.ready.length && slots && !dryRun && dDepth >= MAX_NEST_DEPTH) {
+    die(`refusing to dispatch: this agent is ${dDepth} levels below the user's session, the most allowed (AGENT_ORCH_MAX_DEPTH=${MAX_NEST_DEPTH}); do the work yourself`);
   }
 
   // Ready tasks fill the free slots in plan order. A refused task uses no slot: the next one gets it.
@@ -907,7 +908,7 @@ function recoverRun(run, rows, own, dirty) {
       items: phase("needs-decision"),
       show: label,
       next: (items) =>
-        `${CLI} result ${run.id} ${id1(items)}; decide, then resume it: ${CLI} start ${run.id} ${id1(items)} --agent ${items.length === 1 ? items[0].agent : "<same>"} --brief <answer> -- --session ${items.length === 1 && items[0].session ? items[0].session : "<session>"}`,
+        `${CLI} result ${run.id} ${id1(items)}; decide, then resume it: ${CLI} start ${run.id} ${id1(items)} ${items.length === 1 && items[0].coordinator ? "--coordinator" : `--agent ${items.length === 1 ? items[0].agent : "<same>"}`} --brief <answer> -- --session ${items.length === 1 && items[0].session ? items[0].session : "<session>"}`,
     },
     {
       key: "failed",

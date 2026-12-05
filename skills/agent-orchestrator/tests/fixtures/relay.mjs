@@ -29,6 +29,7 @@ const event = (entry) => fs.appendFileSync(path.join(out, 'events.jsonl'), `${JS
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, 'invocation.json'), JSON.stringify({
   argv, cwd: process.cwd(), depth: process.env.AGENT_ORCH_DEPTH,
+  coordinator: process.env.AGENT_ORCH_COORDINATOR ?? null,
   run: process.env.AGENT_ORCH_RUN, task: process.env.AGENT_ORCH_TASK,
   compactWindow: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null,
 }));
@@ -71,7 +72,7 @@ function finish(status = config.status || 'completed', signal = null) {
     event({ type: 'result', subtype: exitCode ? 'error_during_execution' : 'success',
       is_error: Boolean(exitCode), result: config.error || finalMessage, session_id: session,
       ...(resultUsage ? { usage: resultUsage } : {}),
-      ...(gemini ? {} : { total_cost_usd: 0.01 }) });
+      ...(gemini || config.noCost ? {} : { total_cost_usd: 0.01 }) });
   } else {
     event({ type: 'item.completed', item: { id: 'message-1', type: 'agent_message', text: finalMessage } });
     event({ type: 'turn.completed', usage: { input_tokens: 120, cached_input_tokens: 20, output_tokens: 30 } });

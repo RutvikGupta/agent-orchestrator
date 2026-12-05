@@ -14,10 +14,11 @@ import { die, emit } from "../util.mjs";
 // The cost of a task and, below it, of every task it started, each once.
 function treeCost(run, task, seen = new Set()) {
   const key = `${run.id}/${task.id}`;
-  if (seen.has(key)) return { usd: 0, exact: true, tasks: 0 };
+  if (seen.has(key)) return { usd: 0, exact: true, tasks: 0, priced: false, ownPriced: false };
   seen.add(key);
   const row = describe(run, task);
-  let usd = row.costUsd || 0, exact = row.costExact !== false, tasks = 1;
+  const ownPriced = row.costUsd !== null;
+  let usd = row.costUsd || 0, exact = ownPriced && row.costExact !== false, tasks = 1, priced = ownPriced;
   for (const child of childrenOf(run, task.id)) {
     try {
       const childRun = loadRun(child.run);
@@ -26,12 +27,13 @@ function treeCost(run, task, seen = new Set()) {
       const sub = treeCost(childRun, childTask, seen);
       usd += sub.usd;
       exact &&= sub.exact;
+      priced ||= sub.priced;
       tasks += sub.tasks;
     } catch {
       // A child run that is gone costs nothing more now.
     }
   }
-  return { usd, exact, tasks, own: row.costUsd || 0 };
+  return { usd, exact, tasks, own: row.costUsd || 0, priced, ownPriced };
 }
 
 function tierTable(args) {
@@ -71,19 +73,23 @@ export function cmdCost(args) {
   if (!task) die(`no task ${taskRef} in run ${run.id}`, 2);
   if (task.agent === "command") return emit(args, { task: task.id, usd: 0 }, `${task.name || task.id}: a command task runs no model and costs nothing`);
   const tree = treeCost(run, task);
-  const tier = task.tier || task.attemptTiers?.[task.attempt] || null;
+  const tier = task.coordinator ? null : (task.tier || task.attemptTiers?.[task.attempt] || null);
   const policy = loadPolicy();
   const budget = tier ? budgetFor(task.agent, tier, tierEvidence(policy), EVIDENCE_MIN_TASKS, policy) : null;
   const over = budget && tree.usd > budget.usd;
   const est = tree.exact ? "" : "~";
+  const role = task.coordinator ? `coordinator, ${task.model || "unknown model"}` : `${task.agent} ${tier || "no tier"}`;
+  const ownText = tree.ownPriced ? `${est}${usdText(tree.own)}` : "unknown";
+  const totalText = tree.priced ? `${est}${usdText(tree.usd)}` : "unknown";
   const lines = [
-    `${task.name || task.id} (${task.agent} ${tier || "no tier"}, attempt ${task.attempt}): ${est}${usdText(tree.own)} itself${tree.tasks > 1 ? `, ${est}${usdText(tree.usd)} with the ${tree.tasks - 1} task${tree.tasks === 2 ? "" : "s"} it started` : ""}`,
-    budget ? `budget: ${usdText(budget.usd)}, ${budget.from}; ${Math.round((tree.usd / budget.usd) * 100)}% used` : "budget: none known for this tier",
+    `${task.name || task.id} (${role}, attempt ${task.attempt}): ${ownText} itself${tree.tasks > 1 ? `, ${totalText} with the ${tree.tasks - 1} task${tree.tasks === 2 ? "" : "s"} it started` : ""}`,
+    budget ? `budget: ${usdText(budget.usd)}, ${budget.from}; ${Math.round((tree.usd / budget.usd) * 100)}% used`
+      : task.coordinator ? "budget: none (coordinator follows the main session's model)" : "budget: none known for this tier",
   ];
   if (over) {
     lines.push(`over budget. Stop and judge before you spend more: if the task is harder than its tier, say so (node ${CLI_PATH} ask "<why>" or end with NEEDS DECISION:); if you are going in circles, change the approach; if it is nearly done for a clear reason, finish it and say why in your report.`);
   } else if (budget) {
     lines.push("Re-reading a large context is most of the cost: keep long output out of your session, and start lighter agents (or command tasks) for side work.");
   }
-  emit(args, { run: run.id, task: task.id, tier, usd: tree.usd, ownUsd: tree.own, exact: tree.exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) }, `${lines.join("\n")}\n(API-equivalent dollars${tree.exact ? "" : "; ~ marks an estimate from token counts"}.)`);
+  emit(args, { run: run.id, task: task.id, coordinator: Boolean(task.coordinator), model: task.model || null, tier, usd: tree.priced ? tree.usd : null, ownUsd: tree.ownPriced ? tree.own : null, exact: tree.exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) }, `${lines.join("\n")}\n(API-equivalent dollars${tree.exact ? "" : "; ~ marks an estimate from token counts"}.)`);
 }
