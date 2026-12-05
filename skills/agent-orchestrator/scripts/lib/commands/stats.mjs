@@ -11,6 +11,7 @@ export function cmdStats(args) {
   const cutoff = Date.now() - since;
   const runs = args._[0] ? [loadRun(args._[0])] : listRuns().filter((run) => Date.parse(run.createdAt) >= cutoff);
   const groups = taskStats(runs);
+  const costCell = (usd, partial) => (usd === null || usd === undefined ? "-" : `${usdText(usd)}${partial ? "+" : ""}`);
   const rows = (entries, label) => entries.map((g) => ({
     group: label(g), tasks: g.tasks, attempts: g.attempts,
     "first accepted": `${g.firstAttemptAccepted}/${g.accepted}`, accepted: g.accepted, integrated: g.integrated,
@@ -18,7 +19,7 @@ export function cmdStats(args) {
     "first elapsed": formatElapsed(g.medianFirstAttemptMs), "review wait": formatElapsed(g.medianReviewWaitMs),
     "tokens in": compact(g.tokensIn), "tokens out": compact(g.tokensOut),
     "tokens in per accepted": compact(g.tokensInPerAccepted),
-    cost: usdText(g.costUsd), "cost per accepted": usdText(g.costPerAccepted),
+    cost: costCell(g.costUsd, g.costPartial), "cost per accepted": costCell(g.costPerAccepted, g.costPartial),
   }));
   const columns = ["group", "tasks", "attempts", "first accepted", "accepted", "integrated", "failed", "limit hits", "transient", "first elapsed", "review wait", "tokens in", "tokens out", "tokens in per accepted", "cost", "cost per accepted"];
   const text = groups.byAgent.length ? [

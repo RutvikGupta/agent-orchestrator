@@ -121,9 +121,9 @@ export function cmdResult(args) {
   // A named task (`rename`) shows its name, then its id and the names it had before.
   const earlier = earlierNames(task);
   const lines = [
-    `task ${shownName(d)} → ${d.agent} (${d.mode}), attempt ${d.attempt}: ${d.phase === "parked" ? "parked" : d.state}${r?.exitCode != null ? ` (exit ${r.exitCode})` : ""}`,
+    `task ${shownName(d)} → ${d.coordinator ? "coordinator" : d.agent} (${d.mode}), attempt ${d.attempt}: ${d.phase === "parked" ? "parked" : d.state}${r?.exitCode != null ? ` (exit ${r.exitCode})` : ""}`,
     d.name || earlier.length ? `id: ${id}${d.name ? ` · name: ${d.name}` : ""}${earlier.length ? ` · earlier names: ${earlier.join(", ")}` : ""}` : null,
-    `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${a.tier || "no tier"}`).join(", ") || "none"}`,
+    `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`,
     d.why ? `why: ${d.why}` : null,
     `cd: ${d.cd}${d.branch ? `  [branch ${d.branch}]` : ""}`,
     `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.model ? ` · model ${d.model}` : ""}`,
@@ -365,7 +365,7 @@ export async function cmdClose(args) {
     lines.push(`${shownName(task)}: ${closeTask(run, task, explicitlyClosed ? {} : { closedBy: g.actor })}`);
     // The owner hears of a task that was open; one it had closed already changed nothing.
     if (!explicitlyClosed) recordChange(run, g, { task: task.id, attempt: task.attempt || null, action: "closed" });
-    if (!ran) continue;
+    if (!ran && !task.coordinator) continue;
     const below = stopBelow(run, task.id, g);
     lines.push(...belowLines(below).map((line) => `${shownName(task)}: ${line}`));
     stoppedBelow.push(...below.stopped.map((b) => ({ below: task.id, run: b.run, task: b.task })));

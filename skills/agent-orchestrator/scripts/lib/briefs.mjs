@@ -17,16 +17,53 @@ export function nestingNote(depth) {
 Delegate only where an agent pays for its cost, through the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its SKILL.md first, above all "Delegate well", then \`new\` a run and \`start\` each agent):
 
 - When the task has two or more independent parts, split it and start one agent per part.
-- When it has slow side work — any gate, test suite, build, app start, deploy or long run taking more than about 5 minutes, or a review / second opinion — run it as a command task (\`start ... --agent command\`) or its own agent while you keep working, never in your foreground.
+- When it has slow side work (test suites, gates, builds, deploys, long runs, reviews, the other model's opinion), start an agent for it and keep working. Never run over about 5 minutes of it in your foreground.
 - Never start an agent to wait or to run a command: make it one command task (\`start <run> <task> --agent command -- sh -c 'until <check>; do sleep 30; done; <commands>'\`). To judge after a wait, park (\`park-until -- <check>\`).
 
-Size each piece on its own: the lightest tier that does it as well as the top one (its SKILL.md, "Choose the agent and model"). Running tests or gates, reproducing a bug, lookups, and mechanical edits fit \`light\`; small well-specified changes, docs, and reviews of small diffs fit \`standard\`. Name the deciding factor in \`--why\`. Do a few-minute or tightly coupled edit yourself. Do not weigh usage limits.
+Size each piece on its own: the lightest tier that does it as well as the top one (its SKILL.md, "Choose the agent and model"). Running tests or gates, reproducing a bug, lookups, and mechanical edits fit \`light\`; small well-specified changes, docs, and reviews of small diffs fit \`standard\`. Name the deciding factor in \`--why\`. Do a few-minute or tightly coupled edit yourself.
 
-Never forward your whole task to a single agent, which only adds a middleman: split it, or do it yourself. Never pass its work to a stronger model either (\`start\` refuses one), even through a script that runs \`claude -p\`: if it truly needs one, say so with \`node ${CLI_PATH} ask "<why>"\` and keep doing what you can. Start every agent through \`start\`, never your host's own sub-agent tool.
+Never forward your whole task to a single agent: split it, or do it yourself. Never pass its work to a stronger model either (\`start\` refuses one), even through a script that runs \`claude -p\`: if it truly needs one, say so with \`node ${CLI_PATH} ask "<why>"\` and keep doing what you can. Start every agent through \`start\`, never your host's own sub-agent tool.
 
 A test-running agent can work on your uncommitted code in this directory: start it with \`--force\` and a brief that forbids editing files. If an agent's own work has such parts, tell it in its brief to delegate them the same way. You are notified when an agent you started finishes, so do not poll.
 
 Each agent's brief keeps every constraint of this brief (the agents you start never commit, push or publish; you do). Run at most ${parallelAt(depth)} at a time, review and integrate their results yourself, close them before you finish, and cover their work in your final report. When one of them finishes with \`NEEDS DECISION:\`, decide it yourself if this brief covers it and resume that agent's session with the answer; pass it up in your own \`NEEDS DECISION:\` only when it is beyond this brief. You are ${depth} level${depth === 1 ? "" : "s"} below the user's session; agents ${MAX_NEST_DEPTH} levels down cannot delegate.
+`;
+}
+
+// Appended to a coordinator task's brief in place of `nestingNote`: it works at the main session's
+// level under SKILL.md, starts any tier up to the main parallel limit, closes its agents before
+// finishing, and returns a short fixed hand-back. Restricted modes (--read-only, --offline,
+// --sandbox) still get the note and fixed hand-back, with action guidance adapted to their mode.
+export function coordinatorNote({ readOnly = false, offline = false, sandbox = false } = {}) {
+  const restricted = readOnly || offline || sandbox;
+  const restrictions = [
+    readOnly ? "read-only (do not edit files, commit, or push)" : null,
+    offline ? "offline (no network access or remote operations)" : null,
+    sandbox ? "sandboxed (confined to its workspace permissions)" : null,
+  ].filter(Boolean);
+  const body = restricted
+    ? `You run as a **coordinator** at the main session's level under the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its \`SKILL.md\` first), in a restricted mode: ${restrictions.join("; ")}.
+
+- Work within those permissions. Close any agent you started before you finish, and pass decisions that need the user or exceed your permissions up with \`node ${CLI_PATH} ask\` or \`NEEDS DECISION:\`.`
+    : `You run as a **coordinator** at the main session's level under the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its \`SKILL.md\` first). Run the whole job as a main session does: plan, dispatch, review every result, integrate in dependency order, verify the gates, open the pull request when the job calls for one, and run the independent bigger-PR review first when the diff's size, spread or risk calls for it.
+
+- Start every agent through \`start\` or \`dispatch\` (never your host's own sub-agent tool). You may start any tier on any agent — there is no rank cap or inherited ceiling — and run up to ${parallelAt(0)} agents at a time. Each agent you start still follows its own tier cap and nesting depth (counted from you as from a main session).
+- Size each task on its own (the lightest tier that does it well), use command tasks for waiting or running commands, and park instead of polling.
+- Review, integrate and close every agent you started before you finish. Handle questions from your agents yourself when your brief settles them; pass only scope, security, cost or user-only decisions up with \`node ${CLI_PATH} ask\` or \`NEEDS DECISION:\`.`;
+  return `
+
+---
+
+## Working as a coordinator
+
+${body}
+
+End your final message (before the \`orch-result\` block) with this short fixed hand-back:
+
+- **Pull request:** link (or what landed if no pull request was opened)
+- **Tested:** what was tested and the result
+- **Decisions for the user:** only what needs the user (or "none")
+- **Main-session steps:** anything only the main session can do, such as user manual checks or messages (or "none")
 `;
 }
 
@@ -126,8 +163,18 @@ ${lines.join("\n")}
 
 // Appended to every model task's brief: what its model costs, where its budget comes from, and how
 // to keep the work worth its cost (cost.mjs, commands/cost.mjs).
-export function costNote({ agent, tier, model, price, defaultBudget }) {
+export function costNote({ agent, tier, model, price, defaultBudget, coordinator = false }) {
   const rate = price ? ` at $${price.input} input and $${price.output} output per million tokens` : "";
+  if (coordinator) {
+    return `
+
+---
+
+## Cost
+
+You run \`${model}\` (coordinator)${rate}. There is no fixed tier budget for a coordinator, because you follow the main session's model. Check what you and the agents you started have spent with \`node ${CLI_PATH} cost\` at each gate run and before you start agents. Re-reading your context is most of the cost: keep long output (logs, diffs, query results) out of your session. Start an agent only when it pays for itself, at the cheapest tier that does its part well.
+`;
+  }
   const fallback = defaultBudget ? `, or $${defaultBudget} (its default) until the tier has 5 finished tasks` : "";
   return `
 

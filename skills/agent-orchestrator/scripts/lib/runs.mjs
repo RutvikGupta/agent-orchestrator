@@ -3,7 +3,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { CLI_PATH, DEPTH, QUIET_AFTER_MS, RUNS_DIR, TASK_ID } from "./config.mjs";
+import { CLI_PATH, COORDINATOR, DEPTH, QUIET_AFTER_MS, RUNS_DIR, TASK_ID } from "./config.mjs";
 import { asksDecision, decisionsIn } from "./briefs.mjs";
 import { failureHistory } from "./escalation.mjs";
 import { inboxFields, readInbox } from "./inbox.mjs";
@@ -866,7 +866,7 @@ function attemptsOf(task, seen, row) {
       failedCheck: now ? Boolean(row.report?.checks?.some((c) => c?.result === "fail")) : Boolean(r?.failedCheck),
       reason: attemptReasonOf(task, n),
       agent,
-      model: now ? row.model : r?.model || summary.model || null,
+      model: now ? row.model : r?.model || summary.model || task.attemptModels?.[n] || null,
       startedAt,
       finishedAt,
       durationMs: Number.isFinite(durationMs) ? Math.max(0, durationMs) : null,
@@ -1035,6 +1035,7 @@ export function describe(run, task) {
     costExact: costUsd === null ? null : costExact,
     model: task.model || result?.model || current.model || null,
     tier: task.tier || null,
+    ...(task.coordinator ? { coordinator: true } : {}),
     startedAt: task.startedAt || null,
     lastActiveMs,
     modelLabel: modelLabel(task),
@@ -1113,6 +1114,26 @@ export function agentOfCommand(command) {
   if (argv0.includes("claude")) return "claude";
   return null;
 }
+
+// Whether the calling process holds main-level coordinator standing: its environment carries
+// AGENT_ORCH_COORDINATOR=1, its run/task/attempt identity is complete, and that coordinator task's
+// current attempt is still running (fails closed on missing identity, stale attempt, or exited task).
+export function isCoordinatorCaller() {
+  if (!COORDINATOR) return false;
+  const runId = process.env.AGENT_ORCH_RUN;
+  const taskId = process.env.AGENT_ORCH_TASK;
+  if (!runId || !taskId) return false;
+  const dir = path.join(RUNS_DIR, runId);
+  const record = fs.existsSync(path.join(dir, "run.json")) ? loadTask({ dir, id: runId }, taskId) : null;
+  if (!record?.coordinator) return false;
+  if (Number(process.env.AGENT_ORCH_COORDINATOR_ATTEMPT) !== record.attempt) return false;
+  return Boolean(record.pid && relayAlive(record.pid, record.startedAt, record.outDir));
+}
+
+// Effective nesting depth for delegation limits (parallel limit, child depth, max nest depth):
+// a coordinator delegates at depth 0 as a main session does, while DEPTH stays > 0 so ownership,
+// parent-run links and the depth-0 guard on starting a coordinator still see it as a task.
+export const delegateDepth = () => (isCoordinatorCaller() ? 0 : DEPTH);
 
 // The nearest claude or codex ancestor process is the orchestrator. Environment variables alone
 // are ambiguous: a Codex session started from Claude Code inherits Claude's variables. Without such

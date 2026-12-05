@@ -225,7 +225,7 @@ test('brief carries checkpoint for every write-mode type without interpolating p
   const task = await f.start(run, 'other', { flags: ['--unplanned'] });
   await f.finished(run, 'other');
   const sent = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
-  assert.match(sent, /## Delegating further[\s\S]*more than about 5 minutes[\s\S]*--agent command[\s\S]*never in your foreground/);
+  assert.match(sent, /## Delegating further[\s\S]*Never run over about 5 minutes of it in your foreground\./);
 });
 
 test('held flag omits field when unheld, wakes once per attempt (including under concurrency), clears on old-dated commit, and re-flags when tip ages', async (t) => {

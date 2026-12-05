@@ -4,13 +4,14 @@ import { admissionReason, admissionEnabled, admissionSettingsError, AdmissionRev
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { AGENTS, CLI_PATH, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, nodeBin, parallelAt, relayFolder } from "../config.mjs";
-import { costNote, decisionNote, nestingNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
+import { AGENTS, CLI_PATH, COORDINATOR, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, nodeBin, parallelAt, relayFolder } from "../config.mjs";
+import { coordinatorNote, costNote, decisionNote, nestingNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
 import { priceOf } from "../cost.mjs";
 import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
 import { ensureFinishWatcher, runById, startedByCaller, watchForFinish } from "../finish-notice.mjs";
 import { inboxNote, inboxWake } from "../inbox.mjs";
+import { launcherClaudeModel } from "../native.mjs";
 import { claimParked, reviveParked } from "../park.mjs";
 import { liveClaudeSession, liveCodexSession, liveSessionReason, processExists, sessionIdPrefix } from "../session-guard.mjs";
 import { resumeLock } from "../steer.mjs";
@@ -20,7 +21,7 @@ import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange } from "../ownership.mjs";
 import { gitHttpsEnv, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, lowerCeiling, modelFor, readPolicy, strongerThan, tierText } from "../policy.mjs";
-import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, describe, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
+import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
@@ -115,15 +116,17 @@ function callerTier() {
   if (!runId || !taskId) return null;
   const run = runById(runId);
   const record = run && loadTask(run, taskId);
-  if (!record) return null;
+  if (!record || record.coordinator) return null;
   const agent = attemptAgent(record, record.attempt) || record.agent;
   const tier = record.tier || (agent === "claude" ? CLAUDE_DEFAULT_TIER : null);
   return agent === COMMAND_AGENT || !tier ? null : { run: runId, task: taskId, agent, tier, effort: record.effort || null };
 }
 
 // A delegated agent never starts a stronger model than its own: it was given its task at a tier
-// chosen for that task, and handing the work to a stronger model defeats that choice.
+// chosen for that task, and handing the work to a stronger model defeats that choice. A coordinator
+// holds main-session standing and has no rank cap or inherited ceiling.
 function refuseStronger(key, tier) {
+  if (isCoordinatorCaller()) return;
   try {
     const own = callerTier();
     if (own) callerCeiling(own); // A stale caller must not turn the guard off.
@@ -159,18 +162,24 @@ function endedSince(since, latest) {
 // the one to resume). Every other option is kept as it was: model, effort, timeout, sandbox,
 // network, permission rules, and what was passed after `--`.
 const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow-write", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
-function rebaseRelayArgs(argv, brief, outDir) {
+function rebaseRelayArgs(argv, brief, outDir, override = null) {
   const out = [];
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i];
     if (word === "--resume-last" || word.startsWith("--session=")) continue;
+    if (override && (word.startsWith("--model=") || word.startsWith("--effort="))) continue;
     if (!VALUE_FLAGS.has(word)) {
       out.push(word);
       continue;
     }
     const value = argv[++i];
     if (word === "--session") continue;
+    if (override && (word === "--model" || word === "--effort")) continue;
     out.push(word, word === "--brief" ? brief : word === "--out-dir" ? outDir : value);
+  }
+  if (override?.model) {
+    out.push("--model", override.model);
+    if (override.effort) out.push("--effort", override.effort);
   }
   return out;
 }
@@ -250,14 +259,34 @@ function planChecks(run, id, args, previous, { note = false } = {}) {
 // takes the machine lock, checks admission and launches; `start --wait` calls it again while the
 // machine is full.
 function prepareStart(args, extra = {}) {
-  if (DEPTH >= MAX_NEST_DEPTH && !args["allow-nested"]) {
-    refuse(`refusing to dispatch: this agent is ${DEPTH} levels below the user's session, the most allowed (AGENT_ORCH_MAX_DEPTH=${MAX_NEST_DEPTH}); do the work yourself`);
+  const callerIsCoordinator = isCoordinatorCaller();
+  const dDepth = delegateDepth();
+  const passthrough = args.passthrough || [];
+  if (args.coordinator && (DEPTH > 0 || COORDINATOR)) {
+    refuse("only a main session (depth 0) may start a coordinator; a delegated agent or another coordinator cannot start one", 2);
+  }
+  if (dDepth >= MAX_NEST_DEPTH && !args["allow-nested"]) {
+    refuse(`refusing to dispatch: this agent is ${dDepth} levels below the user's session, the most allowed (AGENT_ORCH_MAX_DEPTH=${MAX_NEST_DEPTH}); do the work yourself`);
   }
   const run = loadRun(args._[0]);
   const id = validTask(args._[1]);
   const previous = loadTask(run, id);
-  extra = { ...extra, ...planChecks(run, id, args, previous, { note: true }) };
-  const key = args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2);
+  const hasModelOverride = args.model !== undefined || args.effort !== undefined
+    || passthrough.some((arg) => arg === "--model" || arg.startsWith("--model=") || arg === "--effort" || arg.startsWith("--effort="));
+  if (args.coordinator) {
+    if (args.agent !== undefined) refuse("--coordinator cannot be combined with --agent (a coordinator always runs Claude on the main session's model)", 2);
+    if (args.tier !== undefined) refuse("--coordinator cannot be combined with --tier (a coordinator runs the main session's model, not a policy tier)", 2);
+    if (hasModelOverride) refuse("--coordinator takes no --model or --effort: it follows the launching main Claude session's model and effort", 2);
+    if (previous?.attempt && !previous.coordinator) refuse(`task ${id} was started as a regular task, not a coordinator; start a new task with --coordinator`, 2);
+  } else if (previous?.coordinator) {
+    if (DEPTH > 0 || COORDINATOR) refuse("only a main session (depth 0) may start or resume a coordinator", 2);
+    if (args.agent !== undefined && args.agent !== "claude") refuse(`task ${id} is a coordinator and cannot switch to --agent ${args.agent}`, 2);
+    if (args.tier !== undefined || hasModelOverride) refuse(`task ${id} is a coordinator and follows the main session's model; omit --tier, --model and --effort`, 2);
+  }
+  const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
+  const effectiveArgs = isCoordinator ? { ...args, agent: "claude" } : args;
+  extra = { ...extra, ...planChecks(run, id, effectiveArgs, previous, { note: true }) };
+  const key = isCoordinator ? "claude" : (args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2));
   if (key === COMMAND_AGENT) return () => startCommand(run, id, args, extra);
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
   if (args["max-tier"] !== undefined) refuse("--max-tier applies to --agent command only", 2);
@@ -283,43 +312,51 @@ function prepareStart(args, extra = {}) {
   const sameAgent = Boolean(prev.attempt && prev.agent === key);
   // A new task needs --tier (modelFor refuses it without). A Claude follow-up keeps the earlier
   // attempt's tier until repeated failures escalate it; Claude tasks recorded before tiers ran
-  // `complex`.
-  const prevTier = sameAgent ? prev.tier || (key === "claude" ? CLAUDE_DEFAULT_TIER : null) : null;
-  const automatic = sameAgent && !args.tier && !args["no-escalate"]
+  // `complex`. A coordinator has no tier and resolves the launching main Claude session's model
+  // again at every new attempt.
+  const prevTier = isCoordinator ? null : sameAgent ? prev.tier || (key === "claude" ? CLAUDE_DEFAULT_TIER : null) : null;
+  const automatic = !isCoordinator && sameAgent && !args.tier && !args["no-escalate"]
     ? escalationFor(prev, previousAttempts) : null;
   if (automatic?.refusal) refuse(automatic.refusal, 2);
   let escalation = automatic?.note || null;
   const tierArgs = automatic?.tier ? { ...args, tier: automatic.tier } : args;
   let choice;
-  try {
-    choice = modelFor(key, !tierArgs.tier && prevTier ? { ...tierArgs, tier: prevTier } : tierArgs, prevTier);
-    if (process.env.AGENT_ORCH_MAX_EFFORT !== undefined) {
-      choice.effort = lowerEffort(choice.effort, process.env.AGENT_ORCH_MAX_EFFORT);
+  if (isCoordinator) {
+    const resolved = launcherClaudeModel(run);
+    if (!resolved.ok) refuse(resolved.reason, 2);
+    choice = { tier: null, model: resolved.model, effort: resolved.effort };
+  } else {
+    try {
+      choice = modelFor(key, !tierArgs.tier && prevTier ? { ...tierArgs, tier: prevTier } : tierArgs, prevTier);
+      if (!callerIsCoordinator && process.env.AGENT_ORCH_MAX_EFFORT !== undefined) {
+        choice.effort = lowerEffort(choice.effort, process.env.AGENT_ORCH_MAX_EFFORT);
+      }
+    } catch (error) {
+      // A refused start, not an exit: `dispatch` goes on with its other tasks.
+      if (error instanceof ModelRefused) refuse(error.message, error.code);
+      throw error;
     }
-  } catch (error) {
-    // A refused start, not an exit: `dispatch` goes on with its other tasks.
-    if (error instanceof ModelRefused) refuse(error.message, error.code);
-    throw error;
   }
   const { tier } = choice;
-  // A resume that keeps the relay's arguments keeps the model and effort they name.
+  // A resume that keeps the relay's arguments keeps the model and effort they name, except for a
+  // coordinator, whose model and effort are always resolved fresh from the main session's transcript.
   const keep = Array.isArray(args.relayFrom) && args.relayFrom.includes("--brief") && args.relayFrom.includes("--out-dir") && sameAgent;
-  const { model, effort } = keep ? { model: prev.model ?? choice.model, effort: prev.effort ?? null } : choice;
-  if (!escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
-  refuseStronger(key, tier);
-  const callerHasSession = args.passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
+  const { model, effort } = keep && !isCoordinator ? { model: prev.model ?? choice.model, effort: prev.effort ?? null } : choice;
+  if (!isCoordinator && !escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
+  if (!isCoordinator) refuseStronger(key, tier);
+  const callerHasSession = passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
   const returned = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
   const ownRelayRuns = relayAlive(prev.pid, null, prev.outDir);
   if (!args.check && ownRelayRuns) refuse(`task ${id} is already running (pid ${prev.pid})`);
   if (!ownRelayRuns) {
-    if (key === "claude") refuseRunningSession(id, "claude", sessionOf(args.passthrough) || returned?.session);
+    if (key === "claude") refuseRunningSession(id, "claude", sessionOf(passthrough) || returned?.session);
     else if (key === "codex" && returned?.session) refuseRunningSession(id, "codex", returned.session);
   }
   const cd = path.resolve(args.cd || prev.cd || run.repo);
   if (!fs.existsSync(cd)) refuse(missingDirectory(run, id, prev, cd));
   // The orchestrator chooses the agent and tier by assessing the task; record why. A follow-up
   // attempt with the same agent and tier keeps the earlier reason unless a new one is given.
-  const keepsChoice = sameAgent && prevTier === tier;
+  const keepsChoice = isCoordinator ? Boolean(sameAgent && prev.coordinator) : sameAgent && prevTier === tier;
   // --offline carries over to follow-up attempts by the same agent.
   const offline = Boolean(args.offline || (sameAgent && prev.offline));
   // --sandbox carries over to follow-up attempts by the same agent.
@@ -328,20 +365,21 @@ function prepareStart(args, extra = {}) {
   // A write task publishes (commits, pushes, writes to GitHub) unless the user said to review its
   // work first: --no-publish, which carries over to follow-up attempts.
   const noPublish = Boolean(args["no-publish"] || (prev.attempt && prev.noPublish));
-  const unsupported = unsupportedMode({ key, offline, confine, passthrough: args.passthrough });
+  const unsupported = unsupportedMode({ key, offline, confine, passthrough });
   if (unsupported) refuse(unsupported, 2);
   const why =
     String(args.why ?? "").replace(/\s+/g, " ").trim() ||
     (automatic?.tier ? `${prev.why || "Follow-up"}; ${escalation}` : keepsChoice ? prev.why : null) ||
-    refuse(`--why is required: one line on why your assessment of this task picked ${key}${tier ? ` at the ${tier} tier` : ""} (see SKILL.md, "Choose the agent and model")`, 2);
+    refuse(isCoordinator
+      ? "--why is required: one line on why this job runs as a coordinator (see references/coordinator.md)"
+      : `--why is required: one line on why your assessment of this task picked ${key}${tier ? ` at the ${tier} tier` : ""} (see SKILL.md, "Choose the agent and model")`, 2);
   const sharesRepo = !prev.worktree && path.resolve(cd) === path.resolve(run.repo);
-  const passthrough = args.passthrough;
 
   checkSlots(run, id, args, cd, { writes: !args["read-only"] });
   const agentEnv = readAgentEnv();
   // Claude's effort environment overrides --effort, including values from agent-env.json.
   // Lower those overrides too, so the relay's bounded choice remains effective.
-  if (process.env.AGENT_ORCH_MAX_EFFORT !== undefined) {
+  if (!isCoordinator && !callerIsCoordinator && process.env.AGENT_ORCH_MAX_EFFORT !== undefined) {
     for (const name of ["CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_EFFORT"]) {
       const inherited = agentEnv[name] ?? process.env[name];
       if (inherited) {
@@ -369,7 +407,7 @@ function prepareStart(args, extra = {}) {
     // Another start that began and ended meanwhile: this one was validated against the attempt before.
     if ((current.attempt || 0) !== (prev.attempt || 0)) refuse(`task ${id} was started meanwhile, in attempt ${current.attempt}, so this start started nothing; run \`status\` to see it`);
     // The plan's constraints and the run's limits as they are now, not as validation saw them.
-    const fields = { ...extra, ...planChecks(run, id, args, previous) };
+    const fields = { ...extra, ...planChecks(run, id, effectiveArgs, previous) };
     checkSlots(run, id, args, cd, { writes: !args["read-only"] });
     if (admissionEnabled()) {
       const reason = admissionReason(undefined, { replacement: replacement || !locked });
@@ -379,6 +417,17 @@ function prepareStart(args, extra = {}) {
     owner();
     // Every check has passed: a check run starts nothing.
     if (args.check) return { task: null, text: `${id} can start` };
+
+    // Resolve a coordinator's model and effort fresh after admission, right before recording and
+    // launching, so a queued `--wait` start picks up any `/model` or `/effort` switch made meanwhile.
+    let launchModel = model;
+    let launchEffort = effort;
+    if (isCoordinator) {
+      const fresh = launcherClaudeModel(run);
+      if (!fresh.ok) refuse(fresh.reason, 2);
+      launchModel = fresh.model;
+      launchEffort = fresh.effort;
+    }
 
     // Resuming a parked task ends its park, and exactly one resume (its watcher's, which brings
     // its claim, or this one) may: claim it before writing anything, so a resume that loses changes nothing.
@@ -398,15 +447,18 @@ function prepareStart(args, extra = {}) {
     const outDir = path.join(taskDir(run, id), `attempt-${attempt}`);
     const brief = path.join(outDir, "orch-brief.md");
     // A task that can start agents (it writes, reaches the network, and runs outside the sandbox) is
-    // told to hand slow side work to them.
-    const childDepth = DEPTH + 1;
+    // told to hand slow side work to them; a coordinator always gets its coordinator note and fixed
+    // hand-back, adapted when started in a restricted mode.
+    const childDepth = dDepth + 1;
     try {
       owner();
       fs.mkdirSync(outDir, { recursive: true });
       fs.copyFileSync(briefSource, brief);
       // Data the brief carries, such as messages, is passed on as it is: never checked for markers.
       if (args.briefData) fs.appendFileSync(brief, `\n${String(args.briefData).trim()}\n`);
-      if (!args["read-only"] && !offline && !sandbox && childDepth < MAX_NEST_DEPTH) {
+      if (isCoordinator) {
+        fs.appendFileSync(brief, coordinatorNote({ readOnly: Boolean(args["read-only"]), offline, sandbox }));
+      } else if (!args["read-only"] && !offline && !sandbox && childDepth < MAX_NEST_DEPTH) {
         fs.appendFileSync(brief, nestingNote(childDepth));
       }
       // Gemini's relay enforces --no-publish with deny rules, so its brief needs no note about it.
@@ -415,7 +467,7 @@ function prepareStart(args, extra = {}) {
       // a start never reads the tier summary, which goes through every finished task.
       let defaultBudget = null;
       try { defaultBudget = tier ? readPolicy()[key]?.tiers?.[tier]?.budget ?? null : null; } catch { defaultBudget = null; }
-      const costText = model ? costNote({ agent: key, tier: tier || "no tier", model, price: priceOf(model), defaultBudget }) : "";
+      const costText = launchModel ? costNote({ agent: key, tier: tier || "no tier", model: launchModel, price: priceOf(launchModel), defaultBudget, coordinator: isCoordinator }) : "";
       // The inbox note stays last: agents and tests find it at the end of the brief.
       fs.appendFileSync(brief, decisionNote() + costText + waitingChildrenNote(childrenWaitingOn(run, id)) + inboxNote(run, id, key));
       // Files the brief points to, such as the messages a parked task's watcher delivers in full.
@@ -425,12 +477,12 @@ function prepareStart(args, extra = {}) {
       throw error;
     }
 
-    const relayArgs = keep ? rebaseRelayArgs(args.relayFrom, brief, outDir) : ["--brief", brief, "--cd", cd, "--out-dir", outDir];
+    const relayArgs = keep ? rebaseRelayArgs(args.relayFrom, brief, outDir, isCoordinator ? { model: launchModel, effort: launchEffort } : null) : ["--brief", brief, "--cd", cd, "--out-dir", outDir];
     if (!keep) {
       if (args["read-only"]) relayArgs.push("--read-only");
       if (args.timeout) relayArgs.push("--timeout", args.timeout);
       // A tier without an effort runs at the CLI's default for its model.
-      relayArgs.push("--model", model, ...(effort ? ["--effort", effort] : []));
+      relayArgs.push("--model", launchModel, ...(launchEffort ? ["--effort", launchEffort] : []));
       relayArgs.push(...net.args);
     }
     if (automatic?.tier && !callerHasSession) {
@@ -451,10 +503,15 @@ function prepareStart(args, extra = {}) {
     const startedBy = startedByCaller(run, id);
     const task = {
       ...prev,
+      ...(isCoordinator ? {
+        coordinator: true,
+        attemptModels: { ...(prev.attemptModels || {}), [attempt]: launchModel },
+        ...(launchEffort || prev.attemptEfforts ? { attemptEfforts: { ...(prev.attemptEfforts || {}), [attempt]: launchEffort || null } } : {}),
+      } : {}),
       agent: key,
       tier,
-      model,
-      effort,
+      model: launchModel,
+      effort: launchEffort,
       why,
       attemptAgents: { ...(prev.attemptAgents || {}), [attempt]: key },
       attemptTiers: { ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.tier])), [attempt]: tier },
@@ -464,9 +521,9 @@ function prepareStart(args, extra = {}) {
       // The ceiling this attempt starts under (AGENT_ORCH_MAX_TIER, AGENT_ORCH_MAX_EFFORT): whoever
       // later starts its park watcher restores it (park.mjs, withCeiling), so no resume of the task
       // goes above it, even when an uncapped process such as the dashboard revives the watcher.
-      inheritedCeiling: process.env.AGENT_ORCH_MAX_TIER || process.env.AGENT_ORCH_MAX_EFFORT
+      inheritedCeiling: isCoordinator || callerIsCoordinator ? null : (process.env.AGENT_ORCH_MAX_TIER || process.env.AGENT_ORCH_MAX_EFFORT
         ? { maxTier: process.env.AGENT_ORCH_MAX_TIER || null, maxEffort: process.env.AGENT_ORCH_MAX_EFFORT || null }
-        : null,
+        : null),
       attemptReason,
       attemptReasons: { ...(prev.attemptReasons || {}), [attempt]: attemptReason },
       resumedFrom: returned ? returned.attempt : null,
@@ -488,7 +545,7 @@ function prepareStart(args, extra = {}) {
       pid: null, // set once the relay starts
       argv: relayArgs,
       startedAt: new Date().toISOString(),
-      startDepth: DEPTH,
+      startDepth: dDepth,
       startedBy,
       // Each attempt reports to the task that started it, even after a later attempt starts.
       attemptStartedBy: { ...(prev.attemptStartedBy || {}), [attempt]: startedBy },
@@ -513,7 +570,18 @@ function prepareStart(args, extra = {}) {
       // continues: one agent over the limit. The limit controls load and is not a hard guarantee;
       // waiting on a stopped holder instead would let one paused process block every start.
       owner();
-      started = spawnRelay(run, id, relay, relayArgs, outDir, cd, { ...agentEnv, ...(net.httpsGit ? gitHttpsEnv(process.env) : {}), ...(compact?.env || {}) });
+      const relayEnv = {
+        ...agentEnv,
+        ...(net.httpsGit ? gitHttpsEnv(process.env) : {}),
+        ...(compact?.env || {}),
+        ...(isCoordinator && launchEffort ? { CLAUDE_CODE_EFFORT_LEVEL: launchEffort } : {}),
+      };
+      started = spawnRelay(run, id, relay, relayArgs, outDir, cd, relayEnv, {
+        coordinator: isCoordinator,
+        attempt,
+        clearCeilings: isCoordinator || callerIsCoordinator,
+        clearEffortEnv: isCoordinator && !launchEffort,
+      });
     } catch (error) {
       giveBack();
       if (error instanceof AdmissionRevoked) throw error;
@@ -540,7 +608,7 @@ function prepareStart(args, extra = {}) {
       : null;
     return {
       task,
-      text: `started ${id} → ${key} ${model} (${effort ? `effort ${effort}` : "default effort"}${tier ? `, ${tier} tier` : ""}, ${task.readOnly ? "read-only" : "write"}${task.readOnly ? "" : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push"}${task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox"}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}${returnNote ? `\nnote: ${returnNote}` : ""}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
+      text: `started ${id} → ${isCoordinator ? "coordinator" : key} ${launchModel} (${launchEffort ? `effort ${launchEffort}` : "default effort"}${isCoordinator ? ", coordinator" : tier ? `, ${tier} tier` : ""}, ${task.readOnly ? "read-only" : "write"}${task.readOnly ? "" : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push"}${task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox"}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}${returnNote ? `\nnote: ${returnNote}` : ""}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
     };
   };
   // A new start never runs uncounted because another start holds the lock: it waits up to 30 seconds,
@@ -565,7 +633,7 @@ function checkSlots(run, id, args, cd, { writes }) {
   // A parked task holds no agent, so it leaves its slot free; it still owns its checkout,
   // where only its own resume may write.
   const running = rows.filter((t) => t.state === "running" && t.phase !== "parked");
-  const limit = Number(args["max-parallel"] || parallelAt(DEPTH));
+  const limit = Number(args["max-parallel"] || parallelAt(delegateDepth()));
   if (running.length >= limit && !args.force) {
     refuse(`${running.length} tasks already running (limit ${limit}); wait for one, or pass --force`);
   }
@@ -700,26 +768,45 @@ function failedStart(id, outDir, error) {
   refuse(`task ${id} did not start: ${error.message}`);
 }
 
+function stripCeilings(env) {
+  delete env.AGENT_ORCH_MAX_TIER;
+  delete env.AGENT_ORCH_MAX_EFFORT;
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("AGENT_ORCH_MAX_MODEL_")) delete env[key];
+  }
+  return env;
+}
+
 // Start a relay detached, in its own process group (on macOS through launchd, outside the terminal
 // application; detach.mjs), writing its output to the attempt's relay.log, with the variables that
 // link what it runs to the task. Returns { pid, launch }: its PID, and how it started, which the
 // task records for its attempt. Throws when it could not start.
-function spawnRelay(run, id, relay, relayArgs, outDir, cd, env) {
+function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = false, attempt = null, clearCeilings = false, clearEffortEnv = false } = {}) {
   const log = path.join(outDir, "relay.log");
+  const base = clearCeilings ? stripCeilings({ ...process.env }) : { ...process.env };
+  const childEnv = {
+    ...base,
+    ...env,
+    AGENT_ORCH_HEAVY_ACTIVE: undefined, // A new agent needs its own heavy admissions.
+    AGENT_ORCH_DEPTH: String(delegateDepth() + 1),
+    AGENT_ORCH_RUN: run.id,
+    AGENT_ORCH_TASK: id,
+  };
+  if (clearEffortEnv) delete childEnv.CLAUDE_CODE_EFFORT_LEVEL;
+  if (coordinator) {
+    childEnv.AGENT_ORCH_COORDINATOR = "1";
+    if (attempt !== null) childEnv.AGENT_ORCH_COORDINATOR_ATTEMPT = String(attempt);
+  } else {
+    delete childEnv.AGENT_ORCH_COORDINATOR;
+    delete childEnv.AGENT_ORCH_COORDINATOR_ATTEMPT;
+  }
   return startDetached({
     command: nodeBin(),
     args: [relay, ...relayArgs],
     cwd: cd,
     near: [run.repo],
     stdout: log,
-    env: {
-      ...process.env,
-      ...env,
-      AGENT_ORCH_HEAVY_ACTIVE: undefined, // A new agent needs its own heavy admissions.
-      AGENT_ORCH_DEPTH: String(DEPTH + 1),
-      AGENT_ORCH_RUN: run.id,
-      AGENT_ORCH_TASK: id,
-    },
+    env: childEnv,
   });
 }
 
@@ -737,11 +824,15 @@ function startCommand(run, id, args, extra) {
     throw error;
   }
   const agentEnv = readAgentEnv();
-  const inheritedEnv = { ...process.env, ...agentEnv };
+  const callerIsCoordinator = isCoordinatorCaller();
+  const inheritedEnv = callerIsCoordinator ? stripCeilings({ ...process.env, ...agentEnv }) : { ...process.env, ...agentEnv };
+  const dDepth = delegateDepth();
   let maxTier, defaults;
   try {
-    const own = callerTier();
-    maxTier = lowerCeiling(args["max-tier"] ?? prev.maxTier, process.env.AGENT_ORCH_MAX_TIER, callerCeiling(own));
+    const own = callerIsCoordinator ? null : callerTier();
+    maxTier = callerIsCoordinator
+      ? lowerCeiling(args["max-tier"] ?? prev.maxTier)
+      : lowerCeiling(args["max-tier"] ?? prev.maxTier, process.env.AGENT_ORCH_MAX_TIER, callerCeiling(own));
     defaults = ceilingEnv(maxTier, inheritedEnv);
     if (own?.effort) defaults = ceilingEnv(maxTier, {
       ...inheritedEnv,
@@ -809,7 +900,7 @@ function startCommand(run, id, args, extra) {
     pid: null, // set once the relay starts
     argv: relayArgs,
     startedAt: new Date().toISOString(),
-    startDepth: DEPTH,
+    startDepth: dDepth,
     startedBy,
     attemptStartedBy: { ...(prev.attemptStartedBy || {}), [attempt]: startedBy },
     resumedBy: null,
@@ -823,7 +914,7 @@ function startCommand(run, id, args, extra) {
   }
   let started;
   try {
-    started = spawnRelay(run, id, COMMAND_RELAY, relayArgs, outDir, cd, { ...agentEnv, ...defaults });
+    started = spawnRelay(run, id, COMMAND_RELAY, relayArgs, outDir, cd, { ...agentEnv, ...defaults }, { clearCeilings: callerIsCoordinator });
   } catch (error) {
     claim?.release();
     failedStart(id, outDir, error);

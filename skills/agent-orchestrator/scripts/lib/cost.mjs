@@ -64,6 +64,8 @@ export function prices(file = process.env.AGENT_ORCH_PRICES || PRICES_PATH) {
 export function attemptModel(task, n, agent, policy = null, dir = null) {
   const saved = dir ? savedModel(dir) : null;
   if (priceOf(saved)) return saved;
+  const recorded = task.attemptModels?.[n];
+  if (recorded) return recorded;
   const tier = task.attemptTiers?.[n];
   return (policy && tier && policy[agent]?.tiers?.[tier]?.model) || task.model || null;
 }

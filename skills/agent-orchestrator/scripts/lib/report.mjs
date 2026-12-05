@@ -675,7 +675,7 @@ const TIER_EVERY_ATTEMPT = new Set(["codex", "gemini"]);
 // The command that resumes a task row's session with a delta brief, keeping its agent, its Codex
 // or Gemini tier and its read-only mode, which `start` does not carry over by itself.
 export function resumeCommand(run, task) {
-  return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} --agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}${task.mode?.split("+")[0] === "read-only" ? " --read-only" : ""} --brief <delta> -- --session ${task.session ? quote(task.session) : "<id>"}`;
+  return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} ${task.coordinator ? "--coordinator" : `--agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}`}${task.mode?.split("+")[0] === "read-only" ? " --read-only" : ""} --brief <delta> -- --session ${task.session ? quote(task.session) : "<id>"}`;
 }
 
 export function heldHint(runId, taskId, label, hold) {

@@ -609,7 +609,7 @@ export async function runInterrupt(runDir, id, n, generation) {
   const { StartRefused, startTask } = await import("./commands/start.mjs");
   const brief = path.join(dir, INTERRUPT_BRIEF);
   const args = (check, briefData = null) => ({
-    _: [run.dir, id], agent: task.agent, brief, briefData, passthrough: ["--session", first.session],
+    _: [run.dir, id], ...(task.coordinator ? { coordinator: true } : { agent: task.agent }), brief, briefData, passthrough: ["--session", first.session],
     // The relay's options, kept; --force: the task holds its slot in the parallel limit already;
     // --no-escalate: an interrupt keeps the tier.
     relayFrom: Array.isArray(task.argv) ? task.argv : [], force: true, "no-escalate": true,

@@ -28,8 +28,8 @@ function tierForModel(agent, model) {
 export function failureHistory(task, facts, rounds = [], verifications = []) {
   const attempts = facts.map((fact) => {
     const { n, agent } = fact;
-    const tier = task.attemptTiers?.[n] || (n === task.attempt ? task.tier : null)
-      || tierForModel(agent, fact.model) || (agent === "claude" ? CLAUDE_DEFAULT_TIER : null);
+    const tier = task.coordinator ? null : (task.attemptTiers?.[n] || (n === task.attempt ? task.tier : null)
+      || tierForModel(agent, fact.model) || (agent === "claude" ? CLAUDE_DEFAULT_TIER : null));
     const stopped = Boolean(task.attemptStops?.[n] || (n === task.attempt && task.stoppedAt));
     const continued = n < task.attempt && attemptReasonOf(task, n + 1) === "retry";
     const failedResult = ["failed", "timeout", "aborted"].includes(fact.state);
@@ -53,6 +53,7 @@ export function failureHistory(task, facts, rounds = [], verifications = []) {
 }
 
 export function escalationFor(task, attempts) {
+  if (task.coordinator) return null;
   const agent = task.agent;
   const tier = task.tier || (agent === "claude" ? CLAUDE_DEFAULT_TIER : null);
   const order = tierOrder(agent);
@@ -74,6 +75,7 @@ export function escalationFor(task, attempts) {
 
 // Gates and reported checks advise a stronger tier without adding to the failure count.
 export function failureHint(task, attempts, key, chosenTier) {
+  if (task.coordinator) return null;
   const previous = attempts.find((a) => a.n === task.attempt);
   if (!previous?.hintReason || previous.agent !== key) return null;
   const order = tierOrder(key);
