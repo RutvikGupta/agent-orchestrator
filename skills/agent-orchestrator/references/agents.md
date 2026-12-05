@@ -252,8 +252,8 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
 A ceiling limits the model and effort of the agents that a command task's command starts. Only a
 command task has one.
 
-- **Set it** with `--max-tier <tier>`, a Claude tier (`light`, `standard`, `complex` or
-  `frontier`). `start` refuses any other name, and refuses `--max-tier` on an agent task. For Codex,
+- **Set it** with `--max-tier <tier>`, a Claude tier (`light`, `standard`, `strong`,
+  `complex` or `frontier`). `start` refuses any other name, and refuses `--max-tier` on an agent task. For Codex,
   the cap is the strongest Codex tier whose `rank` in `policy.json` is at or below that tier's.
 - **Default.** A command that a delegated task starts is capped at that task's own tier, rounded
   down to a Claude tier by `rank`. One that a main session starts has no cap, so the ceiling sets
