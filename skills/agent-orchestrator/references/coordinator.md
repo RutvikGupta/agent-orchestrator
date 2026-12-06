@@ -6,8 +6,14 @@ main session stays quiet and free to answer the user.
 
 ## When to use one
 
-Use `--coordinator` for a job with several tasks, where the main session would otherwise spend its
-turns launching, waiting on, reviewing and integrating agents.
+A coordinator is the default for every job with two or more tasks started from a main Claude Code
+session: issue work, a feature, a fix with its tests and review. Otherwise the main session spends
+its turns launching, waiting on, reviewing and integrating agents, and what the user needs gets
+buried. Hand the job over as soon as you see it needs more than one task, before you write a plan:
+the coordinator plans it. `plan` prints a reminder when a main session records two or more tasks.
+
+Manage the tasks yourself only when the user asks you to, or when `start --coordinator` refuses
+(a Codex main session, or no readable model).
 
 Never use a coordinator for a single task. One task sent to one agent needs no middleman: run it
 directly with `start --agent ... --tier ...`.

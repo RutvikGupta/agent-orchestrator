@@ -85,8 +85,8 @@ flowchart TB
     Hooks -.->|"deliver messages"| Codex
 ```
 
-You talk to one session, the main session, which runs `orch.mjs` commands. For a job with several
-tasks it can start a coordinator, a background Claude task that runs the same commands in its place.
+You talk to one session, the main session, which runs `orch.mjs` commands. For a job with two or
+more tasks it starts a coordinator by default, a background Claude task that runs the same commands in its place.
 The CLI keeps all run state in files, by default under `~/.local/state/agent-orchestrator`, makes a
 git worktree for each writer and starts one relay process per task. Each relay runs one agent CLI
 (Claude Code, Codex CLI, or Gemini through Cursor's `agent`) and writes its events and result back to
@@ -213,8 +213,8 @@ The coordinator runs at the main session's level, on the main session's model, r
 attempt, and it works through the whole job: plan, dispatch, review, integrate and pull request. The
 main session keeps one `wait` running and stays quiet. Only what needs you reaches you: a decision
 the coordinator passes up through the main session, a card in the inbox for something only you can
-answer or do, and the coordinator's short hand-back when it finishes. Use one for a job with several
-tasks, never for a single task, which needs no middleman.
+answer or do, and the coordinator's short hand-back when it finishes. It is the default for a job
+with two or more tasks, and never used for a single task, which needs no middleman.
 
 ### How a plan is split and checked
 
