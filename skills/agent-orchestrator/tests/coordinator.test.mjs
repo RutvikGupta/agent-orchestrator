@@ -986,3 +986,25 @@ test('Finding 18: refused coordinator rework --tier leaves run state unchanged',
   assert.equal(afterRounds, beforeRounds, 'refused rework must not record a review round');
   assert.deepEqual(afterReviews, beforeReviews, 'refused rework must not write a rework brief file');
 });
+
+test('plan reminds a main Claude session to hand two or more tasks to a coordinator', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('coord-default');
+  const { env } = seedClaudeLauncher(f, run, 'claude-main-plan', [assistantEntry('claude-opus-5-5')]);
+  const entry = (id) => ({
+    id, goal: `Build ${id}`, type: 'implement', owns: [`src/${id}/`], files: 2, dependsOn: [],
+    agent: 'claude', tier: 'standard', why: 'Fixture assessment', readOnly: false,
+    checkpoint: `failing test for ${id} committed`, check: 'node --test', brief: f.brief(id),
+  });
+  const plan = (name, ids) => {
+    const file = path.join(f.root, `${name}.json`);
+    fs.writeFileSync(file, JSON.stringify({ goal: 'Build it', acceptance: ['works'], tasks: ids.map(entry) }));
+    return file;
+  };
+  const two = await f.command(['plan', run.id, plan('two', ['one', 'two']), '--check'], { env });
+  assert.match(two.stdout, /2 tasks from a main session: by default hand the job to a coordinator/);
+  const one = await f.command(['plan', run.id, plan('one', ['one']), '--check'], { env });
+  assert.doesNotMatch(one.stdout, /hand the job to a coordinator/);
+  const nested = await f.command(['plan', run.id, plan('nested', ['one', 'two']), '--check'], { env: { ...env, AGENT_ORCH_DEPTH: '1' } });
+  assert.doesNotMatch(nested.stdout, /hand the job to a coordinator/);
+});

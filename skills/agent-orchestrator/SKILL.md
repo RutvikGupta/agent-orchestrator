@@ -61,8 +61,8 @@ success). These rules hold at every level, main or delegated:
   must start its own agent runs as a command task (`references/agents.md`, "Model ceilings").
 - **Size each piece on its own** ("Choose the agent and model"), never by its parent's tier, and tell
   each agent with independent parts or slow side work to delegate them (`start` appends how).
-- **Use a coordinator** (`$ORCH start <run> <task> --coordinator`) from a main session (depth 0)
-  for a multi-task job so it stays quiet; never for a single task (`references/coordinator.md`).
+- **A coordinator runs every multi-task job by default** (`$ORCH start <run> <task> --coordinator`,
+  from a main Claude Code session), so you stay quiet; never for one task (`references/coordinator.md`).
 
 **Inside a delegated agent** (`AGENT_ORCH_DEPTH` is set, and not a coordinator), also:
 
