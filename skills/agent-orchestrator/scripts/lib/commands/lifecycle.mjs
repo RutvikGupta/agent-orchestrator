@@ -109,11 +109,9 @@ export function cmdPlan(args) {
       return { id: t.id, reasons };
     });
   const whole = plan.tasks.filter((t) => !t.readOnly && typeof t.whole === "string" && t.whole.trim()).map((t) => ({ id: t.id, whole: t.whole.trim() }));
-  // A main Claude Code session hands a job of two or more tasks to a coordinator by default.
-  const coordinate = plan.tasks.length >= 2 && !process.env.AGENT_ORCH_DEPTH && run.orchestrator?.agent === "claude";
   emit(
     args,
-    { run: run.id, recorded: !args.check, coordinatorSuggested: coordinate, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },
+    { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },
     [
       `plan for ${run.id}: ${plural(plan.tasks.length, "task")}${readOnly ? ` (${readOnly} read-only)` : ""}, no conflicts`,
       `goal: ${plan.goal}`,
@@ -129,9 +127,6 @@ export function cmdPlan(args) {
       unestimated.length ? `no file count named (add "files": expected files to change): ${unestimated.join(", ")}` : null,
       large.length
         ? `large write ${large.length === 1 ? "task" : "tasks"} (split along seams — ${SPLIT_HINT} — or add "whole": "<why>"): ${large.map((l) => `${l.id} (${l.reasons.join(", ")})`).join(", ")}`
-        : null,
-      coordinate
-        ? `${plan.tasks.length} tasks from a main session: by default hand the job to a coordinator and stay quiet (${CLI} start ${run.id} <task> --coordinator --why "..." --brief <job brief naming this plan>); manage it yourself only if the user asked`
         : null,
       args.check ? null : `next: ${CLI} dispatch ${run.id} --dry-run`,
     ]
