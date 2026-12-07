@@ -728,6 +728,7 @@ function idleOf(run, task, file, lastEventMs, summary) {
     since: lastEventMs ? new Date(lastEventMs).toISOString() : null,
     background: pending ? shortText(pending.cmd, 200) : null,
     steer: `node ${CLI_PATH} steer ${run.id} ${task.id}`,
+    ...(interruptHeld(task) ? { resuming: true } : {}),
   };
 }
 

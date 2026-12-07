@@ -110,7 +110,7 @@ function primaryAttention(t, closed, now = Date.now()) {
     const label = t.limitHit ? "usage limit" : t.health === "dead" ? "dead" : t.health === "transient-error" ? "transient error" : UNFAILED.has(t.state) ? "failed" : t.state;
     return item("failed", label, firstLine(t.result?.error, 140) || firstLine(t.result?.finalMessage ?? t.finalMessage, 140) || t.now || "");
   }
-  if (t.state === "running" && t.idle && t.inbox?.unread > 0) {
+  if (t.state === "running" && t.idle && !t.idle.resuming && t.inbox?.unread > 0) {
     const n = t.inbox.unread, on = t.idle.background ? `command \`${shortText(t.idle.background, 80)}\`` : "work";
     const held = t.inbox.delivery?.held;
     const next = held ? `an interrupt waits too: \`${shortText(held, 80)}\` is not stopped part-way` : `deliver ${n === 1 ? "it" : "them"} now with \`${t.idle.steer}\``;

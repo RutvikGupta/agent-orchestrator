@@ -66,3 +66,8 @@ its agents before finishing, and ends with a fixed hand-back.
   `wait` and `result`, and `stop` or `close` on it stops the tasks it started too.
 - **Advisory environment guards.** Depth and coordinator standing are read from the process
   environment, so these caps are advisory against a process that edits its own environment.
+- **No long-lived background commands across a turn end.** Never leave a long-lived background
+  command (a server, a browser) running across a turn end; run it as a command task
+  (`start --agent command`), because a turn that ends on it reads no message. If a coordinator does
+  end its turn on one, arriving messages interrupt and resume it at once rather than waiting on the
+  main session.
