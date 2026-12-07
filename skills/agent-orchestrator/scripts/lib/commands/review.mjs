@@ -114,6 +114,7 @@ export function cmdReview(args) {
       ...(timeout ? { timeout } : {}),
       size: { lines: size.lines, files: size.files, shared: size.shared, tier: size.tier, text: size.text },
       started: started.task,
+      ...(started.warnings?.length ? { warnings: started.warnings } : {}),
     },
     [
       `${name} reviews ${id} (attempt ${row.attempt}, ${author.agent}), round ${round}${full ? " (full" : " (fast pass"}${noEdit ? ", no-edit)" : ")"}`,
@@ -835,7 +836,7 @@ export function cmdRework(args) {
   const findings = unresolved.length ? plural(unresolved.length, "finding") : "its findings";
   emit(
     args,
-    { task: id, from: reviewer.id, reviewed, round: round?.round ?? null, verdict: verdict || "changes", findings: unresolved, note, brief: file, started: started.task },
+    { task: id, from: reviewer.id, reviewed, round: round?.round ?? null, verdict: verdict || "changes", findings: unresolved, note, brief: file, started: started.task, ...(started.warnings?.length ? { warnings: started.warnings } : {}) },
     [
       `${id} resumes with ${reviewer.id}'s ${findings}${note ? ", and your note" : ""} (review round ${round?.round ?? "?"} of attempt ${reviewed})`,
       `  brief: ${file}`,

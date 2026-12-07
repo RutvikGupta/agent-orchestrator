@@ -77,6 +77,7 @@ relay flags.
   `~/.claude/skills` and `~/.codex/skills`. `AGENT_ORCH_SKILLS_DIR` replaces that search path.
 - The task's artifacts go to `<run-dir>/tasks/<task-id>/attempt-<n>/`.
 - `--timeout` bounds the task (`references/agents.md`, "Cost and limits", gives sizes).
+- `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini Cursor plan mode with file writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
 - `start` also checks the machine for an agent task (below, "Machine limit"). `--wait [DUR]` waits
   for room instead of failing.
 - Flags after `--` go to the relay unchanged; `relay.mjs --help` lists them. Common ones: Codex

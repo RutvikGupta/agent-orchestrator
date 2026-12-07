@@ -133,6 +133,7 @@ export function cmdResult(args) {
     `cd: ${d.cd}${d.branch ? `  [branch ${d.branch}]` : ""}`,
     `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.model ? ` · model ${d.model}` : ""}`,
     session ? `session: ${session}  (resume with: start ... -- --session ${session})` : null,
+    d.modeHint ? `hint: ${d.modeHint.line}` : null,
     d.notParked ? `not parked: ${d.notParked}` : null,
     d.compactWindow ? `compact window: ${d.compactWindow.value ? `${d.compactWindow.value} tokens (${d.compactWindow.from === "default" ? "the default of AGENT_ORCH_CLAUDE_COMPACT_WINDOW" : `from ${d.compactWindow.from}`})` : `Claude Code's default (${d.compactWindow.from})`}` : null,
     d.limitHit ? `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")` : null,

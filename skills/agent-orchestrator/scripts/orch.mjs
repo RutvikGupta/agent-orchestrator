@@ -100,6 +100,10 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --sandbox confines a task; --offline confines it and blocks the
                                   network (not for gemini, whose Cursor sandbox is not shown to
                                   block it; --confine is Claude only).
+                                  --read-only means: Claude plan mode (Read, Glob, and Grep only, no shell);
+                                  Codex shell commands in an offline read-only sandbox; Gemini Cursor plan
+                                  mode with file writes denied and shell commands allowed (no commits,
+                                  pushes, or gh writes; reports readOnlyViolation).
                                   Every Claude agent's session compacts at
                                   AGENT_ORCH_CLAUDE_COMPACT_WINDOW tokens (default 300k, 100k..1M;
                                   off: Claude Code's default; a CLAUDE_CODE_AUTO_COMPACT_WINDOW
@@ -533,6 +537,8 @@ checkSkill(command);
 
 if (command === "wait" && rest.includes("--help")) {
   process.stdout.write(`${USAGE.slice(USAGE.indexOf("  wait RUN"), USAGE.indexOf("  plan RUN"))}`);
+} else if (command === "start" && rest.includes("--help")) {
+  process.stdout.write(`${USAGE.slice(USAGE.indexOf("  start RUN"), USAGE.indexOf("  review RUN"))}`);
 } else if (!command || command === "help" || command === "--help" || command === "-h") {
   process.stdout.write(`${USAGE}\n`);
 } else if (!handlers[command]) {
