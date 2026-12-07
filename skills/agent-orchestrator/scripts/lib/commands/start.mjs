@@ -19,7 +19,7 @@ import { phaseMap, reviewRoundsOf } from "../lifecycle.mjs";
 import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
-import { gitHttpsEnv, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
+import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, lowerCeiling, modelFor, readPolicy, strongerThan, tierText } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
@@ -374,6 +374,10 @@ function prepareStart(args, extra = {}) {
   const noPublish = Boolean(args["no-publish"] || (prev.attempt && prev.noPublish));
   const unsupported = unsupportedMode({ key, offline, confine, passthrough });
   if (unsupported) refuse(unsupported, 2);
+  if (noEdit) {
+    const checkoutErr = noEditCheckoutError(cd);
+    if (checkoutErr) refuse(checkoutErr, 2);
+  }
   const why =
     String(args.why ?? "").replace(/\s+/g, " ").trim() ||
     (automatic?.tier ? `${prev.why || "Follow-up"}; ${escalation}` : keepsChoice ? prev.why : null) ||

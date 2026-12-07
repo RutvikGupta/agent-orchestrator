@@ -454,30 +454,45 @@ function safeRealpath(dir) {
 }
 
 function gitCheckoutPaths(cwd) {
-  const revParse = (...args) => {
-    const r = spawnSync("git", ["rev-parse", ...args], { cwd, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });
-    return r.status === 0 ? r.stdout.trim() : null;
-  };
-  const top = revParse("--show-toplevel");
-  if (!top) return { root: null, readonlyDirs: [] };
+  const gitEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
+  const revParse = (...args) => spawnSync("git", ["rev-parse", ...args], {
+    cwd,
+    encoding: "utf8",
+    timeout: 5000,
+    killSignal: "SIGKILL",
+    env: gitEnv,
+  });
+  const topRes = revParse("--show-toplevel");
+  if (topRes.error) {
+    fail(`cannot determine whether ${cwd} is a git checkout (${topRes.error.message}); refusing --no-edit without a known checkout boundary`);
+  }
+  if (topRes.status !== 0) {
+    const detail = String(topRes.stderr || "").trim();
+    if (/not a git repository/i.test(detail)) return { inRepo: false, root: null, readonlyDirs: [] };
+    fail(`cannot determine whether ${cwd} is a git checkout (${detail || `git exited ${topRes.status}`}); refusing --no-edit without a known checkout boundary`);
+  }
+  const top = topRes.stdout.trim();
+  if (!top) fail(`cannot determine git checkout root for ${cwd}; refusing --no-edit without a known checkout boundary`);
   const root = safeRealpath(top);
-  const gitDirRaw = revParse("--git-dir");
-  const gitCommonRaw = revParse("--git-common-dir");
-  const extra = [gitDirRaw, gitCommonRaw]
-    .filter(Boolean)
-    .map((p) => safeRealpath(resolve(cwd, p)))
+  const metaPath = (flag) => {
+    const r = revParse(flag);
+    if (r.error || r.status !== 0 || !r.stdout.trim()) {
+      fail(`cannot determine git ${flag} for ${cwd} (${r.error?.message || String(r.stderr || "").trim() || `git exited ${r.status}`}); refusing --no-edit without a known checkout boundary`);
+    }
+    return safeRealpath(resolve(cwd, r.stdout.trim()));
+  };
+  const extra = [metaPath("--git-dir"), metaPath("--git-common-dir")]
     .filter((p) => p !== root && !p.startsWith(`${root}${sep}`));
-  return { root, readonlyDirs: [...new Set([root, ...extra])] };
+  return { inRepo: true, root, readonlyDirs: [...new Set([root, ...extra])] };
 }
 
-function noEditConfigArgs(opts, outDir) {
-  const git = gitCheckoutPaths(opts.cd);
+function noEditConfigArgs(opts, outDir, git) {
   const confined = opts.sandboxConfigured && opts.sandbox === "workspace-write";
   const networkEnabled = confined ? Boolean(opts.networkAccess) : true;
   const fsMap = new Map();
   if (confined) {
     fsMap.set("/", "read");
-    const writable = [tmpdir(), process.env.TMPDIR, outDir, !git.root ? opts.cd : null].filter(Boolean).map(safeRealpath);
+    const writable = [tmpdir(), process.env.TMPDIR, outDir, !git.inRepo ? opts.cd : null].filter(Boolean).map(safeRealpath);
     for (const dir of writable) fsMap.set(dir, "write");
   } else {
     fsMap.set("/", "write");
@@ -549,8 +564,18 @@ function fingerprintFile(file, budget) {
   }
 }
 
+function gitHeadTree(root) {
+  const tree = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD^{tree}"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  if (tree.status === 0 && tree.stdout.trim()) return `tree:${tree.stdout.trim()}`;
+  const sym = spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  const head = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  if (sym.status === 0 && head.status === 1 && !String(head.stderr || "").trim()) return "unborn";
+  return null;
+}
+
 function snapshotNoEdit(root, excludes) {
   if (!root) return null;
+  const headTree = gitHeadTree(root);
   const fields = gitTripwireFields(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional", "--", ...excludes]);
   if (fields === null) return null;
   const paths = new Set();
@@ -567,10 +592,10 @@ function snapshotNoEdit(root, excludes) {
   const index = new Map();
   if (paths.size > 0) {
     const staged = gitTripwireFields(root, ["ls-files", "--stage", "-z"]);
-    if (staged === null) return { entries: fields, index: null, files: new Map() };
+    if (staged === null) return { headTree, entries: fields, index: null, files: new Map() };
     for (const field of staged) {
       const sepIdx = field.indexOf("\t");
-      if (sepIdx < 0) return { entries: fields, index: null, files: new Map() };
+      if (sepIdx < 0) return { headTree, entries: fields, index: null, files: new Map() };
       const file = field.slice(sepIdx + 1);
       if (!paths.has(file)) continue;
       index.set(file, (index.get(file) || "") + field.slice(0, sepIdx) + "\n");
@@ -578,14 +603,15 @@ function snapshotNoEdit(root, excludes) {
   }
   const budget = { deadline: Date.now() + MAX_TRIPWIRE_HASH_MS, bytes: MAX_TRIPWIRE_HASH_BYTES, buffer: Buffer.allocUnsafe(64 * 1024) };
   const files = new Map([...paths].map((file) => [file, fingerprintFile(join(root, file), budget)]));
-  return { entries: fields, index, files };
+  return { headTree, entries: fields, index, files };
 }
 
 function readOnlyVerdict(before, after, originalStatus, currentStatus) {
   if (originalStatus && currentStatus && JSON.stringify(originalStatus) !== JSON.stringify(currentStatus)) return true;
   if (!before || !after) return null;
+  if (before.headTree !== null && after.headTree !== null && before.headTree !== after.headTree) return true;
   if (JSON.stringify(before.entries) !== JSON.stringify(after.entries)) return true;
-  let complete = Boolean(originalStatus && currentStatus && before.index && after.index);
+  let complete = Boolean(originalStatus && currentStatus && before.headTree !== null && after.headTree !== null && before.index && after.index);
   for (const [file, original] of before.files) {
     const current = after.files.get(file);
     if (original === null || current === null) complete = false;
@@ -600,7 +626,7 @@ function timestamp() {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
-function buildArgv(opts, finalPath, outDir) {
+function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   const argv = ["exec"];
   if (opts.ignoreUserConfig) argv.push("--ignore-user-config");
   const resuming = Boolean(opts.session || opts.resumeLast);
@@ -626,9 +652,9 @@ function buildArgv(opts, finalPath, outDir) {
   if (opts.subagentModel !== null) argv.push("-c", `agents.default_subagent_model=${opts.subagentModel}`);
   if (opts.subagentEffort !== null) argv.push("-c", `agents.default_subagent_reasoning_effort=${opts.subagentEffort}`);
   if (opts.webSearch !== null) argv.push("-c", `web_search=${opts.webSearch}`);
-  if (opts.noEdit) argv.push(...noEditConfigArgs(opts, outDir));
+  if (opts.noEdit) argv.push(...noEditConfigArgs(opts, outDir, noEditGit || gitCheckoutPaths(opts.cd)));
   else if (opts.networkAccess) argv.push("-c", "sandbox_workspace_write.network_access=true");
-  if (opts.skipGitRepoCheck) argv.push("--skip-git-repo-check");
+  if (opts.skipGitRepoCheck || (opts.noEdit && noEditGit && !noEditGit.inRepo)) argv.push("--skip-git-repo-check");
   argv.push("-"); // read the prompt from stdin
   return argv;
 }
@@ -791,8 +817,8 @@ function spawnShellLaunch(binary, argv, options, useShell) {
   return spawn([binary, ...argv].join(" "), { ...options, shell: true });
 }
 
-function dispatchToCodex(opts, brief, run, writeResult, env) {
-  const argv = buildArgv(opts, run.finalPath, run.outDir);
+function dispatchToCodex(opts, brief, run, writeResult, env, noEditGit = null) {
+  const argv = buildArgv(opts, run.finalPath, run.outDir, noEditGit);
   // shell:true on Windows so the codex.cmd shim resolves (see codexVersion). Safe:
   // the brief is fed via child.stdin below — never argv — and argv holds only
   // sandbox enums, model names (including subagents), pattern-checked efforts
@@ -950,12 +976,15 @@ function main() {
   const brief = readBrief(opts);
   if (!brief.trim()) fail("empty brief (pass --brief <file> or pipe the brief on stdin)");
 
+  // Validate --no-edit git checkout boundary before preparing artifacts or launching Codex.
+  const noEditGit = opts.noEdit ? gitCheckoutPaths(opts.cd) : null;
+
   // Prepare the run dir before probing, so a preflight that times out or fails still has
   // somewhere to publish result.json rather than exiting silently.
   const run = prepareRunDir(opts, brief);
   let tripwire = null;
   if (opts.noEdit) {
-    const { root } = gitCheckoutPaths(opts.cd);
+    const { root } = noEditGit;
     const artifacts = [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.resultPath, `${run.resultPath}.${process.pid}.tmp`];
     const excludes = gitTripwireExcludes(root, artifacts);
     tripwire = {
@@ -979,7 +1008,7 @@ function main() {
     return;
   }
 
-  dispatchToCodex(opts, brief, run, writeResult, env);
+  dispatchToCodex(opts, brief, run, writeResult, env, noEditGit);
 }
 
 function printSummary(result, resultPath) {

@@ -219,7 +219,9 @@ export function findConflicts(tasks, held = new Map()) {
   const nonEditing = (t) => Boolean(t.readOnly || t.noEdit);
   const effective = tasks.map((t) => {
     const h = held.get(t.id);
-    return h ? { ...t, readOnly: Boolean(nonEditing(t) && nonEditing(h)), owns: union(t.owns, h.owns), resources: union(t.resources, h.resources) } : t;
+    if (!h) return t;
+    const stillNonEditing = Boolean(nonEditing(t) && nonEditing(h));
+    return { ...t, readOnly: stillNonEditing, noEdit: false, owns: union(t.owns, h.owns), resources: union(t.resources, h.resources) };
   });
   const conflicts = [];
   for (let i = 0; i < effective.length; i++) {

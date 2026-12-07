@@ -353,4 +353,156 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
   ], { env: { ...env, MOCK_OUT: path.join(root, "cx-dirty.json"), MOCK_EDIT: "1" }, encoding: "utf8" });
   assert.equal(cxDirty.status, 0, cxDirty.stderr);
   assert.equal(readJson(path.join(cxOutDirty, "result.json")).readOnlyViolation, true);
+  fs.rmSync(path.join(repo, "untracked.txt"), { force: true });
+
+  // 7) Clean revision switch (empty git status, different HEAD^{tree}) trips both Claude and Codex relays.
+  execFileSync("git", ["-C", repo, "checkout", "-q", "-b", "alt-tree"]);
+  fs.writeFileSync(path.join(repo, "file.txt"), "branch-version\n");
+  execFileSync("git", ["-C", repo, "add", "file.txt"]);
+  execFileSync("git", ["-C", repo, "commit", "-q", "-m", "alt"]);
+  const baseBranch = execFileSync("git", ["-C", repo, "rev-parse", "--abbrev-ref", "@{-1}"], { encoding: "utf8" }).trim();
+  execFileSync("git", ["-C", repo, "checkout", "-q", baseBranch]);
+
+  const fakeClaudeSwitch = fakeClaude.replace(
+    'if (process.env.MOCK_EDIT === "1")',
+    'if (process.env.MOCK_SWITCH) require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.MOCK_SWITCH]);\nif (process.env.MOCK_EDIT === "1")',
+  );
+  fs.writeFileSync(path.join(bin, "claude"), fakeClaudeSwitch, { mode: 0o755 });
+  const fakeCodexSwitch = fakeCodex.replace(
+    'if (process.env.MOCK_EDIT === "1")',
+    'if (process.env.MOCK_SWITCH) require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.MOCK_SWITCH]);\nif (process.env.MOCK_EDIT === "1")',
+  );
+  fs.writeFileSync(path.join(bin, "codex"), fakeCodexSwitch, { mode: 0o755 });
+
+  const clOutSwitch = path.join(root, "cl-switch");
+  const clSwitch = spawnSync(process.execPath, [
+    CLAUDE_RELAY, "--cd", repo, "--out-dir", clOutSwitch, "--brief", briefFile, "--no-edit", "--no-sandbox",
+  ], { env: { ...env, MOCK_OUT: path.join(root, "cl-switch.json"), MOCK_SWITCH: "alt-tree" }, encoding: "utf8" });
+  assert.equal(clSwitch.status, 0, clSwitch.stderr);
+  assert.equal(execFileSync("git", ["-C", repo, "status", "--porcelain"], { encoding: "utf8" }), "");
+  assert.equal(readJson(path.join(clOutSwitch, "result.json")).readOnlyViolation, true);
+  execFileSync("git", ["-C", repo, "checkout", "-q", baseBranch]);
+
+  const cxOutSwitch = path.join(root, "cx-switch");
+  const cxSwitch = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", repo, "--out-dir", cxOutSwitch, "--brief", briefFile, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...env, MOCK_OUT: path.join(root, "cx-switch.json"), MOCK_SWITCH: "alt-tree" }, encoding: "utf8" });
+  assert.equal(cxSwitch.status, 0, cxSwitch.stderr);
+  assert.equal(execFileSync("git", ["-C", repo, "status", "--porcelain"], { encoding: "utf8" }), "");
+  assert.equal(readJson(path.join(cxOutSwitch, "result.json")).readOnlyViolation, true);
+  execFileSync("git", ["-C", repo, "checkout", "-q", baseBranch]);
+
+  // 8) Codex --no-edit in a confirmed non-git directory passes --skip-git-repo-check (and omits it in a git repo).
+  assert.ok(!cxRec.args.includes("--skip-git-repo-check"), "in-repo codex run omits --skip-git-repo-check");
+  const nonGitDir = path.join(root, "screenshots");
+  fs.mkdirSync(nonGitDir);
+  const cxOutNonGit = path.join(root, "cx-nongit");
+  const cxMockNonGit = path.join(root, "cx-nongit.json");
+  const cxNonGit = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", nonGitDir, "--out-dir", cxOutNonGit, "--brief", briefFile, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...env, MOCK_OUT: cxMockNonGit }, encoding: "utf8" });
+  assert.equal(cxNonGit.status, 0, cxNonGit.stderr);
+  assert.ok(readJson(cxMockNonGit).args.includes("--skip-git-repo-check"), "non-git codex --no-edit passes --skip-git-repo-check");
+
+  // 9) Codex --no-edit refuses launch on git lookup failure (e.g. dubious ownership).
+  const badGitBin = path.join(root, "bad-git-bin");
+  fs.mkdirSync(badGitBin);
+  fs.writeFileSync(
+    path.join(badGitBin, "git"),
+    "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /repo' >&2\nexit 128\n",
+    { mode: 0o755 },
+  );
+  const cxMockRefused = path.join(root, "cx-refused.json");
+  const cxRefused = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", repo, "--out-dir", path.join(root, "cx-refused"), "--brief", briefFile, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...env, PATH: `${badGitBin}${path.delimiter}${env.PATH}`, MOCK_OUT: cxMockRefused }, encoding: "utf8" });
+  assert.equal(cxRefused.status, 2);
+  assert.equal(fs.existsSync(cxMockRefused), false, "codex must not launch when checkout boundary is unknown");
+  assert.match(cxRefused.stderr, /dubious ownership|checkout boundary/i);
+});
+
+test("start --no-edit refuses launch when git checkout lookup fails (dubious ownership)", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const badGitBin = path.join(f.root, "bad-git-bin");
+  fs.mkdirSync(badGitBin);
+  fs.writeFileSync(
+    path.join(badGitBin, "git"),
+    "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /repo' >&2\nexit 128\n",
+    { mode: 0o755 },
+  );
+  const env = { PATH: `${badGitBin}${path.delimiter}${process.env.PATH}` };
+  const brief = path.join(f.root, "brief.md");
+  fs.writeFileSync(brief, "Check\n");
+  for (const agent of ["claude", "codex", "gemini"]) {
+    const res = await f.command(
+      ["start", run.id, `probe-${agent}`, "--agent", agent, "--tier", "light", "--why", "test", "--brief", brief, "--no-edit"],
+      { code: 2, env },
+    );
+    assert.match(res.stderr, /dubious ownership|checkout boundary/i);
+  }
+});
+
+test("review --no-edit checks out the author's branch when the author's worktree is gone", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const wt = await f.json(["worktree", run.id, "impl"]);
+  fs.writeFileSync(path.join(wt.path, "author-only.js"), "export const v = 99;\n");
+  git(wt.path, ["add", "author-only.js"]);
+  git(wt.path, ["commit", "-m", "add author-only"]);
+  const authorSha = git(wt.path, ["rev-parse", "HEAD"]);
+
+  await f.start(run, "impl", { agent: "codex", flags: ["--cd", wt.path] });
+  await f.finished(run, "impl");
+
+  // Remove the author's worktree while keeping its branch.
+  git(f.repo, ["worktree", "remove", "--force", wt.path]);
+  assert.equal(fs.existsSync(wt.path), false);
+  assert.equal(fs.existsSync(path.join(f.repo, "author-only.js")), false);
+
+  const rev = await f.json(["review", run.id, "impl", "--no-edit"]);
+  assert.equal(rev.noEdit, true);
+  assert.notEqual(fs.realpathSync(rev.started.cd), fs.realpathSync(f.repo), "reviewer must not run in base run.repo");
+  assert.equal(fs.existsSync(path.join(rev.started.cd, "author-only.js")), true, "reviewer checkout must have the author's file");
+  assert.equal(git(rev.started.cd, ["rev-parse", "HEAD"]), authorSha);
+
+  await f.finished(run, rev.review);
+  await f.json(["close", run.id, rev.review]);
+  const cleaned = await f.json(["cleanup", run.id]);
+  assert.ok(cleaned.removed.some((r) => r.task === rev.review), "cleanup removes the temporary review worktree");
+  assert.equal(fs.existsSync(rev.started.cd), false);
+  assert.equal(git(f.repo, ["rev-parse", "--verify", `refs/heads/${wt.branch}`]), authorSha, "author branch is preserved");
+});
+
+test("replanning a running writer as noEdit still preserves its path conflict", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const runDir = run.dir;
+  const briefDir = path.join(runDir, "briefs");
+  fs.mkdirSync(briefDir, { recursive: true });
+  fs.writeFileSync(path.join(briefDir, "writer.md"), "Write src\n");
+  fs.writeFileSync(path.join(briefDir, "other.md"), "Write src too\n");
+  const planFile = path.join(runDir, "plan.json");
+
+  fs.writeFileSync(planFile, JSON.stringify({
+    goal: "test replanning running writer as noEdit",
+    tasks: [
+      { id: "writer", goal: "edit src", agent: "claude", tier: "standard", why: "writes src", brief: "briefs/writer.md", owns: ["src"] },
+    ],
+  }));
+  await f.json(["plan", run.id, planFile]);
+  await f.start(run, "writer", { agent: "claude", config: { hold: true } });
+
+  // Replan the running writer as noEdit with empty owns, and assign src to another task.
+  fs.writeFileSync(planFile, JSON.stringify({
+    goal: "test replanning running writer as noEdit",
+    tasks: [
+      { id: "writer", goal: "check src", agent: "claude", tier: "standard", why: "re-planned noEdit", brief: "briefs/writer.md", noEdit: true, owns: [] },
+      { id: "other", goal: "edit src", agent: "codex", tier: "standard", why: "writes src", brief: "briefs/other.md", owns: ["src"] },
+    ],
+  }));
+  const conflict = await f.command(["plan", run.id, planFile], { code: 1 });
+  assert.match(conflict.stderr, /conflict|overlap|src/i);
+
+  await f.command(["stop", run.id, "writer"]);
 });

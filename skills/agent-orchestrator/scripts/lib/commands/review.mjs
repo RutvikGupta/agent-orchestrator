@@ -83,24 +83,45 @@ export function cmdReview(args) {
   const { round, name } = nextReview(run, id);
   const chosen = args.agent === undefined ? "the other model" : "chosen with --agent";
   const why = `${agent} reviews ${id}'s ${author.agent} work, ${chosen}; ${size.text}${args.tier && args.tier !== size.tier ? `; --tier ${args.tier} given` : ""}`;
+  // When the author's checkout is gone and the reviewer needs --no-edit (to run tests or commands
+  // against the author's code), check out the reviewed commit into a detached temporary worktree
+  // under the run directory so the reviewer does not run against the base checkout in run.repo.
+  let reviewWorktree = null;
+  let reviewChange = change;
+  if (noEdit && !change.dir && change.repo && change.ref) {
+    const revSha = gitOut(change.repo, ["rev-parse", "--verify", `${change.ref}^{commit}`]).trim();
+    const wtPath = path.join(run.dir, "worktrees", name);
+    fs.mkdirSync(path.dirname(wtPath), { recursive: true });
+    gitOut(change.repo, ["worktree", "add", "--detach", wtPath, revSha]);
+    reviewWorktree = { path: wtPath, branch: change.ref, from: change.mergeBase };
+    reviewChange = {
+      ...change,
+      dir: wtPath,
+      cwd: wtPath,
+      commands: [`git -C ${quote(wtPath)} diff ${change.mergeBase}`, `git -C ${quote(wtPath)} status --short`],
+    };
+  }
+
   const file = path.join(run.dir, "reviews", `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change, focus, root: change.cwd || run.repo, full, noEdit }));
+  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change: reviewChange, focus, root: reviewChange.cwd || run.repo, full, noEdit }));
 
   let started;
   try {
     started = startTask(
       {
-        // The reviewer works where the author worked, or in the run's repository once that is gone.
+        // The reviewer works where the author worked, in a detached checkout of the author's branch
+        // for --no-edit when that worktree is gone, or in the run's repository for read-only reviews.
         // A reviewer is never a plan entry: it reads one task's work and reserves nothing.
-        _: [run.dir, name], agent, tier, why, brief: file, cd: change.dir || run.repo,
+        _: [run.dir, name], agent, tier, why, brief: file, cd: reviewChange.dir || run.repo,
         ...(noEdit ? { "no-edit": true } : { "read-only": true }), unplanned: true,
         ...(timeout ? { timeout } : {}),
         title: `review of ${id}${round > 1 ? ` (round ${round})` : ""}`, passthrough: [],
       },
-      { reviews: { task: id, attempt: row.attempt, round } },
+      { reviews: { task: id, attempt: row.attempt, round }, ...(reviewWorktree ? { worktree: reviewWorktree } : {}) },
     );
   } catch (error) {
+    if (reviewWorktree) gitRun(change.repo, ["worktree", "remove", "--force", reviewWorktree.path]);
     if (!(error instanceof StartRefused)) throw error;
     die(`${error.message}${args.tier ? "" : `\n  The diff's size chose the ${tier} tier; --tier picks another.`}`, error.code);
   }
