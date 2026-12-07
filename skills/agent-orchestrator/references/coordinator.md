@@ -108,7 +108,10 @@ $ORCH takeover <run> <coordinator-task>      # alias: hijack
 - On a coordinator that has already ended, it does the same, without the stop.
 
 Without `takeover`, once a coordinator has ended, your first changing command in a run it created
-(`start`, `send`, `rework`, `accept` and so on) re-parents that run to you the same way and prints
-one line saying so. It never does so while the coordinator still runs: use `takeover` then.
+(`start`, `send`, `rework`, `accept` and so on; not `wait`, `status` or `result`) re-parents that
+run to you the same way, marked `auto` in `takenOverFrom`, and prints one line saying so. It never
+does so while the coordinator still runs: use `takeover` then. When the coordinator runs again (you
+resume it, or a retry or park wake does), it gets those runs back, with one line saying so; the
+tasks you started there meanwhile keep reporting to you. A `takeover` is final.
 
 Depth and tier limits do not change: each task keeps the depth and tier it was started with.

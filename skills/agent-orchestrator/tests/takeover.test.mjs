@@ -201,6 +201,57 @@ test('takeover of an ended coordinator shows its unread messages and open questi
   assert.equal((await row(f, run, 'sibling', env)).state, 'running');
 });
 
+test('a coordinator that runs again gets back the runs its launcher re-parented while it had ended', async (t) => {
+  const f = await fixture(t);
+  const { run, env, coord, nested, sub } = await coordinatorWithChildren(f, 'to-back', 'claude-to-back');
+  const runJson = () => readJson(path.join(nested.dir, 'run.json'));
+  const noticeOf = (id) => eventually(() => {
+    const file = path.join(nested.dir, 'tasks', id, 'attempt-1', 'parent-notice.json');
+    const value = fs.existsSync(file) ? readJson(file) : null;
+    return value?.skipped || value?.sentAt ? value : null;
+  }, `the finish notice of ${id} was not recorded`);
+
+  // The coordinator ends a turn; the launcher reads it and acts in the run it created.
+  f.release(coord);
+  await f.finished(run, 'coord');
+  await f.command(['result', run.id, 'coord'], { env });
+  assert.equal(runJson().orchestrator.agent, 'delegated-agent', 'result re-parented the run');
+  const sent = await f.command(['send', nested.id, 'sub', 'hold on'], { env });
+  assert.match(sent.stderr, /it is yours, and its tasks report to you, until the coordinator runs again/);
+  assert.equal(runJson().takenOverFrom.auto, true);
+  const late = await f.json(['start', nested.id, 'late', '--agent', 'claude', '--tier', 'light', '--read-only',
+    '--why', 'The launcher adds a check meanwhile', '--brief', f.brief('to-back-late', { hold: true })], { env });
+  await f.ready(late);
+  assert.equal(readJson(f.taskFile(nested, 'late')).startedBy, null);
+
+  // The launcher resumes the coordinator: the run is its own again.
+  const resumed = await f.command(['start', run.id, 'coord', '--brief', f.brief('to-back-again', { hold: true }), '--json'], { env });
+  assert.match(resumed.stderr, new RegExp(`run ${nested.id} is coordinator coord's again`));
+  const again = JSON.parse(resumed.stdout);
+  await f.ready(again);
+  assert.equal(again.attempt, 2);
+  assert.deepEqual([runJson().orchestrator.agent, runJson().orchestrator.parentRun, runJson().orchestrator.parentTask], ['delegated-agent', run.id, 'coord']);
+  assert.equal(runJson().takenOverFrom, undefined);
+
+  // Its child's finish reaches it, and it accepts the child there with no refusal.
+  f.release(sub);
+  const notice = await noticeOf('sub');
+  assert.equal(notice.to, `${run.id}/coord`);
+  assert.ok(notice.sentAt, JSON.stringify(notice));
+  await f.command(['accept', nested.id, 'sub', '--note', 'checked'], { env: coordinatorEnv(run, again) });
+  assert.ok(readJson(f.taskFile(nested, 'sub')).acceptedAt || readJson(f.taskFile(nested, 'sub')).closedAt);
+
+  // The task the launcher started meanwhile still reports to the launcher (startedBy null): its
+  // finish wakes the launcher's wait, and nothing about it reaches the coordinator.
+  assert.equal(readJson(f.taskFile(nested, 'late')).startedBy, null);
+  f.release(late);
+  const woke = await f.json(['wait', nested.id, 'late', '--timeout', '20s'], { env });
+  assert.equal(woke.tasks.find((x) => x.id === 'late').state, 'completed');
+  const coordInbox = fs.readFileSync(path.join(run.dir, 'tasks', 'coord', 'inbox.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(coordInbox.some((m) => m.about?.task === 'sub'), JSON.stringify(coordInbox));
+  assert.ok(!coordInbox.some((m) => m.about?.task === 'late'), JSON.stringify(coordInbox));
+});
+
 test('a task the coordinator started in a run one of its children created reports to that child after takeover', async (t) => {
   const f = await fixture(t);
   const { run, env, coordEnv, nested, sub } = await coordinatorWithChildren(f, 'to-deep', 'claude-to-deep');
@@ -241,17 +292,17 @@ test('the launcher acting in the run of an ended coordinator re-parents it once,
   // Nor for a takeover that is refused.
   const refused = await f.command(['takeover', nested.id, 'sub'], { code: 2, env });
   assert.match(refused.stderr, /not a coordinator[\s\S]*Nothing was changed/);
-  assert.doesNotMatch(refused.stderr, /is now yours/);
+  assert.doesNotMatch(refused.stderr, /which has ended: it is yours/);
   assert.equal(launcherOf().agent, 'delegated-agent');
 
   const started = await f.command(['start', nested.id, 'late', '--agent', 'claude', '--tier', 'light', '--read-only',
     '--why', 'The launcher continues the job', '--brief', f.brief('late')], { env });
-  assert.match(started.stderr, new RegExp(`run ${nested.id} was created by coordinator coord of run ${run.id}, which has ended: it is now yours`));
+  assert.match(started.stderr, new RegExp(`run ${nested.id} was created by coordinator coord of run ${run.id}, which has ended: it is yours`));
   assert.equal(launcherOf().sessionId, 'claude-to-auto');
   assert.equal(readJson(path.join(nested.dir, 'run.json')).takenOverFrom.parentTask, 'coord');
   assert.equal(readJson(f.taskFile(nested, 'late')).startedBy, null);
   const second = await f.command(['send', nested.id, 'sub', 'second'], { env });
-  assert.doesNotMatch(second.stderr, /is now yours/);
+  assert.doesNotMatch(second.stderr, /which has ended: it is yours/);
   assert.match((await f.command(['status', nested.id], { env })).stdout, /launched by \w+ session claude-t.*taken over from coordinator coord/);
   assert.equal(readJson(f.taskFile(run, 'coord')).takenOver, undefined);
 

@@ -623,13 +623,14 @@ export function gateCommand(command, args) {
 // Make `record`, a coordinator's launching session, the launcher of `run`, a run the coordinator
 // created: the old launcher (the coordinator task) is kept in `takenOverFrom`, with when and by whom.
 // Tasks of the run then report to the session (finish-notice.mjs, parentOf) and views draw the run
-// under it. The runs below `run` are left as they are: they hang under its tasks.
-export function reparentRun(run, record, by) {
+// under it. The runs below `run` are left as they are: they hang under its tasks. `auto` marks a
+// re-parent with no `takeover` (reclaimEnded), which the coordinator undoes when it runs again.
+export function reparentRun(run, record, by, { auto = false } = {}) {
   const file = path.join(run.dir, "run.json");
   const current = readJson(file) || {};
   const at = new Date().toISOString();
   const orchestrator = { ...record, lastSeenAt: at };
-  const takenOverFrom = { ...(current.orchestrator || {}), at, by };
+  const takenOverFrom = { ...(current.orchestrator || {}), at, by, ...(auto ? { auto: true } : {}) };
   writeJson(file, { ...current, orchestrator, takenOverFrom });
   Object.assign(run, { orchestrator, takenOverFrom });
   return run;
@@ -637,8 +638,9 @@ export function reparentRun(run, record, by) {
 
 // A run that a coordinator created, acted on by the coordinator's launcher once the coordinator has
 // ended (completed, stopped or closed, with no `takeover`): the run becomes the launcher's own
-// (reparentRun), once, and one line says so. Never while the coordinator's attempt still runs
-// (`takeover` is the way then), and never for another caller.
+// (reparentRun, marked `auto`), and one line says so, until the coordinator runs again
+// (returnReclaimed). Never while the coordinator's attempt still runs (`takeover` is the way then),
+// and never for another caller.
 function reclaimEnded(run, caller = callerIdentity()) {
   const o = run?.orchestrator;
   if (o?.agent !== "delegated-agent" || caller.kind !== "session") return;
@@ -646,8 +648,25 @@ function reclaimEnded(run, caller = callerIdentity()) {
   const coordinator = parent ? loadTask(parent, o.parentTask) : null;
   if (!coordinator?.coordinator || !coordinator.pid || !sameLauncher(parent.orchestrator, caller.record)) return;
   if (relayAlive(coordinator.pid, coordinator.startedAt, coordinator.outDir) || isParked(parent, coordinator) || interruptHeld(coordinator)) return;
-  reparentRun(run, parent.orchestrator, actorOf(caller));
-  process.stderr.write(`orch: run ${run.id} was created by coordinator ${o.parentTask} of run ${parent.id}, which has ended: it is now yours, and its tasks report to you (takenOverFrom in its run.json)\n`);
+  reparentRun(run, parent.orchestrator, actorOf(caller), { auto: true });
+  process.stderr.write(`orch: run ${run.id} was created by coordinator ${o.parentTask} of run ${parent.id}, which has ended: it is yours, and its tasks report to you, until the coordinator runs again (takenOverFrom in its run.json)\n`);
+}
+
+// A coordinator that starts a new attempt (`start`, a resume, rework, retry, park wake or interrupt
+// resume: startTask) gets back each run it created that reclaimEnded gave its launcher meanwhile:
+// the launcher kept in `takenOverFrom` is restored, and one line says so. A `takeover` is final: its
+// coordinator never runs again. The tasks the launcher started there keep reporting to it
+// (`startedBy`, finish-notice.mjs).
+export function returnReclaimed(run, id) {
+  for (const r of listRuns()) {
+    if (!r.takenOverFrom?.auto || r.takenOverFrom.parentRun !== run.id || r.takenOverFrom.parentTask !== id) continue;
+    const file = path.join(r.dir, "run.json");
+    const { takenOverFrom, ...current } = readJson(file) || {};
+    if (!takenOverFrom?.auto) continue;
+    const { at: _at, by: _by, auto: _auto, ...orchestrator } = takenOverFrom;
+    writeJson(file, { ...current, orchestrator });
+    process.stderr.write(`orch: run ${r.id} is coordinator ${id}'s again, now that it runs again; its tasks report to it\n`);
+  }
 }
 
 // --adopt: refused on the user's runs and while an owner remains; otherwise the caller becomes the
