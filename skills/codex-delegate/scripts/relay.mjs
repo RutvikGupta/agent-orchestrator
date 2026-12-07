@@ -242,6 +242,9 @@ function parseArgs(argv) {
   if (!SANDBOX_MODES.has(opts.sandbox)) {
     fail(`invalid --sandbox "${opts.sandbox}" (expected: ${[...SANDBOX_MODES].join(", ")})`);
   }
+  if (opts.noEdit && process.platform === "win32") {
+    fail("--no-edit is not supported on Windows yet");
+  }
   if (opts.noEdit && opts.sandbox === "read-only") {
     fail("--no-edit cannot be combined with --read-only or --sandbox read-only");
   }
@@ -453,6 +456,34 @@ function safeRealpath(dir) {
   }
 }
 
+function hasGitMarkerInTree(startDir) {
+  let dir = startDir;
+  for (;;) {
+    try {
+      lstatSync(join(dir, ".git"));
+      return true;
+    } catch (error) {
+      if (error && error.code !== "ENOENT" && error.code !== "ENOTDIR") return true;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+function hasGitMarker(cwd) {
+  if (process.env.GIT_DIR) return true;
+  const resolved = resolve(cwd);
+  if (hasGitMarkerInTree(resolved)) return true;
+  try {
+    const real = realpathSync(resolved);
+    if (real !== resolved && hasGitMarkerInTree(real)) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 function gitCheckoutPaths(cwd) {
   const gitEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
   const revParse = (...args) => spawnSync("git", ["rev-parse", ...args], {
@@ -468,7 +499,7 @@ function gitCheckoutPaths(cwd) {
   }
   if (topRes.status !== 0) {
     const detail = String(topRes.stderr || "").trim();
-    if (/not a git repository/i.test(detail)) return { inRepo: false, root: null, readonlyDirs: [] };
+    if (/not a git repository/i.test(detail) && !hasGitMarker(cwd)) return { inRepo: false, root: null, readonlyDirs: [] };
     fail(`cannot determine whether ${cwd} is a git checkout (${detail || `git exited ${topRes.status}`}); refusing --no-edit without a known checkout boundary`);
   }
   const top = topRes.stdout.trim();

@@ -294,6 +294,9 @@ function prepareStart(args, extra = {}) {
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
   const readOnly = Boolean(args["read-only"]);
   const noEdit = Boolean(args["no-edit"]);
+  if (noEdit && process.platform === "win32") {
+    refuse("--no-edit is not supported on Windows yet", 2);
+  }
   if (readOnly && noEdit) {
     refuse("cannot combine --read-only and --no-edit: use --read-only for read-only inspection (no shell on Claude, offline on Codex) or --no-edit when the task needs shell or network without editing the repository", 2);
   }

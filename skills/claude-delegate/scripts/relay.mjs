@@ -360,6 +360,9 @@ function parseArgs(argv) {
   if (opts.resumeLast && opts.session) {
     fail("--resume-last and --session are mutually exclusive; pass only one");
   }
+  if (opts.noEdit && process.platform === "win32") {
+    fail("--no-edit is not supported on Windows yet");
+  }
   if (opts.readOnly && opts.noEdit) {
     fail("--read-only and --no-edit are mutually exclusive");
   }
