@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- A coordinator is now the default for a job of two or more tasks started from a main Claude Code
-  session. `SKILL.md`, `references/coordinator.md` and the session-start hook say so, and `plan`
-  prints a reminder (and `coordinatorSuggested` in `--json`) when such a session records two or more tasks.
-
 ## 3.0.0 - 2026-12-05
 
 - A main session can hand a whole job to a coordinator and stay free to answer the user.
