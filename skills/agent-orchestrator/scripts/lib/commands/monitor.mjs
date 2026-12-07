@@ -300,7 +300,8 @@ export async function cmdWait(args, resumed = null) {
   // no answer, so by default it does not end the wait: the wait holds every unread note and prints
   // them all, oldest first, with its next exit of any other kind, the timeout included. With
   // --notes, for a session that wants each note at once, the first new note ends the wait (exit 6).
-  const main = !callerTask() && may;
+  const caller = callerTask();
+  const main = !caller && may;
   const wakeOnNotes = Boolean(args.notes);
   const ids = args._.slice(1);
   const timeout = args.timeout === undefined ? 9 * 60000 : parseDuration(args.timeout);
@@ -378,6 +379,8 @@ export async function cmdWait(args, resumed = null) {
     const claimedHolds = [];
     if (may) {
       for (const candidate of heldItems) {
+        // Leave the caller's own hold for the session supervising it.
+        if (caller && caller.run === (candidate.run ?? run.id) && caller.task === candidate.task) continue;
         if (claimHoldNotice(candidate.runDir, candidate.task, candidate.attempt)) {
           const { runDir: _runDir, held: heldInfo, ...item } = candidate;
           claimedHolds.push({ item, heldInfo });
