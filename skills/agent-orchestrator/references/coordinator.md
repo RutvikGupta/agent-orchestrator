@@ -96,8 +96,11 @@ $ORCH takeover <run> <coordinator-task>      # alias: hijack
   Those runs are re-parented to you: `run.json` names your session as the launcher and keeps the
   coordinator in `takenOverFrom`. The runs below them stay as they are.
 - From then on, their finish notices, `ask` questions, `tell` notes and decisions come to you, as
-  from tasks you started. Your `wait <run>` wakes for them, including those in the re-parented
-  runs, and runs while any of them runs.
+  from tasks you started. The questions they had already asked the coordinator are yours too. Your
+  `wait <run>` wakes for all of them, including those in the re-parented runs: each open question
+  wakes it until you answer with `send`, and an unread result ends it, as for your own tasks. It
+  runs while any of them runs. A task the coordinator started in a run that one of its tasks created
+  reports to that task.
 - It prints a hand-over (`--json` gives the same data): the coordinator's last report or activity,
   its plans, each task it started (run, agent, tier, state, branch or folder), the questions they
   asked it, the messages left unread in its inbox (shown once, then marked read), and the next
@@ -108,4 +111,4 @@ Without `takeover`, once a coordinator has ended, your first changing command in
 (`start`, `send`, `rework`, `accept` and so on) re-parents that run to you the same way and prints
 one line saying so. It never does so while the coordinator still runs: use `takeover` then.
 
-Depth and tier limits do not change: the tasks count as your depth-1 tasks.
+Depth and tier limits do not change: each task keeps the depth and tier it was started with.

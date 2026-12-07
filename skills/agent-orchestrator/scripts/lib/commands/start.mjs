@@ -405,6 +405,7 @@ function prepareStart(args, extra = {}) {
   const launch = (owner = () => {}, locked = false) => {
     // Other starts may have changed the run while this one waited for the machine lock.
     const current = loadTask(run, id) || prev;
+    if (current.takenOver) refuse(`task ${id} was taken over at ${current.takenOver.at}, so it never runs again; start a new task instead`, 2);
     if (!args.check && relayAlive(current.pid, current.startedAt, current.outDir)) refuse(`task ${id} is already running`);
     // Another start that began and ended meanwhile: this one was validated against the attempt before.
     if ((current.attempt || 0) !== (prev.attempt || 0)) refuse(`task ${id} was started meanwhile, in attempt ${current.attempt}, so this start started nothing; run \`status\` to see it`);

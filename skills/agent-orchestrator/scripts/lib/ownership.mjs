@@ -595,8 +595,9 @@ export function guard(run, what, { adopt = false, refused = [], caller = null, e
 export function gateCommand(command, args) {
   let g = null;
   // A changing command (a `send` too) by a coordinator's launcher in a run the ended coordinator
-  // created makes that run the launcher's own first (reclaimEnded).
-  if (!OPEN_COMMANDS.has(command) && (command === "send" || !GUARDED_COMMANDS[command]?.open?.(args))) reclaimEnded(runNamed(args._[0]));
+  // created makes that run the launcher's own first (reclaimEnded). `takeover` re-parents only after
+  // its own checks pass.
+  if (!OPEN_COMMANDS.has(command) && command !== "takeover" && (command === "send" || !GUARDED_COMMANDS[command]?.open?.(args))) reclaimEnded(runNamed(args._[0]));
   if (!OPEN_COMMANDS.has(command)) {
     const rule = GUARDED_COMMANDS[command] || {};
     if (!rule.open?.(args) && (!rule.self || rule.ownTask)) {

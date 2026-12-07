@@ -70,13 +70,17 @@ function attemptParent(run, task, n) {
 
 // A coordinator whose job its launcher took back (`takeover`, or a run re-parented from it, which
 // records `takenOverFrom`) takes no more reports: they go to the launching session, as a task the
-// session started itself reports. Only a main session starts a coordinator, so that is null.
+// session started itself reports. Only a main session starts a coordinator, so that is null. In a
+// deeper run another task created, the report goes to that task instead, so the chain stays whole.
 function handedBack(run, parent) {
   if (!parent) return null;
   const from = run.takenOverFrom;
   if (from?.parentRun === parent.run && from?.parentTask === parent.task) return null;
   const parentRun = runById(parent.run);
-  return parentRun && loadTask(parentRun, parent.task)?.takenOver ? null : parent;
+  if (!(parentRun && loadTask(parentRun, parent.task)?.takenOver)) return parent;
+  const o = run.orchestrator || {};
+  const creator = o.parentRun && o.parentTask ? { run: o.parentRun, task: o.parentTask } : null;
+  return creator && (creator.run !== parent.run || creator.task !== parent.task) ? handedBack(run, creator) : null;
 }
 
 // The `startedBy` that `start` records: the calling orch task, when it exists and is not the task
