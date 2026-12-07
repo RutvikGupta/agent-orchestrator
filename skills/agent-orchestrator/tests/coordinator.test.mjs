@@ -343,10 +343,11 @@ test('a coordinator waiting on its run claims a held sibling and leaves its own 
     AGENT_ORCH_COORDINATOR: '1', AGENT_ORCH_COORDINATOR_ATTEMPT: String(coord.attempt),
   };
   const wait = ['wait', run.id, '--timeout', '100ms'];
-  const sibling = await f.json(wait, { env: coordEnv, code: 5 });
-  assert.deepEqual(sibling.attention.filter((a) => a.kind === 'held').map((a) => a.task), ['worker']);
-  const own = await f.json(wait, { env: waitEnv, code: 5 });
-  assert.deepEqual(own.attention.filter((a) => a.kind === 'held').map((a) => a.task), ['coord']);
+  const coordWait = await f.json(wait, { env: coordEnv, code: 5 });
+  assert.ok(coordWait.tasks.find((task) => task.id === coord.id)?.held);
+  assert.deepEqual(coordWait.attention.filter((a) => a.kind === 'held').map((a) => a.task), ['worker']);
+  const launcherWait = await f.json(wait, { env: waitEnv, code: 5 });
+  assert.deepEqual(launcherWait.attention.filter((a) => a.kind === 'held').map((a) => a.task), ['coord']);
 });
 
 test('coordinator refusals: delegated agent, nested coordinator, --agent/--tier, non-Claude host, missing model', async (t) => {
