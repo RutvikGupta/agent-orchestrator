@@ -403,7 +403,8 @@ export async function cmdWait(args, resumed = null) {
     // A finish notice about a task this wait watches is no reason to wake: the finished result
     // wakes it (exit 0) and names the task. The notice stays unread for the hook or `inbox`.
     const message = wake.check((m) => m.kind === "finished" && m.about?.run === run.id && tasks.some((t) => t.id === m.about.task));
-    const notes = main ? unreadNotes(run) : [];
+    const notesBy = main ? [run, ...adopted].map((r) => [r, unreadNotes(r)]) : [];
+    const notes = notesBy.flatMap(([, list]) => list);
     // Only with --notes does a note end the wait by itself; otherwise it rides along with the next exit.
     const noteWake = wakeOnNotes && notes.length > 0;
     const sessionWake = sessionMessages.length > 0;
@@ -459,7 +460,7 @@ export async function cmdWait(args, resumed = null) {
           const at = new Date().toISOString();
           writeJson(file, { ...readJson(file), ...Object.fromEntries(due.map((t) => [t.id, { attempt: t.attempt, at }])) });
         }
-        markNotesRead(run, notes.map((n) => n.id));
+        for (const [r, list] of notesBy) markNotesRead(r, list.map((n) => n.id));
         if (deliverSession) markSessionMessagesRead(run, sessionMessages.map((m) => m.id));
         markNoticesSeen(run, notices); // each owner acknowledges a change for itself (ownership.mjs)
       } catch (error) {
@@ -471,7 +472,7 @@ export async function cmdWait(args, resumed = null) {
       // A held note is read again at the next poll; only a wait that a note ends watches the file.
       const files = [
         ...wake.files,
-        ...(main && wakeOnNotes ? [path.join(run.dir, NOTES_FILE)] : []),
+        ...(main && wakeOnNotes ? [run, ...adopted].map((r) => path.join(r.dir, NOTES_FILE)) : []),
         ...(main ? [path.join(run.dir, SESSION_INBOX_FILE)] : []),
       ];
       const pids = [];

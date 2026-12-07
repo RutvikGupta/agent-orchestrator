@@ -26,17 +26,19 @@ export function cmdTakeover(args) {
   const run = loadRun(args._[0]);
   const id = validTask(args._[1]);
   const task = loadTask(run, id) || die(`no task ${id} in run ${run.id}`);
-  if (!task.coordinator) {
-    die(`refusing to take over task ${shownName(task)} of run ${run.id}: it is not a coordinator (start --coordinator). Use stop or close for other tasks. Nothing was changed.`, 2);
-  }
-  // Only the session that launched the run, or the user: a running coordinator owns its run too
-  // (ownership.mjs), but is not its launcher.
+  // Only the session that launched the run, or the user. Another session gets guard()'s refusal; a
+  // running coordinator owns its run too (ownership.mjs), but is not its launcher.
+  const what = `take over task ${id} of run ${run.id}`;
   const caller = callerIdentity();
   const own = ownershipOf(run, caller);
   if (!own.matched && caller.kind !== "user") {
-    die(`refusing to take over coordinator ${shownName(task)} of run ${run.id}: only the session that launched the run (${ownerText(own)}) or the user at a terminal may take its job back. Nothing was changed.`, REFUSED);
+    if (!own.mine) guard(run, what, { refused: [id] });
+    die(`refusing to ${what}: only the session that launched the run (${ownerText(own)}) or the user at a terminal may take a coordinator's job back.\n  Nothing was changed.`, REFUSED);
   }
-  const g = guard(run, `take over task ${id} of run ${run.id}`, { refused: [id] });
+  if (!task.coordinator) {
+    die(`refusing to ${what}: it is not a coordinator (start --coordinator); use stop or close for other tasks.\n  Nothing was changed.`, 2);
+  }
+  const g = guard(run, what, { refused: [id] });
   const before = describe(run, task);
   const live = relayAlive(task.pid, task.startedAt, task.outDir) || isParked(run, task) || Boolean(interruptHeld(task));
 
