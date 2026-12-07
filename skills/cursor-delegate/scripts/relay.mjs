@@ -51,6 +51,9 @@ function parseArgs(argv) {
       default: throw new Error(`unknown option: ${flag}`);
     }
   }
+  if (opts.noEdit && process.platform === "win32") {
+    throw new Error("--no-edit is not supported on Windows yet");
+  }
   if (opts.readOnly && opts.noEdit) {
     throw new Error("--read-only and --no-edit are mutually exclusive");
   }
@@ -115,6 +118,34 @@ function permissionRules(config, file, requireBoth) {
   return { allow: rules("allow"), deny: rules("deny") };
 }
 
+function hasGitMarkerInTree(startDir) {
+  let dir = startDir;
+  for (;;) {
+    try {
+      fs.lstatSync(path.join(dir, ".git"));
+      return true;
+    } catch (error) {
+      if (error && error.code !== "ENOENT" && error.code !== "ENOTDIR") return true;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+function hasGitMarker(cwd) {
+  if (process.env.GIT_DIR) return true;
+  const resolved = path.resolve(cwd);
+  if (hasGitMarkerInTree(resolved)) return true;
+  try {
+    const real = fs.realpathSync(resolved);
+    if (real !== resolved && hasGitMarkerInTree(real)) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 function inspectGitRoot(cwd) {
   const root = spawnSync("git", ["rev-parse", "--show-toplevel"], {
     ...gitOptions(cwd),
@@ -130,7 +161,7 @@ function inspectGitRoot(cwd) {
       : { ok: false, root: null, error: `cannot determine git checkout root for ${cwd}; refusing --no-edit without a known checkout boundary` };
   }
   const detail = String(root.stderr || "").trim();
-  if (/not a git repository/i.test(detail)) return { ok: true, root: null };
+  if (/not a git repository/i.test(detail) && !hasGitMarker(cwd)) return { ok: true, root: null };
   return { ok: false, root: null, error: `cannot determine whether ${cwd} is a git checkout (${detail || `git exited ${root.status}`}); refusing --no-edit without a known checkout boundary` };
 }
 

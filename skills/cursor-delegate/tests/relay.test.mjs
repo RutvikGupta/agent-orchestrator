@@ -604,4 +604,17 @@ test("no-edit trips on a clean revision switch and refuses launch on git lookup 
   assert.equal(fs.existsSync(g.invocation), false, "agent must not launch when checkout boundary is unknown");
   assert.equal(g.result().status, "failed");
   assert.match(g.result().error, /dubious ownership|checkout boundary/i);
+
+  // A worktree-style .git file pointing to a missing path also prints "not a git repository",
+  // and must still be refused because the .git marker exists.
+  const h = fixture(t);
+  const brokenWt = path.join(h.root, "broken-worktree");
+  const brokenSub = path.join(brokenWt, "sub");
+  fs.mkdirSync(brokenSub, { recursive: true });
+  fs.writeFileSync(path.join(brokenWt, ".git"), `gitdir: ${path.join(h.root, "missing-gitdir")}\n`);
+  const brokenRes = h.run(["--cd", brokenSub, "--no-edit", "--sandbox", "disabled"]);
+  assert.notEqual(brokenRes.status, 0);
+  assert.equal(fs.existsSync(h.invocation), false, "agent must not launch when .git points to a missing path");
+  assert.equal(h.result().status, "failed");
+  assert.match(h.result().error, /not a git repository|checkout boundary/i);
 });

@@ -93,7 +93,7 @@ export function cmdReview(args) {
     const wtPath = path.join(run.dir, "worktrees", name);
     fs.mkdirSync(path.dirname(wtPath), { recursive: true });
     gitOut(change.repo, ["worktree", "add", "--detach", wtPath, revSha]);
-    reviewWorktree = { path: wtPath, branch: change.ref, from: change.mergeBase };
+    reviewWorktree = { path: wtPath, reviewedCommit: revSha, from: change.mergeBase };
     reviewChange = {
       ...change,
       dir: wtPath,

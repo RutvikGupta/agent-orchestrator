@@ -107,9 +107,38 @@ function networkRelayArgs(key, relay, readOnly, offline) {
   return { network: "on", args: ["--allow-domain", "*", "--allow-go-tls", ...writeDirArgs(TOOL_WRITE_DIRS), ...deny.flatMap((r) => ["--deny", r])], note: null };
 }
 
+function hasGitMarkerInTree(startDir) {
+  let dir = startDir;
+  for (;;) {
+    try {
+      fs.lstatSync(path.join(dir, ".git"));
+      return true;
+    } catch (error) {
+      if (error && error.code !== "ENOENT" && error.code !== "ENOTDIR") return true;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+function hasGitMarker(cd) {
+  if (process.env.GIT_DIR) return true;
+  const resolved = path.resolve(cd);
+  if (hasGitMarkerInTree(resolved)) return true;
+  try {
+    const real = fs.realpathSync(resolved);
+    if (real !== resolved && hasGitMarkerInTree(real)) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 // Inspect whether `cd` is inside a git checkout, distinguishing a confirmed non-git directory
-// ("not a git repository") from a git lookup error (such as dubious ownership or a missing git
-// binary). `--no-edit` fails closed when the checkout boundary cannot be determined.
+// ("not a git repository" with no `.git` marker up to root and no `GIT_DIR`) from a git lookup
+// error (such as dubious ownership, a broken `.git` metadata pointer, or a missing git binary).
+// `--no-edit` fails closed when the checkout boundary cannot be determined.
 export function inspectGitCheckout(cd) {
   if (!cd) return { ok: true, inRepo: false, roots: [] };
   const r = spawnSync("git", ["-C", cd, "rev-parse", "--show-toplevel"], {
@@ -128,7 +157,7 @@ export function inspectGitCheckout(cd) {
     return { ok: true, inRepo: true, roots: [...new Set(roots.map((p) => p.replaceAll("\\", "/")))] };
   }
   const detail = String(r.stderr || "").trim();
-  if (/not a git repository/i.test(detail)) return { ok: true, inRepo: false, roots: [] };
+  if (/not a git repository/i.test(detail) && !hasGitMarker(cd)) return { ok: true, inRepo: false, roots: [] };
   return { ok: false, inRepo: false, roots: [], error: `cannot determine whether ${cd} is a git checkout (${detail || `git exited ${r.status}`}); refusing --no-edit without a known checkout boundary` };
 }
 

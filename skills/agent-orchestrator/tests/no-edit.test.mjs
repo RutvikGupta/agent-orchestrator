@@ -10,6 +10,7 @@ import { fixture, readJson } from "./helpers.mjs";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CLAUDE_RELAY = path.join(REPO_ROOT, "skills", "claude-delegate", "scripts", "relay.mjs");
 const CODEX_RELAY = path.join(REPO_ROOT, "skills", "codex-delegate", "scripts", "relay.mjs");
+const CURSOR_RELAY = path.join(REPO_ROOT, "skills", "cursor-delegate", "scripts", "relay.mjs");
 
 const git = (cwd, args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 const relayArgs = (task) => readJson(path.join(task.outDir, "invocation.json")).argv;
@@ -465,13 +466,87 @@ test("review --no-edit checks out the author's branch when the author's worktree
   assert.notEqual(fs.realpathSync(rev.started.cd), fs.realpathSync(f.repo), "reviewer must not run in base run.repo");
   assert.equal(fs.existsSync(path.join(rev.started.cd, "author-only.js")), true, "reviewer checkout must have the author's file");
   assert.equal(git(rev.started.cd, ["rev-parse", "HEAD"]), authorSha);
+  const revRecord = readJson(f.taskFile(run, rev.review));
+  assert.equal(revRecord.worktree.branch, undefined, "detached review worktree must not record the author's branch as its own");
+  assert.equal(revRecord.worktree.reviewedCommit, authorSha.trim());
 
   await f.finished(run, rev.review);
-  await f.json(["close", run.id, rev.review]);
-  const cleaned = await f.json(["cleanup", run.id]);
-  assert.ok(cleaned.removed.some((r) => r.task === rev.review), "cleanup removes the temporary review worktree");
-  assert.equal(fs.existsSync(rev.started.cd), false);
+  const baseBefore = git(f.repo, ["rev-parse", "HEAD"]);
+  await f.json(["accept", run.id, rev.review]);
+  await f.json(["integrate", run.id, rev.review]);
+  assert.equal(git(f.repo, ["rev-parse", "HEAD"]), baseBefore, "integrating a no-edit reviewer must not merge the author's branch");
+  assert.equal(fs.existsSync(path.join(f.repo, "author-only.js")), false, "author's unaccepted file must not land on base");
+  assert.equal(fs.existsSync(rev.started.cd), false, "integrate collects the temporary review worktree");
   assert.equal(git(f.repo, ["rev-parse", "--verify", `refs/heads/${wt.branch}`]), authorSha, "author branch is preserved");
+});
+
+test("start and codex relay refuse --no-edit when a worktree .git file points to a missing path or GIT_DIR is set", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const brokenWt = path.join(f.root, "broken-worktree");
+  const brokenSub = path.join(brokenWt, "nested");
+  fs.mkdirSync(brokenSub, { recursive: true });
+  fs.writeFileSync(path.join(brokenWt, ".git"), `gitdir: ${path.join(f.root, "missing-gitdir")}\n`);
+
+  const brief = path.join(f.root, "brief.md");
+  fs.writeFileSync(brief, "Check\n");
+  for (const [label, dir] of [["root", brokenWt], ["subdir", brokenSub]]) {
+    for (const agent of ["claude", "codex", "gemini"]) {
+      const res = await f.command(
+        ["start", run.id, `broken-${label}-${agent}`, "--agent", agent, "--tier", "light", "--why", "test", "--brief", brief, "--no-edit", "--cd", dir],
+        { code: 2 },
+      );
+      assert.match(res.stderr, /not a git repository|checkout boundary/i);
+    }
+  }
+
+  // Confirmed non-git dir fails closed when GIT_DIR is set and invalid.
+  const plainDir = path.join(f.root, "plain-non-git");
+  fs.mkdirSync(plainDir);
+  const withGitDir = await f.command(
+    ["start", run.id, "broken-gitdir", "--agent", "claude", "--tier", "light", "--why", "test", "--brief", brief, "--no-edit", "--cd", plainDir],
+    { code: 2, env: { GIT_DIR: path.join(f.root, "no-such-git-dir") } },
+  );
+  assert.match(withGitDir.stderr, /not a git repository|checkout boundary/i);
+
+  // Codex relay directly refuses the broken worktree without launching codex.
+  const cxMock = path.join(f.root, "cx-broken.json");
+  const bin = path.join(f.root, "fake-bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "codex"),
+    `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(process.env.MOCK_OUT, "launched");\n`,
+    { mode: 0o755 },
+  );
+  const cxRes = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", brokenSub, "--out-dir", path.join(f.root, "cx-broken-out"), "--brief", brief, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, MOCK_OUT: cxMock }, encoding: "utf8" });
+  assert.equal(cxRes.status, 2);
+  assert.equal(fs.existsSync(cxMock), false, "codex must not launch when .git points to a missing path");
+  assert.match(cxRes.stderr, /not a git repository|checkout boundary/i);
+});
+
+test("--no-edit is refused with exit 2 on win32 in start and all three relays", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const preload = path.join(f.root, "stub-win32.cjs");
+  fs.writeFileSync(preload, 'Object.defineProperty(process, "platform", { value: "win32" });\n');
+  const brief = path.join(f.root, "brief.md");
+  fs.writeFileSync(brief, "Check\n");
+
+  const startRes = await f.command(
+    ["start", run.id, "win-probe", "--agent", "claude", "--tier", "light", "--why", "test", "--brief", brief, "--no-edit"],
+    { code: 2, env: { NODE_OPTIONS: `--require=${preload}` } },
+  );
+  assert.match(startRes.stderr, /--no-edit is not supported on Windows yet/);
+
+  for (const [name, relayPath] of [["claude", CLAUDE_RELAY], ["codex", CODEX_RELAY], ["cursor", CURSOR_RELAY]]) {
+    const res = spawnSync(process.execPath, [
+      "-r", preload, relayPath, "--cd", f.repo, "--out-dir", path.join(f.root, `win-${name}`), "--brief", brief, "--no-edit",
+    ], { encoding: "utf8" });
+    assert.equal(res.status, 2, `${name} relay should exit 2 on win32: ${res.stderr}`);
+    assert.match(res.stderr, /--no-edit is not supported on Windows yet/);
+  }
 });
 
 test("replanning a running writer as noEdit still preserves its path conflict", async (t) => {

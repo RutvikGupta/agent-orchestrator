@@ -679,6 +679,10 @@ export async function cmdIntegrate(args) {
     return record(targetHead, `${dryRun ? "would record" : "recorded"} ${id} as integrated at ${target} @ ${short(targetHead)} (${verification})`, verification);
   }
 
+  if (task.readOnly || task.noEdit) {
+    return record(targetHead, `${dryRun ? "would record" : "recorded"} ${id} as integrated at ${target} @ ${short(targetHead)} (${task.readOnly ? "read-only" : "no-edit"}; nothing to merge)`);
+  }
+
   const branch = taskBranch(run, task);
   if (!branch) {
     // It ran in a checkout without its own branch, normally the run's repository: its accepted
