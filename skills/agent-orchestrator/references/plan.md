@@ -75,6 +75,13 @@ as a message.
    pull requests, a fix for a file only a higher branch has goes to a task on a branch cut from
    that higher branch (or a resume of its author), never to the agent on a lower one.
 
+5. **Start it now, yourself included.** Independent work never waits for something it does not
+   depend on: a running agent, a review, a test run or a merge you have pending. "After X lands"
+   is right only when the new work needs X's result. A shared file or a line limit is not a
+   dependency: work in a separate worktree and resolve the overlap when you merge. Before you tell
+   the user that something will happen "after" another step, name what it needs from that step;
+   if you cannot, start it in the same turn.
+
 ## Tiers in the plan
 
 - Give each task the lightest tier that does it well (`SKILL.md`, "Choose the agent and model").

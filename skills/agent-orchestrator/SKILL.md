@@ -206,7 +206,7 @@ its `orch-result` (`needs-decision`, also for your host's own agents; `result` l
 
 Never end your turn or report done while an agent waits on you, or leave its question on GitHub in
 a reply that says "pending". **Before you steer or message an agent, read `references/messages.md`:**
-`send` steers or answers, and new independent work is a new parallel task, never queued on an agent.
+`send` steers or answers; independent new work starts now as its own task, never behind an agent or a merge.
 
 ## 6. Review every result
 
