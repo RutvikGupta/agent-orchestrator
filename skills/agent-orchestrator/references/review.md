@@ -63,8 +63,10 @@ claims to check.
 - Check that the agent ran the testing skill that applies (its brief's "Testing skills"), or said
   why none could run.
 - Check the messages the user sent it (`references/messages.md`), since they can change what it did.
-- For a read-only task, check `readOnlyViolation` in `result --json`. Claude reports it; Codex's
-  sandbox enforces read-only. The touched files are the whole `git status`, earlier changes too.
+- For a read-only or `--no-edit` task, check `readOnlyViolation` in `result --json`. Claude, Codex
+  (`--no-edit`) and Gemini report it via the git tripwire; Codex's `--read-only` and `--no-edit`
+  sandboxes also block checkout writes at the OS level. The touched files are the whole `git status`,
+  earlier changes too.
 
 Record your own round of review:
 
@@ -79,11 +81,13 @@ round (next section).
 ## Review with the other model
 
 ```bash
-$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--timeout <dur>]
+$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--no-edit] [--timeout <dur>]
 ```
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
-of a finished task. It builds the reviewer's brief itself, including the diff for a Gemini reviewer. When `wait` names the reviewer, read it
+of a finished task. Pass `--no-edit` when the reviewer must run tests, scripts, or commands with
+network/temp writes (for example a Claude reviewer verifying a test suite or a reviewer querying a
+local service) without editing the repository. It builds the reviewer's brief itself, including the diff for a Gemini reviewer. When `wait` names the reviewer, read it
 with `result <run> review-<task-id>`, and verify each defect it reports before you act on it.
 
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
@@ -119,8 +123,8 @@ with `result <run> review-<task-id>`, and verify each defect it reports before y
 - **`--focus TEXT`** adds a section telling the reviewer what to look at hardest. The usual checks
   still apply.
 - **Refusals.** `review` starts nothing when the task still runs, has no changes since its work
-  started, or already has a reviewer running. It also refuses a read-only task, a command task,
-  and a task that is itself a review.
+  started, or already has a reviewer running. It also refuses a read-only or `--no-edit` task, a
+  command task, and a task that is itself a review.
 
 The reviewer ends with `VERDICT: changes` (it reports at least one defect) or `VERDICT: clean` on a
 line of its own, then its `orch-result` block with one defect per line under `unresolved`.

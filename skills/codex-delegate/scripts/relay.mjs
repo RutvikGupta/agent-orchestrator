@@ -54,6 +54,11 @@
  *   --sandbox <mode>        read-only | workspace-write | danger-full-access
  *                           (default: workspace-write).
  *   --read-only             Shortcut for --sandbox read-only (review/diagnosis, no edits).
+ *   --no-edit               Keep shell and network, enforce read-only access on the git
+ *                           checkout (and its .git directory) via Codex's permission
+ *                           profile, and report readOnlyViolation via a git tripwire.
+ *                           Pair with --sandbox workspace-write (with or without
+ *                           --network-access) to confine writes outside the checkout.
  *   --resume-last           Continue the most recent Codex session; send only the delta brief.
  *                           An explicit --sandbox/--read-only override applies to the resumed turn.
  *   --session <id>          Continue a specific Codex session by thread id (from a prior
@@ -105,8 +110,9 @@
  */
 
 import {spawn, execSync, execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync, renameSync, readFileSync, existsSync, appendFileSync, openSync, fstatSync, readSync, closeSync } from "node:fs";
-import {join, resolve, basename, dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync, renameSync, readFileSync, existsSync, appendFileSync, openSync, fstatSync, readSync, closeSync, realpathSync, lstatSync, readlinkSync, constants as fsConstants } from "node:fs";
+import {join, resolve, basename, dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { constants, tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
@@ -151,12 +157,13 @@ function applyFleetLane(opts, flagged) {
   opts.laneSource = resolved.source;
   for (const [field, value] of Object.entries(resolved.dials || {})) {
     if (flagged.has(field)) continue;
-    if (field === "autonomy" && (flagged.has("autonomy") || flagged.has("sandbox") || flagged.has("readOnly"))) continue;
-    if (field === "agent" && (flagged.has("agent") || flagged.has("readOnly"))) continue;
-    if (field === "sandbox" && (flagged.has("sandbox") || flagged.has("readOnly"))) continue;
-    if (field === "permissionMode" && (flagged.has("permissionMode") || flagged.has("readOnly"))) continue;
-    if (field === "planOnly" && (flagged.has("planOnly") || flagged.has("readOnly"))) continue;
-    if (field === "readOnly" && flagged.has("readOnly")) continue;
+    if (field === "autonomy" && (flagged.has("autonomy") || flagged.has("sandbox") || flagged.has("readOnly") || flagged.has("noEdit"))) continue;
+    if (field === "agent" && (flagged.has("agent") || flagged.has("readOnly") || flagged.has("noEdit"))) continue;
+    if (field === "sandbox" && (flagged.has("sandbox") || flagged.has("readOnly") || flagged.has("noEdit"))) continue;
+    if (field === "permissionMode" && (flagged.has("permissionMode") || flagged.has("readOnly") || flagged.has("noEdit"))) continue;
+    if (field === "planOnly" && (flagged.has("planOnly") || flagged.has("readOnly") || flagged.has("noEdit"))) continue;
+    if (field === "readOnly" && (flagged.has("readOnly") || flagged.has("noEdit"))) continue;
+    if (field === "noEdit" && flagged.has("noEdit")) continue;
     if (field === "force" && flagged.has("force")) continue;
     opts[field] = value;
     if (field === "sandbox") opts.sandboxConfigured = true;
@@ -181,6 +188,7 @@ function parseArgs(argv) {
     subagentEffort: null,
     webSearch: null,
     networkAccess: false,
+    noEdit: false,
     sandbox: "workspace-write",
     sandboxConfigured: false,
     resumeLast: false,
@@ -217,6 +225,7 @@ function parseArgs(argv) {
       case "--network-access": opts.networkAccess = true; break;
       case "--sandbox": opts.sandbox = next(); opts.sandboxConfigured = true; flagged.add("sandbox"); break;
       case "--read-only": opts.sandbox = "read-only"; opts.sandboxConfigured = true; flagged.add("sandbox"); flagged.add("readOnly"); break;
+      case "--no-edit": opts.noEdit = true; flagged.add("noEdit"); break;
       case "--resume-last": opts.resumeLast = true; break;
       case "--session": opts.session = next(); break;
       case "--clean-env": opts.cleanEnv = true; break;
@@ -233,6 +242,12 @@ function parseArgs(argv) {
   if (!SANDBOX_MODES.has(opts.sandbox)) {
     fail(`invalid --sandbox "${opts.sandbox}" (expected: ${[...SANDBOX_MODES].join(", ")})`);
   }
+  if (opts.noEdit && process.platform === "win32") {
+    fail("--no-edit is not supported on Windows yet");
+  }
+  if (opts.noEdit && opts.sandbox === "read-only") {
+    fail("--no-edit cannot be combined with --read-only or --sandbox read-only");
+  }
   // Codex ignores the workspace-write network key under read-only and the run stays
   // offline without a word, so refuse the pair rather than record access that never happened.
   if (opts.networkAccess && opts.sandbox === "read-only") {
@@ -240,7 +255,7 @@ function parseArgs(argv) {
   }
   // An unqualified resume runs under Codex's configured sandbox, which may be read-only
   // and drop the override without a word; require the sandbox named so the record holds.
-  if (opts.networkAccess && (opts.session || opts.resumeLast) && !opts.sandboxConfigured) {
+  if (opts.networkAccess && (opts.session || opts.resumeLast) && !opts.sandboxConfigured && !opts.noEdit) {
     fail("--network-access on a resumed run needs the sandbox named by --sandbox (e.g. --sandbox workspace-write) or a fleet lane");
   }
   if (opts.effort !== null && !BARE_TOKEN.test(opts.effort)) {
@@ -433,18 +448,222 @@ function gitTouchedFiles(cwd) {
   }
 }
 
+function safeRealpath(dir) {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return resolve(dir);
+  }
+}
+
+function hasGitMarkerInTree(startDir) {
+  let dir = startDir;
+  for (;;) {
+    try {
+      lstatSync(join(dir, ".git"));
+      return true;
+    } catch (error) {
+      if (error && error.code !== "ENOENT" && error.code !== "ENOTDIR") return true;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+function hasGitMarker(cwd) {
+  if (process.env.GIT_DIR) return true;
+  const resolved = resolve(cwd);
+  if (hasGitMarkerInTree(resolved)) return true;
+  try {
+    const real = realpathSync(resolved);
+    if (real !== resolved && hasGitMarkerInTree(real)) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+function gitCheckoutPaths(cwd) {
+  const gitEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
+  const revParse = (...args) => spawnSync("git", ["rev-parse", ...args], {
+    cwd,
+    encoding: "utf8",
+    timeout: 5000,
+    killSignal: "SIGKILL",
+    env: gitEnv,
+  });
+  const topRes = revParse("--show-toplevel");
+  if (topRes.error) {
+    fail(`cannot determine whether ${cwd} is a git checkout (${topRes.error.message}); refusing --no-edit without a known checkout boundary`);
+  }
+  if (topRes.status !== 0) {
+    const detail = String(topRes.stderr || "").trim();
+    if (/not a git repository/i.test(detail) && !hasGitMarker(cwd)) return { inRepo: false, root: null, readonlyDirs: [] };
+    fail(`cannot determine whether ${cwd} is a git checkout (${detail || `git exited ${topRes.status}`}); refusing --no-edit without a known checkout boundary`);
+  }
+  const top = topRes.stdout.trim();
+  if (!top) fail(`cannot determine git checkout root for ${cwd}; refusing --no-edit without a known checkout boundary`);
+  const root = safeRealpath(top);
+  const metaPath = (flag) => {
+    const r = revParse(flag);
+    if (r.error || r.status !== 0 || !r.stdout.trim()) {
+      fail(`cannot determine git ${flag} for ${cwd} (${r.error?.message || String(r.stderr || "").trim() || `git exited ${r.status}`}); refusing --no-edit without a known checkout boundary`);
+    }
+    return safeRealpath(resolve(cwd, r.stdout.trim()));
+  };
+  const extra = [metaPath("--git-dir"), metaPath("--git-common-dir")]
+    .filter((p) => p !== root && !p.startsWith(`${root}${sep}`));
+  return { inRepo: true, root, readonlyDirs: [...new Set([root, ...extra])] };
+}
+
+function noEditConfigArgs(opts, outDir, git) {
+  const confined = opts.sandboxConfigured && opts.sandbox === "workspace-write";
+  const networkEnabled = confined ? Boolean(opts.networkAccess) : true;
+  const fsMap = new Map();
+  if (confined) {
+    fsMap.set("/", "read");
+    const writable = [tmpdir(), process.env.TMPDIR, outDir, !git.inRepo ? opts.cd : null].filter(Boolean).map(safeRealpath);
+    for (const dir of writable) fsMap.set(dir, "write");
+  } else {
+    fsMap.set("/", "write");
+  }
+  for (const dir of git.readonlyDirs) fsMap.set(dir, "read");
+  const pairs = [...fsMap.entries()].map(([dir, perm]) => `${JSON.stringify(dir)} = "${perm}"`);
+  return [
+    "-c", 'default_permissions="noedit"',
+    "-c", `permissions.noedit.network.enabled=${networkEnabled}`,
+    "-c", `permissions.noedit.filesystem={ ${pairs.join(", ")} }`,
+  ];
+}
+
+const MAX_TRIPWIRE_GIT_OUTPUT = 16 * 1024 * 1024;
+const MAX_TRIPWIRE_HASH_BYTES = 128 * 1024 * 1024;
+const MAX_TRIPWIRE_HASH_MS = 5000;
+
+function gitTripwireFields(root, args) {
+  const r = spawnSync("git", args, { cwd: root, timeout: 5000, maxBuffer: MAX_TRIPWIRE_GIT_OUTPUT });
+  if (r.status !== 0) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(r.stdout).split("\0").slice(0, -1);
+  } catch {
+    return null;
+  }
+}
+
+function gitTripwireExcludes(root, artifacts) {
+  if (!root || !artifacts.length) return [];
+  const realDir = safeRealpath(dirname(artifacts[0]));
+  return artifacts
+    .map((file) => relative(root, join(realDir, basename(file))))
+    .filter((file) => file && file !== ".." && !file.startsWith(`..${sep}`) && !file.startsWith("/") && !/^[A-Za-z]:/.test(file))
+    .map((file) => `:(top,exclude,literal)${file}`);
+}
+
+function gitTripwireStatus(cwd, root, excludes) {
+  if (!root) return null;
+  const r = spawnSync("git", ["status", "--porcelain=v1", "--untracked-files=all", "--", ...excludes], { cwd, encoding: "utf8", timeout: 5000 });
+  return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : null;
+}
+
+function fingerprintFile(file, budget) {
+  if (Date.now() >= budget.deadline) return null;
+  let fd;
+  try {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink()) return `symlink:${readlinkSync(file, { encoding: "buffer" }).toString("hex")}`;
+    if (!stat.isFile() || stat.size > budget.bytes) return null;
+    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.ino !== stat.ino || opened.dev !== stat.dev) return null;
+    const hash = createHash("sha256");
+    let count;
+    do {
+      if (Date.now() >= budget.deadline) return null;
+      count = readSync(fd, budget.buffer, 0, budget.buffer.length, null);
+      budget.bytes -= count;
+      if (budget.bytes < 0) return null;
+      hash.update(budget.buffer.subarray(0, count));
+    } while (count > 0);
+    const after = fstatSync(fd);
+    if (opened.mtimeMs !== after.mtimeMs || opened.ctimeMs !== after.ctimeMs) return null;
+    return `file:${opened.mode & 0o7777}:${hash.digest("hex")}`;
+  } catch (error) {
+    return error?.code === "ENOENT" ? "absent" : null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function gitHeadTree(root) {
+  const tree = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD^{tree}"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  if (tree.status === 0 && tree.stdout.trim()) return `tree:${tree.stdout.trim()}`;
+  const sym = spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  const head = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  if (sym.status === 0 && head.status === 1 && !String(head.stderr || "").trim()) return "unborn";
+  return null;
+}
+
+function snapshotNoEdit(root, excludes) {
+  if (!root) return null;
+  const headTree = gitHeadTree(root);
+  const fields = gitTripwireFields(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional", "--", ...excludes]);
+  if (fields === null) return null;
+  const paths = new Set();
+  for (let i = 0; i < fields.length; i += 1) {
+    const field = fields[i];
+    if (field.length < 4 || field[2] !== " ") return null;
+    paths.add(field.slice(3));
+    if (/[RC]/.test(field.slice(0, 2))) {
+      const origin = fields[++i];
+      if (!origin) return null;
+      paths.add(origin);
+    }
+  }
+  const index = new Map();
+  if (paths.size > 0) {
+    const staged = gitTripwireFields(root, ["ls-files", "--stage", "-z"]);
+    if (staged === null) return { headTree, entries: fields, index: null, files: new Map() };
+    for (const field of staged) {
+      const sepIdx = field.indexOf("\t");
+      if (sepIdx < 0) return { headTree, entries: fields, index: null, files: new Map() };
+      const file = field.slice(sepIdx + 1);
+      if (!paths.has(file)) continue;
+      index.set(file, (index.get(file) || "") + field.slice(0, sepIdx) + "\n");
+    }
+  }
+  const budget = { deadline: Date.now() + MAX_TRIPWIRE_HASH_MS, bytes: MAX_TRIPWIRE_HASH_BYTES, buffer: Buffer.allocUnsafe(64 * 1024) };
+  const files = new Map([...paths].map((file) => [file, fingerprintFile(join(root, file), budget)]));
+  return { headTree, entries: fields, index, files };
+}
+
+function readOnlyVerdict(before, after, originalStatus, currentStatus) {
+  if (originalStatus && currentStatus && JSON.stringify(originalStatus) !== JSON.stringify(currentStatus)) return true;
+  if (!before || !after) return null;
+  if (before.headTree !== null && after.headTree !== null && before.headTree !== after.headTree) return true;
+  if (JSON.stringify(before.entries) !== JSON.stringify(after.entries)) return true;
+  let complete = Boolean(originalStatus && currentStatus && before.headTree !== null && after.headTree !== null && before.index && after.index);
+  for (const [file, original] of before.files) {
+    const current = after.files.get(file);
+    if (original === null || current === null) complete = false;
+    else if (original !== current) return true;
+    if (before.index && after.index && before.index.get(file) !== after.index.get(file)) return true;
+  }
+  return complete ? false : null;
+}
+
 function timestamp() {
   // Local script (not a workflow): Date is available and fine here.
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
-function buildArgv(opts, finalPath) {
+function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   const argv = ["exec"];
   if (opts.ignoreUserConfig) argv.push("--ignore-user-config");
   const resuming = Boolean(opts.session || opts.resumeLast);
   // Codex accepts shared exec options before the resume subcommand. Reapply only
   // an explicitly selected sandbox; otherwise leave the active Codex config alone.
-  if (resuming && opts.sandboxConfigured) argv.push("-s", opts.sandbox);
+  if (resuming && opts.sandboxConfigured && !opts.noEdit) argv.push("-s", opts.sandbox);
   if (opts.session) argv.push("resume", opts.session);
   else if (opts.resumeLast) argv.push("resume", "--last");
   // ponytail: shell:true on win32 (needed for the codex.cmd shim) doesn't quote
@@ -453,7 +672,7 @@ function buildArgv(opts, finalPath) {
   // Ceiling: if quoting proves too blunt, drop shell:true and resolve the shim.
   const outPath = process.platform === "win32" ? `"${finalPath}"` : finalPath;
   argv.push("--json", "-o", outPath);
-  if (!resuming) {
+  if (!resuming && !opts.noEdit) {
     argv.push("-s", opts.sandbox);
   }
   if (opts.model) argv.push("-m", opts.model);
@@ -464,8 +683,9 @@ function buildArgv(opts, finalPath) {
   if (opts.subagentModel !== null) argv.push("-c", `agents.default_subagent_model=${opts.subagentModel}`);
   if (opts.subagentEffort !== null) argv.push("-c", `agents.default_subagent_reasoning_effort=${opts.subagentEffort}`);
   if (opts.webSearch !== null) argv.push("-c", `web_search=${opts.webSearch}`);
-  if (opts.networkAccess) argv.push("-c", "sandbox_workspace_write.network_access=true");
-  if (opts.skipGitRepoCheck) argv.push("--skip-git-repo-check");
+  if (opts.noEdit) argv.push(...noEditConfigArgs(opts, outDir, noEditGit || gitCheckoutPaths(opts.cd)));
+  else if (opts.networkAccess) argv.push("-c", "sandbox_workspace_write.network_access=true");
+  if (opts.skipGitRepoCheck || (opts.noEdit && noEditGit && !noEditGit.inRepo)) argv.push("--skip-git-repo-check");
   argv.push("-"); // read the prompt from stdin
   return argv;
 }
@@ -499,6 +719,7 @@ function prepareRunDir(opts, brief) {
   mkdirSync(outDir, { recursive: true });
   const run = {
     startedAt,
+    outDir,
     eventsPath: join(outDir, "events.jsonl"),
     finalPath: join(outDir, "final.txt"),
     briefPath: join(outDir, "brief.txt"),
@@ -511,7 +732,7 @@ function prepareRunDir(opts, brief) {
   return run;
 }
 
-function makeResultWriter(opts, version, run) {
+function makeResultWriter(opts, version, run, tripwire) {
   // Returns writeResult(extra): merges the per-outcome fields onto the run's
   // standing metadata, persists result.json, and returns the object it just
   // wrote so the caller can hand it straight to printSummary.
@@ -522,7 +743,8 @@ function makeResultWriter(opts, version, run) {
       lane: opts.lane,
       laneSource: opts.laneSource,
       workdir: opts.cd,
-      sandbox: !resuming || opts.sandboxConfigured ? opts.sandbox : "(Codex config on resume)",
+      sandbox: opts.noEdit ? "no-edit" : !resuming || opts.sandboxConfigured ? opts.sandbox : "(Codex config on resume)",
+      noEdit: opts.noEdit,
       model: opts.model,
       effort: opts.effort,
       subagentModel: opts.subagentModel,
@@ -543,6 +765,11 @@ function makeResultWriter(opts, version, run) {
       stderrPath: run.stderrPath,
       ...extra,
     };
+    if (opts.noEdit && tripwire) {
+      const afterStatus = gitTripwireStatus(opts.cd, tripwire.root, tripwire.excludes);
+      const afterSnapshot = snapshotNoEdit(tripwire.root, tripwire.excludes);
+      result.readOnlyViolation = readOnlyVerdict(tripwire.beforeSnapshot, afterSnapshot, tripwire.beforeStatus, afterStatus);
+    }
     // Publish atomically so a polling orchestrator never reads a half-written file
     // (same idiom as claude-delegate's writeJsonAtomic and qoder-delegate).
     const temporary = `${run.resultPath}.${process.pid}.tmp`;
@@ -621,8 +848,8 @@ function spawnShellLaunch(binary, argv, options, useShell) {
   return spawn([binary, ...argv].join(" "), { ...options, shell: true });
 }
 
-function dispatchToCodex(opts, brief, run, writeResult, env) {
-  const argv = buildArgv(opts, run.finalPath);
+function dispatchToCodex(opts, brief, run, writeResult, env, noEditGit = null) {
+  const argv = buildArgv(opts, run.finalPath, run.outDir, noEditGit);
   // shell:true on Windows so the codex.cmd shim resolves (see codexVersion). Safe:
   // the brief is fed via child.stdin below — never argv — and argv holds only
   // sandbox enums, model names (including subagents), pattern-checked efforts
@@ -780,13 +1007,28 @@ function main() {
   const brief = readBrief(opts);
   if (!brief.trim()) fail("empty brief (pass --brief <file> or pipe the brief on stdin)");
 
+  // Validate --no-edit git checkout boundary before preparing artifacts or launching Codex.
+  const noEditGit = opts.noEdit ? gitCheckoutPaths(opts.cd) : null;
+
   // Prepare the run dir before probing, so a preflight that times out or fails still has
   // somewhere to publish result.json rather than exiting silently.
   const run = prepareRunDir(opts, brief);
+  let tripwire = null;
+  if (opts.noEdit) {
+    const { root } = noEditGit;
+    const artifacts = [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.resultPath, `${run.resultPath}.${process.pid}.tmp`];
+    const excludes = gitTripwireExcludes(root, artifacts);
+    tripwire = {
+      root,
+      excludes,
+      beforeStatus: gitTripwireStatus(opts.cd, root, excludes),
+      beforeSnapshot: snapshotNoEdit(root, excludes),
+    };
+  }
   const probeTimeoutMs = versionProbeTimeout(opts);
   const env = codexEnv(opts);
   const probe = codexVersion(probeTimeoutMs, env);
-  const writeResult = makeResultWriter(opts, probe.version, run);
+  const writeResult = makeResultWriter(opts, probe.version, run, tripwire);
 
   if (!probe.version && !probe.error) {
     reportUnavailable(writeResult, run.resultPath);
@@ -797,7 +1039,7 @@ function main() {
     return;
   }
 
-  dispatchToCodex(opts, brief, run, writeResult, env);
+  dispatchToCodex(opts, brief, run, writeResult, env, noEditGit);
 }
 
 function printSummary(result, resultPath) {
@@ -809,6 +1051,11 @@ function printSummary(result, resultPath) {
   if (result.resumeLast) lines.push("mode: resumed most recent session");
   if (result.session) lines.push(`mode: resumed session ${result.session}`);
   if (result.threadId) lines.push(`thread id (resume with: --session ${result.threadId}): ${result.threadId}`);
+  if (result.readOnlyViolation === true) {
+    lines.push("warning: a git-visible change was detected during this --no-edit run; inspect the working tree immediately.");
+  } else if (result.readOnlyViolation === null) {
+    lines.push("warning: this --no-edit tripwire had incomplete coverage; inspect the working tree directly.");
+  }
   const touched = result.touchedFiles;
   if (touched === null) {
     lines.push("touched files: git unavailable — inspect the working tree directly");

@@ -34,10 +34,11 @@ Each agent's brief keeps every constraint of this brief (the agents you start ne
 // level under SKILL.md, starts any tier up to the main parallel limit, closes its agents before
 // finishing, and returns a short fixed hand-back. Restricted modes (--read-only, --offline,
 // --sandbox) still get the note and fixed hand-back, with action guidance adapted to their mode.
-export function coordinatorNote({ readOnly = false, offline = false, sandbox = false } = {}) {
-  const restricted = readOnly || offline || sandbox;
+export function coordinatorNote({ readOnly = false, noEdit = false, offline = false, sandbox = false } = {}) {
+  const restricted = readOnly || noEdit || offline || sandbox;
   const restrictions = [
     readOnly ? "read-only (do not edit files, commit, or push)" : null,
+    noEdit ? "no-edit (may use shell and network and write temp/artifact folders, but do not edit repository files, commit, push, or create/merge pull requests)" : null,
     offline ? "offline (no network access or remote operations)" : null,
     sandbox ? "sandboxed (confined to its workspace permissions)" : null,
   ].filter(Boolean);
@@ -78,6 +79,32 @@ export function publishHoldNote() {
 ## Publishing
 
 The user asked to review this work before it lands: do not commit, push, or open pull requests, and do not write to GitHub. Leave your changes in the working tree and list them in your final message.
+`;
+}
+
+// Appended to every --no-edit task's brief: what the mode allows and denies, and what this agent
+// enforces vs leaves to the brief and post-run git tripwire.
+export function noEditNote({ key, noPublish = false, sandbox = false, offline = false } = {}) {
+  const fullNoPublish = Boolean(noPublish || sandbox || offline);
+  const ghRule = fullNoPublish
+    ? "all GitHub writes (`gh` write commands and `gh api` writes) are also denied"
+    : "`gh pr edit`, `gh pr comment` and `gh` reads stay allowed";
+  const enforcement = key === "claude"
+    ? "Claude's file tools (`Edit`, `Write`, `NotebookEdit`) are denied on the repository checkout, and `git commit`, `git push`, `gh pr create` and `gh pr merge` are denied by permission rules. The shell can still write files, so a post-run git tripwire checks the checkout and reports `readOnlyViolation` if anything changed."
+    : key === "codex"
+      ? "Codex's permission profile enforces read-only access on the repository checkout and its `.git` directory (blocking file edits and `git commit` in both tools and shell) while keeping shell, network" + (offline ? " off (`--offline`)" : "") + ", and writes outside the checkout. Codex cannot block `git push` or `gh` writes with CLI deny rules, so do not run them; a post-run git tripwire also checks the checkout and reports `readOnlyViolation`."
+      : "Cursor permission rules deny `Write` on the repository checkout and deny `git commit`, `git push`, `gh pr create` and `gh pr merge`. A shell command can still write files in the checkout, so a post-run git tripwire checks the checkout and fails the run with `readOnlyViolation` if anything changed.";
+  return `
+
+---
+
+## No-edit mode
+
+This task runs in \`--no-edit\` mode:
+
+- **Allowed:** shell commands${offline ? " (offline)" : " with network access"}, reading files, and writing under temp or artifact folders (your attempt output folder, \`$TMPDIR\`, or paths outside any git checkout); ${ghRule}.
+- **Denied:** editing or creating files inside the repository checkout, \`git commit\`, \`git push\`, \`gh pr create\`, and \`gh pr merge\`${fullNoPublish ? ", plus all GitHub writes" : ""}.
+- **Enforcement:** ${enforcement}
 `;
 }
 

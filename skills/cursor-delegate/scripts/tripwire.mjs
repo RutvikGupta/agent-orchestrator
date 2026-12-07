@@ -84,22 +84,33 @@ function fingerprint(file, budget) {
   }
 }
 
+function gitHeadTree(root) {
+  const tree = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD^{tree}"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  if (tree.status === 0 && tree.stdout.trim()) return `tree:${tree.stdout.trim()}`;
+  const sym = spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  const head = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5000 });
+  if (sym.status === 0 && head.status === 1 && !String(head.stderr || "").trim()) return "unborn";
+  return null;
+}
+
 export function snapshotReadOnly(root, excludes) {
   if (!root) return null;
+  const headTree = gitHeadTree(root);
   const dirty = dirtyEntries(root, excludes);
   if (!dirty) return null;
   const index = indexFingerprints(root, dirty.paths);
   const budget = { deadline: Date.now() + MAX_HASH_MS, bytes: MAX_HASH_BYTES, buffer: Buffer.allocUnsafe(64 * 1024) };
   const files = new Map([...dirty.paths].map((file) => [file, fingerprint(path.join(root, file), budget)]));
-  return { entries: dirty.fields, index, files };
+  return { headTree, entries: dirty.fields, index, files };
 }
 
 export function readOnlyVerdict(before, after, originalStatus, currentStatus) {
   // A proven change wins even when one of the other checks has incomplete coverage.
   if (originalStatus && currentStatus && JSON.stringify(originalStatus) !== JSON.stringify(currentStatus)) return true;
   if (!before || !after) return null;
+  if (before.headTree !== null && after.headTree !== null && before.headTree !== after.headTree) return true;
   if (JSON.stringify(before.entries) !== JSON.stringify(after.entries)) return true;
-  let complete = Boolean(originalStatus && currentStatus && before.index && after.index);
+  let complete = Boolean(originalStatus && currentStatus && before.headTree !== null && after.headTree !== null && before.index && after.index);
   for (const [file, original] of before.files) {
     const current = after.files.get(file);
     if (original === null || current === null) complete = false;

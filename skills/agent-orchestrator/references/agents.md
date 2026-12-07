@@ -11,16 +11,17 @@ use is decided in `SKILL.md` ("Choose the agent and model"); the models live in 
 
 These are hard limits of the relays on this machine:
 
-- **Run commands without editing** (reproduce a bug, run tests or scripts and report, read
-  `git log`): Codex `--read-only`. On Claude or Gemini, use a write task whose brief forbids edits
-  (see `--read-only` below).
+- **Run commands without editing** (reproduce a bug, run tests or scripts and report, take
+  screenshots, read `git log`): `--no-edit` on any agent (keeps shell, network, and writes outside
+  any git checkout; denies repository edits and publish commands — see `--no-edit` below). For
+  offline read-only commands on Codex, `--read-only` also works.
 - **Look things up on the live web:** only Codex, with `-- --web-search live`. The Claude relay
   removes Claude's web tools. Gemini is not used for live web research.
-- **Review a diff on its own:** Codex can run `git diff`. A Claude or Gemini reviewer needs the
-  diff pasted into its brief.
-- **Network access** (GitHub, package installs, APIs): every write task has it (a Gemini write task
-  runs without Cursor's sandbox); a read-only Codex task does not (see "Unavailable in the child"
-  below).
+- **Review a diff on its own:** Codex can run `git diff`; any agent can with `--no-edit` (including
+  `review --no-edit`). A read-only Claude or Gemini reviewer needs the diff pasted into its brief.
+- **Network access** (GitHub, package installs, APIs): every write and `--no-edit` task has it (a
+  Gemini write or `--no-edit` task runs without Cursor's sandbox); a read-only Codex task does not
+  (see "Unavailable in the child" below).
 
 ## Modes and flags
 
@@ -29,7 +30,8 @@ These are hard limits of the relays on this machine:
 | Model and effort | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them, with no `--model` or `--effort` override |
 | Loads project instructions | `CLAUDE.md` (not `AGENTS.md`) | `AGENTS.md` (not `CLAUDE.md`) | Not documented |
 | Write mode (default) | `acceptEdits`; file tools can read and write home and the agent's `$TMPDIR`; only Read, Glob, Grep, Edit, Write, and shell tools; no shell sandbox, shell pre-approved; publishes as `SKILL.md` ("Guardrails") allows, and nested `claude` is denied; `--no-publish` denies `git commit`, `git push` and `gh` writes | `danger-full-access`: no sandbox, full network; nothing denied beyond the brief | Cursor's sandbox off (`--sandbox disabled --force`); Cursor permission rules deny Read and Write of credential files, and force pushes, admin merges, `gh secret`, repository create or delete and GitHub token reads; `--no-publish` also denies commits, pushes and `gh` writes; `--offline` is refused |
-| `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run | Cursor plan mode, with `Write(**)` denied and a tripwire that reports `readOnlyViolation` |
+| `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run | Cursor plan mode, with `Write(**)` denied, shell commands still allowed (commits, pushes, and `gh` writes denied; `--sandbox` enables Cursor's sandbox), and a tripwire that reports `readOnlyViolation` |
+| `--no-edit` (not supported on Windows yet) | Shell and network as in write mode, with writes allowed under the attempt output folder, `$TMPDIR`, and paths outside a git checkout; `Edit`, `Write`, `NotebookEdit` denied on the repository checkout; `git commit`, `git push`, `gh pr create`, and `gh pr merge` denied (`gh pr edit`, `gh pr comment`, and `gh` reads stay allowed unless `--no-publish` is also passed); shell commands can still write files, so a git tripwire reports `readOnlyViolation` | Codex permission profile (`default_permissions="noedit"`) with network on, writes allowed outside the checkout, and the repository checkout + `.git` read-only (enforced by Codex for tools and shell, blocking file edits and `git commit`); Codex has no CLI deny rules for `git push` or `gh` writes, so those rely on the brief note, and a git tripwire reports `readOnlyViolation` | Cursor sandbox off (`--sandbox disabled --force`) with network on; Cursor permission rules deny `Write` on the repository checkout and deny `git commit`, `git push`, `gh pr create`, and `gh pr merge` (`gh pr edit`/`comment` stay allowed unless `--no-publish` or `--sandbox` is passed); shell commands can still write files, so a git tripwire fails the run with `readOnlyViolation` |
 | Session id (for `-- --session`; a follow-up's tier: `references/review.md`, "Escalate a tier") | `sessionId` | `threadId` | `sessionId`; `-- --session ID` resumes the Cursor session |
 | Messages from the orchestrator | Context after its next tool call, through the user's `PostToolUse` hook | `$ORCH inbox <run> <task> --ack` at each gate | `$ORCH inbox <run> <task> --ack` at each gate |
 | Token usage | Per message while running; exact totals at the end (also an estimated cost, which the views do not show) | Totals per completed turn; no cost | Cursor reports totals only at the end of an attempt, so the relay estimates each model call while it runs (shown with `~`); the exact totals replace the estimate at the end. No cost from the CLI, so the orchestrator estimates it (`references/tiers.md`, "Prices") |

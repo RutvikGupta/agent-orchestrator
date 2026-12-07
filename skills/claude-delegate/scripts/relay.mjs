@@ -91,6 +91,11 @@
  *                                     sandbox, with full user access, and pre-approve
  *                                     the shell tool; deny rules still apply. Not
  *                                     with --read-only (no shell there).
+ *   --no-edit                         Keep the shell (unlike --read-only), arm the
+ *                                     git tripwire, and report readOnlyViolation on
+ *                                     checkout changes. Pair with --deny rules to
+ *                                     block file-edit tools on the checkout. Not with
+ *                                     --read-only.
  *   -h, --help                        Show this help.
  *
  * Claude is always launched with:
@@ -302,6 +307,7 @@ function parseArgs(argv) {
     allowWrite: [],
     allowPublish: false,
     noSandbox: false,
+    noEdit: false,
     confine: false,
   };
 
@@ -344,6 +350,7 @@ function parseArgs(argv) {
       case "--allow-publish": opts.allowPublish = true; break;
       case "--confine": opts.confine = true; break;
       case "--no-sandbox": opts.noSandbox = true; break;
+      case "--no-edit": opts.noEdit = true; flagged.add("noEdit"); break;
       default:
         fail(`unknown option: ${arg}`);
     }
@@ -352,6 +359,12 @@ function parseArgs(argv) {
 
   if (opts.resumeLast && opts.session) {
     fail("--resume-last and --session are mutually exclusive; pass only one");
+  }
+  if (opts.noEdit && process.platform === "win32") {
+    fail("--no-edit is not supported on Windows yet");
+  }
+  if (opts.readOnly && opts.noEdit) {
+    fail("--read-only and --no-edit are mutually exclusive");
   }
   if (opts.readOnly && opts.dangerouslySkipPermissions) {
     fail("--read-only and --dangerously-skip-permissions are mutually exclusive");
@@ -561,7 +574,7 @@ const CREDENTIAL_PATHS = [
 
 function fileDirectories(opts) {
   if (opts.confine || (!opts.noSandbox && !opts.readOnly)) return [];
-  return [...new Set([homedir(), process.env.TMPDIR])]
+  return [...new Set([homedir(), process.env.TMPDIR, ...(opts.noEdit && opts.outDir ? [opts.outDir] : [])])]
     .filter((dir) => dir && existsSync(dir));
 }
 
@@ -819,6 +832,21 @@ function gitPathIsExcluded(root, path, excluded, foldedExcluded) {
     (foldedExcluded.has(asciiFold(path)) && excluded.has(gitPathKey(root, join(root, path))));
 }
 
+function gitHeadTree(cwd) {
+  const tree = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD^{tree}"], {
+    cwd, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", windowsHide: true,
+  });
+  if (tree.status === 0 && tree.stdout.trim()) return `tree:${tree.stdout.trim()}`;
+  const sym = spawnSync("git", ["symbolic-ref", "-q", "HEAD"], {
+    cwd, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", windowsHide: true,
+  });
+  const head = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], {
+    cwd, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", windowsHide: true,
+  });
+  if (sym.status === 0 && head.status === 1 && !String(head.stderr || "").trim()) return "unborn";
+  return null;
+}
+
 function gitTripwireState(cwd, excludedPaths) {
   const root = gitRepoRoot(cwd);
   if (root === null) return null;
@@ -826,11 +854,14 @@ function gitTripwireState(cwd, excludedPaths) {
   if (entries === null) return null;
   const excluded = new Set(excludedPaths.map((path) => gitPathKey(root, path)));
   const foldedExcluded = new Set([...excluded].map(asciiFold));
-  return entries.flatMap((entry) => [
-    [entry.status, "path", entry.path],
-    ...(entry.origin === null ? [] : [[entry.status.replace(/[^RC]/g, " "), "origin", entry.origin]]),
-  ]
-    .filter(([, , path]) => !gitPathIsExcluded(root, path, excluded, foldedExcluded)));
+  return {
+    headTree: gitHeadTree(cwd),
+    entries: entries.flatMap((entry) => [
+      [entry.status, "path", entry.path],
+      ...(entry.origin === null ? [] : [[entry.status.replace(/[^RC]/g, " "), "origin", entry.origin]]),
+    ]
+      .filter(([, , path]) => !gitPathIsExcluded(root, path, excluded, foldedExcluded))),
+  };
 }
 
 function pathFingerprint(absolutePath) {
@@ -957,10 +988,14 @@ function readOnlyVerdict(beforeTree, afterTree, beforeFingerprints) {
   // only when nothing is proven AND coverage is incomplete is the answer genuinely unknown.
   // Collapsing that last case to false is the false assurance a tripwire must never give.
   const changed = changedDirtyPaths(beforeFingerprints);
+  const headMoved =
+    beforeTree !== null && afterTree !== null &&
+    beforeTree.headTree !== null && afterTree.headTree !== null &&
+    beforeTree.headTree !== afterTree.headTree;
   const porcelainMoved =
-    beforeTree !== null && afterTree !== null && JSON.stringify(beforeTree) !== JSON.stringify(afterTree);
-  if (porcelainMoved || changed.changed.length > 0) return true;
-  if (beforeTree === null || afterTree === null || !changed.complete) return null;
+    beforeTree !== null && afterTree !== null && JSON.stringify(beforeTree.entries) !== JSON.stringify(afterTree.entries);
+  if (headMoved || porcelainMoved || changed.changed.length > 0) return true;
+  if (beforeTree === null || afterTree === null || beforeTree.headTree === null || afterTree.headTree === null || !changed.complete) return null;
   return false;
 }
 
@@ -1013,6 +1048,7 @@ function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerpri
       ...(opts.autocompact === null ? {} : { autocompact: opts.autocompact }),
       timeout: opts.timeout,
       readOnly: opts.readOnly,
+      noEdit: opts.noEdit,
       allowedDomains: opts.allowDomains,
       allowGoTls: opts.allowGoTls,
       allowWrite: opts.allowWrite,
@@ -1044,7 +1080,7 @@ function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerpri
       settingsPath: run.settingsPath,
       ...extra,
     };
-    if (opts.readOnly) {
+    if (opts.readOnly || opts.noEdit) {
       result.readOnlyViolation = readOnlyVerdict(
         beforeTree,
         gitTripwireState(opts.cd, [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.settingsPath, run.resultPath]),
@@ -1275,10 +1311,11 @@ function printSummary(result, resultPath) {
   if (result.dangerouslySkipPermissions) {
     lines.push("warning: bypassPermissions was explicitly enabled; direct file tools can reach beyond normal permission boundaries.");
   }
+  const tripwireMode = result.readOnly ? "--read-only" : "--no-edit";
   if (result.readOnlyViolation === true) {
-    lines.push("warning: a git-visible change was detected during this --read-only run; inspect the working tree immediately.");
+    lines.push(`warning: a git-visible change was detected during this ${tripwireMode} run; inspect the working tree immediately.`);
   } else if (result.readOnlyViolation === null) {
-    lines.push("warning: this --read-only tripwire had incomplete coverage; inspect the working tree directly.");
+    lines.push(`warning: this ${tripwireMode} tripwire had incomplete coverage; inspect the working tree directly.`);
   }
   if (result.signal === "SIGKILL" && result.status === "failed") {
     lines.push("hint: the host killed claude (commonly an OOM killer or supervisor timeout); inspect the tree and host resources.");
@@ -1336,10 +1373,11 @@ function main() {
   // Capture after relay artifacts exist so an --out-dir inside the worktree does
   // not make the relay itself look like a read-only violation.
   const relayArtifacts = [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.settingsPath, run.resultPath];
-  const beforeTree = opts.readOnly ? gitTripwireState(opts.cd, relayArtifacts) : null;
+  const tripwire = opts.readOnly || opts.noEdit;
+  const beforeTree = tripwire ? gitTripwireState(opts.cd, relayArtifacts) : null;
   // Working-tree and index state for paths that are ALREADY dirty. Their porcelain lines will not
   // move if the run edits them, so the line comparison above cannot see those writes on its own.
-  const beforeFingerprints = opts.readOnly ? fingerprintDirtyPaths(opts.cd, relayArtifacts) : null;
+  const beforeFingerprints = tripwire ? fingerprintDirtyPaths(opts.cd, relayArtifacts) : null;
   const version = launcher ? preflightVersion(launcher, env, opts.cd) : null;
   const state = {
     sessionId: opts.session,

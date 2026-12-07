@@ -165,13 +165,13 @@ start first, dispatch them, and write the others while they run.
 ```bash
 $ORCH dispatch <run> [--follow] [--max N] [--dry-run]
 $ORCH start <run> <task-id> --agent claude|codex|gemini --tier <tier> --why "<assessment>" --brief <brief-file> \
-  [--read-only] [--timeout 2h] [-- <agent-specific relay flags>]
+  [--read-only | --no-edit] [--timeout 2h] [-- <agent-specific relay flags>]
 ```
 
 **Before your first `dispatch` or `start` in a session, read `references/dispatch.md`.** Once the
 first briefs are written, run `dispatch --follow` in Claude Code's background: it starts each task as
 its prerequisites are integrated, and returns when the plan is done or a task needs you. Otherwise
-run `dispatch` after every `integrate`. A task the plan omits needs `start --unplanned`.
+run `dispatch` after every `integrate`. A task the plan omits needs `start --unplanned`. `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini Cursor plan mode with file writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
 
 ## 5. Wait and monitor
 

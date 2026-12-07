@@ -1,0 +1,583 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { fixture, readJson } from "./helpers.mjs";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const CLAUDE_RELAY = path.join(REPO_ROOT, "skills", "claude-delegate", "scripts", "relay.mjs");
+const CODEX_RELAY = path.join(REPO_ROOT, "skills", "codex-delegate", "scripts", "relay.mjs");
+const CURSOR_RELAY = path.join(REPO_ROOT, "skills", "cursor-delegate", "scripts", "relay.mjs");
+
+const git = (cwd, args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+const relayArgs = (task) => readJson(path.join(task.outDir, "invocation.json")).argv;
+const briefOf = (task) => fs.readFileSync(path.join(task.outDir, "orch-brief.md"), "utf8");
+
+function denyRules(argv) {
+  const rules = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--deny" && argv[i + 1] !== undefined) rules.push(argv[++i]);
+  }
+  return rules;
+}
+
+function addDirs(argv) {
+  const dirs = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== "--add-dir") continue;
+    while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) dirs.push(argv[++i]);
+  }
+  return dirs;
+}
+
+test("--no-edit relay argv and brief per agent (claude, codex, gemini), plus --no-publish and non-git cd", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const realRepo = fs.realpathSync(f.repo);
+  const claudeRepoRulePath = `//${realRepo.replaceAll("\\", "/").replace(/^\/+/, "")}/**`;
+
+  // Claude --no-edit: shell + network on, edit tools denied on checkout, commit/push denied via no --allow-publish,
+  // gh pr create/merge denied, gh pr edit/comment still allowed.
+  const claude = await f.start(run, "cl-ne", { agent: "claude", flags: ["--no-edit"] });
+  await f.ready(claude);
+  const clArgs = relayArgs(claude);
+  const clDeny = denyRules(clArgs);
+  assert.ok(clArgs.includes("--no-edit"));
+  assert.ok(clArgs.includes("--no-sandbox"), "no-edit keeps shell and network like write mode");
+  assert.ok(!clArgs.includes("--read-only"));
+  assert.ok(!clArgs.includes("--allow-publish"), "omitting --allow-publish denies git commit and git push");
+  for (const tool of ["Edit", "Write", "NotebookEdit"]) {
+    assert.ok(clDeny.includes(`${tool}(${claudeRepoRulePath})`), `expected ${tool}(${claudeRepoRulePath}) in ${JSON.stringify(clDeny)}`);
+  }
+  assert.ok(clDeny.includes("Bash(gh pr create)"));
+  assert.ok(clDeny.includes("Bash(gh pr merge)"));
+  assert.ok(!clDeny.includes("Bash(gh pr edit)"), "gh pr edit stays allowed without --no-publish");
+  assert.ok(!clDeny.includes("Bash(gh pr comment)"), "gh pr comment stays allowed without --no-publish");
+  const clBrief = briefOf(claude);
+  assert.match(clBrief, /## No-edit mode/);
+  assert.match(clBrief, /gh pr edit/);
+  assert.doesNotMatch(clBrief, /## Delegating further/);
+  await f.finished(run, "cl-ne");
+
+  // Claude --no-edit --no-publish also denies gh pr edit / comment.
+  const clNp = await f.start(run, "cl-ne-np", { agent: "claude", flags: ["--no-edit", "--no-publish"] });
+  await f.ready(clNp);
+  const clNpDeny = denyRules(relayArgs(clNp));
+  assert.ok(clNpDeny.includes("Bash(gh pr edit)"));
+  assert.ok(clNpDeny.includes("Bash(gh pr comment)"));
+  assert.match(briefOf(clNp), /all GitHub writes/);
+  await f.finished(run, "cl-ne-np");
+
+  // Non-git --cd (e.g. a screenshots folder) gets no repo Edit/Write/NotebookEdit deny rules.
+  const shots = path.join(f.root, "screenshots");
+  fs.mkdirSync(shots);
+  const shotsRulePath = `//${fs.realpathSync(shots).replaceAll("\\", "/").replace(/^\/+/, "")}`;
+  const clOutside = await f.start(run, "cl-outside", { agent: "claude", flags: ["--no-edit", "--cd", shots] });
+  await f.ready(clOutside);
+  const outArgs = relayArgs(clOutside);
+  const outDeny = denyRules(outArgs);
+  assert.ok(!outDeny.some((r) => r.startsWith(`Edit(${shotsRulePath}`)));
+  assert.ok(!outDeny.some((r) => r.startsWith(`Write(${shotsRulePath}`)));
+  assert.ok(!outArgs.includes("--allow-publish"));
+  assert.ok(outDeny.includes("Bash(gh pr create)"));
+  await f.finished(run, "cl-outside");
+
+  // Codex --no-edit: passes --no-edit and --sandbox danger-full-access (shell + network on).
+  const codex = await f.start(run, "cx-ne", { agent: "codex", flags: ["--no-edit"] });
+  await f.ready(codex);
+  const cxArgs = relayArgs(codex);
+  assert.ok(cxArgs.includes("--no-edit"));
+  assert.ok(!cxArgs.includes("--read-only"));
+  assert.equal(cxArgs[cxArgs.indexOf("--sandbox") + 1], "danger-full-access");
+  assert.match(briefOf(codex), /Codex cannot block `git push` or `gh` writes/);
+  await f.finished(run, "cx-ne");
+
+  // Gemini --no-edit: sandbox disabled, repo Write denied, commit/push/pr create/pr merge denied,
+  // gh pr edit/comment stay allowed unless --no-publish is passed.
+  const gemini = await f.start(run, "gm-ne", { agent: "gemini", flags: ["--no-edit"] });
+  await f.ready(gemini);
+  const gmArgs = relayArgs(gemini);
+  const gmDeny = denyRules(gmArgs);
+  assert.ok(gmArgs.includes("--no-edit"));
+  assert.ok(!gmArgs.includes("--read-only"));
+  assert.equal(gmArgs[gmArgs.indexOf("--sandbox") + 1], "disabled");
+  assert.ok(gmDeny.includes(`Write(${realRepo}/**)`));
+  assert.ok(gmDeny.includes("Shell(git commit*)"));
+  assert.ok(gmDeny.includes("Shell(git push*)"));
+  assert.ok(gmDeny.includes("Shell(gh pr create)"));
+  assert.ok(gmDeny.includes("Shell(gh pr merge)"));
+  assert.ok(!gmDeny.includes("Shell(gh pr edit)"));
+  assert.ok(!gmDeny.includes("Shell(gh pr comment)"));
+  await f.finished(run, "gm-ne");
+
+  const geminiNp = await f.start(run, "gm-ne-np", { agent: "gemini", flags: ["--no-edit", "--no-publish"] });
+  await f.ready(geminiNp);
+  const gmNpDeny = denyRules(relayArgs(geminiNp));
+  assert.ok(gmNpDeny.includes("Shell(gh pr edit)"));
+  assert.ok(gmNpDeny.includes("Shell(gh pr comment)"));
+  await f.finished(run, "gm-ne-np");
+});
+
+test("--no-edit with --read-only is refused with exit 2 in start and in plan", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const brief = f.brief("both");
+  const bad = await f.command(
+    ["start", run.id, "both", "--agent", "claude", "--tier", "light", "--why", "test", "--brief", brief, "--read-only", "--no-edit"],
+    { code: 2 },
+  );
+  assert.match(bad.stderr, /cannot combine --read-only and --no-edit/);
+  assert.match(bad.stderr, /use --read-only.*or --no-edit/);
+
+  // Plan with both readOnly and noEdit is also refused.
+  const planFile = path.join(run.dir, "bad-plan.json");
+  fs.writeFileSync(planFile, JSON.stringify({
+    goal: "test",
+    tasks: [{
+      id: "t1", goal: "test", agent: "claude", tier: "light", why: "test",
+      readOnly: true, noEdit: true, owns: [], uses: [], produces: [], dependsOn: [],
+      brief: "briefs/t1.md",
+    }],
+  }));
+  const badPlan = await f.command(["plan", run.id, planFile], { code: 1 });
+  assert.match(badPlan.stderr, /cannot set both readOnly and noEdit/);
+});
+
+test("status --json shows mode no-edit, result shows readOnlyViolation warning, and accept treats it like read-only", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  const task = await f.start(run, "probe", { agent: "claude", flags: ["--no-edit"] });
+  await f.finished(run, "probe");
+
+  const status = await f.json(["status", run.id]);
+  const row = status.tasks.find((item) => item.id === "probe");
+  assert.equal(row.mode, "no-edit");
+
+  // Simulate a tripwire violation recorded by the relay in result.json and verify `result` surfaces it.
+  const resPath = path.join(task.outDir, "result.json");
+  const res = readJson(resPath);
+  fs.writeFileSync(resPath, JSON.stringify({ ...res, readOnlyViolation: true }, null, 2));
+  const shown = await f.command(["result", run.id, "probe"]);
+  assert.match(shown.stdout, /WARNING: readOnlyViolation=true; the no-edit run changed files/);
+
+  // `accept` succeeds on a no-edit task even when the checkout has uncommitted changes.
+  fs.writeFileSync(path.join(f.repo, "unrelated.txt"), "dirty working tree\n");
+  const acc = await f.command(["accept", run.id, "probe", "--note", "probe output checked"]);
+  assert.match(acc.stdout, /accepted probe/);
+});
+
+test("plan and dispatch skip worktree for noEdit unless worktree: true is asked", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  fs.mkdirSync(path.join(run.dir, "briefs"), { recursive: true });
+  fs.writeFileSync(path.join(run.dir, "briefs", "probe.md"), "Goal: run tests without editing.\n");
+  fs.writeFileSync(path.join(run.dir, "briefs", "isolated.md"), "Goal: run tests in own worktree.\n");
+  const planFile = path.join(run.dir, "plan.json");
+  fs.writeFileSync(planFile, JSON.stringify({
+    goal: "verify noEdit plan and dispatch",
+    tasks: [
+      {
+        id: "probe", goal: "run tests", agent: "claude", tier: "light", why: "test runner",
+        noEdit: true, owns: [], uses: [], produces: [], dependsOn: [], brief: "briefs/probe.md",
+      },
+      {
+        id: "isolated", goal: "run tests in worktree", agent: "claude", tier: "light", why: "isolated test runner",
+        noEdit: true, worktree: true, owns: [], uses: [], produces: [], dependsOn: [], brief: "briefs/isolated.md",
+      },
+    ],
+  }, null, 2));
+
+  const planned = await f.command(["plan", run.id, planFile]);
+  assert.match(planned.stdout, /2 no-edit/);
+  assert.match(planned.stdout, /\bno-edit\b/);
+
+  const dispatched = await f.json(["dispatch", run.id]);
+  assert.equal(dispatched.started.length, 2);
+  const probe = dispatched.started.find((s) => s.id === "probe");
+  const isolated = dispatched.started.find((s) => s.id === "isolated");
+  assert.equal(probe.branch, null, "noEdit task gets no worktree by default");
+  assert.equal(fs.realpathSync(probe.cd), fs.realpathSync(f.repo));
+  assert.ok(isolated.branch, "noEdit task with worktree: true gets a worktree");
+  assert.notEqual(fs.realpathSync(isolated.cd), fs.realpathSync(f.repo));
+
+  await f.finished(run, "probe");
+  await f.finished(run, "isolated");
+  assert.equal(readJson(f.taskFile(run, "probe")).noEdit, true);
+  assert.ok(relayArgs(readJson(f.taskFile(run, "probe"))).includes("--no-edit"));
+});
+
+test("review --no-edit starts a no-edit reviewer with shell guidance, and review refuses a no-edit task", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const wt = await f.json(["worktree", run.id, "impl"]);
+  fs.writeFileSync(path.join(wt.path, "app.js"), "export const answer = 42;\n");
+  git(wt.path, ["add", "app.js"]);
+  git(wt.path, ["commit", "-m", "add answer"]);
+
+  await f.start(run, "impl", { agent: "codex", flags: ["--cd", wt.path] });
+  await f.finished(run, "impl");
+
+  // Default review is still read-only; review --no-edit starts a no-edit Claude reviewer.
+  const rev = await f.json(["review", run.id, "impl", "--no-edit"]);
+  assert.equal(rev.agent, "claude");
+  assert.equal(rev.noEdit, true);
+  assert.equal(rev.started.noEdit, true);
+  assert.equal(rev.started.readOnly, false);
+  await f.finished(run, rev.review);
+
+  const status = await f.json(["status", run.id]);
+  const revRow = status.tasks.find((item) => item.id === rev.review);
+  assert.equal(revRow.mode, "no-edit");
+  const revBrief = briefOf(rev.started);
+  assert.match(revBrief, /You run in `--no-edit` mode: you have a shell and network access/);
+  assert.match(revBrief, /## No-edit mode/);
+  assert.doesNotMatch(revBrief, /You have no shell/);
+
+  // Reviewing a no-edit task is refused.
+  const neTask = await f.start(run, "checker", { agent: "claude", flags: ["--no-edit"] });
+  await f.finished(run, "checker");
+  const refused = await f.command(["review", run.id, neTask.id], { code: 2 });
+  assert.match(refused.stderr, /is no-edit, so it changed nothing to review/);
+});
+
+test("claude-delegate and codex-delegate relays enforce --no-edit argv and tripwire", (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "no-edit-relays-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(repo);
+  fs.mkdirSync(bin);
+  execFileSync("git", ["init", "-q", repo]);
+  execFileSync("git", ["-C", repo, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", repo, "config", "user.name", "Test"]);
+  fs.writeFileSync(path.join(repo, "file.txt"), "hello\n");
+  execFileSync("git", ["-C", repo, "add", "file.txt"]);
+  execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
+
+  // Fake claude binary: records argv + settings JSON, optionally dirties repo when MOCK_EDIT=1.
+  const fakeClaude = `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("2.1.0"); process.exit(0); }
+const settingsIdx = args.indexOf("--settings");
+const settings = settingsIdx >= 0 ? JSON.parse(fs.readFileSync(args[settingsIdx + 1], "utf8")) : null;
+fs.writeFileSync(process.env.MOCK_OUT, JSON.stringify({ args, settings }));
+if (process.env.MOCK_EDIT === "1") fs.writeFileSync(path.join(process.cwd(), "file.txt"), "mutated\\n");
+if (process.env.MOCK_WRITE_OUT === "1") fs.writeFileSync(path.join(process.env.MOCK_ARTIFACT_DIR, "shot.txt"), "ok\\n");
+console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "cl-sess-1" }));
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", session_id: "cl-sess-1" }));
+`;
+  fs.writeFileSync(path.join(bin, "claude"), fakeClaude, { mode: 0o755 });
+
+  // Fake codex binary: records argv, optionally creates an untracked file when MOCK_EDIT=1.
+  const fakeCodex = `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("codex-cli 0.172.0"); process.exit(0); }
+fs.writeFileSync(process.env.MOCK_OUT, JSON.stringify({ args }));
+if (process.env.MOCK_EDIT === "1") fs.writeFileSync(path.join(process.cwd(), "untracked.txt"), "oops\\n");
+console.log(JSON.stringify({ type: "thread.started", thread_id: "cx-thread-1" }));
+console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "done" } }));
+console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 5 } }));
+`;
+  fs.writeFileSync(path.join(bin, "codex"), fakeCodex, { mode: 0o755 });
+
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  const briefFile = path.join(root, "brief.md");
+  fs.writeFileSync(briefFile, "Run check\n");
+
+  // 1) Claude relay refuses --read-only + --no-edit.
+  const clBad = spawnSync(process.execPath, [CLAUDE_RELAY, "--cd", repo, "--out-dir", path.join(root, "cl-bad"), "--brief", briefFile, "--read-only", "--no-edit"], { env, encoding: "utf8" });
+  assert.equal(clBad.status, 2);
+
+  // 2) Clean Claude --no-edit run: acceptEdits mode, outDir added via --add-dir, git commit/push + repo edit denied, readOnlyViolation=false.
+  const clOutClean = path.join(root, "cl-clean");
+  const clMockClean = path.join(root, "cl-clean.json");
+  const clRule = `Edit(//${repo.replaceAll("\\", "/").replace(/^\/+/, "")}/**)`;
+  const clClean = spawnSync(process.execPath, [
+    CLAUDE_RELAY, "--cd", repo, "--out-dir", clOutClean, "--brief", briefFile,
+    "--no-edit", "--no-sandbox", "--deny", clRule, "--deny", "Bash(gh pr create)",
+  ], { env: { ...env, MOCK_OUT: clMockClean, MOCK_WRITE_OUT: "1", MOCK_ARTIFACT_DIR: clOutClean }, encoding: "utf8" });
+  assert.equal(clClean.status, 0, clClean.stderr);
+  const clRec = readJson(clMockClean);
+  assert.equal(clRec.args[clRec.args.indexOf("--permission-mode") + 1], "acceptEdits");
+  assert.ok(addDirs(clRec.args).includes(clOutClean), `expected ${clOutClean} in --add-dir: ${JSON.stringify(addDirs(clRec.args))}`);
+  assert.ok(clRec.settings.permissions.deny.includes(clRule));
+  assert.ok(clRec.settings.permissions.deny.includes("Bash(git commit *)"));
+  assert.ok(clRec.settings.permissions.deny.includes("Bash(git push *)"));
+  const clCleanRes = readJson(path.join(clOutClean, "result.json"));
+  assert.equal(clCleanRes.noEdit, true);
+  assert.equal(clCleanRes.readOnlyViolation, false);
+
+  // 3) Dirty Claude --no-edit run triggers readOnlyViolation=true.
+  const clOutDirty = path.join(root, "cl-dirty");
+  const clDirty = spawnSync(process.execPath, [
+    CLAUDE_RELAY, "--cd", repo, "--out-dir", clOutDirty, "--brief", briefFile, "--no-edit", "--no-sandbox",
+  ], { env: { ...env, MOCK_OUT: path.join(root, "cl-dirty.json"), MOCK_EDIT: "1" }, encoding: "utf8" });
+  assert.equal(clDirty.status, 0, clDirty.stderr);
+  assert.equal(readJson(path.join(clOutDirty, "result.json")).readOnlyViolation, true);
+  execFileSync("git", ["-C", repo, "checkout", "--", "file.txt"]);
+
+  // 4) Codex relay refuses --read-only + --no-edit.
+  const cxBad = spawnSync(process.execPath, [CODEX_RELAY, "--cd", repo, "--out-dir", path.join(root, "cx-bad"), "--brief", briefFile, "--read-only", "--no-edit"], { env, encoding: "utf8" });
+  assert.equal(cxBad.status, 2);
+
+  // 5) Clean Codex --no-edit run uses default_permissions="noedit" with repo read-only and network enabled.
+  const cxOutClean = path.join(root, "cx-clean");
+  const cxMockClean = path.join(root, "cx-clean.json");
+  const cxClean = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", repo, "--out-dir", cxOutClean, "--brief", briefFile, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...env, MOCK_OUT: cxMockClean }, encoding: "utf8" });
+  assert.equal(cxClean.status, 0, cxClean.stderr);
+  const cxRec = readJson(cxMockClean);
+  assert.ok(!cxRec.args.includes("-s"), "no-edit profile replaces -s sandbox mode");
+  assert.ok(cxRec.args.includes('default_permissions="noedit"'));
+  assert.ok(cxRec.args.includes("permissions.noedit.network.enabled=true"));
+  const fsArg = cxRec.args.find((a) => a.startsWith("permissions.noedit.filesystem="));
+  assert.ok(fsArg, "expected filesystem permission table");
+  assert.ok(fsArg.includes(`"/" = "write"`));
+  assert.ok(fsArg.includes(`${JSON.stringify(repo)} = "read"`));
+  const cxCleanRes = readJson(path.join(cxOutClean, "result.json"));
+  assert.equal(cxCleanRes.noEdit, true);
+  assert.equal(cxCleanRes.readOnlyViolation, false);
+
+  // 6) Dirty Codex --no-edit run triggers readOnlyViolation=true on untracked file.
+  const cxOutDirty = path.join(root, "cx-dirty");
+  const cxDirty = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", repo, "--out-dir", cxOutDirty, "--brief", briefFile, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...env, MOCK_OUT: path.join(root, "cx-dirty.json"), MOCK_EDIT: "1" }, encoding: "utf8" });
+  assert.equal(cxDirty.status, 0, cxDirty.stderr);
+  assert.equal(readJson(path.join(cxOutDirty, "result.json")).readOnlyViolation, true);
+  fs.rmSync(path.join(repo, "untracked.txt"), { force: true });
+
+  // 7) Clean revision switch (empty git status, different HEAD^{tree}) trips both Claude and Codex relays.
+  execFileSync("git", ["-C", repo, "checkout", "-q", "-b", "alt-tree"]);
+  fs.writeFileSync(path.join(repo, "file.txt"), "branch-version\n");
+  execFileSync("git", ["-C", repo, "add", "file.txt"]);
+  execFileSync("git", ["-C", repo, "commit", "-q", "-m", "alt"]);
+  const baseBranch = execFileSync("git", ["-C", repo, "rev-parse", "--abbrev-ref", "@{-1}"], { encoding: "utf8" }).trim();
+  execFileSync("git", ["-C", repo, "checkout", "-q", baseBranch]);
+
+  const fakeClaudeSwitch = fakeClaude.replace(
+    'if (process.env.MOCK_EDIT === "1")',
+    'if (process.env.MOCK_SWITCH) require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.MOCK_SWITCH]);\nif (process.env.MOCK_EDIT === "1")',
+  );
+  fs.writeFileSync(path.join(bin, "claude"), fakeClaudeSwitch, { mode: 0o755 });
+  const fakeCodexSwitch = fakeCodex.replace(
+    'if (process.env.MOCK_EDIT === "1")',
+    'if (process.env.MOCK_SWITCH) require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.MOCK_SWITCH]);\nif (process.env.MOCK_EDIT === "1")',
+  );
+  fs.writeFileSync(path.join(bin, "codex"), fakeCodexSwitch, { mode: 0o755 });
+
+  const clOutSwitch = path.join(root, "cl-switch");
+  const clSwitch = spawnSync(process.execPath, [
+    CLAUDE_RELAY, "--cd", repo, "--out-dir", clOutSwitch, "--brief", briefFile, "--no-edit", "--no-sandbox",
+  ], { env: { ...env, MOCK_OUT: path.join(root, "cl-switch.json"), MOCK_SWITCH: "alt-tree" }, encoding: "utf8" });
+  assert.equal(clSwitch.status, 0, clSwitch.stderr);
+  assert.equal(execFileSync("git", ["-C", repo, "status", "--porcelain"], { encoding: "utf8" }), "");
+  assert.equal(readJson(path.join(clOutSwitch, "result.json")).readOnlyViolation, true);
+  execFileSync("git", ["-C", repo, "checkout", "-q", baseBranch]);
+
+  const cxOutSwitch = path.join(root, "cx-switch");
+  const cxSwitch = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", repo, "--out-dir", cxOutSwitch, "--brief", briefFile, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...env, MOCK_OUT: path.join(root, "cx-switch.json"), MOCK_SWITCH: "alt-tree" }, encoding: "utf8" });
+  assert.equal(cxSwitch.status, 0, cxSwitch.stderr);
+  assert.equal(execFileSync("git", ["-C", repo, "status", "--porcelain"], { encoding: "utf8" }), "");
+  assert.equal(readJson(path.join(cxOutSwitch, "result.json")).readOnlyViolation, true);
+  execFileSync("git", ["-C", repo, "checkout", "-q", baseBranch]);
+
+  // 8) Codex --no-edit in a confirmed non-git directory passes --skip-git-repo-check (and omits it in a git repo).
+  assert.ok(!cxRec.args.includes("--skip-git-repo-check"), "in-repo codex run omits --skip-git-repo-check");
+  const nonGitDir = path.join(root, "screenshots");
+  fs.mkdirSync(nonGitDir);
+  const cxOutNonGit = path.join(root, "cx-nongit");
+  const cxMockNonGit = path.join(root, "cx-nongit.json");
+  const cxNonGit = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", nonGitDir, "--out-dir", cxOutNonGit, "--brief", briefFile, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...env, MOCK_OUT: cxMockNonGit }, encoding: "utf8" });
+  assert.equal(cxNonGit.status, 0, cxNonGit.stderr);
+  assert.ok(readJson(cxMockNonGit).args.includes("--skip-git-repo-check"), "non-git codex --no-edit passes --skip-git-repo-check");
+
+  // 9) Codex --no-edit refuses launch on git lookup failure (e.g. dubious ownership).
+  const badGitBin = path.join(root, "bad-git-bin");
+  fs.mkdirSync(badGitBin);
+  fs.writeFileSync(
+    path.join(badGitBin, "git"),
+    "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /repo' >&2\nexit 128\n",
+    { mode: 0o755 },
+  );
+  const cxMockRefused = path.join(root, "cx-refused.json");
+  const cxRefused = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", repo, "--out-dir", path.join(root, "cx-refused"), "--brief", briefFile, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...env, PATH: `${badGitBin}${path.delimiter}${env.PATH}`, MOCK_OUT: cxMockRefused }, encoding: "utf8" });
+  assert.equal(cxRefused.status, 2);
+  assert.equal(fs.existsSync(cxMockRefused), false, "codex must not launch when checkout boundary is unknown");
+  assert.match(cxRefused.stderr, /dubious ownership|checkout boundary/i);
+});
+
+test("start --no-edit refuses launch when git checkout lookup fails (dubious ownership)", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const badGitBin = path.join(f.root, "bad-git-bin");
+  fs.mkdirSync(badGitBin);
+  fs.writeFileSync(
+    path.join(badGitBin, "git"),
+    "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /repo' >&2\nexit 128\n",
+    { mode: 0o755 },
+  );
+  const env = { PATH: `${badGitBin}${path.delimiter}${process.env.PATH}` };
+  const brief = path.join(f.root, "brief.md");
+  fs.writeFileSync(brief, "Check\n");
+  for (const agent of ["claude", "codex", "gemini"]) {
+    const res = await f.command(
+      ["start", run.id, `probe-${agent}`, "--agent", agent, "--tier", "light", "--why", "test", "--brief", brief, "--no-edit"],
+      { code: 2, env },
+    );
+    assert.match(res.stderr, /dubious ownership|checkout boundary/i);
+  }
+});
+
+test("review --no-edit checks out the author's branch when the author's worktree is gone", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const wt = await f.json(["worktree", run.id, "impl"]);
+  fs.writeFileSync(path.join(wt.path, "author-only.js"), "export const v = 99;\n");
+  git(wt.path, ["add", "author-only.js"]);
+  git(wt.path, ["commit", "-m", "add author-only"]);
+  const authorSha = git(wt.path, ["rev-parse", "HEAD"]);
+
+  await f.start(run, "impl", { agent: "codex", flags: ["--cd", wt.path] });
+  await f.finished(run, "impl");
+
+  // Remove the author's worktree while keeping its branch.
+  git(f.repo, ["worktree", "remove", "--force", wt.path]);
+  assert.equal(fs.existsSync(wt.path), false);
+  assert.equal(fs.existsSync(path.join(f.repo, "author-only.js")), false);
+
+  const rev = await f.json(["review", run.id, "impl", "--no-edit"]);
+  assert.equal(rev.noEdit, true);
+  assert.notEqual(fs.realpathSync(rev.started.cd), fs.realpathSync(f.repo), "reviewer must not run in base run.repo");
+  assert.equal(fs.existsSync(path.join(rev.started.cd, "author-only.js")), true, "reviewer checkout must have the author's file");
+  assert.equal(git(rev.started.cd, ["rev-parse", "HEAD"]), authorSha);
+  const revRecord = readJson(f.taskFile(run, rev.review));
+  assert.equal(revRecord.worktree.branch, undefined, "detached review worktree must not record the author's branch as its own");
+  assert.equal(revRecord.worktree.reviewedCommit, authorSha.trim());
+
+  await f.finished(run, rev.review);
+  const baseBefore = git(f.repo, ["rev-parse", "HEAD"]);
+  await f.json(["accept", run.id, rev.review]);
+  await f.json(["integrate", run.id, rev.review]);
+  assert.equal(git(f.repo, ["rev-parse", "HEAD"]), baseBefore, "integrating a no-edit reviewer must not merge the author's branch");
+  assert.equal(fs.existsSync(path.join(f.repo, "author-only.js")), false, "author's unaccepted file must not land on base");
+  assert.equal(fs.existsSync(rev.started.cd), false, "integrate collects the temporary review worktree");
+  assert.equal(git(f.repo, ["rev-parse", "--verify", `refs/heads/${wt.branch}`]), authorSha, "author branch is preserved");
+});
+
+test("start and codex relay refuse --no-edit when a worktree .git file points to a missing path or GIT_DIR is set", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const brokenWt = path.join(f.root, "broken-worktree");
+  const brokenSub = path.join(brokenWt, "nested");
+  fs.mkdirSync(brokenSub, { recursive: true });
+  fs.writeFileSync(path.join(brokenWt, ".git"), `gitdir: ${path.join(f.root, "missing-gitdir")}\n`);
+
+  const brief = path.join(f.root, "brief.md");
+  fs.writeFileSync(brief, "Check\n");
+  for (const [label, dir] of [["root", brokenWt], ["subdir", brokenSub]]) {
+    for (const agent of ["claude", "codex", "gemini"]) {
+      const res = await f.command(
+        ["start", run.id, `broken-${label}-${agent}`, "--agent", agent, "--tier", "light", "--why", "test", "--brief", brief, "--no-edit", "--cd", dir],
+        { code: 2 },
+      );
+      assert.match(res.stderr, /not a git repository|checkout boundary/i);
+    }
+  }
+
+  // Confirmed non-git dir fails closed when GIT_DIR is set and invalid.
+  const plainDir = path.join(f.root, "plain-non-git");
+  fs.mkdirSync(plainDir);
+  const withGitDir = await f.command(
+    ["start", run.id, "broken-gitdir", "--agent", "claude", "--tier", "light", "--why", "test", "--brief", brief, "--no-edit", "--cd", plainDir],
+    { code: 2, env: { GIT_DIR: path.join(f.root, "no-such-git-dir") } },
+  );
+  assert.match(withGitDir.stderr, /not a git repository|checkout boundary/i);
+
+  // Codex relay directly refuses the broken worktree without launching codex.
+  const cxMock = path.join(f.root, "cx-broken.json");
+  const bin = path.join(f.root, "fake-bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "codex"),
+    `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(process.env.MOCK_OUT, "launched");\n`,
+    { mode: 0o755 },
+  );
+  const cxRes = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", brokenSub, "--out-dir", path.join(f.root, "cx-broken-out"), "--brief", brief, "--no-edit", "--sandbox", "danger-full-access",
+  ], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, MOCK_OUT: cxMock }, encoding: "utf8" });
+  assert.equal(cxRes.status, 2);
+  assert.equal(fs.existsSync(cxMock), false, "codex must not launch when .git points to a missing path");
+  assert.match(cxRes.stderr, /not a git repository|checkout boundary/i);
+});
+
+test("--no-edit is refused with exit 2 on win32 in start and all three relays", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const preload = path.join(f.root, "stub-win32.cjs");
+  fs.writeFileSync(preload, 'Object.defineProperty(process, "platform", { value: "win32" });\n');
+  const brief = path.join(f.root, "brief.md");
+  fs.writeFileSync(brief, "Check\n");
+
+  const startRes = await f.command(
+    ["start", run.id, "win-probe", "--agent", "claude", "--tier", "light", "--why", "test", "--brief", brief, "--no-edit"],
+    { code: 2, env: { NODE_OPTIONS: `--require=${preload}` } },
+  );
+  assert.match(startRes.stderr, /--no-edit is not supported on Windows yet/);
+
+  for (const [name, relayPath] of [["claude", CLAUDE_RELAY], ["codex", CODEX_RELAY], ["cursor", CURSOR_RELAY]]) {
+    const res = spawnSync(process.execPath, [
+      "-r", preload, relayPath, "--cd", f.repo, "--out-dir", path.join(f.root, `win-${name}`), "--brief", brief, "--no-edit",
+    ], { encoding: "utf8" });
+    assert.equal(res.status, 2, `${name} relay should exit 2 on win32: ${res.stderr}`);
+    assert.match(res.stderr, /--no-edit is not supported on Windows yet/);
+  }
+});
+
+test("replanning a running writer as noEdit still preserves its path conflict", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const runDir = run.dir;
+  const briefDir = path.join(runDir, "briefs");
+  fs.mkdirSync(briefDir, { recursive: true });
+  fs.writeFileSync(path.join(briefDir, "writer.md"), "Write src\n");
+  fs.writeFileSync(path.join(briefDir, "other.md"), "Write src too\n");
+  const planFile = path.join(runDir, "plan.json");
+
+  fs.writeFileSync(planFile, JSON.stringify({
+    goal: "test replanning running writer as noEdit",
+    tasks: [
+      { id: "writer", goal: "edit src", agent: "claude", tier: "standard", why: "writes src", brief: "briefs/writer.md", owns: ["src"] },
+    ],
+  }));
+  await f.json(["plan", run.id, planFile]);
+  await f.start(run, "writer", { agent: "claude", config: { hold: true } });
+
+  // Replan the running writer as noEdit with empty owns, and assign src to another task.
+  fs.writeFileSync(planFile, JSON.stringify({
+    goal: "test replanning running writer as noEdit",
+    tasks: [
+      { id: "writer", goal: "check src", agent: "claude", tier: "standard", why: "re-planned noEdit", brief: "briefs/writer.md", noEdit: true, owns: [] },
+      { id: "other", goal: "edit src", agent: "codex", tier: "standard", why: "writes src", brief: "briefs/other.md", owns: ["src"] },
+    ],
+  }));
+  const conflict = await f.command(["plan", run.id, planFile], { code: 1 });
+  assert.match(conflict.stderr, /conflict|overlap|src/i);
+
+  await f.command(["stop", run.id, "writer"]);
+});

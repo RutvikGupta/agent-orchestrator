@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { AGENTS, CLI_PATH, COORDINATOR, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, nodeBin, parallelAt, relayFolder } from "../config.mjs";
-import { coordinatorNote, costNote, decisionNote, nestingNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
+import { coordinatorNote, costNote, decisionNote, nestingNote, noEditNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
 import { priceOf } from "../cost.mjs";
 import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
@@ -19,7 +19,8 @@ import { phaseMap, reviewRoundsOf } from "../lifecycle.mjs";
 import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
-import { gitHttpsEnv, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
+import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
+import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, lowerCeiling, modelFor, readPolicy, strongerThan, tierText } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
@@ -66,9 +67,9 @@ export async function cmdStart(args) {
         const g = guard(run, resume ? `resume task ${prev.id} of run ${run.id}` : `start a task in run ${run.id}`, { adopt: args.adopt, refused: prev ? [prev.id] : [] });
         prepared = { run, g, resume, launch: prepareStart({ ...args, admissionDeadline: until, admissionCancel: cancel }, resume ? { resumedBy: g.actor } : {}) };
       }
-      const { task, text } = prepared.launch();
+      const { task, text, warnings = [] } = prepared.launch();
       if (prepared.resume) recordChange(prepared.run, prepared.g, { task: task.id, attempt: task.attempt, action: "resumed" });
-      emit(args, task, text);
+      emit(args, args.agent === COMMAND_AGENT ? task : { ...task, warnings }, text);
       return;
     } catch (error) {
       // A start stopped while it held the machine lock lost it: validate again, as startTask does.
@@ -88,7 +89,7 @@ export async function cmdStart(args) {
 const COMMAND_RELAY = path.join(SKILL_DIR, "scripts", "command-relay.mjs");
 // The options a command task has no use for: it has no brief or sandbox. The model
 // policy refuses --tier, --model and --effort for it (policy.mjs).
-const NOT_FOR_COMMANDS = ["brief", "sandbox", "confine", "offline", "no-publish"];
+const NOT_FOR_COMMANDS = ["brief", "no-edit", "sandbox", "confine", "offline", "no-publish"];
 const DURATION = /^\d+(?:\.\d+)?(?:ms|s|m|h)?$/;
 
 // A command task's command and its options, checked: { argv, done, timeout, reused }. Started
@@ -227,15 +228,15 @@ function planChecks(run, id, args, previous, { note = false } = {}) {
     if (badType) {
       refuse(`cannot start ${id}: ${badType}; replace or remove it in the plan and record it again`);
     }
-    const readOnly = Boolean(args["read-only"] || args.agent === COMMAND_AGENT);
-    const reservation = { ...(entry || { id, owns: readOnly ? [] : ["."] }), agent: args.agent, readOnly };
+    const nonEditing = Boolean(args["read-only"] || args["no-edit"] || args.agent === COMMAND_AGENT);
+    const reservation = { ...(entry || { id, owns: nonEditing ? [] : ["."] }), agent: args.agent, readOnly: nonEditing };
     const phases = phaseMap(run, rows, plan);
     const waiting = (entry?.dependsOn || []).filter((dep) => phases.get(dep) !== "integrated");
     const held = rows.filter((row) => row.id !== id && row.state === "running" && row.phase !== "parked").map((row) => {
       const record = loadTask(run, row.id);
       const current = plan.tasks.find((task) => task.id === row.id);
-      const original = record?.plan || current || { id: row.id, owns: record?.readOnly ? [] : ["."] };
-      return { ...original, agent: record?.agent || original.agent, readOnly: Boolean(record?.readOnly || record?.agent === COMMAND_AGENT),
+      const original = record?.plan || current || { id: row.id, owns: record?.readOnly || record?.noEdit ? [] : ["."] };
+      return { ...original, agent: record?.agent || original.agent, readOnly: Boolean(record?.readOnly || record?.noEdit || record?.agent === COMMAND_AGENT),
         owns: [...new Set([...(original.owns || []), ...(current?.owns || [])])],
         resources: [...new Set([...(original.resources || []), ...(current?.resources || [])])] };
     });
@@ -291,6 +292,14 @@ function prepareStart(args, extra = {}) {
   const key = isCoordinator ? "claude" : (args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2));
   if (key === COMMAND_AGENT) return () => startCommand(run, id, args, extra);
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
+  const readOnly = Boolean(args["read-only"]);
+  const noEdit = Boolean(args["no-edit"]);
+  if (noEdit && process.platform === "win32") {
+    refuse("--no-edit is not supported on Windows yet", 2);
+  }
+  if (readOnly && noEdit) {
+    refuse("cannot combine --read-only and --no-edit: use --read-only for read-only inspection (no shell on Claude, offline on Codex) or --no-edit when the task needs shell or network without editing the repository", 2);
+  }
   if (args["max-tier"] !== undefined) refuse("--max-tier applies to --agent command only", 2);
   if (args.done !== undefined) refuse("--done applies to --agent command only", 2);
   if (!args.brief) refuse("--brief FILE is required", 2);
@@ -369,6 +378,10 @@ function prepareStart(args, extra = {}) {
   const noPublish = Boolean(args["no-publish"] || (prev.attempt && prev.noPublish));
   const unsupported = unsupportedMode({ key, offline, confine, passthrough });
   if (unsupported) refuse(unsupported, 2);
+  if (noEdit) {
+    const checkoutErr = noEditCheckoutError(cd);
+    if (checkoutErr) refuse(checkoutErr, 2);
+  }
   const why =
     String(args.why ?? "").replace(/\s+/g, " ").trim() ||
     (automatic?.tier ? `${prev.why || "Follow-up"}; ${escalation}` : keepsChoice ? prev.why : null) ||
@@ -377,7 +390,7 @@ function prepareStart(args, extra = {}) {
       : `--why is required: one line on why your assessment of this task picked ${key}${tier ? ` at the ${tier} tier` : ""} (see SKILL.md, "Choose the agent and model")`, 2);
   const sharesRepo = !prev.worktree && path.resolve(cd) === path.resolve(run.repo);
 
-  checkSlots(run, id, args, cd, { writes: !args["read-only"] });
+  checkSlots(run, id, args, cd, { writes: !readOnly && !noEdit });
   const agentEnv = readAgentEnv();
   // Claude's effort environment overrides --effort, including values from agent-env.json.
   // Lower those overrides too, so the relay's bounded choice remains effective.
@@ -392,7 +405,7 @@ function prepareStart(args, extra = {}) {
   }
   // The relay's rules protect the credential folders of the environment it runs in, which
   // agent-env.json can change, as well as the orchestrator's own.
-  const net = relaySafetyArgs({ key, relay, cd, readOnly: Boolean(args["read-only"]), offline, sandbox, confine, publish: !noPublish, env: { ...process.env, ...agentEnv } });
+  const net = relaySafetyArgs({ key, relay, cd, readOnly, noEdit, offline, sandbox, confine, publish: !noPublish, env: { ...process.env, ...agentEnv } });
 
   // The context window at which Claude Code compacts the session (compactWindow).
   const compact = key === "claude" ? compactWindow({ ...process.env, ...agentEnv }) : null;
@@ -411,7 +424,7 @@ function prepareStart(args, extra = {}) {
     if ((current.attempt || 0) !== (prev.attempt || 0)) refuse(`task ${id} was started meanwhile, in attempt ${current.attempt}, so this start started nothing; run \`status\` to see it`);
     // The plan's constraints and the run's limits as they are now, not as validation saw them.
     const fields = { ...extra, ...planChecks(run, id, effectiveArgs, previous) };
-    checkSlots(run, id, args, cd, { writes: !args["read-only"] });
+    checkSlots(run, id, args, cd, { writes: !readOnly && !noEdit });
     if (admissionEnabled()) {
       const reason = admissionReason(undefined, { replacement: replacement || !locked });
       owner();
@@ -419,7 +432,7 @@ function prepareStart(args, extra = {}) {
     }
     owner();
     // Every check has passed: a check run starts nothing.
-    if (args.check) return { task: null, text: `${id} can start` };
+    if (args.check) return { task: null, text: `${id} can start`, warnings: [] };
 
     // Resolve a coordinator's model and effort fresh after admission, right before recording and
     // launching, so a queued `--wait` start picks up any `/model` or `/effort` switch made meanwhile.
@@ -460,12 +473,16 @@ function prepareStart(args, extra = {}) {
       // Data the brief carries, such as messages, is passed on as it is: never checked for markers.
       if (args.briefData) fs.appendFileSync(brief, `\n${String(args.briefData).trim()}\n`);
       if (isCoordinator) {
-        fs.appendFileSync(brief, coordinatorNote({ readOnly: Boolean(args["read-only"]), offline, sandbox }));
-      } else if (!args["read-only"] && !offline && !sandbox && childDepth < MAX_NEST_DEPTH) {
+        fs.appendFileSync(brief, coordinatorNote({ readOnly, noEdit, offline, sandbox }));
+      } else if (!readOnly && !noEdit && !offline && !sandbox && childDepth < MAX_NEST_DEPTH) {
         fs.appendFileSync(brief, nestingNote(childDepth));
       }
-      // Gemini's relay enforces --no-publish with deny rules, so its brief needs no note about it.
-      if (noPublish && !args["read-only"] && key !== "gemini") fs.appendFileSync(brief, publishHoldNote());
+      if (noEdit) {
+        fs.appendFileSync(brief, noEditNote({ key, noPublish, sandbox, offline }));
+      } else if (noPublish && !readOnly && key !== "gemini") {
+        // Gemini's relay enforces --no-publish with deny rules, so its brief needs no note about it.
+        fs.appendFileSync(brief, publishHoldNote());
+      }
       // What this model costs, and the tier's default budget. The measured budget comes from `cost`:
       // a start never reads the tier summary, which goes through every finished task.
       let defaultBudget = null;
@@ -482,7 +499,8 @@ function prepareStart(args, extra = {}) {
 
     const relayArgs = keep ? rebaseRelayArgs(args.relayFrom, brief, outDir, isCoordinator ? { model: launchModel, effort: launchEffort } : null) : ["--brief", brief, "--cd", cd, "--out-dir", outDir];
     if (!keep) {
-      if (args["read-only"]) relayArgs.push("--read-only");
+      if (readOnly) relayArgs.push("--read-only");
+      if (noEdit) relayArgs.push("--no-edit");
       if (args.timeout) relayArgs.push("--timeout", args.timeout);
       // A tier without an effort runs at the CLI's default for its model.
       relayArgs.push("--model", launchModel, ...(launchEffort ? ["--effort", launchEffort] : []));
@@ -534,7 +552,9 @@ function prepareStart(args, extra = {}) {
       title: args.title ?? prev.title ?? null,
       relay,
       cd,
-      readOnly: Boolean(args["read-only"]),
+      briefSource,
+      readOnly,
+      noEdit,
       offline,
       sandboxRequested: sandbox,
       confine,
@@ -605,15 +625,29 @@ function prepareStart(args, extra = {}) {
     // park watcher (park.mjs).
     if (startedBy || fs.existsSync(path.join(taskDir(run, id), CHILDREN_FILE))) watchForFinish(run, task);
     if (startedBy) noteChild(run, id, attempt, startedBy);
+    const warnings = briefModeWarnings(briefText, {
+      agent: key,
+      readOnly: Boolean(args["read-only"]),
+      noEdit,
+      offline,
+      sandbox,
+      noPublish,
+    }).map((w) => w.message);
     const warn =
-      (sharesRepo && !args["read-only"] ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
+      (sharesRepo && !readOnly && !noEdit ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
       (waitingWhy(args.why) ? `\n${waitingNote(run.id, id)}` : "");
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
       : null;
+    const modeLabel = task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write";
+    const pubLabel = task.readOnly ? "" : task.noEdit ? (noPublish || net.sandboxed ? ", does not edit or publish" : ", does not edit") : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push";
+    const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox";
+    const modeLine = task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "";
+    const warningLines = warnings.map((w) => `\nwarning: ${w}`).join("");
     return {
       task,
-      text: `started ${id} → ${isCoordinator ? "coordinator" : key} ${launchModel} (${launchEffort ? `effort ${launchEffort}` : "default effort"}${isCoordinator ? ", coordinator" : tier ? `, ${tier} tier` : ""}, ${task.readOnly ? "read-only" : "write"}${task.readOnly ? "" : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push"}${task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox"}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}${returnNote ? `\nnote: ${returnNote}` : ""}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
+      warnings,
+      text: `started ${id} → ${isCoordinator ? "coordinator" : key} ${launchModel} (${launchEffort ? `effort ${launchEffort}` : "default effort"}${isCoordinator ? ", coordinator" : tier ? `, ${tier} tier` : ""}, ${modeLabel}${pubLabel}${sandboxLabel}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${modeLine}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}${returnNote ? `\nnote: ${returnNote}` : ""}${warningLines}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
     };
   };
   // A new start never runs uncounted because another start holds the lock: it waits up to 30 seconds,
@@ -892,6 +926,7 @@ function startCommand(run, id, args, extra) {
     relay: COMMAND_RELAY,
     cd,
     readOnly: true,
+    noEdit: false,
     offline: false,
     sandboxRequested: false,
     confine: false,

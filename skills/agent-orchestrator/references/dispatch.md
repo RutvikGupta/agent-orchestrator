@@ -13,8 +13,9 @@ $ORCH dispatch <run> [--max N] [--dry-run] [--follow [--timeout DUR]]
   read-only dependency counts once its result is collected), up to the free slots under the
   per-run parallel limit (`references/plan.md`, "Parallel limit") and the machine-wide agent limit
   (`references/memory.md`, "Agent admission"). `--max N` starts at most N.
-- Each task gets the plan's agent, tier, `why`, read-only mode and brief, and each write task a
-  prepared worktree (`references/worktrees.md`).
+- Each task gets the plan's agent, tier, `why`, read-only or no-edit mode and brief; each write
+  task gets a prepared worktree (`references/worktrees.md`), while read-only and `noEdit` tasks run
+  in the run's repository unless a `noEdit` entry sets `"worktree": true`.
 - A write task's worktree starts from the run's base commit. Once the task has prerequisites, it
   starts from the head of the branch they were integrated into, which must contain every
   prerequisite's merge. When no branch does, `dispatch` refuses the task and tells you to merge
@@ -76,6 +77,7 @@ relay flags.
   `~/.claude/skills` and `~/.codex/skills`. `AGENT_ORCH_SKILLS_DIR` replaces that search path.
 - The task's artifacts go to `<run-dir>/tasks/<task-id>/attempt-<n>/`.
 - `--timeout` bounds the task (`references/agents.md`, "Cost and limits", gives sizes).
+- `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini Cursor plan mode with file writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
 - `start` also checks the machine for an agent task (below, "Machine limit"). `--wait [DUR]` waits
   for room instead of failing.
 - Flags after `--` go to the relay unchanged; `relay.mjs --help` lists them. Common ones: Codex
@@ -88,7 +90,8 @@ In a run with a plan, the first start of a task is checked against it. `start` r
 
 - waits on a `dependsOn` task that is not integrated;
 - shares an owned path or a resource with a running task, by the rule `plan` uses. A write task
-  that the plan does not name owns the whole repository; a read-only one owns nothing;
+  that the plan does not name owns the whole repository; a read-only or `--no-edit` one owns
+  nothing;
 - is not in the plan.
 
 Pass `--force` to skip the first two checks. For the third, pass `--unplanned`, which records the

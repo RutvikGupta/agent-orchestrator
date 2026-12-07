@@ -690,9 +690,9 @@ export async function checkPark(dir, generation) {
   try {
     fs.writeFileSync(brief, resumeBrief(run, task, parked, messages, messagesFile, { quote: false, wake }));
     const data = [messageQuotes(messages), conditionQuote(wake)].filter(Boolean).join("\n\n") || null;
-    // Keep the relay's options (model, effort, sandbox, network, read-only) and its tier, as an
-    // interrupt does.
-    const keep = { relayFrom: Array.isArray(task.argv) ? task.argv : [], "no-escalate": true, ...(task.readOnly ? { "read-only": true } : {}) };
+    // Keep the relay's options (model, effort, sandbox, network, read-only/no-edit) and its tier,
+    // as an interrupt does.
+    const keep = { relayFrom: Array.isArray(task.argv) ? task.argv : [], "no-escalate": true, ...(task.readOnly ? { "read-only": true } : {}), ...(task.noEdit ? { "no-edit": true } : {}) };
     ({ task: started } = startTask({
       _: [run.dir, id], ...(task.coordinator ? { coordinator: true } : { agent: task.agent }), brief, briefData: data, passthrough: [...resumeSandbox(task), "--session", session], parkClaim: claim,
       ...keep,

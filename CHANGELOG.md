@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `--no-edit` is a new task mode (`start`, plan entries, `review --no-edit`): the agent has a
+  shell and the network, and repository edits, commits, pushes and pull request creation are
+  denied; a tripwire reports any file changed in the checkout. What each agent enforces is in
+  `references/agents.md`. It refuses to start when the checkout boundary cannot be
+  determined, and on Windows. `integrate` of a read-only or no-edit task records it and merges
+  nothing.
+- `start` warns when a brief does not fit its mode (Claude read-only with commands, Codex
+  read-only or `--offline` with network use, a non-publishing mode with pushes; `warnings` in
+  `--json`), and says on every read-only start what that agent can do. Claude read-only has no
+  shell.
+- A task in a restricted mode that ends blocked on a missing tool or permission in its first five
+  minutes gets the resume command without the flag in `result` and `wait`.
+
 - New work that arrives mid-run is planned as tasks, not sent to a running agent: `send` steers
   or answers only, independent items run in parallel, and work on a branch another agent is
   writing runs in its own worktree cut from that head (`references/plan.md`, "New work that

@@ -43,7 +43,7 @@ const VERDICT_FILE = "verdict-recorded.json";
 const VERDICT_LINE = /^[\t >*_#-]*VERDICT\b[*_]*[ \t]*:?[ \t]*[*_`]*(clean|changes)\b.*$/gim;
 const ORCH_RESULT = /^[\t ]*```orch-result[\t ]*\r?\n([\s\S]*?)^[\t ]*```[\t ]*(?=\r?$)/gm;
 // The notes `start` appends to every brief, after the brief the orchestrator wrote.
-const APPENDED = /\n+---[ \t]*\n+## (?:Delegating further|Publishing|Decisions|Messages from your orchestrator)\b[\s\S]*$/;
+const APPENDED = /\n+---[ \t]*\n+## (?:Delegating further|No-edit mode|Publishing|Decisions|Messages from your orchestrator)\b[\s\S]*$/;
 const COORDINATOR_APPENDED = /\n+---[ \t]*\n+## Working as a coordinator\b[\s\S]*$/;
 // The parts of an author's brief that a rework restates.
 const RESTATED = /^(?:scope|gates?|house rules)\b/i;
@@ -64,6 +64,7 @@ export function cmdReview(args) {
   const g = guard(run, `start a review of task ${id} in run ${run.id}`, { adopt: args.adopt, refused: [id] });
   const focus = args.focus === undefined ? null : String(args.focus).trim() || die("--focus needs text: what the reviewer should look at hardest", 2);
   const full = Boolean(args.full);
+  const noEdit = Boolean(args["no-edit"]);
   const timeout = args.timeout !== undefined
     ? String(args.timeout).trim() || die("--timeout needs a duration such as 20m", 2)
     : full ? undefined : FAST_TIMEOUT;
@@ -82,23 +83,45 @@ export function cmdReview(args) {
   const { round, name } = nextReview(run, id);
   const chosen = args.agent === undefined ? "the other model" : "chosen with --agent";
   const why = `${agent} reviews ${id}'s ${author.agent} work, ${chosen}; ${size.text}${args.tier && args.tier !== size.tier ? `; --tier ${args.tier} given` : ""}`;
+  // When the author's checkout is gone and the reviewer needs --no-edit (to run tests or commands
+  // against the author's code), check out the reviewed commit into a detached temporary worktree
+  // under the run directory so the reviewer does not run against the base checkout in run.repo.
+  let reviewWorktree = null;
+  let reviewChange = change;
+  if (noEdit && !change.dir && change.repo && change.ref) {
+    const revSha = gitOut(change.repo, ["rev-parse", "--verify", `${change.ref}^{commit}`]).trim();
+    const wtPath = path.join(run.dir, "worktrees", name);
+    fs.mkdirSync(path.dirname(wtPath), { recursive: true });
+    gitOut(change.repo, ["worktree", "add", "--detach", wtPath, revSha]);
+    reviewWorktree = { path: wtPath, reviewedCommit: revSha, from: change.mergeBase };
+    reviewChange = {
+      ...change,
+      dir: wtPath,
+      cwd: wtPath,
+      commands: [`git -C ${quote(wtPath)} diff ${change.mergeBase}`, `git -C ${quote(wtPath)} status --short`],
+    };
+  }
+
   const file = path.join(run.dir, "reviews", `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change, focus, root: change.cwd || run.repo, full }));
+  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change: reviewChange, focus, root: reviewChange.cwd || run.repo, full, noEdit }));
 
   let started;
   try {
     started = startTask(
       {
-        // The reviewer works where the author worked, or in the run's repository once that is gone.
+        // The reviewer works where the author worked, in a detached checkout of the author's branch
+        // for --no-edit when that worktree is gone, or in the run's repository for read-only reviews.
         // A reviewer is never a plan entry: it reads one task's work and reserves nothing.
-        _: [run.dir, name], agent, tier, why, brief: file, cd: change.dir || run.repo, "read-only": true, unplanned: true,
+        _: [run.dir, name], agent, tier, why, brief: file, cd: reviewChange.dir || run.repo,
+        ...(noEdit ? { "no-edit": true } : { "read-only": true }), unplanned: true,
         ...(timeout ? { timeout } : {}),
         title: `review of ${id}${round > 1 ? ` (round ${round})` : ""}`, passthrough: [],
       },
-      { reviews: { task: id, attempt: row.attempt, round } },
+      { reviews: { task: id, attempt: row.attempt, round }, ...(reviewWorktree ? { worktree: reviewWorktree } : {}) },
     );
   } catch (error) {
+    if (reviewWorktree) gitRun(change.repo, ["worktree", "remove", "--force", reviewWorktree.path]);
     if (!(error instanceof StartRefused)) throw error;
     die(`${error.message}${args.tier ? "" : `\n  The diff's size chose the ${tier} tier; --tier picks another.`}`, error.code);
   }
@@ -108,12 +131,14 @@ export function cmdReview(args) {
     {
       review: name, task: id, round, attempt: row.attempt, agent, tier, brief: file,
       mode: full ? "full" : "fast",
+      noEdit,
       ...(timeout ? { timeout } : {}),
       size: { lines: size.lines, files: size.files, shared: size.shared, tier: size.tier, text: size.text },
       started: started.task,
+      ...(started.warnings?.length ? { warnings: started.warnings } : {}),
     },
     [
-      `${name} reviews ${id} (attempt ${row.attempt}, ${author.agent}), round ${round}${full ? " (full)" : " (fast pass)"}`,
+      `${name} reviews ${id} (attempt ${row.attempt}, ${author.agent}), round ${round}${full ? " (full" : " (fast pass"}${noEdit ? ", no-edit)" : ")"}`,
       `  size:  ${size.text}${args.tier && args.tier !== size.tier ? `; --tier ${args.tier} given` : ""}`,
       `  brief: ${file}`,
       started.text,
@@ -136,7 +161,7 @@ function authorProblem(task) {
   if (task.reviews) return `${task.id} is itself a review; review the task it reviewed (${task.reviews.task})`;
   if (task.agent === COMMAND_AGENT) return `${task.id} is a command task: it has no brief or session to review`;
   if (!POLICY_AGENTS.includes(task.agent)) return `${task.id} has not started, so there is nothing to review`;
-  if (task.readOnly) return `${task.id} is read-only, so it changed nothing to review`;
+  if (task.readOnly || task.noEdit) return `${task.id} is ${task.readOnly ? "read-only" : "no-edit"}, so it changed nothing to review`;
   return null;
 }
 
@@ -523,7 +548,7 @@ const kb = (n) => `${Math.max(1, Math.round(n / 1024))} KB`;
 
 // The section at the top of a review brief that names each file the diff leaves out or cuts short,
 // with its size, and tells the reviewer how to read it.
-function missingSection(missing, change, agent) {
+function missingSection(missing, change, agent, noEdit = false) {
   const items = missing.map((m) => {
     const f = change.files.find((x) => x.path === m.path);
     const lines = f ? (f.binary ? "binary" : f.isNew && !f.deleted ? `new, ${plural(f.added, "line")}` : `+${f.added} −${f.deleted}`) : null;
@@ -531,9 +556,9 @@ function missingSection(missing, change, agent) {
     const what = m.shown ? `cut short: the brief shows its first ${kb(m.shown)}` : "left out";
     return `- ${code(m.path)} (${lines ? `${lines}, ` : ""}${size}): ${what}`;
   });
-  // A Codex reviewer runs git itself. A Claude reviewer has no shell, and a Gemini reviewer's
-  // read-only mode is not known to have one, so both read files with their file tools.
-  const read = agent === "codex"
+  // A --no-edit reviewer or a Codex reviewer runs git itself. A read-only Claude reviewer has no
+  // shell, and a read-only Gemini reviewer is not known to have one, so both read files with tools.
+  const read = noEdit || agent === "codex"
     ? change.cwd
       ? `Read each of them directly: \`git -C ${quote(change.cwd)} diff ${change.mergeBase} -- <file>\` shows a changed file's diff, and a new file you read in full in ${code(change.cwd)}.`
       : `Read each of them directly: \`git -C ${quote(change.repo)} diff ${change.mergeBase} ${change.ref} -- <file>\` shows its diff.`
@@ -559,7 +584,7 @@ export function reviewMethodPath(env = process.env) {
   try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
 }
 
-function reviewBrief({ run, author, row, agent, change, focus, root, full = false }) {
+function reviewBrief({ run, author, row, agent, change, focus, root, full = false, noEdit = false }) {
   const q = quoter();
   const id = author.id;
   const s = [];
@@ -568,7 +593,7 @@ function reviewBrief({ run, author, row, agent, change, focus, root, full = fals
     ? `## Goal\n\nReview the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code.`
     : `## Goal\n\nThis is a fast pass before a human reviews. Spend about 15 minutes reviewing the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it. Report at most 5 defects, and only ones that break behavior: a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed.`);
   const { text: diff, missing } = inlineDiff(change);
-  if (missing.length) s.push(missingSection(missing, change, agent));
+  if (missing.length) s.push(missingSection(missing, change, agent, noEdit));
   if (focus) s.push(`## Focus\n\nYour orchestrator asks you to look hardest at:\n\n${q.text(focus)}`);
 
   const briefs = authorBriefs(run, author);
@@ -581,7 +606,7 @@ function reviewBrief({ run, author, row, agent, change, focus, root, full = fals
     ? `The work is everything that changed in the author's checkout, ${code(change.cwd)}, since commit ${short(change.mergeBase)}: committed and uncommitted changes, and new files.`
     : `The work is what the author's branch ${code(change.ref)} added since commit ${short(change.mergeBase)}; its checkout is gone.`;
   const amount = `It is ${plural(lines, "changed line")} in ${plural(change.files.length, "file")}: ${fileList(change.files)}.`;
-  const how = agent === "codex"
+  const how = noEdit || agent === "codex"
     ? `See it yourself with ${change.commands.map(code).join(", and new files with ")}${change.cwd ? " (the diff leaves new files out; the copy below has them)" : ""}. The same diff follows.`
     : agent === "gemini"
       ? change.cwd
@@ -622,11 +647,13 @@ function reviewBrief({ run, author, row, agent, change, focus, root, full = fals
 - Edits to existing tests that weaken or drop what they checked before.
 - Whether the checks the author reported cover the change.`);
 
-  s.push(agent === "codex"
-    ? "## How to confirm a finding\n\nYou run in a read-only sandbox. Run the tests, or any command that writes no file, to reproduce a finding. A command that must write may fail there: then show the defect from the code, and say that you could not run it."
-    : agent === "gemini"
-      ? "## How to confirm a finding\n\nYou run read-only. Show each defect from the code: the input that makes it fail, and the path the code takes on it. Run a command only if it writes no file; when one is refused, rely on the code."
-    : "## How to confirm a finding\n\nYou have no shell. Show each defect from the code: the input that makes it fail, and the path the code takes on it.");
+  s.push(noEdit
+    ? "## How to confirm a finding\n\nYou run in `--no-edit` mode: you have a shell and network access, and may write temp files outside the checkout, but must not edit files in the repository checkout. Run the tests or commands to reproduce a finding; show from the code anything you cannot run."
+    : agent === "codex"
+      ? "## How to confirm a finding\n\nYou run in a read-only sandbox. Run the tests, or any command that writes no file, to reproduce a finding. A command that must write may fail there: then show the defect from the code, and say that you could not run it."
+      : agent === "gemini"
+        ? "## How to confirm a finding\n\nYou run read-only. Show each defect from the code: the input that makes it fail, and the path the code takes on it. Run a command only if it writes no file; when one is refused, rely on the code."
+      : "## How to confirm a finding\n\nYou have no shell. Show each defect from the code: the input that makes it fail, and the path the code takes on it.");
 
   s.push(full
     ? `## Report
@@ -830,7 +857,7 @@ export function cmdRework(args) {
   const findings = unresolved.length ? plural(unresolved.length, "finding") : "its findings";
   emit(
     args,
-    { task: id, from: reviewer.id, reviewed, round: round?.round ?? null, verdict: verdict || "changes", findings: unresolved, note, brief: file, started: started.task },
+    { task: id, from: reviewer.id, reviewed, round: round?.round ?? null, verdict: verdict || "changes", findings: unresolved, note, brief: file, started: started.task, ...(started.warnings?.length ? { warnings: started.warnings } : {}) },
     [
       `${id} resumes with ${reviewer.id}'s ${findings}${note ? ", and your note" : ""} (review round ${round?.round ?? "?"} of attempt ${reviewed})`,
       `  brief: ${file}`,
