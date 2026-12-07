@@ -44,11 +44,13 @@ export function coordinatorNote({ readOnly = false, offline = false, sandbox = f
   const body = restricted
     ? `You run as a **coordinator** at the main session's level under the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its \`SKILL.md\` first), in a restricted mode: ${restrictions.join("; ")}.
 
-- Work within those permissions. Close any agent you started before you finish, and pass decisions that need the user or exceed your permissions up with \`node ${CLI_PATH} ask\` or \`NEEDS DECISION:\`.`
+- Work within those permissions. Close any agent you started before you finish, and pass decisions that need the user or exceed your permissions up with \`node ${CLI_PATH} ask\` or \`NEEDS DECISION:\`.
+- Never leave a long-lived background command (a server, a browser) running across a turn end; run it as a command task (\`node ${CLI_PATH} start <run> <task> --agent command -- ...\`), because a turn that ends on it reads no message.`
     : `You run as a **coordinator** at the main session's level under the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its \`SKILL.md\` first). Run the whole job as a main session does: plan, dispatch, review every result, integrate in dependency order, verify the gates, open the pull request when the job calls for one, and run the independent bigger-PR review first when the diff's size, spread or risk calls for it.
 
 - Start every agent through \`start\` or \`dispatch\` (never your host's own sub-agent tool). You may start any tier on any agent — there is no rank cap or inherited ceiling — and run up to ${parallelAt(0)} agents at a time. Each agent you start still follows its own tier cap and nesting depth (counted from you as from a main session).
 - Size each task on its own (the lightest tier that does it well), use command tasks for waiting or running commands, and park instead of polling.
+- Never leave a long-lived background command (a server, a browser) running across a turn end; run it as a command task (\`node ${CLI_PATH} start <run> <task> --agent command -- ...\`), because a turn that ends on it reads no message.
 - Review, integrate and close every agent you started before you finish. Handle questions from your agents yourself when your brief settles them; pass only scope, security, cost or user-only decisions up with \`node ${CLI_PATH} ask\` or \`NEEDS DECISION:\`.`;
   return `
 

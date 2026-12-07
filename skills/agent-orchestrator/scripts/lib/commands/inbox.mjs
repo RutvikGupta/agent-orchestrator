@@ -136,8 +136,9 @@ function shownToUser(run, task, dir) {
 // user can read them, and their paths are added to the text the agent receives.
 // `steer` delivers the message now (steer.mjs): it stops the agent's pending shell command, or,
 // when the agent is not in one, interrupts its session to resume it with the message. `wakeIdle`
-// (the dashboard's box) does the same without `steer` for a task that ended its turn and waits on a
-// background command of its own, which nothing else would reach. The answer's `steer` says what
+// (the dashboard's box) and a coordinator task (`task.coordinator`) do the same without `steer` for
+// a task that ended its turn and waits on a background command of its own, which nothing else would
+// reach. The answer's `steer` says what
 // happened: { stopped, seconds }, { resuming, was, doing, attempt, generation } (or { resuming,
 // busy, note } while another interrupt resumes it), or { waiting } (with `refused` when an interrupt
 // would do harm). A message from an agent the task started (finish-notice.mjs, `ask`) has `from`
@@ -190,9 +191,10 @@ export function deliverMessage(run, id, text, { from = null, images = [], steer 
   // The plan is made before the message is written, so the agent learns its command was stopped,
   // and an interrupt claims the attempt first, so its resume finds the message.
   const row = alive ? describe(run, task) : null;
-  const plan = alive && (steer || (wakeIdle && row?.idle)) ? planSteer(task, row) : null;
-  const g = plan?.stop || plan?.resume ? guard(run, `steer task ${id} of run ${run.id}`, caller ? { caller } : {}) : null;
-  const claim = plan?.resume ? claimResume(task, "interrupt", { by: actorLabel(g.actor), ...plan.resume }) : null;
+  const autoWake = Boolean(task.coordinator && row?.idle);
+  const plan = alive && (steer || ((wakeIdle || autoWake) && row?.idle)) ? planSteer(task, row) : null;
+  const g = (steer || wakeIdle) && (plan?.stop || plan?.resume) ? guard(run, `steer task ${id} of run ${run.id}`, caller ? { caller } : {}) : null;
+  const claim = plan?.resume ? claimResume(task, "interrupt", { by: g ? actorLabel(g.actor) : null, ...plan.resume }) : null;
   const answers = forQuestion ? [forQuestion] : !kind && from === "user" ? shownToUser(run, task, dir) : [];
   // A parked task's watcher resumes it within seconds, unless its last try was refused: then the
   // message is only stored, and the note says why instead of promising a resume.

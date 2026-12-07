@@ -122,6 +122,7 @@ test('a child task question and finish notice both resume an idle coordinator wi
     assert.match(brief3, new RegExp(`Agent ${nested.id}/worker \\(attempt 1\\) completed`));
     const row3 = await rowOf(f, parent, 'coord', env);
     assert.deepEqual([row3.state, row3.attempt, row3.inbox.unread], ['running', 3, 0]);
+    await f.command(['close', nested.id, 'worker'], { env: asCoord });
     f.release({ outDir: attemptDir(parent, 'coord', 3) });
   }, { env, code: 0 });
   assert.doesNotMatch(waited.stdout, /unreachable/);
