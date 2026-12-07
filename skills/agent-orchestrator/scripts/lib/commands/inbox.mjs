@@ -296,6 +296,8 @@ export function cmdSend(args) {
   if (!text.trim()) die("missing MESSAGE (or --file FILE): the message is empty", 2);
   // A message is open to anyone; stopping the agent's command to deliver it is the owner's call.
   if (args.steer) guard(run, `steer task ${id} of run ${run.id} (send without --steer is open to anyone)`, { adopt: args.adopt, refused: [id] });
+  // Messages already waiting unread: a sign that work is being queued onto one agent.
+  const waiting = readInbox(taskDir(run, id)).filter((m) => !m.read && !fromAgent(m)).length;
   let sent;
   try {
     sent = deliverMessage(run, id, text, { steer: Boolean(args.steer) });
@@ -308,7 +310,10 @@ export function cmdSend(args) {
   const steerLine = steer?.stopped ? `\nsteered: stopped \`${steer.stopped}\` so the agent reads it now`
     : steer?.resuming || steer?.resumed || steer?.failed ? `\n${interruptLine(steer, "this message")}`
       : steer?.waiting ? `\nnot steered: ${steer.waiting}` : "";
-  emit(args, { run: run.id, task: id, ...message, delivery: how, ...(steer ? { steer } : {}) }, `sent message ${message.id} to ${id} (attempt ${message.attempt})\ndelivery: ${how}${steerLine}`);
+  const queuedLine = waiting
+    ? `\nnote: ${waiting} earlier message${waiting === 1 ? "" : "s"} to ${id} ${waiting === 1 ? "is" : "are"} still unread. \`send\` steers or answers a running task; independent new work is a new task, run in parallel (references/messages.md, "Steering a running agent").`
+    : "";
+  emit(args, { run: run.id, task: id, ...message, delivery: how, ...(steer ? { steer } : {}), ...(waiting ? { unreadBefore: waiting } : {}) }, `sent message ${message.id} to ${id} (attempt ${message.attempt})\ndelivery: ${how}${steerLine}${queuedLine}`);
 }
 
 // The agent answers the user's message, by default the latest one it has read; the dashboard shows

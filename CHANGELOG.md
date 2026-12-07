@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- New work that arrives mid-run is planned as tasks, not sent to a running agent: `send` steers
+  or answers only, independent items run in parallel, and work on a branch another agent is
+  writing runs in its own worktree cut from that head (`references/plan.md`, "New work that
+  arrives mid-run"). `send` prints a note when earlier messages to the task are still unread
+  (`unreadBefore` in `--json`).
+- The orchestrator is told to work goal first and fast: the critical path first, independent work
+  started at once, one gate run for changes that land together, short loops, and no skipped
+  checks (`references/plan.md`, "Goal first").
+
 - `takeover <run> <coordinator-task>` (alias `hijack`) lets the session that launched a
   coordinator take its job back: it ends only the coordinator, leaves every task it started
   running, re-parents the runs it created to the session (`takenOverFrom` keeps the old launcher),

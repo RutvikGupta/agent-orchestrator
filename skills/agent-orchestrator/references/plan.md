@@ -3,6 +3,29 @@
 Read this before you write a plan or change one. `SKILL.md` step 1 holds the rules on splitting,
 the user's choices, and when to ask before dispatching.
 
+## Goal first
+
+The job is the user's goal, verified and delivered, in the least elapsed time. Plan and re-plan
+for that at every step:
+
+- **Name the finish.** Write the goal as the result the user will check (the plan's `acceptance`).
+  Every task serves one of those items. Work that serves none is out: name it as a follow-up.
+- **Work the critical path.** Order by what the finish waits on. Start the longest waits first
+  (slow tests, builds, reviews, anything that needs the user) and run everything independent
+  beside them. Ask at each step: what is the finish waiting on now, and is that running?
+- **Never wait idle, never queue.** While agents run, do what only you can do: the next briefs,
+  reviews of finished work, the integration branch. Independent work starts in the same turn it
+  appears ("New work that arrives mid-run").
+- **Batch what lands together.** Changes that will merge together share one integration branch
+  and one full gate run, not one each. Give the user everything one decision needs in one message.
+- **Cut loops short.** One review round, reworked at once. A task past its checkpoint with nothing
+  committed is re-split or taken back, not waited on. A blocked path gets a second route started
+  beside it, not a retry of the same one.
+- **Fast never means unchecked.** Speed comes from less waiting, less rework and less work outside
+  the goal. The gates, the review of risky work and the user's confirmation rules all stay.
+- **Report against the goal:** what is delivered, what the finish still waits on, and what you
+  need from the user, in that order.
+
 ## Its shape
 
 ```json
@@ -54,6 +77,33 @@ files, or cannot be checked apart. A plan of one task for a multi-module request
 reason in `whole`. `plan` refuses a write task at `strong`, `complex` or `frontier` with no
 `checkpoint` and refuses a plan whose only write task is `complex` or `frontier` with no `whole`;
 `files` above 5 or more than 3 paths in `owns` prints a note unless `whole` is set.
+
+## New work that arrives mid-run
+
+Review findings, a request the user adds, a failure found in testing: treat each as planning, not
+as a message.
+
+1. List the items. For each, apply the delegation test (what it owns, how it is checked) and ask
+   whether it depends on a running task's unfinished work.
+2. An item that corrects or constrains a running task's own work goes to that task: `send` for a
+   constraint or an answer, a resume with a delta brief once it has ended.
+3. Every other item is a new task (`start --unplanned`, or add it to the plan and `dispatch`), and
+   independent items run in parallel by default. Never append them to the agent already on that
+   branch or pull request because it is there: "keep tightly coupled work with one owner" is about
+   coupled edits, not about a branch.
+4. **Same branch, parallel work.** The limit is one writer per worktree, not per branch. For an
+   independent fix on a branch another agent is writing, cut a worktree from that branch's current
+   head on a new branch (`$ORCH worktree <run> <task> --from <branch> --branch <new>`), run the
+   task there, and merge its branch into the first yourself once both are reviewed. In a stack of
+   pull requests, a fix for a file only a higher branch has goes to a task on a branch cut from
+   that higher branch (or a resume of its author), never to the agent on a lower one.
+
+5. **Start it now, yourself included.** Independent work never waits for something it does not
+   depend on: a running agent, a review, a test run or a merge you have pending. "After X lands"
+   is right only when the new work needs X's result. A shared file or a line limit is not a
+   dependency: work in a separate worktree and resolve the overlap when you merge. Before you tell
+   the user that something will happen "after" another step, name what it needs from that step;
+   if you cannot, start it in the same turn.
 
 ## Tiers in the plan
 
