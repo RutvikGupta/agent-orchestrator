@@ -1013,6 +1013,8 @@ export function describe(run, task) {
   else if (result && command) now = commandOutcome(result) || "(no output)";
   else if (result) now = firstLine(result.finalMessage) || current.error || "(empty final message)";
   else now = state === "closed" ? "closed before it started" : state === "prepared" ? "worktree ready" : "relay exited without a result; see log";
+  // A coordinator whose launcher took its job back (`takeover`) has ended for good.
+  if (task.takenOver) now = `taken over by ${stopperText(task.takenOver.by) || "its launcher"} at ${task.takenOver.at}`;
 
   const row = {
     id: task.id,
@@ -1037,6 +1039,7 @@ export function describe(run, task) {
     model: task.model || result?.model || current.model || null,
     tier: task.tier || null,
     ...(task.coordinator ? { coordinator: true } : {}),
+    ...(task.takenOver ? { takenOver: task.takenOver } : {}),
     startedAt: task.startedAt || null,
     lastActiveMs,
     modelLabel: modelLabel(task),

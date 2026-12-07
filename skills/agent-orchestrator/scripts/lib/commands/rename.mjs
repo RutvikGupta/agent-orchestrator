@@ -23,7 +23,7 @@ import { die, emit, readJson } from "../util.mjs";
 // them into its task's id before the command runs, so commands, their ownership checks and their
 // messages all work on ids.
 export const TASK_ARGS = {
-  worktree: [1], brief: [1], start: [1], result: [1], log: [1], stop: [1], close: ["rest"], wait: ["rest"],
+  worktree: [1], brief: [1], start: [1], result: [1], log: [1], stop: [1], takeover: [1], close: ["rest"], wait: ["rest"],
   verify: [1], verdict: [1, { option: "reviewer", except: "coordinator" }], review: [1], rework: [1, { option: "from" }],
   accept: [1], resolve: [1], integrate: [1], send: [1], steer: [1], inbox: [1], reply: [1], rename: [1],
 };

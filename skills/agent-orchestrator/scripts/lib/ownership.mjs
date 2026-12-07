@@ -22,7 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, RUNS_DIR } from "./config.mjs";
-import { agentOfCommand, detectOrchestrator, exists, isCoordinatorCaller, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
+import { agentOfCommand, detectOrchestrator, exists, interruptHeld, isCoordinatorCaller, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
 import { die, parseDuration, readJson, writeJson } from "./util.mjs";
 import { SendError, deliverMessage } from "./commands/inbox.mjs";
 
@@ -57,6 +57,8 @@ export const GUARDED_COMMANDS = {
   review: { self: true }, rework: { self: true },
   // `rename` lets a task's own agent rename itself; it checks that itself (commands/rename.mjs).
   rename: { self: true },
+  // `takeover` allows only the run's launching session or the user (commands/takeover.mjs).
+  takeover: { self: true },
   inbox: { open: (a) => !a.ack, ownTask: true },
   reply: { ownTask: true },
 };
@@ -592,6 +594,9 @@ export function guard(run, what, { adopt = false, refused = [], caller = null, e
 // find the caller). Returns guard()'s answer, or null.
 export function gateCommand(command, args) {
   let g = null;
+  // A changing command (a `send` too) by a coordinator's launcher in a run the ended coordinator
+  // created makes that run the launcher's own first (reclaimEnded).
+  if (!OPEN_COMMANDS.has(command) && (command === "send" || !GUARDED_COMMANDS[command]?.open?.(args))) reclaimEnded(runNamed(args._[0]));
   if (!OPEN_COMMANDS.has(command)) {
     const rule = GUARDED_COMMANDS[command] || {};
     if (!rule.open?.(args) && (!rule.self || rule.ownTask)) {
@@ -612,6 +617,36 @@ export function gateCommand(command, args) {
     });
   }
   return g;
+}
+
+// Make `record`, a coordinator's launching session, the launcher of `run`, a run the coordinator
+// created: the old launcher (the coordinator task) is kept in `takenOverFrom`, with when and by whom.
+// Tasks of the run then report to the session (finish-notice.mjs, parentOf) and views draw the run
+// under it. The runs below `run` are left as they are: they hang under its tasks.
+export function reparentRun(run, record, by) {
+  const file = path.join(run.dir, "run.json");
+  const current = readJson(file) || {};
+  const at = new Date().toISOString();
+  const orchestrator = { ...record, lastSeenAt: at };
+  const takenOverFrom = { ...(current.orchestrator || {}), at, by };
+  writeJson(file, { ...current, orchestrator, takenOverFrom });
+  Object.assign(run, { orchestrator, takenOverFrom });
+  return run;
+}
+
+// A run that a coordinator created, acted on by the coordinator's launcher once the coordinator has
+// ended (completed, stopped or closed, with no `takeover`): the run becomes the launcher's own
+// (reparentRun), once, and one line says so. Never while the coordinator's attempt still runs
+// (`takeover` is the way then), and never for another caller.
+function reclaimEnded(run, caller = callerIdentity()) {
+  const o = run?.orchestrator;
+  if (o?.agent !== "delegated-agent" || caller.kind !== "session") return;
+  const parent = runById(o.parentRun);
+  const coordinator = parent ? loadTask(parent, o.parentTask) : null;
+  if (!coordinator?.coordinator || !coordinator.pid || !sameLauncher(parent.orchestrator, caller.record)) return;
+  if (relayAlive(coordinator.pid, coordinator.startedAt, coordinator.outDir) || isParked(parent, coordinator) || interruptHeld(coordinator)) return;
+  reparentRun(run, parent.orchestrator, actorOf(caller));
+  process.stderr.write(`orch: run ${run.id} was created by coordinator ${o.parentTask} of run ${parent.id}, which has ended: it is now yours, and its tasks report to you (takenOverFrom in its run.json)\n`);
 }
 
 // --adopt: refused on the user's runs and while an owner remains; otherwise the caller becomes the

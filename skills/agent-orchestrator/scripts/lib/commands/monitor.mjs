@@ -231,11 +231,12 @@ function reviewsDue(run, tasks, now = Date.now()) {
 // items, so an item whose agent is not running reaches the agent above instead of waiting unseen.
 // Each item names its run, task and shown name, and its reason says whom it passed. Results awaiting
 // review count: nobody below reads them. Items for the user (a usage limit, `ask --user`, or an agent
-// at the top that is gone) are left out.
+// at the top that is gone) are left out. A run taken over from a task (`takeover`, which records
+// `takenOverFrom`) still counts as below it, and its items, which go to the session now, pass up too.
 function passedUp(run, roots) {
   const below = new Map(); // "run/task" -> the runs that task created
   for (const r of listRuns()) {
-    const o = r.orchestrator;
+    const o = r.takenOverFrom?.parentTask ? r.takenOverFrom : r.orchestrator;
     if (!o?.parentRun || !o.parentTask) continue;
     const key = `${o.parentRun}/${o.parentTask}`;
     below.set(key, [...(below.get(key) || []), r]);
@@ -247,13 +248,15 @@ function passedUp(run, roots) {
     for (const nested of below.get(`${parentRun}/${id}`) || []) {
       if (seen.has(nested.id)) continue;
       seen.add(nested.id);
+      // Passed up, or addressed to the session that took the run over.
+      const reaches = (to) => to.to === "agent" && (to.passed.length > 0 || (Boolean(nested.takenOverFrom) && !to.agentTask));
       for (const record of listTaskRecords(nested)) {
         if (!record.pid) continue;
         const row = record.closedAt ? null : describe(nested, record);
         const item = row && taskAttention(row, false, { review: true });
         if (item && item.kind !== "held") {
           const to = addresseeOf(nested, record, row, item);
-          if (to.to === "agent" && to.passed.length) {
+          if (reaches(to)) {
             items.push({ ...item, run: nested.id, task: record.id, name: shownName(record), attempt: row.attempt, reason: `${item.reason} (passed on: ${to.passed.join("; ")})`, passed: to.passed });
           }
         }
@@ -261,7 +264,7 @@ function passedUp(run, roots) {
         const heldItem = row && heldAttention(row, false);
         if (heldItem) {
           const to = addresseeOf(nested, record, row, heldItem);
-          if (to.to === "agent" && to.passed.length) {
+          if (reaches(to)) {
             heldItems.push({ ...heldItem, run: nested.id, runDir: nested.dir, task: record.id, name: shownName(record), attempt: row.attempt, held: row.held, reason: `${heldItem.reason} (passed on: ${to.passed.join("; ")})`, passed: to.passed });
           }
         }
@@ -350,9 +353,13 @@ export async function cmdWait(args, resumed = null) {
     if (record.closedAt || acceptedNow(record) || record.decisionResolvedAttempt === t.attempt) return false;
     return t.state !== "needs-decision" || record.decisionSeenAttempt !== t.attempt;
   };
+  // The runs taken over from this run's coordinators (`takeover`) report to this session: its wait
+  // keeps them live (sessionAbsence), runs while their tasks run, and wakes for their items.
+  const takenOver = () => (main && !ids.length ? listRuns().filter((r) => r.takenOverFrom?.parentRun === run.id) : []);
   for (;;) {
     const checkedAt = Date.now();
-    if (main) noteMainWait(run, checkedAt);
+    const adopted = takenOver();
+    if (main) for (const r of [run, ...adopted]) noteMainWait(r, checkedAt);
     let tasks = snapshot().filter((t) => ids.length ? ids.includes(t.id) : !["prepared", "closed"].includes(t.state));
     const sessionMessages = main ? unreadSessionMessages(run) : [];
     const sessionInboxOpen = main && !ids.length && hasOpenSessionInbox(run);
@@ -391,7 +398,8 @@ export async function cmdWait(args, resumed = null) {
     const newAttention = claimedHolds.length > 0 || baseItems.some((item) => !previous.has(key(item))) || changed.length > 0;
     previous = new Set(baseItems.map(key));
     const running = tasks.filter((t) => t.state === "running");
-    const done = (tasks.length > 0 && running.length === 0 && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (!args.all && finishedNow.length > 0);
+    const runningBelow = adopted.flatMap((r) => listTasks(r).filter((t) => t.state === "running").map((t) => ({ run: r, t })));
+    const done = (tasks.length > 0 && running.length === 0 && runningBelow.length === 0 && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (!args.all && finishedNow.length > 0);
     // A finish notice about a task this wait watches is no reason to wake: the finished result
     // wakes it (exit 0) and names the task. The notice stays unread for the hook or `inbox`.
     const message = wake.check((m) => m.kind === "finished" && m.about?.run === run.id && tasks.some((t) => t.id === m.about.task));
@@ -473,6 +481,14 @@ export async function cmdWait(args, resumed = null) {
         if (task.outDir) files.push(path.join(task.outDir, "result.json"));
       }
       files.push(noticesFile(run));
+      for (const r of adopted) {
+        for (const task of listTaskRecords(r)) {
+          const dir = path.join(r.dir, "tasks", task.id);
+          files.push(path.join(dir, QUESTIONS_FILE), path.join(dir, "task.json"));
+          if (task.outDir) files.push(path.join(task.outDir, "result.json"));
+        }
+      }
+      for (const { run: r, t } of runningBelow) if (t.phase !== "parked") pids.push(loadTask(r, t.id)?.pid);
       for (const task of tasks) {
         // Parked tasks remain running without a relay. A dead PID only asks Node
         // for another snapshot; it never decides whether any task has finished.

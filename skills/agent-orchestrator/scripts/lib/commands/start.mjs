@@ -271,6 +271,8 @@ function prepareStart(args, extra = {}) {
   const run = loadRun(args._[0]);
   const id = validTask(args._[1]);
   const previous = loadTask(run, id);
+  // A coordinator taken over (`takeover`) has ended for good: nothing starts it again.
+  if (previous?.takenOver) refuse(`task ${id} was taken over at ${previous.takenOver.at}, so it never runs again; start a new task instead`, 2);
   const hasModelOverride = args.model !== undefined || args.effort !== undefined
     || passthrough.some((arg) => arg === "--model" || arg.startsWith("--model=") || arg === "--effort" || arg.startsWith("--effort="));
   if (args.coordinator) {
