@@ -358,6 +358,17 @@ export function senderName(run, message) {
   return o.parentRun && o.parentTask ? `task ${o.parentRun}/${o.parentTask}` : "the launching session";
 }
 
+// Whether `to`, a question's addressee, is "agent:<run>/<task>" for a coordinator that was taken over.
+function takenOverAgent(to) {
+  const m = /^agent:([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(String(to || ""));
+  if (!m) return false;
+  try {
+    return Boolean(JSON.parse(fs.readFileSync(path.join(RUNS_DIR, m[1], "tasks", m[2], "task.json"), "utf8"))?.takenOver);
+  } catch {
+    return false;
+  }
+}
+
 // The task's messages for its row from describe(): counts; every unread one, oldest first, with who
 // sent it, for the dashboard's queue and the row's tooltip; when the agent reads them (`delivery`,
 // readsWhen); the latest messages for the thread; and `question`, the oldest question of a running
@@ -369,13 +380,16 @@ export function inboxFields(run, task, row) {
   const sent = fs.existsSync(path.join(dir, INBOX_FILE));
   if (!asked && !sent) return {};
   const messages = sent ? readInbox(dir) : [];
-  const open = asked ? openQuestions(readQuestions(dir), messages, row.attempt) : [];
+  const questions = asked ? readQuestions(dir) : [];
+  // A question to a coordinator whose job its launcher took back (`takeover`) is the session's now.
+  const handed = questions.filter((q) => q.kind !== "todo" && q.attempt === row.attempt && !q.withdrawnAt && takenOverAgent(q.to) && !answerOf(q, messages));
+  const open = [...(asked ? openQuestions(questions, messages, row.attempt) : []), ...handed].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
   // Each question keeps its own addressee. `question`, which the lane shows, is the oldest open
   // question for the user, else the oldest for the session; `sessionQuestion`, which wakes the
   // session's `wait`, is the oldest open question for the session. `open` counts that addressee's.
   const brief = (list) => ({ id: list[0].id, time: list[0].time, text: list[0].question.slice(0, 2000), options: list[0].options || [], recommend: list[0].recommend || null, open: list.length, to: list[0].to });
   const forUser = open.filter((q) => q.to === "user");
-  const forSession = open.filter((q) => q.to === "orchestrator");
+  const forSession = open.filter((q) => q.to !== "user");
   const question = {
     ...(open.length ? { question: brief(forUser.length ? forUser : forSession) } : {}),
     ...(forSession.length ? { sessionQuestion: brief(forSession) } : {}),

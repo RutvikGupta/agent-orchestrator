@@ -18,7 +18,7 @@ import { resumeLock } from "../steer.mjs";
 import { phaseMap, reviewRoundsOf } from "../lifecycle.mjs";
 import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
-import { guard, recordChange } from "../ownership.mjs";
+import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { gitHttpsEnv, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, lowerCeiling, modelFor, readPolicy, strongerThan, tierText } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
@@ -271,6 +271,8 @@ function prepareStart(args, extra = {}) {
   const run = loadRun(args._[0]);
   const id = validTask(args._[1]);
   const previous = loadTask(run, id);
+  // A coordinator taken over (`takeover`) has ended for good: nothing starts it again.
+  if (previous?.takenOver) refuse(`task ${id} was taken over at ${previous.takenOver.at}, so it never runs again; start a new task instead`, 2);
   const hasModelOverride = args.model !== undefined || args.effort !== undefined
     || passthrough.some((arg) => arg === "--model" || arg.startsWith("--model=") || arg === "--effort" || arg.startsWith("--effort="));
   if (args.coordinator) {
@@ -403,6 +405,7 @@ function prepareStart(args, extra = {}) {
   const launch = (owner = () => {}, locked = false) => {
     // Other starts may have changed the run while this one waited for the machine lock.
     const current = loadTask(run, id) || prev;
+    if (current.takenOver) refuse(`task ${id} was taken over at ${current.takenOver.at}, so it never runs again; start a new task instead`, 2);
     if (!args.check && relayAlive(current.pid, current.startedAt, current.outDir)) refuse(`task ${id} is already running`);
     // Another start that began and ended meanwhile: this one was validated against the attempt before.
     if ((current.attempt || 0) !== (prev.attempt || 0)) refuse(`task ${id} was started meanwhile, in attempt ${current.attempt}, so this start started nothing; run \`status\` to see it`);
@@ -595,6 +598,8 @@ function prepareStart(args, extra = {}) {
     if (parkClaim) Object.assign(task, endedSince(since, loadTask(run, id)) || {});
     saveTask(run, task);
     parkClaim?.done(task);
+    // A coordinator running again gets back the runs its launcher used while it had ended.
+    if (isCoordinator && !task.closedAt && !task.stoppedAt) returnReclaimed(run, id);
     // Started once the record is saved, so the watcher always reads this attempt. A delegated task
     // and a task that started tasks get one: when its attempt ends parked, the watcher starts its
     // park watcher (park.mjs).

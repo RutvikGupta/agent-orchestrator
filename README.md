@@ -421,6 +421,7 @@ usage. `RUN` is a run id, a run directory, or `latest`.
 | `nap` | Sleep that returns when a message arrives |
 | `stop` | Terminate a running task and the tasks below it |
 | `close` | Stop tasks and mark them closed |
+| `takeover` | Take a job back from a coordinator: end its session only, keep every task it started running, and hand them to you |
 | `rename` | Give a task a name that the views show in place of its id |
 
 ### Review and land

@@ -63,6 +63,7 @@ success). These rules hold at every level, main or delegated:
   each agent with independent parts or slow side work to delegate them (`start` appends how).
 - **Use a coordinator** (`$ORCH start <run> <task> --coordinator`) from a main session (depth 0)
   for a multi-task job so it stays quiet; never for a single task (`references/coordinator.md`).
+  To run the job yourself again, `$ORCH takeover <run> <task>` keeps its tasks running.
 
 **Inside a delegated agent** (`AGENT_ORCH_DEPTH` is set, and not a coordinator), also:
 

@@ -68,7 +68,8 @@ its agents before finishing, and ends with a fixed hand-back.
   session's transcript has no readable model, `start` refuses and says why.
 - **Still a task of its parent run.** It shows on the board and in `status` as `coordinator` with
   its model, its spend is priced by its model in `stats` and `cost`, its result returns through
-  `wait` and `result`, and `stop` or `close` on it stops the tasks it started too.
+  `wait` and `result`, and `stop` or `close` on it stops the tasks it started too. `takeover` does
+  not (see "Taking a job back").
 - **Advisory environment guards.** Depth and coordinator standing are read from the process
   environment, so these caps are advisory against a process that edits its own environment.
 - **No long-lived background commands across a turn end.** Never leave a long-lived background
@@ -76,3 +77,41 @@ its agents before finishing, and ends with a fixed hand-back.
   (`start --agent command`), because a turn that ends on it reads no message. If a coordinator does
   end its turn on one, arriving messages interrupt and resume it at once rather than waiting on the
   main session.
+
+## Taking a job back
+
+Take the job back when the coordinator misbehaves (it loops, ignores steering, or spends too much),
+or when the user wants the main session to run the job itself. `stop` and `close` would also stop
+every task it started; `takeover` keeps them:
+
+```bash
+$ORCH takeover <run> <coordinator-task>      # alias: hijack
+```
+
+- Only the session that launched the run, or the user at a terminal, may run it, and only on a
+  coordinator task. Anything else is refused and nothing changes.
+- It ends the coordinator's own session and nothing else. The coordinator reads `stopped`, taken
+  over, and is closed. No retry, park wake, message or `start` runs it again.
+- Every task it started keeps running and is yours: in its own run, and in each run it created.
+  Those runs are re-parented to you: `run.json` names your session as the launcher and keeps the
+  coordinator in `takenOverFrom`. The runs below them stay as they are.
+- From then on, their finish notices, `ask` questions, `tell` notes and decisions come to you, as
+  from tasks you started. The questions they had already asked the coordinator are yours too. Your
+  `wait <run>` wakes for all of them, including those in the re-parented runs: each open question
+  wakes it until you answer with `send`, and an unread result ends it, as for your own tasks. It
+  runs while any of them runs. A task the coordinator started in a run that one of its tasks created
+  reports to that task.
+- It prints a hand-over (`--json` gives the same data): the coordinator's last report or activity,
+  its plans, each task it started (run, agent, tier, state, branch or folder), the questions they
+  asked it, the messages left unread in its inbox (shown once, then marked read), and the next
+  commands. Start the `wait` it names in the background, then review what it lists.
+- On a coordinator that has already ended, it does the same, without the stop.
+
+Without `takeover`, once a coordinator has ended, your first changing command in a run it created
+(`start`, `send`, `rework`, `accept` and so on; not `wait`, `status` or `result`) re-parents that
+run to you the same way, marked `auto` in `takenOverFrom`, and prints one line saying so. It never
+does so while the coordinator still runs: use `takeover` then. When the coordinator runs again (you
+resume it, or a retry or park wake does), it gets those runs back, with one line saying so; the
+tasks you started there meanwhile keep reporting to you. A `takeover` is final.
+
+Depth and tier limits do not change: each task keeps the depth and tier it was started with.

@@ -99,13 +99,16 @@ export function statusText(run, tasks, notices = unseenNotices(run)) {
   ].join("\n");
 }
 
-// Runs that this run's tasks started in turn.
+// Runs that this run's tasks started in turn, and those taken over from them (`takeover`).
 function nestedLines(run, names = new Map()) {
-  const kids = listRuns().filter((r) => r.orchestrator?.parentRun === run.id);
+  const kids = listRuns().filter((r) => r.orchestrator?.parentRun === run.id || r.takenOverFrom?.parentRun === run.id);
   if (!kids.length) return [];
   return [
     "nested runs (started by this run's tasks):",
-    ...kids.map((r) => `  ${names.get(r.orchestrator.parentTask) || r.orchestrator.parentTask || "?"} → ${r.id}: ${totalsText(totals(listTasks(r)))}  (status: node ${CLI_PATH} status ${r.id})`),
+    ...kids.map((r) => {
+      const from = r.orchestrator?.parentRun === run.id ? r.orchestrator : r.takenOverFrom;
+      return `  ${names.get(from.parentTask) || from.parentTask || "?"} → ${r.id}${from === r.orchestrator ? "" : " (taken over: yours now)"}: ${totalsText(totals(listTasks(r)))}  (status: node ${CLI_PATH} status ${r.id})`;
+    }),
   ];
 }
 
@@ -119,7 +122,8 @@ function whyLines(tasks) {
 function orchestratorLabel(run) {
   const o = run.orchestrator;
   if (!o?.agent) return "";
-  return ` · launched by ${o.agent}${o.sessionId ? ` session ${o.sessionId.slice(0, 8)}` : ""}`;
+  const from = run.takenOverFrom?.parentTask ? ` (taken over from coordinator ${run.takenOverFrom.parentTask} of run ${run.takenOverFrom.parentRun})` : "";
+  return ` · launched by ${o.agent}${o.sessionId ? ` session ${o.sessionId.slice(0, 8)}` : ""}${from}`;
 }
 
 const COLORS = { running: 33, "needs-decision": 35, completed: 32, failed: 31, timeout: 31, stalled: 31, stopped: 90, aborted: 31, prepared: 90, closed: 90, idle: 90, ended: 90 };
