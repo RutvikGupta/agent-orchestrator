@@ -19,6 +19,7 @@ import { phaseMap, reviewRoundsOf } from "../lifecycle.mjs";
 import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
+import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { gitHttpsEnv, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, lowerCeiling, modelFor, readPolicy, strongerThan, tierText } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
@@ -66,9 +67,9 @@ export async function cmdStart(args) {
         const g = guard(run, resume ? `resume task ${prev.id} of run ${run.id}` : `start a task in run ${run.id}`, { adopt: args.adopt, refused: prev ? [prev.id] : [] });
         prepared = { run, g, resume, launch: prepareStart({ ...args, admissionDeadline: until, admissionCancel: cancel }, resume ? { resumedBy: g.actor } : {}) };
       }
-      const { task, text } = prepared.launch();
+      const { task, text, warnings = [] } = prepared.launch();
       if (prepared.resume) recordChange(prepared.run, prepared.g, { task: task.id, attempt: task.attempt, action: "resumed" });
-      emit(args, task, text);
+      emit(args, args.agent === COMMAND_AGENT ? task : { ...task, warnings }, text);
       return;
     } catch (error) {
       // A start stopped while it held the machine lock lost it: validate again, as startTask does.
@@ -419,7 +420,7 @@ function prepareStart(args, extra = {}) {
     }
     owner();
     // Every check has passed: a check run starts nothing.
-    if (args.check) return { task: null, text: `${id} can start` };
+    if (args.check) return { task: null, text: `${id} can start`, warnings: [] };
 
     // Resolve a coordinator's model and effort fresh after admission, right before recording and
     // launching, so a queued `--wait` start picks up any `/model` or `/effort` switch made meanwhile.
@@ -534,6 +535,7 @@ function prepareStart(args, extra = {}) {
       title: args.title ?? prev.title ?? null,
       relay,
       cd,
+      briefSource,
       readOnly: Boolean(args["read-only"]),
       offline,
       sandboxRequested: sandbox,
@@ -605,15 +607,25 @@ function prepareStart(args, extra = {}) {
     // park watcher (park.mjs).
     if (startedBy || fs.existsSync(path.join(taskDir(run, id), CHILDREN_FILE))) watchForFinish(run, task);
     if (startedBy) noteChild(run, id, attempt, startedBy);
+    const warnings = briefModeWarnings(briefText, {
+      agent: key,
+      readOnly: Boolean(args["read-only"]),
+      offline,
+      sandbox,
+      noPublish,
+    }).map((w) => w.message);
     const warn =
       (sharesRepo && !args["read-only"] ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
       (waitingWhy(args.why) ? `\n${waitingNote(run.id, id)}` : "");
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
       : null;
+    const modeLine = task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "";
+    const warningLines = warnings.map((w) => `\nwarning: ${w}`).join("");
     return {
       task,
-      text: `started ${id} → ${isCoordinator ? "coordinator" : key} ${launchModel} (${launchEffort ? `effort ${launchEffort}` : "default effort"}${isCoordinator ? ", coordinator" : tier ? `, ${tier} tier` : ""}, ${task.readOnly ? "read-only" : "write"}${task.readOnly ? "" : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push"}${task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox"}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}${returnNote ? `\nnote: ${returnNote}` : ""}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
+      warnings,
+      text: `started ${id} → ${isCoordinator ? "coordinator" : key} ${launchModel} (${launchEffort ? `effort ${launchEffort}` : "default effort"}${isCoordinator ? ", coordinator" : tier ? `, ${tier} tier` : ""}, ${task.readOnly ? "read-only" : "write"}${task.readOnly ? "" : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push"}${task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox"}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${modeLine}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}${returnNote ? `\nnote: ${returnNote}` : ""}${warningLines}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
     };
   };
   // A new start never runs uncounted because another start holds the lock: it waits up to 30 seconds,

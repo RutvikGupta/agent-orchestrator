@@ -8,6 +8,7 @@ import { commandRuns, stuckOf, summarizeEvents } from "./events.mjs";
 import { formatElapsed, shortText } from "./format.mjs";
 import { attemptReasonOf } from "./lifecycle.mjs";
 import { asksDecision } from "./briefs.mjs";
+import { modeBlockedHint } from "./mode-warnings.mjs";
 import { readPlan } from "./plan.mjs";
 import { COMMAND_AGENT } from "./policy.mjs";
 import { commandText } from "./runs.mjs";
@@ -652,7 +653,8 @@ export function reportFields(run, task, row) {
   const prose = String(row.result?.finalMessage || "").split(/^[\t ]*```orch-result[\t ]*\r?$/m)[0];
   const reportLines = prose ? prose.split(/\r?\n/).length - (prose.endsWith("\n") ? 1 : 0) : 0;
   const hold = held(run, task, row);
-  const fields = { reportLines, report, scopeViolations: scopeViolations(run, task, row, report), health: health(task, row), stuck: stuck(run, task, row), ...(hold ? { held: hold } : {}) };
+  const modeHint = modeBlockedHint(run, task, { ...row, report }, resumeCommand);
+  const fields = { reportLines, report, scopeViolations: scopeViolations(run, task, row, report), health: health(task, row), stuck: stuck(run, task, row), ...(hold ? { held: hold } : {}), ...(modeHint ? { modeHint } : {}) };
   if (report?.decisions?.length && ["completed", "needs-decision"].includes(row.state)) {
     fields.state = "needs-decision";
     fields.decisions = report.decisions.map((decision) => {
@@ -674,8 +676,9 @@ const TIER_EVERY_ATTEMPT = new Set(["codex", "gemini"]);
 
 // The command that resumes a task row's session with a delta brief, keeping its agent, its Codex
 // or Gemini tier and its read-only mode, which `start` does not carry over by itself.
-export function resumeCommand(run, task) {
-  return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} ${task.coordinator ? "--coordinator" : `--agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}`}${task.mode?.split("+")[0] === "read-only" ? " --read-only" : ""} --brief <delta> -- --session ${task.session ? quote(task.session) : "<id>"}`;
+export function resumeCommand(run, task, { readOnly = task.mode?.split("+")[0] === "read-only", brief = "<delta>" } = {}) {
+  const briefArg = brief === "<delta>" || brief === "<same>" ? brief : quote(brief);
+  return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} ${task.coordinator ? "--coordinator" : `--agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}`}${readOnly ? " --read-only" : ""} --brief ${briefArg} -- --session ${task.session ? quote(task.session) : "<id>"}`;
 }
 
 export function heldHint(runId, taskId, label, hold) {
@@ -694,6 +697,7 @@ export function reportHints(run, tasks, { heldIds = null } = {}) {
     if (task.health === "silent") lines.push(`${label}: silent; quiet for ${formatElapsed(task.quietMs)}`);
     if (task.held && (heldIds === null || heldIds.has(task.id))) lines.push(heldHint(run.id, task.id, label, task.held));
     if (task.health === "transient-error") lines.push(`${label}: transient error; resume with: ${resumeCommand(run, task)}`);
+    if (task.modeHint) lines.push(`${label}: ${task.modeHint.line}`);
     if (task.scopeViolations?.length) lines.push(`${label}: scope violations: ${task.scopeViolations.join(", ")}`);
     if (task.reportLines > 60) lines.push(`${label}: long report (${task.reportLines} lines)`);
     if (task.report?.invalid) lines.push(`${label}: invalid orch-result report: ${task.report.error}`);

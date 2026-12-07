@@ -305,7 +305,7 @@ function dispatchWave(args, until = null) {
         lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier)` : ""}, ${how.where}`);
         continue;
       }
-      const { task, text } = startTask(
+      const { task, text, warnings = [] } = startTask(
         {
           _: [run.dir, entry.id],
           agent: entry.agent,
@@ -320,7 +320,7 @@ function dispatchWave(args, until = null) {
         },
         { plan: entry },
       );
-      started.push({ id: entry.id, pid: task.pid, cd: task.cd, branch: task.worktree?.branch || null });
+      started.push({ id: entry.id, pid: task.pid, cd: task.cd, branch: task.worktree?.branch || null, ...(warnings.length ? { warnings } : {}) });
       reserved.push(entry);
       lines.push(text.split("\n").filter((l) => !l.startsWith("next:")).join("\n"));
     } catch (error) {
