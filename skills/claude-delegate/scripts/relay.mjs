@@ -829,6 +829,21 @@ function gitPathIsExcluded(root, path, excluded, foldedExcluded) {
     (foldedExcluded.has(asciiFold(path)) && excluded.has(gitPathKey(root, join(root, path))));
 }
 
+function gitHeadTree(cwd) {
+  const tree = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD^{tree}"], {
+    cwd, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", windowsHide: true,
+  });
+  if (tree.status === 0 && tree.stdout.trim()) return `tree:${tree.stdout.trim()}`;
+  const sym = spawnSync("git", ["symbolic-ref", "-q", "HEAD"], {
+    cwd, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", windowsHide: true,
+  });
+  const head = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], {
+    cwd, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", windowsHide: true,
+  });
+  if (sym.status === 0 && head.status === 1 && !String(head.stderr || "").trim()) return "unborn";
+  return null;
+}
+
 function gitTripwireState(cwd, excludedPaths) {
   const root = gitRepoRoot(cwd);
   if (root === null) return null;
@@ -836,11 +851,14 @@ function gitTripwireState(cwd, excludedPaths) {
   if (entries === null) return null;
   const excluded = new Set(excludedPaths.map((path) => gitPathKey(root, path)));
   const foldedExcluded = new Set([...excluded].map(asciiFold));
-  return entries.flatMap((entry) => [
-    [entry.status, "path", entry.path],
-    ...(entry.origin === null ? [] : [[entry.status.replace(/[^RC]/g, " "), "origin", entry.origin]]),
-  ]
-    .filter(([, , path]) => !gitPathIsExcluded(root, path, excluded, foldedExcluded)));
+  return {
+    headTree: gitHeadTree(cwd),
+    entries: entries.flatMap((entry) => [
+      [entry.status, "path", entry.path],
+      ...(entry.origin === null ? [] : [[entry.status.replace(/[^RC]/g, " "), "origin", entry.origin]]),
+    ]
+      .filter(([, , path]) => !gitPathIsExcluded(root, path, excluded, foldedExcluded))),
+  };
 }
 
 function pathFingerprint(absolutePath) {
@@ -967,10 +985,14 @@ function readOnlyVerdict(beforeTree, afterTree, beforeFingerprints) {
   // only when nothing is proven AND coverage is incomplete is the answer genuinely unknown.
   // Collapsing that last case to false is the false assurance a tripwire must never give.
   const changed = changedDirtyPaths(beforeFingerprints);
+  const headMoved =
+    beforeTree !== null && afterTree !== null &&
+    beforeTree.headTree !== null && afterTree.headTree !== null &&
+    beforeTree.headTree !== afterTree.headTree;
   const porcelainMoved =
-    beforeTree !== null && afterTree !== null && JSON.stringify(beforeTree) !== JSON.stringify(afterTree);
-  if (porcelainMoved || changed.changed.length > 0) return true;
-  if (beforeTree === null || afterTree === null || !changed.complete) return null;
+    beforeTree !== null && afterTree !== null && JSON.stringify(beforeTree.entries) !== JSON.stringify(afterTree.entries);
+  if (headMoved || porcelainMoved || changed.changed.length > 0) return true;
+  if (beforeTree === null || afterTree === null || beforeTree.headTree === null || afterTree.headTree === null || !changed.complete) return null;
   return false;
 }
 

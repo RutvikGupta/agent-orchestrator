@@ -32,6 +32,7 @@ if (args[0] === "--version") {
     process.exitCode = 7;
   } else {
     if (mode === "edit") fs.writeFileSync(process.env.FAKE_EDIT_PATH || "changed.txt", "changed");
+    if (mode === "switch-branch") require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.FAKE_BRANCH]);
     if (mode === "index-only") require("node:child_process").execFileSync("git", [
       "update-index", "--cacheinfo", "100644," + process.env.FAKE_INDEX_BLOB + "," + process.env.FAKE_EDIT_PATH,
     ]);
@@ -562,4 +563,45 @@ test("no-edit runs with --force, denies repo writes, trips on checkout edits, an
   assert.equal(f.result().status, "failed");
   assert.equal(f.result().readOnlyViolation, true);
   assert.match(f.result().error, /no-edit violation/);
+});
+
+test("no-edit trips on a clean revision switch and refuses launch on git lookup errors", (t) => {
+  // Clean branch switch leaves git status empty, but changes HEAD^{tree}.
+  const f = fixture(t);
+  execFileSync("git", ["-C", f.cwd, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", f.cwd, "config", "user.name", "Test"]);
+  fs.writeFileSync(path.join(f.cwd, "tracked.txt"), "base content\n");
+  execFileSync("git", ["-C", f.cwd, "add", "tracked.txt"]);
+  execFileSync("git", ["-C", f.cwd, "commit", "-q", "-m", "base"]);
+  const baseBranch = execFileSync("git", ["-C", f.cwd, "rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).trim();
+  execFileSync("git", ["-C", f.cwd, "checkout", "-q", "-b", "other"]);
+  fs.writeFileSync(path.join(f.cwd, "tracked.txt"), "different content\n");
+  execFileSync("git", ["-C", f.cwd, "add", "tracked.txt"]);
+  execFileSync("git", ["-C", f.cwd, "commit", "-q", "-m", "other"]);
+  execFileSync("git", ["-C", f.cwd, "checkout", "-q", baseBranch]);
+
+  const switched = f.run(["--no-edit", "--sandbox", "disabled"], {
+    env: { FAKE_MODE: "switch-branch", FAKE_BRANCH: "other" },
+  });
+  assert.equal(switched.status, 1);
+  assert.equal(f.result().status, "failed");
+  assert.equal(f.result().readOnlyViolation, true);
+  assert.equal(execFileSync("git", ["-C", f.cwd, "status", "--porcelain"], { encoding: "utf8" }), "");
+
+  // A git lookup error (e.g. dubious ownership) must refuse --no-edit before launching Cursor.
+  const g = fixture(t);
+  const badBin = path.join(g.root, "bad-git-bin");
+  fs.mkdirSync(badBin);
+  fs.writeFileSync(
+    path.join(badBin, "git"),
+    "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /repo' >&2\nexit 128\n",
+    { mode: 0o755 },
+  );
+  const refused = g.run(["--no-edit", "--sandbox", "disabled"], {
+    env: { PATH: `${badBin}${path.delimiter}${process.env.PATH}` },
+  });
+  assert.notEqual(refused.status, 0);
+  assert.equal(fs.existsSync(g.invocation), false, "agent must not launch when checkout boundary is unknown");
+  assert.equal(g.result().status, "failed");
+  assert.match(g.result().error, /dubious ownership|checkout boundary/i);
 });

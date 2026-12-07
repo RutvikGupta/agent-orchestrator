@@ -115,9 +115,28 @@ function permissionRules(config, file, requireBoth) {
   return { allow: rules("allow"), deny: rules("deny") };
 }
 
+function inspectGitRoot(cwd) {
+  const root = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+    ...gitOptions(cwd),
+    env: { ...process.env, LC_ALL: "C", LANG: "C" },
+  });
+  if (root.error) {
+    return { ok: false, root: null, error: `cannot determine whether ${cwd} is a git checkout (${root.error.message}); refusing --no-edit without a known checkout boundary` };
+  }
+  if (root.status === 0) {
+    const top = root.stdout.trimEnd();
+    return top
+      ? { ok: true, root: top }
+      : { ok: false, root: null, error: `cannot determine git checkout root for ${cwd}; refusing --no-edit without a known checkout boundary` };
+  }
+  const detail = String(root.stderr || "").trim();
+  if (/not a git repository/i.test(detail)) return { ok: true, root: null };
+  return { ok: false, root: null, error: `cannot determine whether ${cwd} is a git checkout (${detail || `git exited ${root.status}`}); refusing --no-edit without a known checkout boundary` };
+}
+
 function gitRoot(cwd) {
-  const root = spawnSync("git", ["rev-parse", "--show-toplevel"], gitOptions(cwd));
-  return root.status === 0 ? root.stdout.trimEnd() : null;
+  const checked = inspectGitRoot(cwd);
+  return checked.ok ? checked.root : null;
 }
 
 function projectConfigs(cwd, root) {
@@ -394,7 +413,8 @@ async function relay(opts, brief) {
   signals.forEach((signal, i) => process.on(signal, handlers[i]));
   const setStop = (stop) => { stopChild = stop; };
 
-  const root = gitRoot(opts.cd);
+  const gitChecked = inspectGitRoot(opts.cd);
+  const root = gitChecked.ok ? gitChecked.root : null;
   const excludes = gitExcludes(root, artifacts);
   const tripwire = Boolean(opts.readOnly || opts.noEdit);
   const before = tripwire ? gitStatus(opts.cd, root, excludes) : null;
@@ -448,6 +468,7 @@ async function relay(opts, brief) {
   let signal = null;
   let error;
   try {
+    if (opts.noEdit && !gitChecked.ok) throw new Error(gitChecked.error);
     const env = prepareConfig(configDir, opts, root, result.projectConfigPaths);
     // The native project loader replaces permission arrays. Use the merged profile instead.
     const useMergedConfig = "--disable-project-configs";

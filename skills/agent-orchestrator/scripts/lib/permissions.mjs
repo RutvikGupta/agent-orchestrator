@@ -107,18 +107,42 @@ function networkRelayArgs(key, relay, readOnly, offline) {
   return { network: "on", args: ["--allow-domain", "*", "--allow-go-tls", ...writeDirArgs(TOOL_WRITE_DIRS), ...deny.flatMap((r) => ["--deny", r])], note: null };
 }
 
+// Inspect whether `cd` is inside a git checkout, distinguishing a confirmed non-git directory
+// ("not a git repository") from a git lookup error (such as dubious ownership or a missing git
+// binary). `--no-edit` fails closed when the checkout boundary cannot be determined.
+export function inspectGitCheckout(cd) {
+  if (!cd) return { ok: true, inRepo: false, roots: [] };
+  const r = spawnSync("git", ["-C", cd, "rev-parse", "--show-toplevel"], {
+    encoding: "utf8",
+    timeout: 5000,
+    env: { ...process.env, LC_ALL: "C", LANG: "C" },
+  });
+  if (r.error) {
+    return { ok: false, inRepo: false, roots: [], error: `cannot determine whether ${cd} is a git checkout (${r.error.message}); refusing --no-edit without a known checkout boundary` };
+  }
+  if (r.status === 0) {
+    const top = r.stdout.trim();
+    if (!top) return { ok: false, inRepo: false, roots: [], error: `cannot determine git checkout root for ${cd}; refusing --no-edit without a known checkout boundary` };
+    const roots = [path.resolve(top)];
+    try { roots.push(fs.realpathSync(top)); } catch {}
+    return { ok: true, inRepo: true, roots: [...new Set(roots.map((p) => p.replaceAll("\\", "/")))] };
+  }
+  const detail = String(r.stderr || "").trim();
+  if (/not a git repository/i.test(detail)) return { ok: true, inRepo: false, roots: [] };
+  return { ok: false, inRepo: false, roots: [], error: `cannot determine whether ${cd} is a git checkout (${detail || `git exited ${r.status}`}); refusing --no-edit without a known checkout boundary` };
+}
+
+export function noEditCheckoutError(cd) {
+  const checked = inspectGitCheckout(cd);
+  return checked.ok ? null : checked.error;
+}
+
 // The resolved (and realpath, when symlinked) root of the git checkout holding `cd`, or [] when
-// `cd` is not inside a git repository. Used by --no-edit to deny file-edit tools on the checkout
-// while keeping writes allowed under temp folders and paths outside any git checkout.
+// `cd` is confirmed outside any git repository. Throws if git cannot determine the boundary.
 export function gitCheckoutRoots(cd) {
-  if (!cd) return [];
-  const r = spawnSync("git", ["-C", cd, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 5000 });
-  if (r.status !== 0) return [];
-  const top = r.stdout.trim();
-  if (!top) return [];
-  const roots = [path.resolve(top)];
-  try { roots.push(fs.realpathSync(top)); } catch {}
-  return [...new Set(roots.map((p) => p.replaceAll("\\", "/")))];
+  const checked = inspectGitCheckout(cd);
+  if (!checked.ok) throw new Error(checked.error);
+  return checked.roots;
 }
 
 // Claude file-edit deny rules for --no-edit: block Edit, Write and NotebookEdit inside the checkout.
