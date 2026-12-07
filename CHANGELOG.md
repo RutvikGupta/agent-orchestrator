@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A running coordinator owns the run it is a task of and the runs below it, so it can rework,
+  start, accept, integrate and close tasks its launcher started there. `close --all` skips its
+  own task, and its `wait` leaves its own hold notice for the launcher.
+- A message or a finish note that reaches a coordinator while it is idle on its own background
+  command now interrupts and resumes it at once, with no `steer` from the main session. The
+  coordinator note tells it to run servers and browsers as command tasks.
+
 ## 3.0.0 - 2026-12-05
 
 - A main session can hand a whole job to a coordinator and stay free to answer the user.

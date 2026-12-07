@@ -274,6 +274,82 @@ test('coordinator has main-session standing (any tier, parallel limit 8, fresh n
   assert.match(afterExit.stderr, /stronger|ceiling/i);
 });
 
+test('a running coordinator manages its own run and its descendants and survives close --all', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('coord-owner');
+  const { env } = seedClaudeLauncher(f, run, 'claude-owner', [assistantEntry('claude-sonnet-5-5')]);
+  const unrelated = await f.newRun('unrelated');
+  f.launchingSession(unrelated, 'claude-owner');
+  await f.start(run, 'worker', { env, flags: ['--read-only'] });
+  await f.finished(run, 'worker');
+  const workerEnv = { AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'worker' };
+  const nested = await f.newRun('from-worker', workerEnv);
+  const coord = await f.json([
+    'start', run.id, 'coord', '--coordinator', '--why', 'Manage existing tasks',
+    '--brief', f.brief('coord', { hold: true }),
+  ], { env });
+  await f.ready(coord);
+  const coordEnv = {
+    ...workerEnv, AGENT_ORCH_TASK: 'coord', AGENT_ORCH_COORDINATOR: '1',
+    AGENT_ORCH_COORDINATOR_ATTEMPT: String(coord.attempt),
+  };
+
+  const accept = ['accept', run.id, 'worker'];
+  await f.command(accept, { code: 4, env: workerEnv });
+  await f.command(accept, { code: 4, env: { ...coordEnv, AGENT_ORCH_COORDINATOR_ATTEMPT: '0' } });
+  await f.command(accept, { env: coordEnv });
+  assert.deepEqual(readJson(f.taskFile(run, 'worker')).acceptedActor, {
+    agent: 'delegated-agent', run: run.id, task: 'coord',
+  });
+  await f.command(['worktree', unrelated.id, 'outside', '--no-prep'], { code: 4, env: coordEnv });
+
+  // A RUN directory can be an alias for this run or a separate copy carrying the same id.
+  const alias = path.join(f.root, 'run-link');
+  fs.symlinkSync(run.dir, alias, 'dir');
+  assert.equal((await f.json(['status', alias], { env: coordEnv })).ownership.mine, true);
+  const copy = path.join(f.root, 'archived-run');
+  fs.mkdirSync(copy);
+  fs.copyFileSync(path.join(run.dir, 'run.json'), path.join(copy, 'run.json'));
+  await f.command(['worktree', copy, 'outside', '--no-prep'], { code: 4, env: coordEnv });
+
+  // The same task id in a sibling's nested run is an ordinary close target.
+  await f.command(['worktree', nested.id, 'coord', '--no-prep'], { env: coordEnv });
+  assert.deepEqual((await f.json(['close', nested.id, '--all'], { env: coordEnv })).closed, ['coord']);
+  assert.deepEqual((await f.json(['close', run.id, '--all'], { env: coordEnv })).closed, ['worker']);
+  assert.ok(readJson(f.taskFile(run, 'worker')).closedAt);
+  assert.ok(!readJson(f.taskFile(run, 'coord')).closedAt);
+
+  f.release(coord);
+  assert.equal((await f.finished(run, 'coord')).state, 'completed');
+  await f.command(['worktree', run.id, 'late', '--no-prep'], { code: 4, env: coordEnv });
+});
+
+test('a coordinator waiting on its run claims a held sibling and leaves its own hold for the launcher', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('coord-hold-notice');
+  const { env } = seedClaudeLauncher(f, run, 'claude-holds', [assistantEntry('claude-sonnet-5-5')]);
+  await f.command(['worktree', run.id, 'worker', '--no-prep'], { env });
+  const worker = await f.start(run, 'worker', { env, config: { hold: true } });
+  await f.ready(worker);
+  const coord = await f.json([
+    'start', run.id, 'coord', '--coordinator', '--why', 'Manage the worker',
+    '--brief', f.brief('coord', { hold: true }),
+  ], { env });
+  await f.ready(coord);
+
+  const waitEnv = { ...env, AGENT_ORCH_HOLD_AFTER: '1ms' };
+  const coordEnv = {
+    ...waitEnv, AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: coord.id,
+    AGENT_ORCH_COORDINATOR: '1', AGENT_ORCH_COORDINATOR_ATTEMPT: String(coord.attempt),
+  };
+  const wait = ['wait', run.id, '--timeout', '100ms'];
+  const coordWait = await f.json(wait, { env: coordEnv, code: 5 });
+  assert.ok(coordWait.tasks.find((task) => task.id === coord.id)?.held);
+  assert.deepEqual(coordWait.attention.filter((a) => a.kind === 'held').map((a) => a.task), ['worker']);
+  const launcherWait = await f.json(wait, { env: waitEnv, code: 5 });
+  assert.deepEqual(launcherWait.attention.filter((a) => a.kind === 'held').map((a) => a.task), ['coord']);
+});
+
 test('coordinator refusals: delegated agent, nested coordinator, --agent/--tier, non-Claude host, missing model', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun('coord-refusals');

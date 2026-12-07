@@ -50,6 +50,11 @@ Inside the coordinator, `start` and `dispatch` work as in a main session:
 - Nesting depth and tier caps count from the coordinator as from a main session: the agents it
   starts are depth 1, run up to 6 at a time, and follow their own tier caps.
 - Standing never passes down: only the coordinator's own process has it.
+- While its attempt runs, it owns the run it is a task of and the runs below it, as its launcher
+  does: it can rework, start, accept, integrate and close that run's other tasks, including ones
+  the launcher started before it. It owns none of the launcher's other runs. There,
+  `close --all` skips its own task and `wait` leaves its own hold notice for the launcher.
+  To hand existing tasks over, start the coordinator in the same run and name them in its brief.
 
 The coordinator's brief gets a coordinator note in place of the delegated nesting note. It works
 through `SKILL.md` (plan, dispatch, review, integrate, pull request, bigger-PR review), must close
@@ -66,3 +71,8 @@ its agents before finishing, and ends with a fixed hand-back.
   `wait` and `result`, and `stop` or `close` on it stops the tasks it started too.
 - **Advisory environment guards.** Depth and coordinator standing are read from the process
   environment, so these caps are advisory against a process that edits its own environment.
+- **No long-lived background commands across a turn end.** Never leave a long-lived background
+  command (a server, a browser) running across a turn end; run it as a command task
+  (`start --agent command`), because a turn that ends on it reads no message. If a coordinator does
+  end its turn on one, arriving messages interrupt and resume it at once rather than waiting on the
+  main session.
