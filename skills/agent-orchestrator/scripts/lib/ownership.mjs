@@ -4,10 +4,10 @@
 // Code or Codex session, named by its session id; the user, for a run launched from a terminal; or,
 // for a nested run, the orch task whose agent ran `new` (its AGENT_ORCH_RUN and AGENT_ORCH_TASK),
 // whatever the root. A caller owns a run when it is that launcher, or owns the parent task's run, up
-// the chain: a main session manages all its descendants, a delegated agent its own runs and theirs,
-// never a sibling's or its parent's. The user, at a terminal (no session variables, and not inside an
-// orch task) or through the dashboard, may act on any run. Agent sessions may not act on the user's
-// runs; a caller whose identity cannot be read may act on an agent's run, and its owner is told.
+// the chain. A running coordinator also owns its containing run and that run's descendants.
+// The user, at a terminal (no session variables and outside an orch task) or through the dashboard,
+// may act on any run. Agent sessions may not act on the user's runs; a caller whose identity
+// cannot be read may act on an agent's run, and its owner is told.
 //
 // Every command is guarded unless it is open (OPEN_COMMANDS): a refusal exits 4 and changes nothing.
 // A run is orphaned when every owner up its chain has gone (its process ended, or its PID now runs
@@ -22,7 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, RUNS_DIR } from "./config.mjs";
-import { agentOfCommand, detectOrchestrator, exists, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
+import { agentOfCommand, detectOrchestrator, exists, isCoordinatorCaller, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
 import { die, parseDuration, readJson, writeJson } from "./util.mjs";
 import { SendError, deliverMessage } from "./commands/inbox.mjs";
 
@@ -449,8 +449,18 @@ function orphanState(links, broken) {
   return { orphaned, why: orphaned ? `${top.why}, and no owner has used the run since ${top.seenAt}` : null, recent };
 }
 
+// A RUN argument can be a directory. Scope coordinator standing to this state root even if a
+// different directory holds a run with the same id. Accept symlinks to the actual run.
+function coordinatorOwns(run, links, caller) {
+  if (caller.kind !== "task" || !links.some((l) => l.run.id === caller.record.parentRun) || !isCoordinatorCaller()) return false;
+  const dir = path.join(RUNS_DIR, run.id);
+  if (run.dir === dir) return true;
+  try { return fs.realpathSync(run.dir) === fs.realpathSync(dir); } catch { return false; }
+}
+
 // Who owns `run`, as seen by `caller`: `links` are the run and its parent runs up the chain, each
-// with its launcher; `matched` the link whose launcher the caller is (so `mine`); `userOwned` when
+// with its launcher; `matched` the link whose launcher the caller is. A running coordinator also
+// counts as `mine` when its containing run is in the chain. `userOwned` is true when
 // the chain's top run was launched from a terminal (or records no launcher). `orphaned`, `why` and
 // `recent` (orphanState) are worked out when first read, since they cost a `ps`.
 export function ownershipOf(run, caller = callerIdentity()) {
@@ -474,9 +484,10 @@ export function ownershipOf(run, caller = callerIdentity()) {
   // The user, at a terminal or through the dashboard, owns the runs it launched from a terminal.
   const userRun = (o) => caller.kind === "user" && (o?.agent === "terminal" || !o?.agent) && links.at(-1).launcher === o;
   const matched = links.find((l) => (me && sameLauncher(l.launcher, me)) || userRun(l.launcher)) || null;
+  const mine = Boolean(matched) || coordinatorOwns(run, links, caller);
   const top = links.at(-1).launcher;
   const userOwned = !broken && top?.agent !== "delegated-agent" && !AGENT_HOSTS.has(top?.agent);
-  const own = { run: run.id, caller, links, matched, mine: Boolean(matched), direct: links[0].launcher, top, userOwned, broken };
+  const own = { run: run.id, caller, links, matched, mine, direct: links[0].launcher, top, userOwned, broken };
   let state = null;
   const lazy = () => (state ??= own.mine || userOwned ? { orphaned: false, why: null, recent: null } : orphanState(links, broken));
   for (const key of ["orphaned", "why", "recent"]) Object.defineProperty(own, key, { get: () => lazy()[key], enumerable: true });
@@ -558,7 +569,7 @@ function refusalText(run, own, what, refused) {
 // leaves alone. Returns { actor, owned, own, adopted }: the actor to record, and whether the caller
 // owns the run (a change by anyone else leaves the owner a notice: recordChange). A refusal exits 4.
 // `ended`: also allow a run whose launching sessions have all ended (sessionsEnded), as `gc` does.
-// The command's own caller is checked once per run: a later call returns the same answer.
+// The command caches its decision per run unless it depends on a live coordinator attempt.
 const decisions = new Map();
 export function guard(run, what, { adopt = false, refused = [], caller = null, ended = false } = {}) {
   const ours = !caller;
@@ -571,7 +582,7 @@ export function guard(run, what, { adopt = false, refused = [], caller = null, e
   else if (adopt) g = adoptRun(run, own, actor, what);
   else if (mayAct(own) || (ended && sessionsEnded(own).ended)) g = { actor, owned: false, own, adopted: false };
   else die(refusalText(run, own, what, typeof refused === "function" ? refused() : refused), REFUSED);
-  if (ours) decisions.set(run.dir, g);
+  if (ours && (!own.mine || own.matched)) decisions.set(run.dir, g);
   return g;
 }
 

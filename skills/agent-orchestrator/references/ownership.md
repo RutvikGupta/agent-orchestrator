@@ -3,6 +3,12 @@
 Read this before you act on a run you did not launch, when a command refuses with exit 4, and when
 you find that you changed another session's task. The rule itself is in `SKILL.md`, "Guardrails".
 
+## When you are the coordinator
+
+While your coordinator attempt is running, you may manage every task in `AGENT_ORCH_RUN` and
+in runs below it, including tasks the launcher started before you. The launcher's other runs
+keep their usual owners. In your own run, `close --all` skips your coordinator task.
+
 ## What stays open
 
 A refusal (exit 4) changes nothing. Reading stays open: `status`, `wait`, `result`, `log`,

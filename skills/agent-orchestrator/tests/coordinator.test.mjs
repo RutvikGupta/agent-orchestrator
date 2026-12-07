@@ -303,6 +303,15 @@ test('a running coordinator manages its own run and its descendants and survives
   });
   await f.command(['worktree', unrelated.id, 'outside', '--no-prep'], { code: 4, env: coordEnv });
 
+  // A RUN directory can be an alias for this run or a separate copy carrying the same id.
+  const alias = path.join(f.root, 'run-link');
+  fs.symlinkSync(run.dir, alias, 'dir');
+  assert.equal((await f.json(['status', alias], { env: coordEnv })).ownership.mine, true);
+  const copy = path.join(f.root, 'archived-run');
+  fs.mkdirSync(copy);
+  fs.copyFileSync(path.join(run.dir, 'run.json'), path.join(copy, 'run.json'));
+  await f.command(['worktree', copy, 'outside', '--no-prep'], { code: 4, env: coordEnv });
+
   // The same task id in a sibling's nested run is an ordinary close target.
   await f.command(['worktree', nested.id, 'coord', '--no-prep'], { env: coordEnv });
   assert.deepEqual((await f.json(['close', nested.id, '--all'], { env: coordEnv })).closed, ['coord']);

@@ -254,9 +254,9 @@ reflect in at most three lines: **read `references/review.md`, "Reviewing a bigg
 
 ## Guardrails
 
-- **Only your own runs.** Act only on runs you launched and their nested runs, never on another
-  session's or the user's (one launched from a terminal). Commands that change a run refuse
-  another's (exit 4). Before you act on a run you did not launch, after an exit 4, or when you find
+- **Only your own runs.** You own runs you launch and their descendants. A running coordinator also
+  owns its containing run and its descendants. Commands that change another session's or the user's
+  run refuse with exit 4. Before you act on a run you did not launch, after an exit 4, or when you find
   you changed another session's task, read `references/ownership.md`.
 - **Stopping processes.** Stop a task with `$ORCH stop` or `close`, and a background `wait` or
   host sub-agent by the host's means: the task-stop tool in Claude Code; in Codex, an

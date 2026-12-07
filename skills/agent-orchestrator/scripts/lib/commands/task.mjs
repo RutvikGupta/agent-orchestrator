@@ -13,7 +13,7 @@ import { guard, ownershipOf, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
-import { attemptAgent, describe, earlierNames, interruptHeld, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
+import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, tail } from "../util.mjs";
 
 const short = (sha) => String(sha || "").slice(0, 12);
@@ -345,13 +345,14 @@ export function cmdStop(args) {
   }
 }
 
-// Stop the named tasks (or, with --all, every task of the run) if they are still running, and mark
-// them closed. A run has one owner, so a refused close closes none of them and lists them all.
+// Stop the named tasks if still running, and mark them closed. --all skips the calling
+// coordinator's own task. A refused close closes nothing and lists the refused tasks.
 export async function cmdClose(args) {
   const run = loadRun(args._[0]);
   const rows = args.all ? listTasks(run) : null;
-  const ids = rows ? rows.map((t) => t.id) : args._.slice(1).map(validTask);
-  if (!ids.length) die("name the tasks to close, or pass --all", 2);
+  const self = args.all && process.env.AGENT_ORCH_RUN === run.id && isCoordinatorCaller() ? process.env.AGENT_ORCH_TASK : null;
+  const ids = rows ? rows.filter((t) => t.id !== self).map((t) => t.id) : args._.slice(1).map(validTask);
+  if (!ids.length && !self) die("name the tasks to close, or pass --all", 2);
   const tasks = ids.map((id) => loadTask(run, id) || die(`no task ${id} in run ${run.id}`));
   const g = guard(run, `close ${args.all ? "every task" : ids.length === 1 ? `task ${ids[0]}` : "tasks"} of run ${run.id}`, {
     adopt: args.adopt,
