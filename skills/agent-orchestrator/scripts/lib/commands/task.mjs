@@ -126,7 +126,7 @@ export function cmdResult(args) {
   const earlier = earlierNames(task);
   const humanNotes = humanReviewerNotesOf(run, id, d.reviewRounds || []);
   const lines = [
-    `task ${shownName(d)} → ${d.coordinator ? "coordinator" : d.agent} (${d.mode}), attempt ${d.attempt}: ${d.phase === "parked" ? "parked" : d.state}${r?.exitCode != null ? ` (exit ${r.exitCode})` : ""}`,
+    `task ${shownName(d)} → ${d.coordinator ? "coordinator" : d.agent} (${d.mode}), attempt ${d.attempt}: ${d.phase === "parked" ? "parked" : d.state}${r?.exitCode != null ? ` (exit ${r.exitCode})` : ""}${d.takenOver ? `; ${d.now}` : ""}`,
     d.name || earlier.length ? `id: ${id}${d.name ? ` · name: ${d.name}` : ""}${earlier.length ? ` · earlier names: ${earlier.join(", ")}` : ""}` : null,
     `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`,
     d.why ? `why: ${d.why}` : null,
@@ -168,8 +168,9 @@ export function cmdLog(args) {
 // null when nothing of the task runs; otherwise { finish }, where finish() waits for the relay to
 // exit, ends what its command left running, and returns { text, exited }: the line `stop` prints, and
 // whether everything has gone. Signalling and waiting are apart, so that a caller stopping several
-// tasks signals them all before it waits for any.
-function stopTask(run, task, g) {
+// tasks signals them all before it waits for any. `takeover` stops a coordinator with it alone, so
+// the tasks below go on.
+export function stopTask(run, task, g) {
   const id = task.id;
   const mark = () => saveTask(run, { ...(loadTask(run, id) || task), stoppedAt: new Date().toISOString(), stoppedBy: g.actor });
   const stopped = () => recordChange(run, g, { task: id, attempt: task.attempt || null, action: "stopped" });

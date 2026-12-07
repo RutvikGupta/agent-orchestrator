@@ -898,7 +898,8 @@ function recoverRun(run, rows, own, dirty) {
   const records = new Map(rows.map((r) => [r.id, loadTask(run, r.id)]));
   const progress = plan ? planProgress(plan, phaseMap(run, rows, plan), run.dir) : { ready: [], unbriefed: [], blocked: [] };
   const planned = new Set((plan?.tasks || []).map((t) => t.id));
-  const phase = (p) => rows.filter((r) => r.phase === p);
+  // A coordinator taken over (`takeover`) has its own line, in no group.
+  const phase = (p) => rows.filter((r) => r.phase === p && !r.takenOver);
   const closed = (r) => Boolean(records.get(r.id)?.closedAt);
   // A task shows its name (`rename`) in place of its id, a planned one too once it has a record;
   // commands take either.
@@ -1010,6 +1011,8 @@ function recoverRun(run, rows, own, dirty) {
   if (closedFailed.length) lines.push(`  closed after failing (${closedFailed.length}): ${closedFailed.map(label).join(", ")}`);
   if (closedStopped.length) lines.push(`  closed after a stop (${closedStopped.length}): ${closedStopped.map(label).join(", ")}`);
   if (closedCompleted.length) lines.push(`  closed without acceptance (${closedCompleted.length}): ${closedCompleted.map(label).join(", ")}`);
+  const takenOver = rows.filter((r) => r.takenOver);
+  if (takenOver.length) lines.push(`  taken over (${takenOver.length}): ${takenOver.map((r) => `${label(r)} (${r.now})`).join(", ")}`);
   if (!rows.length && !plan) lines.push("  no tasks yet");
   for (const w of warnings) lines.push(`  ! ${w}`);
 
@@ -1033,6 +1036,7 @@ function recoverRun(run, rows, own, dirty) {
         closedFailed: ids(closedFailed),
         closedStopped: ids(closedStopped),
         closedCompleted: ids(closedCompleted),
+        takenOver: ids(takenOver),
       },
       warnings,
       manualMerges,
