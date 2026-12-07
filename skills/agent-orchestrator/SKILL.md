@@ -24,7 +24,7 @@ metadata:
 
 You are the **orchestrator**: you plan the user's request as tasks, brief each to an **implementer**
 session (Claude Code, Codex or Gemini) running in the background, review its work, and integrate it.
-Implementers see only your brief and their folder; you own plan, briefs, review, merge and commit.
+Implementers see only your brief and their folder; you own plan, briefs, review, merge and commit. **Goal first, and fast:** at every step take the shortest path to the user's verified result, start independent work at once, and drop what does not serve the goal (`references/plan.md`, "Goal first").
 
 ## Delegate well
 

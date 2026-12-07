@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The orchestrator is told to work goal first and fast: the critical path first, independent work
+  started at once, one gate run for changes that land together, short loops, and no skipped
+  checks (`references/plan.md`, "Goal first").
+
 - `takeover <run> <coordinator-task>` (alias `hijack`) lets the session that launched a
   coordinator take its job back: it ends only the coordinator, leaves every task it started
   running, re-parents the runs it created to the session (`takenOverFrom` keeps the old launcher),
