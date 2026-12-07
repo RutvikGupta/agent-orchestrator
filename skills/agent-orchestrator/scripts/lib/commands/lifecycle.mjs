@@ -90,17 +90,20 @@ export function cmdPlan(args) {
   const listed = plan.tasks.map((t) => ({
     id: t.id,
     agent: `${t.agent}${t.tier ? ` ${t.tier}` : ""}`,
-    mode: t.readOnly ? "read-only" : "write",
+    mode: t.readOnly ? "read-only" : t.noEdit ? "no-edit" : "write",
     after: (t.dependsOn || []).join(", ") || "-",
   }));
   const readOnly = plan.tasks.filter((t) => t.readOnly).length;
+  const noEdit = plan.tasks.filter((t) => t.noEdit).length;
+  const modeCounts = [readOnly ? `${readOnly} read-only` : null, noEdit ? `${noEdit} no-edit` : null].filter(Boolean).join(", ");
   // Write tasks without a check, checkpoint (on lighter tiers), or file count, and large write tasks
   // without `whole`: noted, never refused.
-  const unchecked = plan.tasks.filter((t) => !t.readOnly && !(typeof t.check === "string" && t.check.trim())).map((t) => t.id);
-  const noCheckpoint = plan.tasks.filter((t) => !t.readOnly && !(typeof t.checkpoint === "string" && t.checkpoint.trim())).map((t) => t.id);
-  const unestimated = plan.tasks.filter((t) => !t.readOnly && t.files === undefined).map((t) => t.id);
+  const writes = (t) => !t.readOnly && !t.noEdit;
+  const unchecked = plan.tasks.filter((t) => writes(t) && !(typeof t.check === "string" && t.check.trim())).map((t) => t.id);
+  const noCheckpoint = plan.tasks.filter((t) => writes(t) && !(typeof t.checkpoint === "string" && t.checkpoint.trim())).map((t) => t.id);
+  const unestimated = plan.tasks.filter((t) => writes(t) && t.files === undefined).map((t) => t.id);
   const large = plan.tasks
-    .filter((t) => !t.readOnly && !(typeof t.whole === "string" && t.whole.trim()) && (t.files > MAX_TASK_FILES || (t.owns || []).length > MAX_TASK_OWNS))
+    .filter((t) => writes(t) && !(typeof t.whole === "string" && t.whole.trim()) && (t.files > MAX_TASK_FILES || (t.owns || []).length > MAX_TASK_OWNS))
     .map((t) => {
       const reasons = [
         t.files > MAX_TASK_FILES ? `${t.files} files` : null,
@@ -108,12 +111,12 @@ export function cmdPlan(args) {
       ].filter(Boolean);
       return { id: t.id, reasons };
     });
-  const whole = plan.tasks.filter((t) => !t.readOnly && typeof t.whole === "string" && t.whole.trim()).map((t) => ({ id: t.id, whole: t.whole.trim() }));
+  const whole = plan.tasks.filter((t) => writes(t) && typeof t.whole === "string" && t.whole.trim()).map((t) => ({ id: t.id, whole: t.whole.trim() }));
   emit(
     args,
     { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },
     [
-      `plan for ${run.id}: ${plural(plan.tasks.length, "task")}${readOnly ? ` (${readOnly} read-only)` : ""}, no conflicts`,
+      `plan for ${run.id}: ${plural(plan.tasks.length, "task")}${modeCounts ? ` (${modeCounts})` : ""}, no conflicts`,
       `goal: ${plan.goal}`,
       table(listed, ["id", "agent", "mode", "after"]),
       whole.length ? `kept whole:\n${whole.map((w) => `  ${w.id}: ${w.whole}`).join("\n")}` : null,
@@ -166,13 +169,14 @@ function checkoutLabel(dir) {
   return `${branch ? `branch ${branch}` : "a detached HEAD"} @ ${short(git(dir, ["rev-parse", "HEAD"], { allowFail: true }))}`;
 }
 
-// The working directory a planned task starts in: the run's repository for a read-only task, else
-// its worktree, created by the `worktree` command itself so that both paths prepare it the same way.
+// The working directory a planned task starts in: the run's repository for a read-only or no-edit
+// task (unless the plan asks for a worktree with `"worktree": true`), else its worktree, created
+// by the `worktree` command itself so that both paths prepare it the same way.
 // Every prerequisite's integrated work must already be in it.
 function prepare(run, entry, dryRun) {
   let how;
-  if (entry.readOnly) {
-    how = { cd: run.repo, where: `read-only, in ${run.repo}` };
+  if (entry.readOnly || (entry.noEdit && !entry.worktree)) {
+    how = { cd: run.repo, where: `${entry.readOnly ? "read-only" : "no-edit"}, in ${run.repo}` };
   } else {
     if (!run.isGit) throw new StartRefused(`the run's repository is not a git repository, so write task ${entry.id} cannot get a worktree; start it with start`);
     const record = loadTask(run, entry.id);
@@ -257,8 +261,8 @@ function dispatchWave(args, until = null) {
   const reserved = rows.filter((r) => r.state === "running" && r.phase !== "parked").map((r) => {
     const task = loadTask(run, r.id);
     const current = plan.tasks.find((t) => t.id === r.id);
-    const original = task?.plan || current || { id: r.id, owns: task?.readOnly ? [] : ["."] };
-    return { ...original, agent: task?.agent || original.agent, readOnly: Boolean(task?.readOnly || task?.agent === "command"),
+    const original = task?.plan || current || { id: r.id, owns: task?.readOnly || task?.noEdit ? [] : ["."] };
+    return { ...original, agent: task?.agent || original.agent, readOnly: Boolean(task?.readOnly || task?.noEdit || task?.agent === "command"),
       owns: [...new Set([...(original.owns || []), ...(current?.owns || [])])],
       resources: [...new Set([...(original.resources || []), ...(current?.resources || [])])] };
   });
@@ -314,6 +318,7 @@ function dispatchWave(args, until = null) {
           brief: briefPath(run.dir, entry.brief),
           cd: how.cd,
           "read-only": Boolean(entry.readOnly),
+          "no-edit": Boolean(entry.noEdit),
           passthrough: [],
           // Wait for the machine lock at most three seconds, and never past --follow's deadline.
           admissionDeadline: Math.min(Date.now() + 3000, until ?? Infinity),
@@ -505,8 +510,9 @@ export function cmdAccept(args) {
   const warnings = checks.map(evidenceWarning).filter(Boolean);
   if (row.report?.invalid) warnings.unshift(`invalid orch-result report: ${row.report.error}`);
   else if (row.report && !passing.length) warnings.unshift("report has no passing checks");
+  const nonEditing = Boolean(task.readOnly || task.noEdit);
   const failed = passing.some(({ evidence }) => evidence?.ran && evidence.exitCode != null && evidence.exitCode !== 0);
-  if (!task.readOnly && failed && !unverifiedReason) {
+  if (!nonEditing && failed && !unverifiedReason) {
     die(`cannot accept ${id}: a passing check matched a failed run.${warnings.length ? `\n  ${warnings.join("\n  ")}` : ""}\nUse --unverified <reason> to accept anyway.`);
   }
   if (warnings.length) process.stderr.write(`${warnings.map((warning) => `WARNING: ${warning}`).join("\n")}\n`);
@@ -514,8 +520,8 @@ export function cmdAccept(args) {
   const checkoutGone = !fs.existsSync(cwd);
   const inGit = !checkoutGone && gitOk(cwd, ["rev-parse", "--is-inside-work-tree"]);
   // The orchestrator commits a write task's work after reviewing it, so nothing may be left over.
-  // A read-only task changed nothing: whatever its checkout holds is not its work.
-  if (!task.readOnly) {
+  // A read-only or no-edit task changed nothing: whatever its checkout holds is not its work.
+  if (!nonEditing) {
     if (checkoutGone && !unverifiedReason) die(`task ${id}'s working directory is gone: ${cwd}; if it was removed on purpose, pass --unverified "<reason>"`);
     const dirty = inGit ? uncommitted(cwd) : [];
     if (dirty.length) die(`task ${id} has uncommitted changes in ${cwd}; review them and commit them on the task's branch, then accept:\n  ${dirty.join("\n  ")}`);
@@ -535,7 +541,7 @@ export function cmdAccept(args) {
   const cleanVerdict = rounds.filter((r) => r.attempt === attempt).at(-1)?.verdict === "clean";
   const accepted = {
     ...task, acceptedAt: new Date().toISOString(), acceptedAttempt: attempt, acceptedCommit: commit,
-    acceptedBy: "coordinator", acceptedActor: g.actor, acceptNote, acceptVerifications, unverifiedReason, acceptedCheckoutGone: !task.readOnly && checkoutGone,
+    acceptedBy: "coordinator", acceptedActor: g.actor, acceptNote, acceptVerifications, unverifiedReason, acceptedCheckoutGone: !nonEditing && checkoutGone,
     // Accepting overrides an earlier `reject` of this attempt; reviews.jsonl keeps that round.
     ...(task.rejectedAt ? { rejectedAt: null, rejectedAttempt: null } : {}),
   };
@@ -547,7 +553,7 @@ export function cmdAccept(args) {
   saveTask(run, accepted);
   recordChange(run, g, { task: id, attempt, action: "accepted" });
   reclaimTask(run, task);
-  const empty = !task.readOnly && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
+  const empty = !nonEditing && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
   emit(
     args,
     { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, unverifiedReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone },
@@ -677,7 +683,7 @@ export async function cmdIntegrate(args) {
   if (!branch) {
     // It ran in a checkout without its own branch, normally the run's repository: its accepted
     // commit is integrated once the target holds it.
-    if (!task.readOnly && task.acceptedCommit && !isAncestor(run.repo, task.acceptedCommit, targetHead)) {
+    if (!task.readOnly && !task.noEdit && task.acceptedCommit && !isAncestor(run.repo, task.acceptedCommit, targetHead)) {
       die(`${id} has no branch of its own, and its accepted commit ${short(task.acceptedCommit)} is not on ${target}; merge it into ${target}, then integrate again`);
     }
     return record(targetHead, `${dryRun ? "would record" : "recorded"} ${id} as integrated at ${target} @ ${short(targetHead)} (it ran without a branch of its own)`);

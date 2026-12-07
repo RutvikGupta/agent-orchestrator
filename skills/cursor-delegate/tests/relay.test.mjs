@@ -537,3 +537,29 @@ test("thinking is written as activity, without an id or usage of its own", (t) =
   assert.equal(events.at(-1).message.content[0].type, "text");
   assert.equal(f.result().finalMessage, events.at(-1).message.content[0].text);
 });
+
+test("no-edit runs with --force, denies repo writes, trips on checkout edits, and refuses --read-only", (t) => {
+  const f = fixture(t);
+  const bad = f.run(["--read-only", "--no-edit"]);
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--read-only.*--no-edit|--no-edit.*--read-only/);
+
+  // Clean --no-edit run keeps --force (not --mode plan), denies repo Write(<cwd>/**), and passes.
+  assert.equal(f.run(["--no-edit", "--sandbox", "disabled"]).status, 0);
+  const inv = f.invocationData();
+  assert.ok(inv.args.includes("--force"));
+  assert.ok(!inv.args.includes("plan"));
+  const cfg = JSON.parse(fs.readFileSync(path.join(inv.config, "cli-config.json"), "utf8"));
+  assert.ok(cfg.permissions.deny.includes(`Write(${f.cwd}/**)`));
+  assert.ok(!cfg.permissions.deny.includes("Write(**)"));
+  assert.equal(f.result().status, "completed");
+  assert.equal(f.result().noEdit, true);
+  assert.equal(f.result().readOnlyViolation, false);
+
+  // A checkout edit during --no-edit fails the run with readOnlyViolation=true.
+  const dirty = f.run(["--no-edit", "--sandbox", "disabled"], { env: { FAKE_MODE: "edit" } });
+  assert.equal(dirty.status, 1);
+  assert.equal(f.result().status, "failed");
+  assert.equal(f.result().readOnlyViolation, true);
+  assert.match(f.result().error, /no-edit violation/);
+});

@@ -613,7 +613,7 @@ export async function runInterrupt(runDir, id, n, generation) {
     // The relay's options, kept; --force: the task holds its slot in the parallel limit already;
     // --no-escalate: an interrupt keeps the tier.
     relayFrom: Array.isArray(task.argv) ? task.argv : [], force: true, "no-escalate": true,
-    ...(task.readOnly ? { "read-only": true } : {}), parkClaim: claim, check,
+    ...(task.readOnly ? { "read-only": true } : {}), ...(task.noEdit ? { "no-edit": true } : {}), parkClaim: claim, check,
   });
   // Every check a start makes, before anything stops: a resume that cannot start stops nothing.
   try {

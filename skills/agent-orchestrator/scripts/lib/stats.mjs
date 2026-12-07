@@ -138,7 +138,7 @@ function taskItems(runs) {
     items.push({ ...baseItem(task, results[1]), modelLabel: modelLabel(task),
       tier: task.coordinator ? "coordinator" : task.attemptTiers?.[1] || task.tier || "unknown",
       // Older records may hold the retired "babysit" plan type; treat them as ordinary tasks.
-      type: (TASK_TYPES.includes(task.plan?.type) ? task.plan.type : null) || (task.readOnly ? "read-only" : "write"),
+      type: (TASK_TYPES.includes(task.plan?.type) ? task.plan.type : null) || (task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"),
       integrated: Number(Boolean(task.integratedAt) || row.phase === "integrated"),
       failed: Number(!["completed", "needs-decision", "running", "prepared"].includes(row.state)),
       limitHits: Number(Boolean(row.limitHit)), transientErrors: Number(row.health === "transient-error" || task.retries > 0),

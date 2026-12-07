@@ -40,7 +40,7 @@ if (gemini) {
   const VALUE_FLAGS = new Set(['--brief', '--cd', '--out-dir', '--model', '--effort', '--sandbox', '--deny', '--allow', '--session', '--timeout']);
   for (let i = 0; i < argv.length; i++) {
     if (VALUE_FLAGS.has(argv[i])) { i++; continue; }
-    if (argv[i] === '--read-only') continue;
+    if (argv[i] === '--read-only' || argv[i] === '--no-edit') continue;
     process.stderr.write(`cursor-delegate: unknown argument ${argv[i]}\n`);
     process.exit(2);
   }
