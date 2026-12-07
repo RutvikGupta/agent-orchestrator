@@ -1,6 +1,7 @@
 // What a task may do: the sandbox, network, write-directory, and permission-rule arguments that
 // `start` passes to a relay.
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR } from "./config.mjs";
@@ -54,6 +55,9 @@ const PUBLISH_GH_DENY = [
   "gist", "secret", "variable", "release", "repo create", "repo delete", "repo edit", "repo fork",
   "repo rename", "pr close", "issue delete", "workflow enable", "workflow disable", "run delete",
 ];
+// A --no-edit task also denies GitHub writes that change code (pr create, pr merge), while
+// keeping pr edit, pr comment and reads allowed unless --no-publish is also passed.
+const NO_EDIT_GH_DENY = [...PUBLISH_GH_DENY, "pr create", "pr merge"];
 const FORCE_PUSH_DENY = [
   "git push --force*", "git push * --force*", "git push -f", "git push -f *", "git push * -f", "git push * -f *",
   "git push *+*", "git * push --force*", "git * push * --force*", "git * push -f*", "git * push * -f*",
@@ -88,7 +92,7 @@ function networkRelayArgs(key, relay, readOnly, offline) {
     return { network: "off", args: caches, note: null };
   }
   if (key === "codex") {
-    if (readOnly) return { network: "off", args: [], note: "Codex keeps its read-only sandbox offline; for network access, start the task in write mode with a brief that forbids edits" };
+    if (readOnly) return { network: "off", args: [], note: "Codex keeps its read-only sandbox offline; for network access without editing the repository, start the task with --no-edit" };
     return { network: "on", args: ["--network-access"], note: null };
   }
   if (readOnly) return { network: "off", args: [], note: null }; // Claude's read-only mode has no shell
@@ -103,6 +107,26 @@ function networkRelayArgs(key, relay, readOnly, offline) {
   return { network: "on", args: ["--allow-domain", "*", "--allow-go-tls", ...writeDirArgs(TOOL_WRITE_DIRS), ...deny.flatMap((r) => ["--deny", r])], note: null };
 }
 
+// The resolved (and realpath, when symlinked) root of the git checkout holding `cd`, or [] when
+// `cd` is not inside a git repository. Used by --no-edit to deny file-edit tools on the checkout
+// while keeping writes allowed under temp folders and paths outside any git checkout.
+export function gitCheckoutRoots(cd) {
+  if (!cd) return [];
+  const r = spawnSync("git", ["-C", cd, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 5000 });
+  if (r.status !== 0) return [];
+  const top = r.stdout.trim();
+  if (!top) return [];
+  const roots = [path.resolve(top)];
+  try { roots.push(fs.realpathSync(top)); } catch {}
+  return [...new Set(roots.map((p) => p.replaceAll("\\", "/")))];
+}
+
+// Claude file-edit deny rules for --no-edit: block Edit, Write and NotebookEdit inside the checkout.
+function noEditClaudeFileArgs(cd) {
+  return gitCheckoutRoots(cd).flatMap((root) => ["Edit", "Write", "NotebookEdit"].flatMap((tool) =>
+    ["--deny", `${tool}(//${root.replace(/^\/+/, "")}/**)`]));
+}
+
 // What a task may do. By the user's choice, tasks run outside the agents' sandboxes by default,
 // like sub-agents of an interactive session: full network and the user's files and tool state.
 // Credential file tools remain denied. `--sandbox` confines a task as before; `--offline` implies
@@ -110,10 +134,11 @@ function networkRelayArgs(key, relay, readOnly, offline) {
 // `publish`: a write task may commit, push without force, and write to GitHub, unless the user
 // asked to review its work first (start --no-publish). The dangerous commands stay denied either
 // way: force pushes, admin merges, secrets, and creating or deleting repositories.
-function relaySafetyProfile({ key, relay, readOnly, offline, sandbox, confine = false, publish = true }) {
+function relaySafetyProfile({ key, relay, readOnly, noEdit = false, offline, sandbox, confine = false, publish = true }) {
   if (readOnly || offline || sandbox) {
     const net = networkRelayArgs(key, relay, readOnly, offline);
-    return { ...net, args: [...net.args, ...(key === "claude" && (confine || (!readOnly && (offline || sandbox))) ? ["--confine"] : [])], sandboxed: !readOnly, httpsGit: key === "claude" && net.network === "on" };
+    const codexSandbox = key === "codex" && noEdit ? ["--sandbox", "workspace-write"] : [];
+    return { ...net, args: [...codexSandbox, ...net.args, ...(key === "claude" && (confine || (!readOnly && (offline || sandbox))) ? ["--confine"] : [])], sandboxed: !readOnly, httpsGit: key === "claude" && net.network === "on" };
   }
   if (key === "codex") return { network: "on", args: ["--sandbox", "danger-full-access"], note: null, sandboxed: false, httpsGit: false };
   if (!fs.readFileSync(relay, "utf8").includes('"--no-sandbox"')) {
@@ -122,12 +147,15 @@ function relaySafetyProfile({ key, relay, readOnly, offline, sandbox, confine = 
     const note = `the claude-delegate relay has no --no-sandbox option, so this task runs sandboxed; re-apply: patch -d ${path.dirname(path.dirname(relay))} -p1 < ${patch}`;
     return { ...net, note, sandboxed: true, httpsGit: net.network === "on" };
   }
-  const deny = publish
+  const allowPublish = publish && !noEdit;
+  const deny = allowPublish
     ? [...PUBLISH_GH_DENY.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`)]
-    : [...GH_WRITE_COMMANDS.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...GH_API_WRITE_RULES];
+    : noEdit && publish
+      ? [...NO_EDIT_GH_DENY.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`)]
+      : [...GH_WRITE_COMMANDS.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...GH_API_WRITE_RULES];
   return {
     network: "on",
-    args: ["--no-sandbox", ...(confine ? ["--confine"] : []), ...(publish ? ["--allow-publish"] : []), ...deny.flatMap((r) => ["--deny", r])],
+    args: ["--no-sandbox", ...(confine ? ["--confine"] : []), ...(allowPublish ? ["--allow-publish"] : []), ...deny.flatMap((r) => ["--deny", r])],
     note: null,
     sandboxed: false,
     httpsGit: false,
@@ -165,12 +193,14 @@ export function credentialFiles(env = process.env) {
 
 // The shell commands a task may not run, as Claude's Bash(...) rules: with `publishing`, the
 // dangerous ones (force pushes, admin merges, secrets, creating or deleting repositories, token
-// reads); without it, every gh write command as well. Claude and gemini share this list.
-function shellDenyRules(publishing) {
-  const commands = publishing ? PUBLISH_GH_DENY : GH_WRITE_COMMANDS;
+// reads); in `noEdit` (without `--no-publish` or sandboxing), also `gh pr create` and `gh pr merge`
+// while leaving `gh pr edit` and `gh pr comment` allowed; without publishing otherwise, every gh
+// write command as well. Claude and gemini share this list.
+function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishing } = {}) {
+  const commands = publishing ? PUBLISH_GH_DENY : (noEdit && !fullNoPublish) ? NO_EDIT_GH_DENY : GH_WRITE_COMMANDS;
   return [
     ...commands.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]),
-    ...(!publishing ? GH_API_WRITE_RULES : []),
+    ...(!publishing && !(noEdit && !fullNoPublish) ? GH_API_WRITE_RULES : []),
     ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`),
     ...GH_TOKEN_DENY,
   ];
@@ -191,19 +221,25 @@ export function unsupportedMode({ key, offline, confine, passthrough = [] }) {
 
 // A gemini task (the cursor-delegate relay, which runs Cursor's `agent` CLI). Its file tools never
 // read or write the credential files, and its shell never runs the commands shellDenyRules lists;
-// without publishing it never commits or pushes either. These are Cursor permission rules, so
-// Claude's Bash(x) becomes Shell(x). Write mode runs outside Cursor's sandbox, like the other agents;
-// --sandbox runs inside it and, as a sandboxed Claude task does, does not publish. --read-only
-// reaches the relay from start itself, and runs Cursor's plan mode, which can still run shell
-// commands: with --sandbox too, the relay gets both. --offline and --confine are refused
-// (unsupportedMode). `env` is the relay's environment (credentialFiles).
-function geminiSafety({ readOnly, sandbox, publish = true, env = process.env }) {
-  const publishing = !readOnly && !sandbox && publish;
+// without publishing (or in --no-edit) it never commits or pushes either. These are Cursor
+// permission rules, so Claude's Bash(x) becomes Shell(x). Write mode runs outside Cursor's sandbox,
+// like the other agents; --sandbox runs inside it and, as a sandboxed Claude task does, does not
+// publish. --read-only reaches the relay from start itself, and runs Cursor's plan mode, which can
+// still run shell commands: with --sandbox too, the relay gets both. --no-edit keeps shell and
+// network, denies Write on the repository checkout plus commits, pushes and code-changing gh
+// writes, and runs the tripwire. --offline and --confine are refused (unsupportedMode). `env` is
+// the relay's environment (credentialFiles).
+function geminiSafety({ cd, readOnly, noEdit = false, sandbox, publish = true, env = process.env }) {
+  const publishing = !readOnly && !noEdit && !sandbox && publish;
+  const fullNoPublish = readOnly || sandbox || !publish;
   const shell = [
-    ...shellDenyRules(publishing).map((rule) => rule.replace(/^Bash\(/, "Shell(")),
+    ...shellDenyRules(publishing, { noEdit, fullNoPublish }).map((rule) => rule.replace(/^Bash\(/, "Shell(")),
     ...(publishing ? [] : GIT_PUBLISH_DENY.map((c) => `Shell(${c})`)),
   ];
-  const files = credentialFiles(env).flatMap((p) => [`Read(${p})`, `Write(${p})`]);
+  const files = [
+    ...credentialFiles(env).flatMap((p) => [`Read(${p})`, `Write(${p})`]),
+    ...(noEdit ? gitCheckoutRoots(cd).map((p) => `Write(${p}/**)`) : []),
+  ];
   const mode = sandbox ? ["--sandbox", "enabled"] : readOnly ? [] : ["--sandbox", "disabled"];
   return {
     network: "on",
@@ -219,8 +255,10 @@ export function relaySafetyArgs(options) {
   const profile = relaySafetyProfile(options);
   if (options.key !== "claude") return profile;
   const publishing = profile.args.includes("--allow-publish");
-  const rules = shellDenyRules(publishing);
+  const fullNoPublish = Boolean(options.readOnly || options.sandbox || options.offline || options.publish === false || profile.sandboxed);
+  const rules = shellDenyRules(publishing, { noEdit: Boolean(options.noEdit), fullNoPublish });
   const existingRules = new Set(profile.args.filter((_, i) => profile.args[i - 1] === "--deny"));
   const extraRules = rules.filter((rule) => !existingRules.has(rule));
-  return { ...profile, args: [...profile.args, ...credentialRelayArgs(options.env), ...extraRules.flatMap((r) => ["--deny", r])] };
+  const noEditFiles = options.noEdit ? noEditClaudeFileArgs(options.cd) : [];
+  return { ...profile, args: [...profile.args, ...credentialRelayArgs(options.env), ...noEditFiles, ...extraRules.flatMap((r) => ["--deny", r])] };
 }

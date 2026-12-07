@@ -52,7 +52,9 @@ export function cmdBrief(args) {
   const entry = plan?.tasks.find((t) => t?.id === id) || null;
   const type = args.type || (TYPES.includes(entry?.type) ? entry.type : null) || die(`--type is required: ${TYPES.join(", ")}`, 2);
   if (!TYPES.includes(type)) die(`unknown --type "${type}" (choose: ${TYPES.join(", ")})`, 2);
-  const readOnly = Boolean(args["read-only"] || (typeof entry?.readOnly === "boolean" ? entry.readOnly : READ_ONLY_TYPES.includes(type)));
+  const noEdit = Boolean(!args["read-only"] && entry?.noEdit);
+  const readOnly = Boolean(args["read-only"] || (!noEdit && (typeof entry?.readOnly === "boolean" ? entry.readOnly : READ_ONLY_TYPES.includes(type))));
+  const nonEditing = readOnly || noEdit;
 
   const file = path.resolve(args.out || (entry?.brief ? path.resolve(run.dir, entry.brief) : path.join(run.dir, "briefs", `${id}.md`)));
   if (fs.existsSync(file) && !args.force) die(`brief already exists: ${file} (pass --force to overwrite it)`);
@@ -65,15 +67,15 @@ export function cmdBrief(args) {
   const memory = userMemory(run, entry, args.memory);
   const text = render(type, {
     lessons: [memory.section, lessonsSection(run.repo)].filter(Boolean).join("\n\n"),
-    role: roleLine(type, readOnly),
+    role: roleLine(type, nonEditing),
     goal: entry?.goal || fill("one sentence with a verifiable outcome"),
-    checkpoint: checkpointSection(entry, readOnly),
+    checkpoint: checkpointSection(entry, nonEditing),
     context: contextSection(run, plan, entry),
-    scope: scopeSection(plan, entry, readOnly),
+    scope: scopeSection(plan, entry, nonEditing),
     houseRules: houseRulesSection(root, rules),
     testingSkills: testingSection(type, testing.skills),
     diff: diffSection(entry, readOnly),
-    fixStep: readOnly
+    fixStep: nonEditing
       ? "4. Do not fix it, and run only experiments that change no file. Describe the fix you would make."
       : "4. Once the cause is confirmed, fix it inside Scope, add a test that fails without the fix, and remove any temporary instrumentation.",
   });
@@ -88,12 +90,12 @@ export function cmdBrief(args) {
   emit(
     args,
     {
-      path: file, task: id, type, readOnly, fromPlan: Boolean(entry), markers, houseRules: rules, suggestedTier, memory: memory.names,
+      path: file, task: id, type, readOnly, ...(noEdit ? { noEdit: true } : {}), fromPlan: Boolean(entry), markers, houseRules: rules, suggestedTier, memory: memory.names,
       testingSkills: testing.skills.map(({ name, path: rel, required: req, note }) => ({ name, path: rel, required: req, note })),
     },
     [
       `wrote ${file}`,
-      `  ${type}, ${readOnly ? "read-only" : "write"}; ${source}`,
+      `  ${type}, ${readOnly ? "read-only" : noEdit ? "no-edit" : "write"}; ${source}`,
       `  ${markers} "${MARKER} ...>" marker${markers === 1 ? "" : "s"} to replace`,
       `  suggested tier: ${suggestedTier} (a suggestion; SKILL.md, "Choose the agent and model")`,
       `  house rules: ${rules.length ? rules.join(", ") : "no AGENTS.md or CLAUDE.md found"}`,
@@ -202,7 +204,7 @@ function contextSection(run, plan, entry) {
 function scopeSection(plan, entry, readOnly) {
   if (readOnly) return `Read anything you need. Change no file.${entry?.owns?.length ? `\n\nFocus on: ${codes(entry.owns)}.` : ""}`;
   const owns = entry?.owns?.length ? entry.owns.map((p) => `- ${code(p)}`).join("\n") : `- ${fill("the files and directories this task may change")}`;
-  const others = (plan?.tasks || []).filter((t) => t && t.id !== entry?.id && !t.readOnly && t.owns?.length);
+  const others = (plan?.tasks || []).filter((t) => t && t.id !== entry?.id && !t.readOnly && !t.noEdit && t.owns?.length);
   const taken = others.length ? ` Other tasks own: ${others.map((t) => `${codes(t.owns)} (${t.id})`).join("; ")}.` : "";
   return `Change only these paths:\n\n${owns}\n\nLeave everything else alone.${taken}`;
 }

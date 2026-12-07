@@ -119,22 +119,26 @@ export function validatePlan(plan, held = new Map()) {
     if (!filled(task.why)) bad("why is empty: one line on why your assessment picked this agent");
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
     if (task.readOnly !== undefined && typeof task.readOnly !== "boolean") bad("readOnly must be true or false");
-    if (task.readOnly && Array.isArray(task.owns) && task.owns.length) bad("is read-only, so it owns nothing: empty owns, and list what it reads under uses");
+    if (task.noEdit !== undefined && typeof task.noEdit !== "boolean") bad("noEdit must be true or false");
+    if (task.worktree !== undefined && typeof task.worktree !== "boolean") bad("worktree must be true or false");
+    if (task.readOnly && task.noEdit) bad("cannot set both readOnly and noEdit: use readOnly for read-only inspection or noEdit for shell and network without editing the repository");
+    const nonEditing = Boolean(task.readOnly || task.noEdit);
+    if (nonEditing && Array.isArray(task.owns) && task.owns.length) bad(`is ${task.readOnly ? "read-only" : "no-edit"}, so it owns nothing: empty owns, and list what it reads under uses`);
     if (task.files !== undefined) {
-      const min = task.readOnly ? 0 : 1;
+      const min = nonEditing ? 0 : 1;
       if (!Number.isInteger(task.files) || task.files < min) {
-        bad(task.readOnly ? "files must be a non-negative whole number" : "files must be a positive whole number");
+        bad(nonEditing ? "files must be a non-negative whole number" : "files must be a positive whole number");
       }
     }
     if (task.whole !== undefined && (!filled(task.whole) || /[\r\n]/.test(task.whole.trim()))) bad("whole must be a single non-empty line saying why the task cannot be split");
     if (task.checkpoint !== undefined && (!filled(task.checkpoint) || /[\r\n]/.test(task.checkpoint.trim()))) bad("checkpoint must be a single non-empty line naming the first result to check");
     const hasCheckpoint = filled(task.checkpoint) && !/[\r\n]/.test(task.checkpoint.trim());
-    if (!task.readOnly && CHECKPOINT_TIERS.has(task.tier) && !hasCheckpoint) {
+    if (!nonEditing && CHECKPOINT_TIERS.has(task.tier) && !hasCheckpoint) {
       bad(`at ${task.tier} tier needs a "checkpoint": one line naming the first result its parent can check early (a failing test, a committed interface, or one slice working)`);
     }
     if (!filled(task.brief)) bad("brief is empty: the path of its brief file, relative to the run directory");
   });
-  const writeTasks = plan.tasks.filter((task) => task && typeof task === "object" && !Array.isArray(task) && !task.readOnly);
+  const writeTasks = plan.tasks.filter((task) => task && typeof task === "object" && !Array.isArray(task) && !task.readOnly && !task.noEdit);
   if (writeTasks.length === 1) {
     const sole = writeTasks[0];
     const whole = filled(sole.whole) && !/[\r\n]/.test(sole.whole.trim());
@@ -212,9 +216,10 @@ export function pathsOverlap(a, b) {
 export function findConflicts(tasks, held = new Map()) {
   const closure = dependencyClosure(tasks);
   const union = (x = [], y = []) => [...new Set([...x, ...y])];
+  const nonEditing = (t) => Boolean(t.readOnly || t.noEdit);
   const effective = tasks.map((t) => {
     const h = held.get(t.id);
-    return h ? { ...t, readOnly: Boolean(t.readOnly && h.readOnly), owns: union(t.owns, h.owns), resources: union(t.resources, h.resources) } : t;
+    return h ? { ...t, readOnly: Boolean(nonEditing(t) && nonEditing(h)), owns: union(t.owns, h.owns), resources: union(t.resources, h.resources) } : t;
   });
   const conflicts = [];
   for (let i = 0; i < effective.length; i++) {
@@ -223,7 +228,7 @@ export function findConflicts(tasks, held = new Map()) {
       const b = effective[j];
       if (closure.get(a.id).has(b.id) || closure.get(b.id).has(a.id)) continue;
       const paths = [];
-      if (!a.readOnly && !b.readOnly) {
+      if (!nonEditing(a) && !nonEditing(b)) {
         for (const pa of a.owns || []) for (const pb of b.owns || []) if (pathsOverlap(pa, pb)) paths.push(pa === pb ? pa : `${pa} / ${pb}`);
       }
       const resources = (a.resources || []).filter((r) => (b.resources || []).includes(r));
@@ -283,7 +288,7 @@ export function runningConflicts(entry, running) {
 // A hand merge is evidence to reconcile, not an integration receipt. An unchanged branch at its
 // starting commit is not work merged by hand. Git reads only; this also works after worktree removal.
 export function manualMerge(run, task) {
-  if (!run.isGit || !run.baseBranch || !task || task.readOnly) return null;
+  if (!run.isGit || !run.baseBranch || !task || task.readOnly || task.noEdit) return null;
   const branch = task.worktree?.branch || `orch/${run.id}/${task.id}`;
   const into = run.baseBranch;
   const query = (...args) => spawnSync("git", ["-C", run.repo, ...args], { encoding: "utf8" });

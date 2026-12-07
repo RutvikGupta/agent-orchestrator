@@ -39,7 +39,7 @@ function plannedTasksOf(run, plan, rows) {
   return plan.tasks.map((t) => {
     const type = t.type === undefined ? "implement" : TASK_TYPES.includes(t.type) ? t.type : "retired";
     const whole = typeof t.whole === "string" ? t.whole.trim() : "";
-    const base = { id: t.id, name: names.get(t.id) || null, goal: t.goal, type, agent: t.agent, tier: t.tier ?? null, readOnly: Boolean(t.readOnly), dependsOn: t.dependsOn || [], ...(whole ? { whole } : {}) };
+    const base = { id: t.id, name: names.get(t.id) || null, goal: t.goal, type, agent: t.agent, tier: t.tier ?? null, readOnly: Boolean(t.readOnly), ...(t.noEdit ? { noEdit: true } : {}), dependsOn: t.dependsOn || [], ...(whole ? { whole } : {}) };
     if (waiting.has(t.id)) return { ...base, status: "waiting", waitsOn: waiting.get(t.id) };
     if (unbriefed.has(t.id)) return { ...base, status: "ready", briefProblem: unbriefed.get(t.id) };
     const phase = phases.get(t.id);
@@ -279,7 +279,8 @@ function passedUp(run, roots) {
 
 function remindText(run, t) {
   const cmd = (rest) => `node ${CLI_PATH} ${rest}`;
-  const ways = t.mode === "read-only"
+  const baseMode = t.mode?.split("+")[0];
+  const ways = baseMode === "read-only" || baseMode === "no-edit"
     ? [`read it, which closes it: ${cmd(`result ${run.id} ${shownName(t)}`)}`, `or close it: ${cmd(`close ${run.id} ${shownName(t)}`)}`]
     : [
       `accept it after committing its work: ${cmd(`accept ${run.id} ${shownName(t)} --note "<why>"`)}`,

@@ -82,7 +82,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   (default <run-dir>/briefs/TASK.md) or --out, and refuses to
                                   overwrite it without --force
   start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--effort medium|high] [--cd DIR]
-        [--read-only] [--sandbox] [--confine] [--offline] [--no-publish] [--timeout DUR] [--title TEXT]
+        [--read-only | --no-edit] [--sandbox] [--confine] [--offline] [--no-publish] [--timeout DUR] [--title TEXT]
         [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
                                   Launch the agent's relay in the background; returns at once.
                                   Machine agent count or critical memory refuses with exit 7.
@@ -91,7 +91,11 @@ Usage: node orch.mjs <command> [args] [--json]
                                   does not bypass it or AGENT_ORCH_MIN_FREE_AGENT (default 1.5GB).
                                   Tasks run outside the agents' sandboxes by default, with full
                                   network and user access, and a write task may commit, push
-                                  without force, and write to GitHub. --no-publish (when the user
+                                  without force, and write to GitHub. --no-edit keeps shell, network
+                                  and temp/artifact writes while denying repository edits, git
+                                  commit/push, and gh pr create/merge (gh pr edit/comment and reads
+                                  stay allowed unless --no-publish is also passed; refused with
+                                  --read-only). --no-publish (when the user
                                   wants to review first) denies commits, pushes and gh writes.
                                   --sandbox confines a task; --offline confines it and blocks the
                                   network (not for gemini, whose Cursor sandbox is not shown to
@@ -222,9 +226,10 @@ Usage: node orch.mjs <command> [args] [--json]
                                   reviews.jsonl, with the verifications since the last round.
                                   changes: the next attempt is a rework; reject: close the task
                                   as rejected
-  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full] [--timeout DUR]
+  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full] [--no-edit] [--timeout DUR]
                                   Start another model (Codex on Claude's or Gemini's work, Claude
-                                  on Codex's; --agent names another) as a read-only reviewer of a
+                                  on Codex's; --agent names another) as a read-only reviewer (or a
+                                  --no-edit reviewer when it must run tests or commands) of a
                                   finished task, named review-TASK (review-TASK-2 and on for later
                                   rounds), with a brief
                                   built from the task's brief, its diff since its work started
@@ -432,7 +437,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "read-only", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "read-only", "no-edit", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
@@ -468,7 +473,7 @@ const specs = {
   accept: { value: ["commit", "note", "unverified"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
-  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full"] },
+  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "no-edit"] },
   rework: { value: ["from", "note", "tier", "why"], bool: ["adopt"] },
   resolve: { value: ["note"], bool: ["adopt"] },
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },

@@ -91,6 +91,11 @@
  *                                     sandbox, with full user access, and pre-approve
  *                                     the shell tool; deny rules still apply. Not
  *                                     with --read-only (no shell there).
+ *   --no-edit                         Keep the shell (unlike --read-only), arm the
+ *                                     git tripwire, and report readOnlyViolation on
+ *                                     checkout changes. Pair with --deny rules to
+ *                                     block file-edit tools on the checkout. Not with
+ *                                     --read-only.
  *   -h, --help                        Show this help.
  *
  * Claude is always launched with:
@@ -302,6 +307,7 @@ function parseArgs(argv) {
     allowWrite: [],
     allowPublish: false,
     noSandbox: false,
+    noEdit: false,
     confine: false,
   };
 
@@ -344,6 +350,7 @@ function parseArgs(argv) {
       case "--allow-publish": opts.allowPublish = true; break;
       case "--confine": opts.confine = true; break;
       case "--no-sandbox": opts.noSandbox = true; break;
+      case "--no-edit": opts.noEdit = true; flagged.add("noEdit"); break;
       default:
         fail(`unknown option: ${arg}`);
     }
@@ -352,6 +359,9 @@ function parseArgs(argv) {
 
   if (opts.resumeLast && opts.session) {
     fail("--resume-last and --session are mutually exclusive; pass only one");
+  }
+  if (opts.readOnly && opts.noEdit) {
+    fail("--read-only and --no-edit are mutually exclusive");
   }
   if (opts.readOnly && opts.dangerouslySkipPermissions) {
     fail("--read-only and --dangerously-skip-permissions are mutually exclusive");
@@ -561,7 +571,7 @@ const CREDENTIAL_PATHS = [
 
 function fileDirectories(opts) {
   if (opts.confine || (!opts.noSandbox && !opts.readOnly)) return [];
-  return [...new Set([homedir(), process.env.TMPDIR])]
+  return [...new Set([homedir(), process.env.TMPDIR, ...(opts.noEdit && opts.outDir ? [opts.outDir] : [])])]
     .filter((dir) => dir && existsSync(dir));
 }
 
@@ -1013,6 +1023,7 @@ function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerpri
       ...(opts.autocompact === null ? {} : { autocompact: opts.autocompact }),
       timeout: opts.timeout,
       readOnly: opts.readOnly,
+      noEdit: opts.noEdit,
       allowedDomains: opts.allowDomains,
       allowGoTls: opts.allowGoTls,
       allowWrite: opts.allowWrite,
@@ -1044,7 +1055,7 @@ function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerpri
       settingsPath: run.settingsPath,
       ...extra,
     };
-    if (opts.readOnly) {
+    if (opts.readOnly || opts.noEdit) {
       result.readOnlyViolation = readOnlyVerdict(
         beforeTree,
         gitTripwireState(opts.cd, [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.settingsPath, run.resultPath]),
@@ -1275,10 +1286,11 @@ function printSummary(result, resultPath) {
   if (result.dangerouslySkipPermissions) {
     lines.push("warning: bypassPermissions was explicitly enabled; direct file tools can reach beyond normal permission boundaries.");
   }
+  const tripwireMode = result.readOnly ? "--read-only" : "--no-edit";
   if (result.readOnlyViolation === true) {
-    lines.push("warning: a git-visible change was detected during this --read-only run; inspect the working tree immediately.");
+    lines.push(`warning: a git-visible change was detected during this ${tripwireMode} run; inspect the working tree immediately.`);
   } else if (result.readOnlyViolation === null) {
-    lines.push("warning: this --read-only tripwire had incomplete coverage; inspect the working tree directly.");
+    lines.push(`warning: this ${tripwireMode} tripwire had incomplete coverage; inspect the working tree directly.`);
   }
   if (result.signal === "SIGKILL" && result.status === "failed") {
     lines.push("hint: the host killed claude (commonly an OOM killer or supervisor timeout); inspect the tree and host resources.");
@@ -1336,10 +1348,11 @@ function main() {
   // Capture after relay artifacts exist so an --out-dir inside the worktree does
   // not make the relay itself look like a read-only violation.
   const relayArtifacts = [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.settingsPath, run.resultPath];
-  const beforeTree = opts.readOnly ? gitTripwireState(opts.cd, relayArtifacts) : null;
+  const tripwire = opts.readOnly || opts.noEdit;
+  const beforeTree = tripwire ? gitTripwireState(opts.cd, relayArtifacts) : null;
   // Working-tree and index state for paths that are ALREADY dirty. Their porcelain lines will not
   // move if the run edits them, so the line comparison above cannot see those writes on its own.
-  const beforeFingerprints = opts.readOnly ? fingerprintDirtyPaths(opts.cd, relayArtifacts) : null;
+  const beforeFingerprints = tripwire ? fingerprintDirtyPaths(opts.cd, relayArtifacts) : null;
   const version = launcher ? preflightVersion(launcher, env, opts.cd) : null;
   const state = {
     sessionId: opts.session,

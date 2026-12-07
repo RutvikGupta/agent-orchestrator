@@ -138,7 +138,7 @@ export function cmdResult(args) {
     d.limitHit ? `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")` : null,
     d.decisions ? `NEEDS DECISION: decide what the user's request covers and resume this session with the answer; ask the user only about scope, security posture, or cost${d.decisions.map((q) => `\n  - ${q}`).join("")}` : null,
     Array.isArray(r?.touchedFiles) ? `touched (${r.touchedFiles.length}):${r.touchedFiles.map((f) => `\n  ${f}`).join("")}` : null,
-    r?.readOnlyViolation ? "WARNING: readOnlyViolation=true; the read-only run changed files" : null,
+    r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; the ${task.noEdit ? "no-edit" : "read-only"} run changed files` : null,
     `artifacts: ${d.outDir}`,
     task.launch?.how === "direct" && process.platform === "darwin" ? `launch: direct, not through launchd (${task.launch.reason || "no reason recorded"})` : null,
     "",

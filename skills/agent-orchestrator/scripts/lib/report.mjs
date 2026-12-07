@@ -619,7 +619,7 @@ function branchTip(dir, ref) {
 function held(run, task, row, now = Date.now()) {
   const after = holdAfterMs();
   if (!(after > 0)) return null;
-  if (row.state !== "running" || row.parked || task.readOnly) return null;
+  if (row.state !== "running" || row.parked || task.readOnly || task.noEdit) return null;
   const agent = task.attemptAgents?.[task.attempt] || task.agent;
   if (agent === COMMAND_AGENT) return null;
   const started = task.startedAt ? Date.parse(task.startedAt) : null;
@@ -673,9 +673,11 @@ const quote = (value) => /^[\w./:-]+$/.test(String(value)) ? String(value) : `'$
 const TIER_EVERY_ATTEMPT = new Set(["codex", "gemini"]);
 
 // The command that resumes a task row's session with a delta brief, keeping its agent, its Codex
-// or Gemini tier and its read-only mode, which `start` does not carry over by itself.
+// or Gemini tier and its read-only/no-edit mode, which `start` does not carry over by itself.
 export function resumeCommand(run, task) {
-  return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} ${task.coordinator ? "--coordinator" : `--agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}`}${task.mode?.split("+")[0] === "read-only" ? " --read-only" : ""} --brief <delta> -- --session ${task.session ? quote(task.session) : "<id>"}`;
+  const baseMode = task.mode?.split("+")[0];
+  const modeFlag = baseMode === "read-only" ? " --read-only" : baseMode === "no-edit" ? " --no-edit" : "";
+  return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} ${task.coordinator ? "--coordinator" : `--agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}`}${modeFlag} --brief <delta> -- --session ${task.session ? quote(task.session) : "<id>"}`;
 }
 
 export function heldHint(runId, taskId, label, hold) {

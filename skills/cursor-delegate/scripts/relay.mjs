@@ -16,6 +16,7 @@ const HELP = `Usage: node relay.mjs [options]
   --effort LEVEL                 Append -LEVEL to the model ID when both are supplied.
   --session ID                   Resume a Cursor session with the new brief.
   --read-only                    Use plan mode, deny file writes and check git status.
+  --no-edit                      Keep shell access, deny repo file writes and check git status.
   --sandbox enabled|disabled     Set Cursor's shell sandbox mode.
   --allow RULE                   Add a Cursor permission allow rule (repeatable).
   --deny RULE                    Add a Cursor permission deny rule (repeatable).
@@ -42,12 +43,16 @@ function parseArgs(argv) {
       case "--effort": opts.effort = next(); break;
       case "--session": opts.session = next(); break;
       case "--read-only": opts.readOnly = true; break;
+      case "--no-edit": opts.noEdit = true; break;
       case "--sandbox": opts.sandbox = next(); break;
       case "--allow": opts.allow.push(next()); break;
       case "--deny": opts.deny.push(next()); break;
       case "--timeout": opts.timeout = next(); break;
       default: throw new Error(`unknown option: ${flag}`);
     }
+  }
+  if (opts.readOnly && opts.noEdit) {
+    throw new Error("--read-only and --no-edit are mutually exclusive");
   }
   if (opts.sandbox && !["enabled", "disabled"].includes(opts.sandbox)) {
     throw new Error("--sandbox must be enabled or disabled");
@@ -143,7 +148,10 @@ function prepareConfig(dir, opts, root, mergedFiles) {
   }
   const allow = [...new Set([...merged.allow, ...opts.allow])];
   // Cursor uses Write for both Write and StrReplace. Its glob matcher needs **/* for absolute paths.
-  const deny = [...new Set([...merged.deny, ...opts.deny, ...(opts.readOnly ? ["Write(**)", "Write(**/*)"] : [])])];
+  const noEditDeny = opts.noEdit && root
+    ? [...new Set([path.resolve(root), fs.realpathSync(root)].map((p) => p.replaceAll("\\", "/")))].map((p) => `Write(${p}/**)`)
+    : [];
+  const deny = [...new Set([...merged.deny, ...opts.deny, ...(opts.readOnly ? ["Write(**)", "Write(**/*)"] : noEditDeny)])];
   // Delegated work is committed under the repository's own rules, so Cursor adds no co-author
   // trailer to commits and no attribution to pull requests (its default turns both on).
   const attribution = { attributeCommitsToAgent: false, attributePRsToAgent: false };
@@ -355,6 +363,7 @@ async function relay(opts, brief) {
   const result = {
     schema: "delegate-relay.result.v1",
     tool: "cursor", workdir: opts.cd, startedAt, model: opts.model ?? null, cursorModel: cursorModel ?? null, effort: opts.effort ?? null,
+    noEdit: Boolean(opts.noEdit),
     session: opts.session ?? null, resumed: Boolean(opts.session), sessionId: opts.session ?? null,
     agentVersion: null, finalMessage: "", usage: null, usageEstimate: null, projectConfigPaths: [], ...files,
   };
@@ -387,8 +396,9 @@ async function relay(opts, brief) {
 
   const root = gitRoot(opts.cd);
   const excludes = gitExcludes(root, artifacts);
-  const before = opts.readOnly ? gitStatus(opts.cd, root, excludes) : null;
-  const beforeSnapshot = opts.readOnly ? snapshotReadOnly(root, excludes) : null;
+  const tripwire = Boolean(opts.readOnly || opts.noEdit);
+  const before = tripwire ? gitStatus(opts.cd, root, excludes) : null;
+  const beforeSnapshot = tripwire ? snapshotReadOnly(root, excludes) : null;
   let stderrTail = Buffer.alloc(0);
   const recordStderr = (chunk) => {
     fs.appendFileSync(files.stderrPath, chunk);
@@ -518,11 +528,13 @@ async function relay(opts, brief) {
     else if (exitCode === 0 || !result.agentVersion) exitCode = 124;
   }
   const after = gitStatus(opts.cd, root, excludes);
-  if (opts.readOnly) {
+  if (tripwire) {
     result.readOnlyViolation = readOnlyVerdict(beforeSnapshot, snapshotReadOnly(root, excludes), before, after);
     if (result.readOnlyViolation && status === "completed") {
       status = "failed";
-      error = "read-only violation: the worktree or index changed during the Cursor run";
+      error = opts.noEdit
+        ? "no-edit violation: the worktree or index changed during the Cursor run"
+        : "read-only violation: the worktree or index changed during the Cursor run";
     }
   }
   if (status !== "completed" && exitCode === 0) exitCode = 1;

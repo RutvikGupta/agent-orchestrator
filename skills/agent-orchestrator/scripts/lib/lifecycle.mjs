@@ -70,8 +70,8 @@ export function phaseOf(task, state) {
   if (["prepared", "running", "needs-decision", "closed", "stopped"].includes(state)) return state;
   if (state !== "completed" || rejectedNow(task)) return "failed";
   if (acceptedNow(task) && task.integratedAt) return "integrated";
-  // A read-only task produces no code: collecting its result (or closing it) is its integration.
-  if (task.readOnly && task.closedAt) return "integrated";
+  // A read-only or no-edit task produces no code: collecting its result (or closing it) is its integration.
+  if ((task.readOnly || task.noEdit) && task.closedAt) return "integrated";
   // Reading a result also sets closedAt; only an explicit close retires a write task.
   if (!acceptedNow(task) && task.closedAt && task.closedExplicitlyAttempt === (task.attempt || 0) &&
       (!task.worktree?.restoredAt || Date.parse(task.closedAt) >= Date.parse(task.worktree.restoredAt))) return "closed";

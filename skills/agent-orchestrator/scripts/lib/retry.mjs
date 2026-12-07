@@ -51,6 +51,7 @@ export function retryTask(run, row, limit = retryLimit()) {
     startTask({
       _: [run.dir, row.id], ...(task.coordinator ? { coordinator: true } : { agent: row.agent, tier: row.tier }), why: row.why, brief,
       "read-only": Boolean(task.readOnly),
+      "no-edit": Boolean(task.noEdit),
       passthrough: ["--session", row.session],
     }, {
       attemptReason: "retry",

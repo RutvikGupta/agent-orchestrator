@@ -132,7 +132,7 @@ export function worktreeSafety(run, task, { allowReadClosed = false, insideRun =
       if (!closedAfterPreparation && !integratedAfterPreparation) return `${task.worktree.restoredAt ? 'restored' : 'prepared'} worktree awaits a new explicit close or acceptance and integration`;
     }
     // Idle-run GC can collect read results; other callers keep them available for review.
-    const closed = task.closedAt && (allowReadClosed || task.readOnly || task.closedExplicitlyAttempt === (task.attempt || 0));
+    const closed = task.closedAt && (allowReadClosed || task.readOnly || task.noEdit || task.closedExplicitlyAttempt === (task.attempt || 0));
     if (!closed && !(acceptedNow(task) && task.integratedAt)) return `task is not ${allowReadClosed ? '' : 'explicitly '}closed or accepted and integrated`;
     const top = value(wt, ['rev-parse', '--show-toplevel']);
     const common = value(wt, ['rev-parse', '--git-common-dir']);

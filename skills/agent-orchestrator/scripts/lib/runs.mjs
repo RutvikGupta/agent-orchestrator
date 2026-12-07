@@ -1025,7 +1025,7 @@ export function describe(run, task) {
     agent: task.agent || "-",
     mode: !task.pid
       ? "-"
-      : `${task.readOnly ? "read-only" : "write"}${task.network === "off" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}`,
+      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}`,
     state,
     attempt: task.attempt || 0,
     elapsed: task.pid ? formatElapsed(elapsedMs) : "-",
