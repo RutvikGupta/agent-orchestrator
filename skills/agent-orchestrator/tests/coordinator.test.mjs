@@ -324,6 +324,31 @@ test('a running coordinator manages its own run and its descendants and survives
   await f.command(['worktree', run.id, 'late', '--no-prep'], { code: 4, env: coordEnv });
 });
 
+test('a coordinator waiting on its run claims a held sibling and leaves its own hold for the launcher', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('coord-hold-notice');
+  const { env } = seedClaudeLauncher(f, run, 'claude-holds', [assistantEntry('claude-sonnet-5-5')]);
+  await f.command(['worktree', run.id, 'worker', '--no-prep'], { env });
+  const worker = await f.start(run, 'worker', { env, config: { hold: true } });
+  await f.ready(worker);
+  const coord = await f.json([
+    'start', run.id, 'coord', '--coordinator', '--why', 'Manage the worker',
+    '--brief', f.brief('coord', { hold: true }),
+  ], { env });
+  await f.ready(coord);
+
+  const waitEnv = { ...env, AGENT_ORCH_HOLD_AFTER: '1ms' };
+  const coordEnv = {
+    ...waitEnv, AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: coord.id,
+    AGENT_ORCH_COORDINATOR: '1', AGENT_ORCH_COORDINATOR_ATTEMPT: String(coord.attempt),
+  };
+  const wait = ['wait', run.id, '--timeout', '100ms'];
+  const sibling = await f.json(wait, { env: coordEnv, code: 5 });
+  assert.deepEqual(sibling.attention.filter((a) => a.kind === 'held').map((a) => a.task), ['worker']);
+  const own = await f.json(wait, { env: waitEnv, code: 5 });
+  assert.deepEqual(own.attention.filter((a) => a.kind === 'held').map((a) => a.task), ['coord']);
+});
+
 test('coordinator refusals: delegated agent, nested coordinator, --agent/--tier, non-Claude host, missing model', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun('coord-refusals');
