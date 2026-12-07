@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New work that arrives mid-run is planned as tasks, not sent to a running agent: `send` steers
+  or answers only, independent items run in parallel, and work on a branch another agent is
+  writing runs in its own worktree cut from that head (`references/plan.md`, "New work that
+  arrives mid-run"). `send` prints a note when earlier messages to the task are still unread
+  (`unreadBefore` in `--json`).
+
 - A running coordinator owns the run it is a task of and the runs below it, so it can rework,
   start, accept, integrate and close tasks its launcher started there. `close --all` skips its
   own task, and its `wait` leaves its own hold notice for the launcher.

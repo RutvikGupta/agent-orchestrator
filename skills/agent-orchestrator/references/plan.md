@@ -55,6 +55,26 @@ reason in `whole`. `plan` refuses a write task at `strong`, `complex` or `fronti
 `checkpoint` and refuses a plan whose only write task is `complex` or `frontier` with no `whole`;
 `files` above 5 or more than 3 paths in `owns` prints a note unless `whole` is set.
 
+## New work that arrives mid-run
+
+Review findings, a request the user adds, a failure found in testing: treat each as planning, not
+as a message.
+
+1. List the items. For each, apply the delegation test (what it owns, how it is checked) and ask
+   whether it depends on a running task's unfinished work.
+2. An item that corrects or constrains a running task's own work goes to that task: `send` for a
+   constraint or an answer, a resume with a delta brief once it has ended.
+3. Every other item is a new task (`start --unplanned`, or add it to the plan and `dispatch`), and
+   independent items run in parallel by default. Never append them to the agent already on that
+   branch or pull request because it is there: "keep tightly coupled work with one owner" is about
+   coupled edits, not about a branch.
+4. **Same branch, parallel work.** The limit is one writer per worktree, not per branch. For an
+   independent fix on a branch another agent is writing, cut a worktree from that branch's current
+   head on a new branch (`$ORCH worktree <run> <task> --from <branch> --branch <new>`), run the
+   task there, and merge its branch into the first yourself once both are reviewed. In a stack of
+   pull requests, a fix for a file only a higher branch has goes to a task on a branch cut from
+   that higher branch (or a resume of its author), never to the agent on a lower one.
+
 ## Tiers in the plan
 
 - Give each task the lightest tier that does it well (`SKILL.md`, "Choose the agent and model").

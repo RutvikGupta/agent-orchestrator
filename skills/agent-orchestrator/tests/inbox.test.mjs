@@ -264,3 +264,15 @@ test('status rows count a task\'s messages', async (t) => {
   fs.appendFileSync(inboxFile(run, 'steer'), 'garbage\n');
   assert.deepEqual((await row()).inbox, { unread: 0, read: 2, lastSentAt: b.time, unreadMessages: [], messages: listed(true) });
 });
+
+test('send notes earlier unread messages: new independent work is a new task, not a queue on one agent', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await running(f, run, 'busy');
+  const first = await f.command(['send', run.id, 'busy', 'Use the v2 API']);
+  assert.doesNotMatch(first.stdout, /still unread/);
+  const second = await f.command(['send', run.id, 'busy', 'Also fix the footer']);
+  assert.match(second.stdout, /note: 1 earlier message to busy is still unread\. `send` steers or answers a running task; independent new work is a new task/);
+  const third = await f.json(['send', run.id, 'busy', 'And count the tests']);
+  assert.equal(third.unreadBefore, 2);
+});

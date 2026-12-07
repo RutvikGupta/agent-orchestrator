@@ -25,6 +25,9 @@ worktrees under a run's folder. A disk filled with forgotten worktrees can crash
 - A single writer, or a sequential queue, may use the main checkout when it is clean.
 - Read-only tasks may share any checkout.
 - `start` refuses a second writer in the same directory unless you pass `--force`.
+- One writer per worktree, not per branch: independent work on a branch another agent is writing
+  runs in its own worktree cut from that branch's head, and you merge it in
+  (`references/plan.md`, "New work that arrives mid-run").
 
 ## Preparation
 

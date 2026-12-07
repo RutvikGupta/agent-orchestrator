@@ -124,6 +124,13 @@ $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
   `NEEDS DECISION:`.
 - Send only what the agent needs. A change of goal or scope still goes through a resume with a delta
   brief (`references/review.md`, "Rework").
+- **`send` steers or answers; it never adds work.** A message to a running agent is a constraint, a
+  correction or an answer about the task it already has. New work that does not depend on that task
+  (review findings on other files or branches, a fix the user adds, a test run) is a new task, run
+  in parallel: the running agent reads messages only between steps, so everything queued on it
+  waits behind its current work while other slots sit free. This holds even when the new work is on
+  the branch that agent is writing (`references/plan.md`, "New work that arrives mid-run"). When
+  `send` finds earlier messages still unread, it prints a note with the count.
 
 ### The interrupt
 
