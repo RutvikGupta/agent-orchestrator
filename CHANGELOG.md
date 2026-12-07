@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `takeover <run> <coordinator-task>` (alias `hijack`) lets the session that launched a
+  coordinator take its job back: it ends only the coordinator, leaves every task it started
+  running, re-parents the runs it created to the session (`takenOverFrom` keeps the old launcher),
+  routes their notices and questions to the session, and prints a hand-over. A taken-over
+  coordinator never runs again.
+- When a coordinator has ended and its launcher runs a changing command in a run it created, that
+  run becomes the launcher's until the coordinator runs again (`takenOverFrom.auto`).
+
 - A running coordinator owns the run it is a task of and the runs below it, so it can rework,
   start, accept, integrate and close tasks its launcher started there. `close --all` skips its
   own task, and its `wait` leaves its own hold notice for the launcher.

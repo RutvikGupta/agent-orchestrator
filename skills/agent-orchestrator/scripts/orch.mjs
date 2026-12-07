@@ -37,6 +37,7 @@ import { cmdRename, resolveTaskNames } from "./lib/commands/rename.mjs";
 import { cmdStart } from "./lib/commands/start.mjs";
 import { cmdTell } from "./lib/commands/tell.mjs";
 import { cmdClose, cmdLog, cmdResult, cmdStop } from "./lib/commands/task.mjs";
+import { cmdTakeover } from "./lib/commands/takeover.mjs";
 import { cmdVerdict, cmdVerify } from "./lib/commands/verify.mjs";
 import { cmdReview, cmdRework, syncReviewVerdicts } from "./lib/commands/review.mjs";
 import { sweepJobs } from "./lib/detach.mjs";
@@ -347,6 +348,11 @@ Usage: node orch.mjs <command> [args] [--json]
                                   mark the named ones closed.
                                   Views keep closed sessions, dimmed and below the open ones; "result"
                                   closes a finished task, and resuming a task opens it again
+  takeover RUN TASK               Take a job back from coordinator TASK (alias: hijack): ends its session
+                                  only, so every task it started keeps running and becomes yours
+                                  (its runs are re-parented to you), and prints a hand-over with
+                                  the next commands. Launching session or user only. See
+                                  references/coordinator.md, "Taking a job back"
   rename RUN TASK --to NAME       Give a task a name that status, wait, result, recover, stop, the
                                   Stop hook, finish notices and the dashboard show in place of its
                                   id; result and the
@@ -419,7 +425,8 @@ session or task identity (a plain terminal) gets none, and records older than 30
 AGENT_ORCH_SKILL_NOTICE=0 turns it off; it is off while AGENT_ORCH_SKILLS_DIR is set (tests) unless
 AGENT_ORCH_SKILL_NOTICE=1.`;
 
-const [command, ...rest] = process.argv.slice(2);
+const [given, ...rest] = process.argv.slice(2);
+const command = given === "hijack" ? "takeover" : given; // `hijack` is an alias of `takeover`
 const specs = {
   model: { value: ["agent", "tier"] },
   agents: { bool: ["refresh"] },
@@ -434,6 +441,7 @@ const specs = {
   log: { value: ["lines"] },
   stop: { bool: ["adopt"] },
   close: { bool: ["all", "adopt"] },
+  takeover: {},
   rename: { value: ["to"], bool: ["adopt"] },
   gc: { value: ["older-than"], bool: ["dry-run", "auto"] },
   cleanup: { bool: ["force", "delete-branches", "adopt"] },
@@ -480,6 +488,7 @@ const handlers = {
   log: cmdLog,
   stop: cmdStop,
   close: cmdClose,
+  takeover: cmdTakeover,
   rename: cmdRename,
   cleanup: cmdCleanup,
   gc: cmdGc,

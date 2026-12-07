@@ -231,11 +231,12 @@ function reviewsDue(run, tasks, now = Date.now()) {
 // items, so an item whose agent is not running reaches the agent above instead of waiting unseen.
 // Each item names its run, task and shown name, and its reason says whom it passed. Results awaiting
 // review count: nobody below reads them. Items for the user (a usage limit, `ask --user`, or an agent
-// at the top that is gone) are left out.
+// at the top that is gone) are left out. A run taken over from a task (`takeover`, which records
+// `takenOverFrom`) still counts as below it, and its items, which go to the session now, pass up too.
 function passedUp(run, roots) {
   const below = new Map(); // "run/task" -> the runs that task created
   for (const r of listRuns()) {
-    const o = r.orchestrator;
+    const o = r.takenOverFrom?.parentTask ? r.takenOverFrom : r.orchestrator;
     if (!o?.parentRun || !o.parentTask) continue;
     const key = `${o.parentRun}/${o.parentTask}`;
     below.set(key, [...(below.get(key) || []), r]);
@@ -247,13 +248,15 @@ function passedUp(run, roots) {
     for (const nested of below.get(`${parentRun}/${id}`) || []) {
       if (seen.has(nested.id)) continue;
       seen.add(nested.id);
+      // Passed up, or addressed to the session that took the run over.
+      const reaches = (to) => to.to === "agent" && (to.passed.length > 0 || (Boolean(nested.takenOverFrom) && !to.agentTask));
       for (const record of listTaskRecords(nested)) {
         if (!record.pid) continue;
         const row = record.closedAt ? null : describe(nested, record);
         const item = row && taskAttention(row, false, { review: true });
         if (item && item.kind !== "held") {
           const to = addresseeOf(nested, record, row, item);
-          if (to.to === "agent" && to.passed.length) {
+          if (reaches(to)) {
             items.push({ ...item, run: nested.id, task: record.id, name: shownName(record), attempt: row.attempt, reason: `${item.reason} (passed on: ${to.passed.join("; ")})`, passed: to.passed });
           }
         }
@@ -261,7 +264,7 @@ function passedUp(run, roots) {
         const heldItem = row && heldAttention(row, false);
         if (heldItem) {
           const to = addresseeOf(nested, record, row, heldItem);
-          if (to.to === "agent" && to.passed.length) {
+          if (reaches(to)) {
             heldItems.push({ ...heldItem, run: nested.id, runDir: nested.dir, task: record.id, name: shownName(record), attempt: row.attempt, held: row.held, reason: `${heldItem.reason} (passed on: ${to.passed.join("; ")})`, passed: to.passed });
           }
         }
@@ -344,15 +347,21 @@ export async function cmdWait(args, resumed = null) {
   // reviewed an earlier one, so re-arming wait never strands it. --all keeps the old behavior:
   // return only when every watched task has finished. A task that a stop ended has no result to
   // read: it counts as finished, so wait returns once nothing else runs, but it is never unread.
-  const unread = (t) => {
+  const unreadIn = (r, t) => {
     if (["running", "prepared", "stopped"].includes(t.state)) return false;
-    const record = loadTask(run, t.id) || {};
+    const record = loadTask(r, t.id) || {};
     if (record.closedAt || acceptedNow(record) || record.decisionResolvedAttempt === t.attempt) return false;
     return t.state !== "needs-decision" || record.decisionSeenAttempt !== t.attempt;
   };
+  const unread = (t) => unreadIn(run, t);
+  // The runs taken over from this run's coordinators (`takeover`) report to this session: its wait
+  // keeps them live (sessionAbsence), runs while their tasks run, and wakes for their items, their
+  // unread results and their open questions, as for its own tasks.
+  const takenOver = () => (main && !ids.length ? listRuns().filter((r) => r.takenOverFrom?.parentRun === run.id) : []);
   for (;;) {
     const checkedAt = Date.now();
-    if (main) noteMainWait(run, checkedAt);
+    const adopted = takenOver();
+    if (main) for (const r of [run, ...adopted]) noteMainWait(r, checkedAt);
     let tasks = snapshot().filter((t) => ids.length ? ids.includes(t.id) : !["prepared", "closed"].includes(t.state));
     const sessionMessages = main ? unreadSessionMessages(run) : [];
     const sessionInboxOpen = main && !ids.length && hasOpenSessionInbox(run);
@@ -391,11 +400,15 @@ export async function cmdWait(args, resumed = null) {
     const newAttention = claimedHolds.length > 0 || baseItems.some((item) => !previous.has(key(item))) || changed.length > 0;
     previous = new Set(baseItems.map(key));
     const running = tasks.filter((t) => t.state === "running");
-    const done = (tasks.length > 0 && running.length === 0 && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (!args.all && finishedNow.length > 0);
+    const below = adopted.flatMap((r) => listTasks(r).filter((t) => !["prepared", "closed"].includes(t.state)).map((t) => ({ run: r, t })));
+    const runningBelow = below.filter(({ t }) => t.state === "running");
+    const unreadBelow = below.filter(({ run: r, t }) => unreadIn(r, t));
+    const done = (tasks.length > 0 && running.length === 0 && runningBelow.length === 0 && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (!args.all && (finishedNow.length > 0 || unreadBelow.length > 0));
     // A finish notice about a task this wait watches is no reason to wake: the finished result
     // wakes it (exit 0) and names the task. The notice stays unread for the hook or `inbox`.
     const message = wake.check((m) => m.kind === "finished" && m.about?.run === run.id && tasks.some((t) => t.id === m.about.task));
-    const notes = main ? unreadNotes(run) : [];
+    const notesBy = main ? [run, ...adopted].map((r) => [r, unreadNotes(r)]) : [];
+    const notes = notesBy.flatMap(([, list]) => list);
     // Only with --notes does a note end the wait by itself; otherwise it rides along with the next exit.
     const noteWake = wakeOnNotes && notes.length > 0;
     const sessionWake = sessionMessages.length > 0;
@@ -403,7 +416,8 @@ export async function cmdWait(args, resumed = null) {
     // An open question for the session wakes its wait every time, until it is answered with
     // `send`, even one asked before this wait began.
     const asked = main ? tasks.filter((t) => t.state === "running" && t.sessionQuestion) : [];
-    const wakes = newAttention || due.length > 0 || asked.length > 0;
+    const askedBelow = runningBelow.filter(({ t }) => t.sessionQuestion);
+    const wakes = newAttention || due.length > 0 || asked.length > 0 || askedBelow.length > 0;
     if (wakes || done || message || noteWake || sessionWake || Date.now() >= deadline) {
       // A named task (`rename`) shows its name in place of its id; commands take either.
       const label = (id) => shownName(tasks.find((t) => t.id === id)) || id;
@@ -425,13 +439,16 @@ export async function cmdWait(args, resumed = null) {
         (limited.length ? `\n${limited.join(", ")} stopped on a usage limit: ping the user, and ${handOverText(tasks.filter((t) => t.limitHit).map((t) => t.agent))} (SKILL.md, "Usage limits")` : "") +
         [...lifecycleHints(run, tasks), ...reportHints(run, tasks, { heldIds: claimedOwnHeld }), ...passedHeldHints].map((line) => `\n${line}`).join("") +
         due.map((t) => `\n${remindText(run, t)}`).join("");
-      const unreadText = finishedNow.length ? `\n(${finishedNow.map(shownName).join(", ")} finished and nobody has read ${finishedNow.length > 1 ? "their results" : "its result"}: review ${finishedNow.length > 1 ? "them" : "it"} now with \`result\`, or \`close\` what you handled another way${running.length ? `, then wait again for ${running.map(shownName).join(", ")}` : ""})` : "";
+      const unreadNames = [...finishedNow.map(shownName), ...unreadBelow.map(({ run: r, t }) => `${r.id}/${shownName(t)}`)];
+      const unreadText = unreadNames.length ? `\n(${unreadNames.join(", ")} finished and nobody has read ${unreadNames.length > 1 ? "their results" : "its result"}: review ${unreadNames.length > 1 ? "them" : "it"} now with \`result\`, or \`close\` what you handled another way${running.length ? `, then wait again for ${running.map(shownName).join(", ")}` : ""})` : "";
       const reminded = `\n(review overdue: ${due.map(shownName).join(", ")})${done ? unreadText : ""}`;
       // A line per asking task, cut short; `questions` prints each question whole, with its options.
-      const open = asked.map((t) => `\n${shownName(t)} asked you, ${agoText(Date.now() - Date.parse(t.sessionQuestion.time))} ago, and keeps working: "${shortText(t.sessionQuestion.text, 300)}"${t.sessionQuestion.open > 1 ? ` (+${t.sessionQuestion.open - 1} more)` : ""}. Answer it now with \`node ${CLI_PATH} send ${run.id} ${shownName(t)} "<answer>"\`: wait exits 5 until you do.\n  Read ${t.sessionQuestion.open > 1 ? "them" : "it"} in full, with the options and the recommendation: \`node ${CLI_PATH} questions ${run.id} ${shownName(t)}\``).join("");
+      const openLine = (r, t, name) => `\n${name} asked you, ${agoText(Date.now() - Date.parse(t.sessionQuestion.time))} ago, and keeps working: "${shortText(t.sessionQuestion.text, 300)}"${t.sessionQuestion.open > 1 ? ` (+${t.sessionQuestion.open - 1} more)` : ""}. Answer it now with \`node ${CLI_PATH} send ${r.id} ${shownName(t)} "<answer>"\`: wait exits 5 until you do.\n  Read ${t.sessionQuestion.open > 1 ? "them" : "it"} in full, with the options and the recommendation: \`node ${CLI_PATH} questions ${r.id} ${shownName(t)}\``;
+      const open = [...asked.map((t) => openLine(run, t, shownName(t))), ...askedBelow.map(({ run: r, t }) => openLine(r, t, `${r.id}/${shownName(t)}`))].join("");
+      const askedNames = [...asked.map(shownName), ...askedBelow.map(({ run: r, t }) => `${r.id}/${shownName(t)}`)];
       const exitCode = wakes ? 5 : done && (!sessionWake || finishedNow.length) ? 0 : message || noteWake || sessionWake ? 6 : 3;
       const deliverSession = exitCode === 6 && sessionMessages.length > 0;
-      const tail = newAttention ? "\n(a task needs attention)" : due.length ? reminded : asked.length ? `\n(${asked.map(shownName).join(", ")} ${asked.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || deliverSession ? "" : "\n(still running: wait timed out)";
+      const tail = newAttention ? "\n(a task needs attention)" : due.length ? reminded : askedNames.length ? `\n(${askedNames.join(", ")} ${askedNames.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || deliverSession ? "" : "\n(still running: wait timed out)";
       const noted = notes.length ? `\n${notes.map(noteText).join("\n")}\n(${notes.length > 1 ? "notes" : "a note"} from your tasks, sent with \`tell\`: no answer needed)` : "";
       const answeredText = deliverSession ? `\n${sessionMessages.map(sessionMessageText).join("\n")}` : "";
       emit(args, {
@@ -439,7 +456,8 @@ export async function cmdWait(args, resumed = null) {
         ...(due.length ? { reminders: due.map((t) => ({ task: t.id, attempt: t.attempt, waitedMs: t.awaitingReviewMs })) } : {}),
         ...(notes.length ? { notes } : {}),
         ...(deliverSession ? { inboxAnswers: sessionMessages } : {}),
-        ...(asked.length ? { questions: asked.map((t) => ({ task: t.id, ...t.sessionQuestion })) } : {}),
+        ...(askedNames.length ? { questions: [...asked.map((t) => ({ task: t.id, ...t.sessionQuestion })), ...askedBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, ...t.sessionQuestion }))] } : {}),
+        ...(unreadBelow.length ? { unreadBelow: unreadBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, state: t.state })) } : {}),
       }, `${statusText(run, tasks, notices)}${hint}${open}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${noted}`);
       if (message) {
         if (wakes || done) writeJson(wake.pendingPath, { id: message.id });
@@ -451,7 +469,7 @@ export async function cmdWait(args, resumed = null) {
           const at = new Date().toISOString();
           writeJson(file, { ...readJson(file), ...Object.fromEntries(due.map((t) => [t.id, { attempt: t.attempt, at }])) });
         }
-        markNotesRead(run, notes.map((n) => n.id));
+        for (const [r, list] of notesBy) markNotesRead(r, list.map((n) => n.id));
         if (deliverSession) markSessionMessagesRead(run, sessionMessages.map((m) => m.id));
         markNoticesSeen(run, notices); // each owner acknowledges a change for itself (ownership.mjs)
       } catch (error) {
@@ -463,7 +481,7 @@ export async function cmdWait(args, resumed = null) {
       // A held note is read again at the next poll; only a wait that a note ends watches the file.
       const files = [
         ...wake.files,
-        ...(main && wakeOnNotes ? [path.join(run.dir, NOTES_FILE)] : []),
+        ...(main && wakeOnNotes ? [run, ...adopted].map((r) => path.join(r.dir, NOTES_FILE)) : []),
         ...(main ? [path.join(run.dir, SESSION_INBOX_FILE)] : []),
       ];
       const pids = [];
@@ -473,6 +491,14 @@ export async function cmdWait(args, resumed = null) {
         if (task.outDir) files.push(path.join(task.outDir, "result.json"));
       }
       files.push(noticesFile(run));
+      for (const r of adopted) {
+        for (const task of listTaskRecords(r)) {
+          const dir = path.join(r.dir, "tasks", task.id);
+          files.push(path.join(dir, QUESTIONS_FILE), path.join(dir, "task.json"));
+          if (task.outDir) files.push(path.join(task.outDir, "result.json"));
+        }
+      }
+      for (const { run: r, t } of runningBelow) if (t.phase !== "parked") pids.push(loadTask(r, t.id)?.pid);
       for (const task of tasks) {
         // Parked tasks remain running without a relay. A dead PID only asks Node
         // for another snapshot; it never decides whether any task has finished.
