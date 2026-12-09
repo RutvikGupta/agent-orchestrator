@@ -8,8 +8,8 @@ description: >-
   never by remaining usage, and records why. Opens a live dashboard, and reports each pull request
   it opens. Use when the user asks to orchestrate, fan out, parallelize, or
   coordinate work across agents, run background agents, split a job among Claude, Codex and Gemini, get a
-  second opinion or a cross-model review, or watch what launched sessions are doing. Delegates only
-  where it pays for its cost, and weighs each model's cost against the task's complexity. For one
+  second opinion or a cross-model review, or watch what launched sessions are doing. A main session
+  delegates by default, and weighs each model's cost against the task's complexity. For one
   task sent to one named agent, the claude-delegate, codex-delegate or cursor-delegate skill alone is enough.
 license: MIT
 compatibility: >-
@@ -28,10 +28,11 @@ Implementers see only your brief and their folder; you own plan, briefs, review,
 
 ## Delegate well
 
-Do the work yourself, one agent with its tools, by default. Delegate only where the gain in result or
-time is worth the cost: agents add briefs, duplicated context, review and coordination failures
-(published results: 3 to 10 times the tokens and 2.6 to 5.8 times the latency, for small gains in
-success). These rules hold at every level, main or delegated:
+**A main session or coordinator delegates by default:** you plan, brief, review and integrate; agents do
+the rest. Start each task the turn it appears, and never line tasks up to do yourself: a second pending
+task means an agent starts now. Work inline only on a few-minute edit or what needs this conversation.
+**A delegated agent does its own task itself** and delegates only where the gain is worth the cost
+(briefs, duplicated context, review: 3 to 10 times the tokens). These rules hold at every level:
 
 - **Delegate where it pays:** parallel independent parts, slow side work (tests, builds, research), a
   large read whose summary is all you need, another model's review, or verification of costly work.
@@ -42,9 +43,8 @@ success). These rules hold at every level, main or delegated:
   decisions, task ids, next steps) in a file.
 - **Before each start, pass the delegation test:** know what the task owns, what context it can leave
   out, and how its result will be checked (the plan's `check`: without a reliable check, keep the task
-  small or do it yourself). Never start an agent only because a slot is free. Keep
-  tightly coupled work with one owner, and give each agent its goal, done criteria, scope, your brief's
-  constraints and gates.
+  small or do it yourself). Keep tightly coupled work with one owner, and give each agent its goal,
+  done criteria, scope, your brief's constraints and gates.
 - **Delegate work, never waiting.** A command, or a wait then fixed commands (sync, then trigger), needs no
   model: run it as one command task (`$ORCH start <run> <task> --agent command --why "..." -- <argv>`;
   `references/agents.md`, "Command tasks"), never as an agent of any tier, which spends tokens watching.

@@ -14,8 +14,9 @@ for that at every step:
   (slow tests, builds, reviews, anything that needs the user) and run everything independent
   beside them. Ask at each step: what is the finish waiting on now, and is that running?
 - **Never wait idle, never queue.** While agents run, do what only you can do: the next briefs,
-  reviews of finished work, the integration branch. Independent work starts in the same turn it
-  appears ("New work that arrives mid-run").
+  reviews of finished work, the integration branch. Never keep a list of tasks to do yourself
+  one after another: each goes to an agent the turn it appears, unless it is a few-minute edit.
+  Independent work starts in the same turn it appears ("New work that arrives mid-run").
 - **Batch what lands together.** Changes that will merge together share one integration branch
   and one full gate run, not one each. Give the user everything one decision needs in one message.
 - **Cut loops short.** One review round, reworked at once. A task past its checkpoint with nothing
@@ -98,8 +99,9 @@ as a message.
    pull requests, a fix for a file only a higher branch has goes to a task on a branch cut from
    that higher branch (or a resume of its author), never to the agent on a lower one.
 
-5. **Start it now, yourself included.** Independent work never waits for something it does not
-   depend on: a running agent, a review, a test run or a merge you have pending. "After X lands"
+5. **Start it now, as a task for an agent.** Do not add it to your own to-do list behind what you
+   are doing: a main session's own queue is the slowest one. Independent work never waits for
+   something it does not depend on: a running agent, a review, a test run or a merge you have pending. "After X lands"
    is right only when the new work needs X's result. A shared file or a line limit is not a
    dependency: work in a separate worktree and resolve the overlap when you merge. Before you tell
    the user that something will happen "after" another step, name what it needs from that step;

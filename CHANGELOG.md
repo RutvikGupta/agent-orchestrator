@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A main session or coordinator delegates by default again: it starts each task as an agent the
+  turn it appears and never lines tasks up to do itself; inline work is a few-minute edit or what
+  needs the conversation. The "do the work yourself by default, delegate only where it pays" rule
+  now applies to delegated agents only. Since 3.0 it read as applying to the main session too,
+  which kept tasks in its own queue.
 - `--no-edit` is a new task mode (`start`, plan entries, `review --no-edit`): the agent has a
   shell and the network, and repository edits, commits, pushes and pull request creation are
   denied; a tripwire reports any file changed in the checkout. What each agent enforces is in
