@@ -13,7 +13,7 @@ import { guard, ownershipOf, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
-import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
+import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, tail } from "../util.mjs";
 
 const short = (sha) => String(sha || "").slice(0, 12);
@@ -115,6 +115,10 @@ export function cmdResult(args) {
   // marks the decision seen, so `wait` stops waking for it. That is the owner's to do: for anyone
   // else `result` only reads, and the owner's `wait` still wakes for the task.
   const mine = ownershipOf(run).mine;
+  if (mine && d.reported && !d.reported.read) {
+    markReported(d, "read");
+    d.reported.read = true;
+  }
   if (mine && !["running", "prepared", "needs-decision"].includes(d.state) && !task.closedAt) {
     saveTask(run, { ...task, closedAt: new Date().toISOString() });
     reclaimTask(run, task);
@@ -143,7 +147,7 @@ export function cmdResult(args) {
     `artifacts: ${d.outDir}`,
     task.launch?.how === "direct" && process.platform === "darwin" ? `launch: direct, not through launchd (${task.launch.reason || "no reason recorded"})` : null,
     "",
-    r ? r.finalMessage || "(empty final message: treat as failed)" : `no result.json yet; log tail:\n${tail(path.join(d.outDir || "", "relay.log"), 30)}`,
+    d.reported?.message ?? (r ? r.finalMessage || "(empty final message: treat as failed)" : `no result.json yet; log tail:\n${tail(path.join(d.outDir || "", "relay.log"), 30)}`),
     reportText(d),
     reviewText(run, d, humanNotes),
     r && d.state !== "completed" && r.stderrTail ? `\nstderr tail:\n${r.stderrTail}` : null,

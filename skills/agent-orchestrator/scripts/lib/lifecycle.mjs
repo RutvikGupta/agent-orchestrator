@@ -9,9 +9,13 @@ import { agoText, shortText } from "./format.mjs";
 import { planProgress, readPlan } from "./plan.mjs";
 import { readJson } from "./util.mjs";
 
-// An acceptance covers only the attempt it reviewed: resuming the task needs a new review.
-export function acceptedNow(task) {
-  return Boolean(task.acceptedAt) && task.acceptedAttempt === (task.attempt || 0);
+// An acceptance covers only the attempt it reviewed, and for a live idle reported turn, only that
+// reported turn: resuming the task, becoming active again, or finishing on a later turn needs a
+// new review.
+export function acceptedNow(task, row = null) {
+  if (!task?.acceptedAt || task.acceptedAttempt !== (task.attempt || 0)) return false;
+  if (!row || task.acceptedTurn == null || row.state === "stopped") return true;
+  return task.acceptedTurn === (row.reported?.turn ?? row.resultTurn);
 }
 
 // A `reject` verdict, like an acceptance, covers only the attempt it reviewed.
@@ -65,29 +69,33 @@ export function isClosedPreparation(task) {
 }
 
 // The phase of a task in a given state (describe()'s `state`).
-export function phaseOf(task, state) {
-  // A task that a stop ended did not fail: its orchestrator stopped it and may resume it.
+export function phaseOf(task, state, row = null) {
+  const accepted = acceptedNow(task, row);
+  // Review tracks the reported work independently of the live relay and an eventual stop.
+  if (row?.reported) state = row.decisions?.length ? "needs-decision" : "completed";
+  if (state === "stopped" && accepted && task.acceptedTurn != null) state = "completed";
   if (["prepared", "running", "needs-decision", "closed", "stopped"].includes(state)) return state;
   if (state !== "completed" || rejectedNow(task)) return "failed";
-  if (acceptedNow(task) && task.integratedAt) return "integrated";
+  if (accepted && task.integratedAt) return "integrated";
   // A read-only or no-edit task produces no code: collecting its result (or closing it) is its integration.
   if ((task.readOnly || task.noEdit) && task.closedAt) return "integrated";
   // Reading a result also sets closedAt; only an explicit close retires a write task.
-  if (!acceptedNow(task) && task.closedAt && task.closedExplicitlyAttempt === (task.attempt || 0) &&
+  if (!accepted && task.closedAt && task.closedExplicitlyAttempt === (task.attempt || 0) &&
       (!task.worktree?.restoredAt || Date.parse(task.closedAt) >= Date.parse(task.worktree.restoredAt))) return "closed";
-  return acceptedNow(task) ? "accepted" : "awaiting-review";
+  return accepted ? "accepted" : "awaiting-review";
 }
 
 // Extra fields for one task row from describe(); `row` is the row built so far.
 export function lifecycleFields(run, task, row) {
   const resolved = row.state === "needs-decision" && task.decisionResolvedAttempt === row.attempt;
   const state = resolved ? "completed" : row.state;
-  const phase = phaseOf(task, state);
+  const phase = phaseOf(task, state, row);
   const finished = Date.parse(row.result?.finishedAt || "");
   // Review receipts. The rows leave out each verification's output tail, which `result` and
   // verifications.jsonl keep.
   const rounds = task.id ? reviewRoundsOf(run, task.id) : [];
   const verifications = task.id ? verificationsOf(run, task.id) : [];
+  const accepted = acceptedNow(task, row);
   return {
     ...(resolved ? {
       state,
@@ -104,7 +112,7 @@ export function lifecycleFields(run, task, row) {
     })),
     verifications: verifications.slice(-5).map(({ outputTail, ...v }) => v),
     rejected: rejectedNow(task),
-    acceptNote: acceptedNow(task) ? task.acceptNote ?? null : null,
+    acceptNote: accepted ? task.acceptNote ?? null : null,
     acceptance: acceptanceOf(task),
   };
 }
@@ -117,6 +125,7 @@ function acceptanceOf(task) {
   if (!task.acceptedAt) return null;
   return {
     verdict: "accepted", attempt: task.acceptedAttempt ?? null, at: task.acceptedAt, by: task.acceptedBy || null,
+    ...(task.acceptedTurn != null ? { turn: task.acceptedTurn } : {}),
     commit: task.acceptedCommit || null, note: task.acceptNote ? shortText(task.acceptNote, 300) : null,
     checkoutGone: task.acceptedCheckoutGone || false, unverifiedReason: task.unverifiedReason || null,
   };

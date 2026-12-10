@@ -60,12 +60,9 @@ if (config.shell) {
   fs.writeFileSync(path.join(out, 'shell.pid'), String(child.pid));
 }
 
-function finish(status = config.status || 'completed', signal = null) {
-  const finalMessage = config.finalMessage ?? 'Fixture task finished.';
-  const exitCode = status === 'completed' ? 0 : 1;
-  // The gemini relay reports usage once, in its result event, and no cost; a stopped Cursor run
-  // reports none, so neither does its result.
-  const resultUsage = gemini && signal ? null : { input_tokens: 100, cache_read_input_tokens: 20, output_tokens: 30 };
+const finalMessage = config.finalMessage ?? 'Fixture task finished.';
+const finalUsage = { input_tokens: 100, cache_read_input_tokens: 20, output_tokens: 30 };
+function endTurn(exitCode, resultUsage) {
   if (claude) {
     event({ type: 'assistant', effort, message: {
       id: 'message-1', model: eventModel, stop_reason: 'end_turn',
@@ -82,6 +79,12 @@ function finish(status = config.status || 'completed', signal = null) {
     if (exitCode) event({ type: 'turn.failed', error: { message: config.error || finalMessage } });
   }
   fs.writeFileSync(path.join(out, 'final.txt'), finalMessage);
+}
+
+function finish(status = config.status || 'completed', signal = null) {
+  const exitCode = status === 'completed' ? 0 : 1;
+  const resultUsage = gemini && signal ? null : finalUsage;
+  if (!config.reportWhileHeld || exitCode) endTurn(exitCode, resultUsage);
   const result = {
     schema: 'delegate-relay.result.v1', status, exitCode, signal, finalMessage,
     ...(claude ? { sessionId: session } : { threadId: session }),
@@ -95,6 +98,8 @@ function finish(status = config.status || 'completed', signal = null) {
   process.exit(exitCode);
 }
 process.on('SIGTERM', () => finish('stopped', 'SIGTERM'));
+// A live Claude relay publishes the turn result and final.txt before its process exits.
+if (config.reportWhileHeld) endTurn(0, finalUsage);
 // Publish readiness only after events and the signal handler are installed.
 fs.writeFileSync(path.join(out, 'ready'), '');
 if (config.hold) {

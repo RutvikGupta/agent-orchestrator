@@ -16,7 +16,7 @@ import { taskAttention } from "../escalate.mjs";
 import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, nodeBin } from "../config.mjs";
 import { addresseeOf, heldAttention } from "../dashboard-state.mjs";
 import { launcherLabel, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, touchOwner, unseenNotices } from "../ownership.mjs";
-import { describe, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, relayAlive, shownName } from "../runs.mjs";
+import { describe, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, shownName } from "../runs.mjs";
 import { SESSION_INBOX_FILE, hasOpenSessionInbox, markSessionMessagesRead, sessionMessageText, unreadSessionMessages } from "../user-inbox.mjs";
 import { die, emit, handOverText, parseDuration, readJson, writeJson } from "../util.mjs";
 import { renderTree, statusText } from "../views.mjs";
@@ -351,7 +351,7 @@ export async function cmdWait(args, resumed = null) {
   const unreadIn = (r, t) => {
     if (["running", "prepared", "stopped"].includes(t.state)) return false;
     const record = loadTask(r, t.id) || {};
-    if (record.closedAt || acceptedNow(record) || record.decisionResolvedAttempt === t.attempt) return false;
+    if (t.resultRead || t.resultAnnounced || record.closedAt || acceptedNow(record, t) || record.decisionResolvedAttempt === t.attempt) return false;
     return t.state !== "needs-decision" || record.decisionSeenAttempt !== t.attempt;
   };
   const unread = (t) => unreadIn(run, t);
@@ -404,7 +404,14 @@ export async function cmdWait(args, resumed = null) {
     const below = adopted.flatMap((r) => listTasks(r).filter((t) => !["prepared", "closed"].includes(t.state)).map((t) => ({ run: r, t })));
     const runningBelow = below.filter(({ t }) => t.state === "running");
     const unreadBelow = below.filter(({ run: r, t }) => unreadIn(r, t));
-    const done = (tasks.length > 0 && running.length === 0 && runningBelow.length === 0 && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (!args.all && (finishedNow.length > 0 || unreadBelow.length > 0));
+    // A reported relay still runs. Announce its turn once, without collecting its result.
+    // Under --all, hold the announcement until all remaining live tasks have reported.
+    const live = [...running.map((t) => ({ run, t })), ...runningBelow];
+    const ready = !args.all || live.every(({ t }) => t.reported);
+    const needsAnswer = (t) => t.decisions?.length || t.report.outcome !== "done";
+    const reports = live.filter(({ t }) => t.reported && !t.reported.read && !t.reported.announced &&
+      !["accepted", "integrated"].includes(t.phase) && (ready || needsAnswer(t)) && (!may || markReported(t, "announced")));
+    const done = (tasks.length > 0 && !live.length && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (ready && (reports.length > 0 || finishedNow.length > 0 || unreadBelow.length > 0));
     // A finish notice about a task this wait watches is no reason to wake: the finished result
     // wakes it (exit 0) and names the task. The notice stays unread for the hook or `inbox`.
     const message = wake.check((m) => m.kind === "finished" && m.about?.run === run.id && tasks.some((t) => t.id === m.about.task));
@@ -418,7 +425,11 @@ export async function cmdWait(args, resumed = null) {
     // `send`, even one asked before this wait began.
     const asked = main ? tasks.filter((t) => t.state === "running" && t.sessionQuestion) : [];
     const askedBelow = runningBelow.filter(({ t }) => t.sessionQuestion);
-    const wakes = newAttention || due.length > 0 || asked.length > 0 || askedBelow.length > 0;
+    const reportAttention = reports.filter(({ t }) => needsAnswer(t)).map(({ run: r, t }) => ({
+      task: t.id, attempt: t.attempt, kind: "reported", label: "reported", reason: t.decisions?.[0] || `outcome: ${t.report.outcome || "unknown"}`,
+      ...(r.id !== run.id ? { run: r.id } : {}),
+    }));
+    const wakes = newAttention || reportAttention.length > 0 || due.length > 0 || asked.length > 0 || askedBelow.length > 0;
     if (wakes || done || message || noteWake || sessionWake || Date.now() >= deadline) {
       // A named task (`rename`) shows its name in place of its id; commands take either.
       const label = (id) => shownName(tasks.find((t) => t.id === id)) || id;
@@ -442,24 +453,31 @@ export async function cmdWait(args, resumed = null) {
         due.map((t) => `\n${remindText(run, t)}`).join("");
       const unreadNames = [...finishedNow.map(shownName), ...unreadBelow.map(({ run: r, t }) => `${r.id}/${shownName(t)}`)];
       const unreadText = unreadNames.length ? `\n(${unreadNames.join(", ")} finished and nobody has read ${unreadNames.length > 1 ? "their results" : "its result"}: review ${unreadNames.length > 1 ? "them" : "it"} now with \`result\`, or \`close\` what you handled another way${running.length ? `, then wait again for ${running.map(shownName).join(", ")}` : ""})` : "";
+      const reportText = reports.map(({ run: r, t }) => {
+        const name = r.id === run.id ? shownName(t) : `${r.id}/${shownName(t)}`;
+        const work = t.idle.background ? `background command \`${t.idle.background}\`` : "background work";
+        const decision = t.decisions?.length ? ` Decision: ${t.decisions[0]}` : "";
+        return `\n${name} reported (${t.report.outcome || "unknown outcome"}) and still runs its ${work}. Read the report with \`result\`. Use \`close\` to stop both the relay and its background work.${decision}`;
+      }).join("");
       const reminded = `\n(review overdue: ${due.map(shownName).join(", ")})${done ? unreadText : ""}`;
       // A line per asking task, cut short; `questions` prints each question whole, with its options.
       const openLine = (r, t, name) => `\n${name} asked you, ${agoText(Date.now() - Date.parse(t.sessionQuestion.time))} ago, and keeps working: "${shortText(t.sessionQuestion.text, 300)}"${t.sessionQuestion.open > 1 ? ` (+${t.sessionQuestion.open - 1} more)` : ""}. Answer it now with \`node ${CLI_PATH} send ${r.id} ${shownName(t)} "<answer>"\`: wait exits 5 until you do.\n  Read ${t.sessionQuestion.open > 1 ? "them" : "it"} in full, with the options and the recommendation: \`node ${CLI_PATH} questions ${r.id} ${shownName(t)}\``;
       const open = [...asked.map((t) => openLine(run, t, shownName(t))), ...askedBelow.map(({ run: r, t }) => openLine(r, t, `${r.id}/${shownName(t)}`))].join("");
       const askedNames = [...asked.map(shownName), ...askedBelow.map(({ run: r, t }) => `${r.id}/${shownName(t)}`)];
-      const exitCode = wakes ? 5 : done && (!sessionWake || finishedNow.length) ? 0 : message || noteWake || sessionWake ? 6 : 3;
+      const exitCode = wakes ? 5 : done && (!sessionWake || finishedNow.length || reports.length) ? 0 : message || noteWake || sessionWake ? 6 : 3;
       const deliverSession = exitCode === 6 && sessionMessages.length > 0;
-      const tail = newAttention ? "\n(a task needs attention)" : due.length ? reminded : askedNames.length ? `\n(${askedNames.join(", ")} ${askedNames.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || deliverSession ? "" : "\n(still running: wait timed out)";
+      const tail = newAttention || reportAttention.length ? "\n(a task needs attention)" : due.length ? reminded : askedNames.length ? `\n(${askedNames.join(", ")} ${askedNames.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || deliverSession ? "" : "\n(still running: wait timed out)";
       const noted = notes.length ? `\n${notes.map(noteText).join("\n")}\n(${notes.length > 1 ? "notes" : "a note"} from your tasks, sent with \`tell\`: no answer needed)` : "";
       const answeredText = deliverSession ? `\n${sessionMessages.map(sessionMessageText).join("\n")}` : "";
       emit(args, {
-        run: run.id, finished: done, tasks, attention: needing, ...(message ? { message } : {}),
+        run: run.id, finished: done, tasks, attention: [...needing, ...reportAttention], ...(message ? { message } : {}),
+        ...(reports.length ? { reported: reports.map(({ run: r, t }) => ({ run: r.id, task: t.id, turn: t.reported.turn })) } : {}),
         ...(due.length ? { reminders: due.map((t) => ({ task: t.id, attempt: t.attempt, waitedMs: t.awaitingReviewMs })) } : {}),
         ...(notes.length ? { notes } : {}),
         ...(deliverSession ? { inboxAnswers: sessionMessages } : {}),
         ...(askedNames.length ? { questions: [...asked.map((t) => ({ task: t.id, ...t.sessionQuestion })), ...askedBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, ...t.sessionQuestion }))] } : {}),
         ...(unreadBelow.length ? { unreadBelow: unreadBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, state: t.state })) } : {}),
-      }, `${statusText(run, tasks, notices)}${hint}${open}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${noted}`);
+      }, `${statusText(run, tasks, notices)}${hint}${open}${reportText}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${noted}`);
       if (message) {
         if (wakes || done) writeJson(wake.pendingPath, { id: message.id });
         else fs.rmSync(wake.pendingPath, { force: true });
@@ -489,14 +507,14 @@ export async function cmdWait(args, resumed = null) {
       for (const task of tasks) {
         const dir = path.join(run.dir, "tasks", task.id);
         files.push(path.join(dir, INBOX_FILE), path.join(dir, QUESTIONS_FILE), path.join(dir, "task.json"));
-        if (task.outDir) files.push(path.join(task.outDir, "result.json"));
+        if (task.outDir) files.push(path.join(task.outDir, "result.json"), path.join(task.outDir, "final.txt"));
       }
       files.push(noticesFile(run));
       for (const r of adopted) {
         for (const task of listTaskRecords(r)) {
           const dir = path.join(r.dir, "tasks", task.id);
           files.push(path.join(dir, QUESTIONS_FILE), path.join(dir, "task.json"));
-          if (task.outDir) files.push(path.join(task.outDir, "result.json"));
+          if (task.outDir) files.push(path.join(task.outDir, "result.json"), path.join(task.outDir, "final.txt"));
         }
       }
       for (const { run: r, t } of runningBelow) if (t.phase !== "parked") pids.push(loadTask(r, t.id)?.pid);

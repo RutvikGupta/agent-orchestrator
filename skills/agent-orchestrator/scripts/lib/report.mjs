@@ -23,7 +23,7 @@ const TRANSIENT_RE = /overloaded_error|\b(?:provider|server|service|api)\b[^\n]{
 const PROVIDER_MESSAGE_RE = /^\s*(?:API Error:\s*(?:5\d\d|5xx)\b|(?:Error:\s*)?(?:overloaded_error|api_error)\b)|"type"\s*:\s*"(?:overloaded_error|api_error)"/im;
 const STOP_RE = /\b(?:SIGTERM|SIGINT|SIGKILL|SIGHUP|cancelled|canceled|interrupted)\b|\bstop (?:request|requested)\b|\b(?:killed|terminated) by\b/i;
 
-function parseReport(message) {
+export function parseReport(message) {
   // A block ends at the first line that starts with a fence, even when text follows it on that line:
   // Cursor joins a model's consecutive messages without a line break, so a closing fence can run
   // into the next message (```That earlier ...), and the JSON never holds a line that starts so.
@@ -352,20 +352,23 @@ function commandTaskRuns(task, sinceMs, cwd) {
 
 const EVIDENCE_VERSION = 6;
 function checkEvidence(task, row, report) {
-  if (!report || report.invalid || !row.outDir || !task.outDir || ["running", "prepared"].includes(row.state)) return null;
+  if (!report || report.invalid || !row.outDir || !task.outDir || (!row.reported && ["running", "prepared"].includes(row.state))) return null;
   const dir = path.dirname(task.outDir);
   const attempts = reportAttempts(task);
   const logs = attempts.map((n) => ({ agent: task.attemptAgents?.[n] || task.agent, file: path.join(dir, `attempt-${n}`, "events.jsonl") }));
   if (!logs.some((log) => fs.existsSync(log.file))) return null;
   const file = path.join(task.outDir, "evidence.json");
   const saved = savedEvidence(file);
-  const fits = saved?.attempt === row.attempt && Array.isArray(saved.checks) && saved.checks.length === report.checks.length;
+  const turn = row.reported?.turn;
+  const sameReport = saved?.attempt === row.attempt && saved.turn === turn;
+  const fits = sameReport && Array.isArray(saved.checks) && saved.checks.length === report.checks.length;
   if (fits && saved.version === EVIDENCE_VERSION) return saved;
   // Views that never compute evidence keep showing what the previous matcher saved, until
   // `result` or `accept` works it out again.
   if (!evidenceAllowed) return fits && saved.version === EVIDENCE_VERSION - 1 ? saved : null;
   const logged = logs.flatMap((log) => commandRuns(log.agent, log.file));
-  const sinceMs = Date.parse(readJson(path.join(dir, `attempt-${attempts[0]}`, "result.json"))?.startedAt) || 0;
+  const firstStart = readJson(path.join(dir, `attempt-${attempts[0]}`, "result.json"))?.startedAt;
+  const sinceMs = Date.parse(firstStart || (attempts[0] === task.attempt ? task.startedAt : "")) || 0;
   for (const extra of commandTaskRuns(task, sinceMs, row.cd)) {
     // The last matching run decides a check, so a command task goes where it finished.
     const later = logged.findIndex((run) => run.atMs != null && run.atMs > extra.atMs);
@@ -373,10 +376,10 @@ function checkEvidence(task, row, report) {
   }
   const runs = logged.map((run) => ({ ...run, key: normalizeCommand(run.cmd, row.cd) }));
   const checks = report.checks.map((check) => matchCheckEvidence(check, runs, row.cd));
-  const checkout = saved?.attempt === row.attempt
+  const checkout = sameReport
     ? { readAt: saved.readAt, commit: saved.commit, dirty: saved.dirty }
     : { readAt: new Date().toISOString(), ...treeState(row.cd) };
-  const evidence = { version: EVIDENCE_VERSION, attempt: row.attempt, ...checkout, checks };
+  const evidence = { version: EVIDENCE_VERSION, attempt: row.attempt, turn, ...checkout, checks };
   try {
     writeJson(file, evidence);
   } catch {
@@ -548,7 +551,7 @@ export function evidenceWarning(check) {
 
 function health(task, row) {
   if (task.pid && row.state !== "running" && !row.result && !(task.outDir && fs.existsSync(path.join(task.outDir, "result.json")))) return "dead";
-  if (row.state === "running") return row.quietMs > QUIET_MS ? "silent" : "ok";
+  if (row.state === "running") return !row.reported && row.quietMs > QUIET_MS ? "silent" : "ok";
   if (!row.limitHit && !["prepared", "completed", "needs-decision", "stopped", "timeout"].includes(row.state)) {
     const eventError = task.outDir ? summarizeEvents(task.agent, path.join(task.outDir, "events.jsonl"), task.cd).error : null;
     const errors = [row.result?.error, row.result?.stderrTail, eventError]
@@ -563,7 +566,7 @@ function health(task, row) {
 // failures, firstMs, lastMs, firstIndex }, or null. A finished task is never stuck. The file is
 // named as describe() names it (runs.mjs, attemptDirs), so its summary is the one just updated.
 function stuck(run, task, row) {
-  if (row.state !== "running" || row.parked || !task.attempt || !run.dir) return null;
+  if (row.state !== "running" || row.parked || row.reported || !task.attempt || !run.dir) return null;
   const file = path.join(run.dir, "tasks", task.id, `attempt-${task.attempt}`, "events.jsonl");
   return stuckOf(task.attemptAgents?.[task.attempt] || task.agent, file, task.cd);
 }
@@ -620,7 +623,7 @@ function branchTip(dir, ref) {
 function held(run, task, row, now = Date.now()) {
   const after = holdAfterMs();
   if (!(after > 0)) return null;
-  if (row.state !== "running" || row.parked || task.readOnly || task.noEdit) return null;
+  if (row.state !== "running" || row.parked || row.reported || task.readOnly || task.noEdit) return null;
   const agent = task.attemptAgents?.[task.attempt] || task.agent;
   if (agent === COMMAND_AGENT) return null;
   const started = task.startedAt ? Date.parse(task.startedAt) : null;
@@ -638,8 +641,7 @@ function held(run, task, row, now = Date.now()) {
 }
 
 // Extra fields for one task row from describe(); `row` is the row built so far.
-export function reportFields(run, task, row) {
-  let report = parseReport(row.result?.finalMessage);
+export function reportFields(run, task, row, report = parseReport(row.result?.finalMessage)) {
   const evidence = checkEvidence(task, row, report);
   if (evidence) {
     report = {
@@ -650,21 +652,18 @@ export function reportFields(run, task, row) {
       readAt: evidence.readAt,
     };
   }
-  const prose = String(row.result?.finalMessage || "").split(/^[\t ]*```orch-result[\t ]*\r?$/m)[0];
+  const prose = String(row.reported?.message ?? row.result?.finalMessage ?? "").split(/^[\t ]*```orch-result[\t ]*\r?$/m)[0];
   const reportLines = prose ? prose.split(/\r?\n/).length - (prose.endsWith("\n") ? 1 : 0) : 0;
   const hold = held(run, task, row);
   const modeHint = modeBlockedHint(run, task, { ...row, report }, resumeCommand);
   const fields = { reportLines, report, scopeViolations: scopeViolations(run, task, row, report), health: health(task, row), stuck: stuck(run, task, row), ...(hold ? { held: hold } : {}), ...(modeHint ? { modeHint } : {}) };
-  if (report?.decisions?.length && ["completed", "needs-decision"].includes(row.state)) {
-    fields.state = "needs-decision";
+  if (report?.decisions?.length && (row.reported || ["completed", "needs-decision"].includes(row.state))) {
     fields.decisions = report.decisions.map((decision) => {
       if (typeof decision === "string") return decision;
       return `${decision?.question || "(no question given; read the final message)"}${decision?.recommendation ? ` Recommendation: ${decision.recommendation}` : ""}`;
     });
     // describe() computes these before applying the report hook; keep the derived row coherent.
-    fields.closed = Boolean(task.closedAt);
-    fields.phase = "needs-decision";
-    fields.awaitingReviewMs = null;
+    if (!row.reported) Object.assign(fields, { state: "needs-decision", closed: Boolean(task.closedAt), phase: "needs-decision", awaitingReviewMs: null });
   }
   return fields;
 }

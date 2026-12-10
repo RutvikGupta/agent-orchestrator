@@ -8,7 +8,7 @@ import { asksDecision, decisionsIn } from "./briefs.mjs";
 import { failureHistory } from "./escalation.mjs";
 import { inboxFields, readInbox } from "./inbox.mjs";
 import { attemptReasonOf, isClosedPreparation, lifecycleFields, verificationsOf, verificationsPath } from "./lifecycle.mjs";
-import { reportFields } from "./report.mjs";
+import { parseReport, reportFields } from "./report.mjs";
 import { codexRolloutFor } from "./codex.mjs";
 import { attemptCost, attemptModel } from "./cost.mjs";
 import { commandRuns, newSummary, shellNow, summarizeEvents, summarizeRollout } from "./events.mjs";
@@ -737,6 +737,23 @@ export function idleText(idle) {
   return `idle: ended its turn and waits on its own background ${idle.background ? `command \`${shortText(idle.background, 80)}\`` : "work"}`;
 }
 
+// Separate receipts let wait announce a turn once while the Stop hook still sees it as unread.
+const reportReceipt = (outDir, turn, action) => path.join(outDir, "reported", `${turn}.${action}`);
+export function hasReportedReceipts(task) {
+  return task.acceptedTurn != null || Boolean(task.outDir && fs.existsSync(path.join(task.outDir, "reported")));
+}
+export function markReported(row, action) {
+  try {
+    const file = reportReceipt(row.outDir, row.reported.turn, action);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "", { flag: "wx" });
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+}
+
 // How long a watcher's tries to resume a parked task may all be refused before the task needs
 // attention (dashboard-state.mjs, attentionOf): AGENT_ORCH_RESUME_BLOCKED_AFTER (90s, 10m, ...),
 // default 10m. A bad value falls back to the default rather than stopping the caller.
@@ -915,8 +932,8 @@ export function taskLastActivity(task) {
   return activityTime(task, result, running, eventTime(task));
 }
 
-export function describe(run, task) {
-  let { result, running } = taskStatus(task);
+export function describe(run, task, status = taskStatus(task)) {
+  let { result, running } = status;
   // An interrupt that stopped the relay to resume its session (steer.mjs): the task still runs, and
   // the stopped relay's result is not the task's.
   const interrupting = !running && task.pid ? interruptOf(task) : null;
@@ -1003,9 +1020,23 @@ export function describe(run, task) {
   const agentNow = attemptAgent(task, task.attempt);
   const shell = running && !command ? shellNow(agentNow, current) : null;
   const idle = running && agentNow === "claude" && current.turnEnded && task.outDir ? idleOf(run, task, path.join(task.outDir, "events.jsonl"), lastEventMs, current) : null;
+  const endedTurn = agentNow === "claude" && current.turnEnded ? current.turnResult : null;
+  const liveTurn = idle && !idle.resuming && !task.stoppedAt ? endedTurn : null;
+  const report = parseReport(liveTurn?.message ?? result?.finalMessage);
+  // A relay may exit without another turn. Keep that same turn's receipts on the final result.
+  const resultTurn = endedTurn && result?.status === "completed" && endedTurn.message === result.finalMessage && hasReportedReceipts(task) ? endedTurn.turn : null;
+  const turn = liveTurn?.turn ?? resultTurn;
+  const receipt = report && turn != null ? {
+    turn,
+    read: fs.existsSync(reportReceipt(task.outDir, turn, "read")),
+    announced: fs.existsSync(reportReceipt(task.outDir, turn, "announced")),
+  } : null;
+  const reportedTurn = liveTurn && receipt ? { ...receipt, message: liveTurn.message } : null;
+  if (reportedTurn) decisions = decisionsIn(reportedTurn.message);
   let now;
   const activity = command ? progress?.line || `$ ${shortText(commandText(task.command), 200)}` : current.activity || "starting";
-  if (running) now = `${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${idle ? idleText(idle) : activity}`;
+  if (reportedTurn) now = `reported · ${idleText(idle)}`;
+  else if (running) now = `${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${idle ? idleText(idle) : activity}`;
   else if (interrupting) now = "interrupted to deliver a message: resuming its session";
   else if (decisions) now = firstLine(`asks: ${decisions.join(" · ")}`);
   else if (parked) now = parkedNow(parked);
@@ -1061,13 +1092,15 @@ export function describe(run, task) {
     result,
     ...(shell ? { shell } : {}),
     ...(idle ? { idle } : {}),
+    ...(reportedTurn ? { reported: reportedTurn } : {}),
+    ...(resultTurn != null && receipt ? { resultTurn, resultRead: receipt.read, resultAnnounced: receipt.announced } : {}),
     ...(interrupting ? { interrupting } : {}),
     ...(parked ? { parked } : {}),
     ...(notParked ? { notParked } : {}),
     // The context window at which Claude Code compacted this attempt's session (start.mjs).
     ...(task.compactWindows?.[task.attempt] ? { compactWindow: task.compactWindows[task.attempt] } : {}),
   };
-  const reported = { ...row, ...reportFields(run, task, row) };
+  const reported = { ...row, ...reportFields(run, task, row, report) };
   // A relay that a stop ended without a result is not dead: the stop says why it is gone.
   if (state === "stopped") reported.health = "ok";
   const staged = { ...reported, ...lifecycleFields(run, task, reported) };

@@ -78,11 +78,14 @@ function applyTurn(s, e) {
     for (const b of content) if (b?.type === "tool_result" && b.tool_use_id) delete s.openTools[`#${b.tool_use_id}`];
   }
   s.turnEnded = claudeTurnEnded(s.turnEnded, e);
+  if (!s.turnEnded) s.turnResult = null;
   // A sub-agent that works on after the session's turn ended is background work the session
   // waits on, also between two of its calls, when none is open.
   if (!s.turnEnded) s.childAfterTurn = false;
   else if (sub) s.childAfterTurn = true;
   if (!sub && e.type === "result") {
+    // The ordinal distinguishes even identical reports from two turns of one attempt.
+    s.turnResult = typeof e.result === "string" && e.result.includes("```orch-result") ? { turn: s.lines, message: e.result } : null;
     for (const [id, tool] of Object.entries(s.openTools)) {
       if (tool.sub) tool.ended = true;
       else delete s.openTools[id];
@@ -289,7 +292,10 @@ export function claudeLineShortcut(s, line) {
   if (type === "api-request") {
     s.busy = true; // the session sent a model request: a turn is open
     // A sub-agent's request leaves the session's own turn as it was (applyTurn).
-    if (!/"isSidechain":true|"parent_tool_use_id":"/.test(line)) s.turnEnded = false;
+    if (!/"isSidechain":true|"parent_tool_use_id":"/.test(line)) {
+      s.turnEnded = false;
+      s.turnResult = null;
+    }
   }
   return type === "api-request" || CLAUDE_SKIPPED.has(type);
 }
