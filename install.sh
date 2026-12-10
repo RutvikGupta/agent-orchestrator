@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Links this checkout into place, so every Claude Code and Codex session runs it:
+# Links this checkout into place, for Claude Code, Codex and Cursor:
 #   ~/.agents/skills/<skill>  and  ~/.claude/skills/<skill>  -> skills/<skill>
 #   ~/.claude/hooks/<hook>.sh, ~/.claude/agents/browser.md, ~/.claude/mcp/chrome-devtools.json
 # An existing file or folder in the way is moved to ~/.agents/backups/<timestamp>/ first.
-# It does not edit settings: merge integrations/claude/settings.example.json into
-# ~/.claude/settings.json and integrations/codex/hooks.example.json into ~/.codex/hooks.json.
+# All three hosts share the scripts in ~/.claude/hooks/. Merge the example settings
+# under integrations/ into the hook configuration for each host you use.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")" && pwd)
 backup="$HOME/.agents/backups/$(date +%Y%m%d-%H%M%S)"
@@ -31,4 +31,4 @@ for hook in "$repo"/integrations/claude/hooks/*.sh; do
 done
 link "$repo/integrations/claude/agents/browser.md" "$HOME/.claude/agents/browser.md"
 link "$repo/integrations/claude/mcp/chrome-devtools.json" "$HOME/.claude/mcp/chrome-devtools.json"
-echo "done; merge the example settings under integrations/ into your Claude Code and Codex settings"
+echo "done; merge the example settings under integrations/ into your Claude Code, Codex and Cursor settings"

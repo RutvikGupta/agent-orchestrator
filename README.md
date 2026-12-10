@@ -471,22 +471,34 @@ git clone https://github.com/RutvikGupta/agent-orchestrator.git ~/agent-orchestr
 cd ~/agent-orchestrator && ./install.sh
 ```
 
-`install.sh` links `agent-orchestrator`, `claude-delegate`, `codex-delegate` and `cursor-delegate` into `~/.agents/skills/` and `~/.claude/skills/`, the three shell hooks into
+`install.sh` links `agent-orchestrator`, `claude-delegate`, `codex-delegate` and `cursor-delegate` into `~/.agents/skills/` and `~/.claude/skills/`, the shared shell hooks into
 `~/.claude/hooks/`, and a browser agent and a Chrome DevTools MCP definition into `~/.claude/`. It moves anything in the way to `~/.agents/backups/`. Because these are links, changes
 to the checkout reach every session at once.
 
-It does not edit settings. Merge them yourself:
+Merge the example entries into your settings, keeping existing entries:
 
 - `integrations/claude/settings.example.json` into `~/.claude/settings.json`;
-- `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`.
+- `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`;
+- `integrations/cursor/hooks.example.json` into `~/.cursor/hooks.json` (`version: 1`).
 
 The hooks:
 
-- block `pkill`, `killall` and `kill $(pgrep ...)` (Claude Code and Codex);
+- block process kills by pattern (Claude Code, Codex and Cursor);
+- refuse recognizable visible-browser commands and proposed browser code when
+  `AGENT_ORCH_TASK` marks a delegated task. Use a headless browser in your own context
+  and close it in a `finally` block. Manual sessions remain free to open a browser;
 - hand running agents their queued messages after each tool call (Claude Code and Codex);
 - keep your session from ending its turn while a result, question or decision waits on you, or a task runs with no live `wait` (Claude Code and Codex);
 - refuse the question dialog while your tasks run, and refuse a second resume of a session that still runs (Claude Code);
 - start the dashboard when a session starts a sub-agent, and tell new sessions to load the skill (Claude Code).
+
+Claude Code checks Bash, Write and edit requests. Codex checks shell commands and additions
+to patches. Cursor's `beforeShellExecution` checks shell commands and `preToolUse` checks
+`Write` requests. Cursor CLI 2026.12.10 can report a search-and-replace as a `Write`
+with the proposed content. Some headless probes applied that edit without a pre-tool event,
+so verify hook delivery in your Cursor setup. Its `afterFileEdit` event arrives after the
+write. The hook checks literal commands and new text. Existing scripts and dynamically
+built commands are outside its checks.
 
 Leave out any you do not want. The Claude example also sets `AGENT_ORCH_CODEX_APP_SERVER=1`, so the dashboard reads Codex sessions.
 

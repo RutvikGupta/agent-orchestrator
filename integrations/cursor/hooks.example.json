@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "bash \"$HOME/.claude/hooks/block-pattern-kill.sh\"",
+        "timeout": 10
+      },
+      {
+        "command": "bash \"$HOME/.claude/hooks/block-visible-browser.sh\"",
+        "timeout": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "matcher": "Write",
+        "command": "bash \"$HOME/.claude/hooks/block-visible-browser.sh\"",
+        "timeout": 10
+      }
+    ]
+  }
+}
