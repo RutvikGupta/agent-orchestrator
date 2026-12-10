@@ -85,3 +85,17 @@ test('every section that scripts and references cite by name is a heading', () =
   });
   assert.deepEqual(broken.map((c) => `${c.source}: ${c.file} ${c.step ? `step ${c.step}` : `"${c.section}"`}`), []);
 });
+
+test('review docs route diff reading to reviewers, gates to command tasks, and later rounds to their own ids', () => {
+  const reviewDoc = read('references/review.md');
+  assert.doesNotMatch(reviewDoc, /result <run> review-<task-id>/);
+  assert.match(reviewDoc, /result <run> <review-task>/);
+  assert.doesNotMatch(reviewDoc, /After a rework the task finishes again: start\s+over at `result` and `review` the new attempt/);
+  assert.match(reviewDoc, /One review round is the default/);
+  assert.doesNotMatch(reviewDoc, /Also follow the agent's\s+delegate skill/);
+  for (const delegate of ['codex-delegate', 'claude-delegate']) {
+    const guide = fs.readFileSync(path.join(SKILL_DIR, '..', delegate, 'references', 'review-and-land.md'), 'utf8');
+    assert.match(guide, /\$ORCH review/, `${delegate} review-and-land routes diff reading to $ORCH review`);
+    assert.match(guide, /command task/, `${delegate} review-and-land routes gate reruns to a command task`);
+  }
+});

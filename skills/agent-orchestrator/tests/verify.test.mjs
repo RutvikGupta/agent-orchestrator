@@ -330,6 +330,21 @@ test('accept notes when a write task\'s current attempt has no verdict from anot
     const out = await f.command(['accept', run.id, id]);
     assert.doesNotMatch(out.stdout, /no other agent reviewed/, `${id} prints no peer-review note`);
   }
+
+  // A verdict attributed to a command task does not count as an independent model review.
+  await f.command(['verdict', run.id, 'self-reviewed', 'clean', '--reviewer', 'cmd']);
+  const cmdReviewedOut = await f.command(['accept', run.id, 'self-reviewed']);
+  assert.match(cmdReviewedOut.stdout, /\nnote: no other agent reviewed this work for attempt 1 \(.* review .* self-reviewed starts one\)\nnext: /);
+  assert.equal((await f.json(['accept', run.id, 'self-reviewed'])).otherAgentReviewed, false);
+
+  // An unchanged worktree suppresses the peer-review prompt since `review` exits 1 with no diff.
+  await f.json(['worktree', run.id, 'empty-wt', '--no-prep']);
+  await f.start(run, 'empty-wt');
+  await f.finished(run, 'empty-wt');
+  const emptyOut = await f.command(['accept', run.id, 'empty-wt']);
+  assert.match(emptyOut.stdout, /has no commits beyond where it started, so integrating it changes nothing/);
+  assert.doesNotMatch(emptyOut.stdout, /no other agent reviewed/);
+  assert.equal((await f.json(['accept', run.id, 'empty-wt'])).otherAgentReviewed, false);
 });
 
 test('a check matches across whitespace outside quotes only', async (t) => {

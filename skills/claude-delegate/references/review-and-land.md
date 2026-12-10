@@ -1,7 +1,14 @@
 # Review and land
 
-The separate Claude session did the typing; the orchestrator owns the judgment. Verify against the
+The separate Claude session did the typing; verification owns the judgment. Verify against the
 working tree and gate output, never against the implementer's self-report.
+
+When running under `agent-orchestrator` (or while any agent is running), the **independent reviewer**
+(`$ORCH review`) owns reading the diff, checking test edits, and running the sweep below, while
+**gates rerun as a command task** (`$ORCH start ... --agent command`); the orchestrator reads the
+result, the checks, and the verdict without reading the diff or running gates inline. Only in a
+standalone single-task delegation with nothing else running or queued do you run this checklist
+yourself.
 
 ## Review tests before trusting gates
 
@@ -17,8 +24,8 @@ A green gate proves less if the implementer shortened the yardstick.
 ## Re-run the gates
 
 `finalMessage` reports Claude's claims. Run the project's actual test, lint, format, type, and build
-commands yourself in the final working tree and read their output. Passing is necessary, not
-sufficient.
+commands in the final working tree (as a command task in an orchestrated run, or directly in a
+standalone single-task delegation) and read their output. Passing is necessary, not sufficient.
 
 Add verification suited to the change:
 
@@ -29,8 +36,10 @@ Add verification suited to the change:
 
 ## Inspect the complete tree
 
-Start with `touchedFiles`, but remember it is final git porcelain, not attribution. It includes
-pre-existing dirt and can omit modifications inside ignored files. Inspect:
+In an orchestrated run, `$ORCH review` assigns reading the diff and the sweep below to an independent
+reviewer; in a standalone single-task delegation, start with `touchedFiles`, remembering it is final
+git porcelain, not attribution. It includes pre-existing dirt and can omit modifications inside
+ignored files. Inspect:
 
 ```bash
 git status --short
@@ -96,8 +105,9 @@ Use `--resume-last` only when the latest session for that cwd is unambiguous. `-
 when several Claude sessions exist. The relay maps them to `--continue` and `--resume`, respectively,
 and re-passes the permission profile.
 
-Rework gets the same test review, gate rerun, diff review, and implementer sweep. Repeat until the work
-holds.
+In an orchestrated run, verify the rework's failing input and gates with a command task and reserve
+a second `$ORCH review` for a large or risky fix. In a standalone single-task delegation, rework gets
+the same test review, gate rerun, diff review, and implementer sweep. Repeat until the work holds.
 
 ## Commit boundary
 

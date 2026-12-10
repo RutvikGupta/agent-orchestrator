@@ -13,6 +13,7 @@ import { agoText, formatElapsed, shortText, table } from "../format.mjs";
 import { taskPullRequest, viewPullRequest } from "../github.mjs";
 import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { MAX_TASK_FILES, MAX_TASK_OWNS, SPLIT_HINT, briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
+import { POLICY_AGENTS } from "../policy.mjs";
 import { guard, launcherLabel, ownershipOf, readOnlyMark, recordChange, touchOwner } from "../ownership.mjs";
 import { delegateDepth, describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, taskLastActivity, validTask } from "../runs.mjs";
 import { die, emit, git, parseDuration, writeJson } from "../util.mjs";
@@ -539,12 +540,16 @@ export function cmdAccept(args) {
   }
   const attempt = task.attempt || 0;
   // The receipts behind the acceptance: the verifications since the last review round,
-  // whether this attempt's latest round found it clean, and whether another agent reviewed it.
+  // whether this attempt's latest round found it clean, and whether another model agent reviewed it.
   const rounds = reviewRoundsOf(run, id);
   const acceptVerifications = unlinkedVerifications(verificationsOf(run, id), rounds);
   const attemptRounds = rounds.filter((r) => r.attempt === attempt);
   const cleanVerdict = attemptRounds.at(-1)?.verdict === "clean";
-  const otherAgentReviewed = attemptRounds.some((r) => Boolean(r.verdict) && Boolean(r.reviewer) && r.reviewer !== "coordinator" && r.reviewer !== id);
+  const otherAgentReviewed = attemptRounds.some((r) => {
+    if (!r.verdict || !r.reviewer || r.reviewer === "coordinator" || r.reviewer === id) return false;
+    const rev = loadTask(run, r.reviewer);
+    return Boolean(rev && POLICY_AGENTS.includes(rev.agent) && (rev.attempt > 0 || rev.pid));
+  });
   // The relay can start another turn or be steered into a new attempt during the checks.
   const latest = row.reported ? loadTask(run, id) : task;
   if (row.reported && (latest?.attempt !== attempt || describe(run, latest).reported?.turn !== liveTurn)) {
@@ -571,7 +576,7 @@ export function cmdAccept(args) {
     { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedTurn: liveTurn, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, otherAgentReviewed, unverifiedReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone },
     `accepted ${id}${commit ? ` at ${short(commit)}` : ""} (attempt ${attempt}${row.reported ? `, turn ${liveTurn}` : ""})${empty ? `\nnote: ${task.worktree.branch} has no commits beyond where it started, so integrating it changes nothing` : ""}` +
       `${cleanVerdict ? "" : `\nnote: no clean verdict is recorded for attempt ${attempt} (${CLI} verdict ${run.id} ${id} clean records one)`}` +
-      `${writeTask && !otherAgentReviewed ? `\nnote: no other agent reviewed this work for attempt ${attempt} (${CLI} review ${run.id} ${id} starts one)` : ""}\nnext: ${CLI} integrate ${run.id} ${id}`,
+      `${writeTask && !empty && !otherAgentReviewed ? `\nnote: no other agent reviewed this work for attempt ${attempt} (${CLI} review ${run.id} ${id} starts one)` : ""}\nnext: ${CLI} integrate ${run.id} ${id}`,
   );
 }
 

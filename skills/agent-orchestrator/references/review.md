@@ -1,7 +1,10 @@
 # Reviewing, accepting and reworking a result (step 6)
 
-Read this before you review a result. Also follow the agent's
-delegate skill’s `references/review-and-land.md` if present (`cursor-delegate` for Gemini).
+Read this before you check a finished task. Under `agent-orchestrator`, the independent reviewer
+(`$ORCH review`) owns reading the diff and checking test edits and scope, gates rerun as a command
+task (`$ORCH start ... --agent command`), and you read the author's `result`, its checks and the
+verdict. Any `references/review-and-land.md` in a delegate skill is that reviewer's checklist (or for
+standalone single-task delegation, never for reading diffs or running gates inline here).
 
 ## The review loop
 
@@ -21,9 +24,13 @@ $ORCH accept <run> <task-id> --note "<why>"   # the review found none
   model"). Start `review` right after `result`.
 - Never review an agent's work or fix an agent's diff yourself, however small: `review` puts
   another agent on it, and `rework` sends the findings to the author.
-- When the review finishes, read its result and verdict (`result <run> review-<task-id>`): `rework`
-  if it found defects and `accept` if it is clean. After a rework the task finishes again: start
-  over at `result` and `review` the new attempt.
+- When the review finishes, read its result and verdict (`result <run> <review-task>`, using the
+  reviewer id returned by `review` or `wait` — `review-<task-id>` on round 1, `review-<task-id>-2`
+  and on for later rounds): `rework` if it found defects and `accept` if it is clean.
+- **One review round is the default.** After a `rework` finishes, read its `result`, check the fix
+  against the reviewer's failing input and gates with a command task (`$ORCH start ... --agent
+  command`), and start a second `review` only when the fix is large (more than about 50 changed
+  lines) or touches a new risk; otherwise go to `accept`.
 
 ## Read the result
 
@@ -94,7 +101,9 @@ $ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what t
 of a finished task. Pass `--no-edit` when the reviewer must run tests, scripts, or commands with
 network/temp writes (for example a Claude reviewer verifying a test suite or a reviewer querying a
 local service) without editing the repository. It builds the reviewer's brief itself, including the diff for a Gemini reviewer. When `wait` names the reviewer, read it
-with `result <run> review-<task-id>`, and verify each defect it reports before you act on it.
+with `result <run> <review-task>` (the reviewer id `review` or `wait` returned, such as
+`review-<task-id>` or `review-<task-id>-2`), and check its findings against the brief and report
+before you act on them.
 
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
@@ -262,8 +271,8 @@ $ORCH accept <run> <task-id> --note "<why>" [--commit <sha>] [--unverified "<rea
   `verify`.
 - `accept` records the `verify` runs since the last review round with the acceptance, but never
   matches them to reported checks: look at them in `result`.
-- For a write task, it prints a note when no other agent has recorded a verdict on the attempt (with
-  the `review` command), and when no clean review round is recorded.
+- For a write task with changes, it prints a note when no other model-backed agent has recorded a
+  verdict on the attempt (with the `review` command), and when no clean review round is recorded.
 
 ## Reviewing a bigger pull request
 
