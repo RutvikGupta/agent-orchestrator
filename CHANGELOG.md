@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Orchestrated agents never drive a visible browser window. `start` appends a "Browser" rule to
+  every agent task's brief (hidden browser only, one page reused, closed when done, say what could
+  not be done hidden). A new hook, `integrations/claude/hooks/block-visible-browser.sh`, refuses,
+  in a delegated task only, shell commands and file writes that connect to a running browser,
+  start one visibly or raise a window; a main session is unaffected. It is registered per host
+  from the examples under `integrations/` (Claude Code, Codex, and now Cursor, which also gets
+  `block-pattern-kill.sh`). The browser agent and its MCP definition start headless with a
+  temporary profile.
 - A main session or coordinator delegates by default again: it starts each task as an agent the
   turn it appears and never lines tasks up to do itself; inline work is a few-minute edit or what
   needs the conversation. The "do the work yourself by default, delegate only where it pays" rule
