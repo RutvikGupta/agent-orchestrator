@@ -78,18 +78,63 @@ test('wait announces each parent turn once and the Stop hook keeps its result un
   append(task, ended('A sub-agent ended.', 'sub').map((e) => ({ ...e, parent_tool_use_id: 'child' })));
   assert.equal((await status()).reported.turn, first);
   await wait();
-  append(task, [{ type: 'system', subtype: 'task_notification' }]);
+  append(task, [{ type: 'system', subtype: 'task_notification', tool_use_id: 'bg', status: 'completed' }]);
   assert.equal((await status()).reported, undefined);
   append(task, ended('Still watching.', 'watch'));
-  assert.equal((await status()).reported, undefined, 'stale final.txt cannot make a later turn report');
+  fs.writeFileSync(path.join(task.outDir, 'final.txt'), 'Still watching.');
+  const retained = (await status()).reported;
+  assert.equal(retained?.turn, first, 'a wake with no report keeps the original turn');
+  assert.equal(retained.read, true);
+  assert.equal(fs.readFileSync(retained.path, 'utf8'), report);
+  assert.equal((await f.json(['result', run.id, 'server'], { env })).reported.message, report);
   await wait();
   // The result bytes are identical. Only the turn changed. A wait already in flight sees it.
-  await f.waitAfterPoll([run.id, '--timeout', '0'], () => append(task, ended(report, 'turn-2')), { env });
+  await f.waitAfterPoll([run.id, '--timeout', '0'], () => append(task, [
+    { type: 'assistant', message: { id: 'launch', content: [{ type: 'tool_use', id: 'bg2', name: 'Bash', input: { command: background, run_in_background: true } }] } },
+    ...ended(report, 'turn-2'),
+  ]), { env });
   assert.ok((await status()).reported.turn > first);
   assert.match(stopReason(f, session), /server reported and nobody has read its result/);
   await wait();
   await f.command(['close', run.id, 'server'], { env });
   await eventually(() => !alive(task.pid) && !alive(child), 'close left the relay or its background command running');
+});
+
+test('only Claude briefs tell a reported agent how to handle a background command ending', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  for (const agent of ['claude', 'codex', 'gemini']) {
+    const task = await f.start(run, agent, { agent, flags: ['--no-edit'] });
+    await f.finished(run, agent);
+    const brief = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
+    const rule = /after your final report[^\n]*background command[^\n]*ends[^\n]*end (?:the|your) turn at once[^\n]*unless[^\n]*orchestrator/i;
+    if (agent === 'claude') assert.match(brief, rule);
+    else assert.doesNotMatch(brief, rule);
+  }
+});
+
+test('the first wait after a background wake finds the previous report from the event stream', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await startServer(f, run, 'Waiting on the server.');
+  const final = path.join(task.outDir, 'final.txt');
+  fs.writeFileSync(final, report);
+  const [before] = (await f.json(['status', run.id])).tasks;
+  assert.ok(before.idle);
+  assert.equal(before.reported, undefined, 'a stray final.txt cannot turn an ordinary idle into a report');
+  await f.command(['wait', run.id, '--timeout', '250ms'], { code: 3 });
+  append(task, [
+    ...ended(report, 'reported'),
+    { type: 'system', subtype: 'task_notification', tool_use_id: 'bg', status: 'completed' },
+    ...ended('Server exited.', 'wake'),
+  ]);
+  fs.writeFileSync(final, 'Server exited.');
+  const first = await f.json(['wait', run.id, '--timeout', '1s']);
+  assert.equal(first.reported.length, 1);
+  const result = await f.json(['result', run.id, 'server']);
+  assert.equal(result.reported.message, report);
+  assert.equal(fs.readFileSync(result.reported.path, 'utf8'), report);
+  await f.command(['wait', run.id, '--timeout', '250ms'], { code: 3 });
 });
 
 test('a partial outcome or an open decision requests attention once per reported turn', async (t) => {
@@ -118,8 +163,12 @@ test('natural relay exit preserves the receipts for its last reported turn', asy
   await f.ready(other);
   await f.command(['wait', run.id, '--timeout', '1s'], { env });
   await f.command(['result', run.id, 'server'], { env });
+  append(task, [{ type: 'system', subtype: 'task_notification', tool_use_id: 'bg', status: 'completed' }, ...ended('Command ended.', 'wake')]);
+  fs.writeFileSync(path.join(task.outDir, 'final.txt'), 'Command ended.');
   f.release(task);
-  await f.finished(run, 'server');
+  const finished = await f.finished(run, 'server');
+  assert.equal(finished.result.finalMessage, report);
+  assert.equal(finished.report.outcome, 'done');
   await f.command(['wait', run.id, '--timeout', '250ms'], { env, code: 3 });
   assert.doesNotMatch(stopReason(f, session), /nobody has read/);
 });

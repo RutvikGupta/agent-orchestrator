@@ -86,7 +86,8 @@ function finish(status = config.status || 'completed', signal = null) {
   const resultUsage = gemini && signal ? null : finalUsage;
   if (!config.reportWhileHeld || exitCode) endTurn(exitCode, resultUsage);
   const result = {
-    schema: 'delegate-relay.result.v1', status, exitCode, signal, finalMessage,
+    schema: 'delegate-relay.result.v1', status, exitCode, signal,
+    finalMessage: config.reportWhileHeld && !exitCode ? fs.readFileSync(path.join(out, 'final.txt'), 'utf8') : finalMessage,
     ...(claude ? { sessionId: session } : { threadId: session }),
     ...(gemini ? { agentVersion: 'fixture-cursor 1.0', cursorModel,
       usage: resultUsage && { inputTokens: 100, outputTokens: 30, cacheReadTokens: 20, cacheWriteTokens: 0 }, stderrTail: '' } : {}),

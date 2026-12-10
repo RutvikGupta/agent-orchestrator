@@ -489,7 +489,7 @@ function prepareStart(args, extra = {}) {
       try { defaultBudget = tier ? readPolicy()[key]?.tiers?.[tier]?.budget ?? null : null; } catch { defaultBudget = null; }
       const costText = launchModel ? costNote({ agent: key, tier: tier || "no tier", model: launchModel, price: priceOf(launchModel), defaultBudget, coordinator: isCoordinator }) : "";
       // The inbox note stays last: agents and tests find it at the end of the brief.
-      fs.appendFileSync(brief, decisionNote() + costText + waitingChildrenNote(childrenWaitingOn(run, id)) + inboxNote(run, id, key));
+      fs.appendFileSync(brief, decisionNote(key) + costText + waitingChildrenNote(childrenWaitingOn(run, id)) + inboxNote(run, id, key));
       // Files the brief points to, such as the messages a parked task's watcher delivers in full.
       for (const [name, text] of Object.entries(args.attemptFiles || {})) fs.writeFileSync(path.join(outDir, path.basename(name)), text);
     } catch (error) {

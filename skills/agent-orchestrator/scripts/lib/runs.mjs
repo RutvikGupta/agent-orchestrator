@@ -1,10 +1,11 @@
 // Runs and tasks: where they live, how they are loaded and saved, and what state each task is in.
 
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CLI_PATH, COORDINATOR, DEPTH, QUIET_AFTER_MS, RUNS_DIR, TASK_ID } from "./config.mjs";
-import { asksDecision, decisionsIn } from "./briefs.mjs";
+import { CLI_PATH, COORDINATOR, DEPTH, QUIET_AFTER_MS, RUNS_DIR, STATE_ROOT, TASK_ID } from "./config.mjs";
+import { asksDecision, decisionsIn, lastReportBlock } from "./briefs.mjs";
 import { failureHistory } from "./escalation.mjs";
 import { inboxFields, readInbox } from "./inbox.mjs";
 import { attemptReasonOf, isClosedPreparation, lifecycleFields, verificationsOf, verificationsPath } from "./lifecycle.mjs";
@@ -723,7 +724,8 @@ const IDLE_GRACE_MS = 5000;
 function idleOf(run, task, file, lastEventMs, summary) {
   const pending = commandRuns("claude", file).filter((r) => r.background && r.exitCode === null).at(-1);
   const child = Boolean(summary.childAfterTurn) || Object.values(summary.openTools || {}).some((tool) => tool.sub);
-  if (!pending && !child && !(Date.now() - (lastEventMs || Date.now()) >= IDLE_GRACE_MS)) return null;
+  const wokeAfterReport = summary.turnResult && summary.turnResult.turn < summary.lastResultLine;
+  if (!pending && !child && !wokeAfterReport && !(Date.now() - (lastEventMs || Date.now()) >= IDLE_GRACE_MS)) return null;
   return {
     since: lastEventMs ? new Date(lastEventMs).toISOString() : null,
     background: pending ? shortText(pending.cmd, 200) : null,
@@ -739,6 +741,27 @@ export function idleText(idle) {
 
 // Separate receipts let wait announce a turn once while the Stop hook still sees it as unread.
 const reportReceipt = (outDir, turn, action) => path.join(outDir, "reported", `${turn}.${action}`);
+
+// The relay overwrites final.txt at every turn end. If it has moved on, recover a readable
+// copy from the report event, outside the run so that status and recover leave the run alone.
+function reportedPath(outDir, message) {
+  const final = path.join(outDir, "final.txt");
+  try { if (fs.readFileSync(final, "utf8") === message) return final; } catch {}
+  const cache = path.join(STATE_ROOT, "cache", "reports");
+  const file = path.join(cache, `${createHash("sha256").update(message).digest("hex")}.txt`);
+  try {
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, message, { mode: 0o600 });
+      fs.renameSync(tmp, file);
+    }
+    return file;
+  } catch {
+    return path.join(outDir, "events.jsonl"); // the reported turn is its line number
+  }
+}
+
 export function hasReportedReceipts(task) {
   return task.acceptedTurn != null || Boolean(task.outDir && fs.existsSync(path.join(task.outDir, "reported")));
 }
@@ -934,6 +957,12 @@ export function taskLastActivity(task) {
 
 export function describe(run, task, status = taskStatus(task)) {
   let { result, running } = status;
+  // When the relay exits after a wake with no new report, the ordinary completion path
+  // must see the same final report that was available while its processes were alive.
+  if (result?.status === "completed" && task.outDir && attemptAgent(task, task.attempt) === "claude" && lastReportBlock(result.finalMessage) === undefined) {
+    const summary = summarizeEvents("claude", path.join(task.outDir, "events.jsonl"), task.cd);
+    if (summary.turnEnded && summary.turnResult?.turn < summary.lastResultLine) result = { ...result, finalMessage: summary.turnResult.message };
+  }
   // An interrupt that stopped the relay to resume its session (steer.mjs): the task still runs, and
   // the stopped relay's result is not the task's.
   const interrupting = !running && task.pid ? interruptOf(task) : null;
@@ -1031,7 +1060,7 @@ export function describe(run, task, status = taskStatus(task)) {
     read: fs.existsSync(reportReceipt(task.outDir, turn, "read")),
     announced: fs.existsSync(reportReceipt(task.outDir, turn, "announced")),
   } : null;
-  const reportedTurn = liveTurn && receipt ? { ...receipt, message: liveTurn.message } : null;
+  const reportedTurn = liveTurn && receipt ? { ...receipt, message: liveTurn.message, path: reportedPath(task.outDir, liveTurn.message) } : null;
   if (reportedTurn) decisions = decisionsIn(reportedTurn.message);
   let now;
   const activity = command ? progress?.line || `$ ${shortText(commandText(task.command), 200)}` : current.activity || "starting";

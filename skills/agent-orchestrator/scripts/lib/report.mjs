@@ -7,7 +7,7 @@ import { CACHE_PATH, CLI_PATH, holdAfterMs } from "./config.mjs";
 import { commandRuns, stuckOf, summarizeEvents } from "./events.mjs";
 import { formatElapsed, shortText } from "./format.mjs";
 import { attemptReasonOf } from "./lifecycle.mjs";
-import { asksDecision } from "./briefs.mjs";
+import { asksDecision, lastReportBlock } from "./briefs.mjs";
 import { modeBlockedHint } from "./mode-warnings.mjs";
 import { readPlan } from "./plan.mjs";
 import { COMMAND_AGENT } from "./policy.mjs";
@@ -24,12 +24,7 @@ const PROVIDER_MESSAGE_RE = /^\s*(?:API Error:\s*(?:5\d\d|5xx)\b|(?:Error:\s*)?(
 const STOP_RE = /\b(?:SIGTERM|SIGINT|SIGKILL|SIGHUP|cancelled|canceled|interrupted)\b|\bstop (?:request|requested)\b|\b(?:killed|terminated) by\b/i;
 
 export function parseReport(message) {
-  // A block ends at the first line that starts with a fence, even when text follows it on that line:
-  // Cursor joins a model's consecutive messages without a line break, so a closing fence can run
-  // into the next message (```That earlier ...), and the JSON never holds a line that starts so.
-  const blocks = String(message || "").matchAll(/^[\t ]*```orch-result[\t ]*\r?\n([\s\S]*?)^[\t ]*```/gm);
-  let last;
-  for (const block of blocks) last = block[1];
+  const last = lastReportBlock(message);
   if (last === undefined) return null;
   try {
     const value = JSON.parse(last.trim());
