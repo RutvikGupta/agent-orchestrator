@@ -2,9 +2,11 @@
 # Claude Code / Codex PreToolUse, and Cursor beforeShellExecution / preToolUse.
 # Pass tool text to Node as data on fd 3. Never run it or read the files it names.
 if [[ -z "${AGENT_ORCH_TASK:-}" ]]; then
-  # Cursor permission hooks expect JSON even when allowing.
-  cat >/dev/null
-  printf '{}\n'
+  # Not a delegated task: allow. Only Cursor's permission hooks expect JSON when allowing;
+  # Claude Code and Codex get no output, as from block-pattern-kill.sh.
+  case "$(cat)" in
+    *'"beforeShellExecution"'*|*'"preToolUse"'*) printf '{}\n' ;;
+  esac
   exit 0
 fi
 
@@ -160,7 +162,7 @@ if (event === 'beforeShellExecution') {
 }
 
 if (!blocked) {
-  console.log('{}');
+  if (cursor) console.log('{}');
 } else {
   const message = "Delegated tasks must use a hidden browser. Use chromium.launch({channel: 'chrome', headless: true}) or your host's equivalent.\nCreate your own context and close the browser in a finally block.";
   if (cursor) {
