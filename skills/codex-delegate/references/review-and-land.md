@@ -1,9 +1,14 @@
 # Review and land
 
-Codex did the typing; you own the judgment. This is where delegation earns its keep or quietly ships a
-mistake. The discipline is simple to state and easy to skip under time pressure: **verify against
-reality, never against the self-report — and read the diff as generated code, which fails in ways a
-green gate can't see.**
+Codex did the typing; verification owns the judgment. **Verify against reality, never against the
+self-report — and check the diff as generated code, which fails in ways a green gate can't see.**
+
+When running under `agent-orchestrator` (or while any agent is running), the **independent reviewer**
+(`$ORCH review`) owns reading the diff, checking test edits, and running the sweep below, while
+**gates rerun as a command task** (`$ORCH start ... --agent command`); the orchestrator reads the
+result, the checks, and the verdict without reading the diff or running gates inline. Only in a
+standalone single-task delegation with nothing else running or queued do you run this checklist
+yourself.
 
 ## Check the tests before trusting the gates
 
@@ -18,10 +23,11 @@ the run; green is only meaningful if the yardstick wasn't shortened.
 - **Loosened assertions** (exact match relaxed to contains/truthy, error-type checks broadened, tolerance
   widened): same treatment.
 
-## Re-run the gates yourself
+## Re-run the gates
 
 `result.json` carries Codex's own claim that the gates passed. Treat that as a claim, not evidence —
-re-run the project's actual test/lint/build commands in the working tree and read the output. And keep
+re-run the project's actual test/lint/build commands in the working tree (as a command task in an
+orchestrated run, or directly in a standalone single-task delegation) and read the output. And keep
 the result in proportion: **passing is necessary, not sufficient.** An implementer can *game* a gate,
 not just misreport it — that is what the test check above and the sweep below exist to catch.
 
@@ -34,8 +40,9 @@ For changes with their own verification shape, go further:
 
 ## Read the diff against the brief
 
-Open the diff (`touchedFiles` in the result is your starting list) and hold it against what you asked
-for:
+In an orchestrated run, `$ORCH review` assigns reading the diff and the sweep below to an independent
+reviewer; in a standalone single-task delegation, open the diff (`touchedFiles` in the result is
+your starting list) and hold it against what you asked for:
 
 - **Scope creep** — did Codex change things the brief said to leave untouched? Unasked refactors,
   renames, "while I was here" edits. These are the most common quality problem in delegated work.
@@ -108,9 +115,10 @@ drop the now-unused import." | node "<skill-dir>/scripts/relay.mjs" --resume-las
 
 (`<skill-dir>` is this skill's install directory — see [dispatch-and-poll.md](dispatch-and-poll.md).)
 
-`--session <threadId>` (or `--resume-last`) keeps Codex's context from the first run, so a short delta is enough. Then review
-again — rework gets the same gate-rerun, test check, diff-read, and sweep as the original, no
-shortcuts. Repeat until it's right, then commit.
+`--session <threadId>` (or `--resume-last`) keeps Codex's context from the first run, so a short delta is enough. Then verify
+the rework — in an orchestrated run, verify the failing input and gates with a command task and
+reserve a second `$ORCH review` for a large or risky fix; in a standalone single-task delegation,
+repeat the gate rerun, test check, diff-read, and sweep. Repeat until it's right, then commit.
 
 ## Surface, don't absorb
 

@@ -253,8 +253,8 @@ test('accept records its note and linked verifications, and says when no clean v
   await f.command(['verify', run.id, 'good', '--', 'true']);
   const accepted = await f.json(['accept', run.id, 'good', '--note', 'gates rerun green']);
   assert.deepEqual(
-    [accepted.acceptNote, accepted.acceptedBy, accepted.acceptVerifications, accepted.cleanVerdict],
-    ['gates rerun green', 'coordinator', ['v2'], true],
+    [accepted.acceptNote, accepted.acceptedBy, accepted.acceptVerifications, accepted.cleanVerdict, accepted.otherAgentReviewed],
+    ['gates rerun green', 'coordinator', ['v2'], true, false],
   );
   const saved = readJson(f.taskFile(run, 'good'));
   assert.deepEqual([saved.acceptNote, saved.acceptedBy, saved.acceptVerifications], ['gates rerun green', 'coordinator', ['v2']]);
@@ -265,7 +265,7 @@ test('accept records its note and linked verifications, and says when no clean v
   await f.finished(run, 'plain');
   await f.command(['accept', run.id, 'plain', '--note', ' '], { code: 2 });
   const plain = await f.command(['accept', run.id, 'plain']);
-  assert.match(plain.stdout, /^accepted plain at [0-9a-f]{12} \(attempt 1\)\nnote: no clean verdict is recorded for attempt 1 \(.* verdict .* plain clean records one\)\nnext: /);
+  assert.match(plain.stdout, /^accepted plain at [0-9a-f]{12} \(attempt 1\)\nnote: no clean verdict is recorded for attempt 1 \(.* verdict .* plain clean records one\)\nnote: no other agent reviewed this work for attempt 1 \(.* review .* plain starts one\)\nnext: /);
   const record = readJson(f.taskFile(run, 'plain'));
   assert.deepEqual([record.acceptNote, record.acceptedBy, record.acceptVerifications], [null, 'coordinator', []]);
 
@@ -273,7 +273,78 @@ test('accept records its note and linked verifications, and says when no clean v
   await f.start(run, 'redo');
   await f.finished(run, 'redo');
   await f.command(['verdict', run.id, 'redo', 'changes']);
-  assert.equal((await f.json(['accept', run.id, 'redo'])).cleanVerdict, false);
+  const redo = await f.json(['accept', run.id, 'redo']);
+  assert.deepEqual([redo.cleanVerdict, redo.otherAgentReviewed], [false, false]);
+});
+
+test('accept notes when a write task\'s current attempt has no verdict from another agent, and stays quiet otherwise', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  // Coordinator-only clean verdict on a write task still prints the peer-review note.
+  await f.start(run, 'self-reviewed');
+  await f.finished(run, 'self-reviewed');
+  await f.command(['verdict', run.id, 'self-reviewed', 'clean']);
+  const selfReviewed = await f.command(['accept', run.id, 'self-reviewed']);
+  assert.doesNotMatch(selfReviewed.stdout, /no clean verdict is recorded/);
+  assert.match(selfReviewed.stdout, /\nnote: no other agent reviewed this work for attempt 1 \(.* review .* self-reviewed starts one\)\nnext: /);
+
+  // Another agent's clean verdict clears both notes and sets otherAgentReviewed true.
+  await f.start(run, 'peer-clean');
+  const firstPeer = await f.finished(run, 'peer-clean');
+  await f.start(run, 'peer-reviewer', { flags: ['--read-only'] });
+  await f.finished(run, 'peer-reviewer');
+  await f.command(['verdict', run.id, 'peer-clean', 'clean', '--reviewer', 'peer-reviewer']);
+  const peerCleanOut = await f.command(['accept', run.id, 'peer-clean']);
+  assert.doesNotMatch(peerCleanOut.stdout, /no clean verdict|no other agent reviewed/);
+  const peerCleanJson = await f.json(['accept', run.id, 'peer-clean']);
+  assert.deepEqual([peerCleanJson.cleanVerdict, peerCleanJson.otherAgentReviewed], [true, true]);
+
+  // A rework attempt starts with no review on the new attempt, even though attempt 1 had one.
+  await f.command(['verdict', run.id, 'peer-clean', 'changes', '--reviewer', 'peer-reviewer']);
+  await f.start(run, 'peer-clean', { flags: ['--json', '--', '--session', firstPeer.session] });
+  await f.finished(run, 'peer-clean');
+  const unreviewedRework = await f.command(['accept', run.id, 'peer-clean']);
+  assert.match(unreviewedRework.stdout, /\nnote: no clean verdict is recorded for attempt 2 /);
+  assert.match(unreviewedRework.stdout, /\nnote: no other agent reviewed this work for attempt 2 \(.* review .* peer-clean starts one\)\nnext: /);
+  assert.equal((await f.json(['accept', run.id, 'peer-clean'])).otherAgentReviewed, false);
+
+  // Another agent's `changes` verdict counts as reviewed by another agent, though not clean.
+  await f.start(run, 'peer-changes');
+  await f.finished(run, 'peer-changes');
+  await f.command(['verdict', run.id, 'peer-changes', 'changes', '--reviewer', 'peer-reviewer']);
+  const peerChangesOut = await f.command(['accept', run.id, 'peer-changes']);
+  assert.match(peerChangesOut.stdout, /\nnote: no clean verdict is recorded for attempt 1 /);
+  assert.doesNotMatch(peerChangesOut.stdout, /no other agent reviewed/);
+  assert.deepEqual(
+    await f.json(['accept', run.id, 'peer-changes']).then((r) => [r.cleanVerdict, r.otherAgentReviewed]),
+    [false, true],
+  );
+
+  // Read-only, no-edit, and command tasks need no peer review note.
+  await f.start(run, 'reader', { flags: ['--read-only'] });
+  await f.start(run, 'checker', { flags: ['--no-edit'] });
+  await f.command(['start', run.id, 'cmd', '--agent', 'command', '--why', 'fixture command', '--', 'true']);
+  for (const id of ['reader', 'checker', 'cmd']) {
+    await f.finished(run, id);
+    const out = await f.command(['accept', run.id, id]);
+    assert.doesNotMatch(out.stdout, /no other agent reviewed/, `${id} prints no peer-review note`);
+  }
+
+  // A verdict attributed to a command task does not count as an independent model review.
+  await f.command(['verdict', run.id, 'self-reviewed', 'clean', '--reviewer', 'cmd']);
+  const cmdReviewedOut = await f.command(['accept', run.id, 'self-reviewed']);
+  assert.match(cmdReviewedOut.stdout, /\nnote: no other agent reviewed this work for attempt 1 \(.* review .* self-reviewed starts one\)\nnext: /);
+  assert.equal((await f.json(['accept', run.id, 'self-reviewed'])).otherAgentReviewed, false);
+
+  // An unchanged worktree suppresses the peer-review prompt since `review` exits 1 with no diff.
+  await f.json(['worktree', run.id, 'empty-wt', '--no-prep']);
+  await f.start(run, 'empty-wt');
+  await f.finished(run, 'empty-wt');
+  const emptyOut = await f.command(['accept', run.id, 'empty-wt']);
+  assert.match(emptyOut.stdout, /has no commits beyond where it started, so integrating it changes nothing/);
+  assert.doesNotMatch(emptyOut.stdout, /no other agent reviewed/);
+  assert.equal((await f.json(['accept', run.id, 'empty-wt'])).otherAgentReviewed, false);
 });
 
 test('a check matches across whitespace outside quotes only', async (t) => {

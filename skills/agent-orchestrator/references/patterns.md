@@ -8,7 +8,7 @@ conditions below say when it usually does.
   cross-agent read-only review of the combined diff before the final merge. `review` covers one
   task's diff, so brief this review by hand (`brief --type review`).
 - **Second opinion:** the same read-only brief to each reviewing agent in the main checkout. Compare their
-  findings, verify each claimed defect yourself, and report only those that survive.
+  findings, check each claimed defect against the brief and report, and keep only those that survive.
 - **Implement, then review, then fix:** one agent implements; `$ORCH review` has another agent
   review it read-only; `$ORCH rework` resumes the implementer with the findings you kept
   (`references/review.md`).
@@ -53,5 +53,5 @@ conditions below say when it usually does.
   and $3.68 on Claude `complex`, so a team of three Codex `standard` reviewers costs less than one
   Opus review. `review` starts one reviewer per task, so start the team by hand
   (`references/review.md`, "A reviewer started by hand"): one `brief --type review` per focus, the
-  focus first in each brief. Merge their findings, verify each yourself, drop duplicates, and record
-  one verdict (`verdict --reviewer` with the reviewer whose findings decided it).
+  focus first in each brief. Merge their findings, check each against the brief and report, drop
+  duplicates, and record one verdict (`verdict --reviewer` with the reviewer whose findings decided it).

@@ -269,11 +269,13 @@ test('accept and integrate refuse unfinished work, report conflicts without chan
   assert.match((await f.command(['integrate', run.id, 'left'], { code: 1 })).stderr, /left is awaiting-review, not accepted: .* accept /);
   const empty = await f.command(['accept', run.id, 'left']);
   assert.match(empty.stdout, /has no commits beyond where it started, so integrating it changes nothing/);
+  assert.doesNotMatch(empty.stdout, /no other agent reviewed/);
   const left = await commit(f, worktrees.left, 'README.md', 'Left version.\n');
   await commit(f, worktrees.right, 'README.md', 'Right version.\n');
   assert.match((await f.command(['accept', run.id, 'right', '--commit', 'deadbeef'], { code: 2 })).stderr, /no commit deadbeef/);
   const reaccepted = await f.command(['accept', run.id, 'left']);
   assert.doesNotMatch(reaccepted.stdout, /no commits beyond/);
+  assert.match(reaccepted.stdout, /no other agent reviewed this work/);
   assert.equal(readJson(f.taskFile(run, 'left')).acceptedCommit, left);
   await f.command(['accept', run.id, 'right']);
   await f.command(['integrate', run.id, 'left']);
