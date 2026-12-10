@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A main session or coordinator is a manager only while any of its agents runs: no inline edits,
+  gates, diff reading or reviews; each becomes a task. The few-minute exception covers one small
+  edit when nothing else runs or waits. Reviewing an agent's work or fixing its diff is never the
+  orchestrator's own: every write task's diff gets a fast-pass `review` by another agent before
+  `accept`, and `rework` sends findings to the author; one review round stays the default.
+  `accept` says when no other model agent reviewed the work (`otherAgentReviewed` in `--json`).
+- Codex runs a newly registered hook only after the user trusts it with `/hooks`; the README says so.
 - Orchestrated agents never drive a visible browser window. `start` appends a "Browser" rule to
   every agent task's brief (hidden browser only, one page reused, closed when done, say what could
   not be done hidden). A new hook, `integrations/claude/hooks/block-visible-browser.sh`, refuses,
