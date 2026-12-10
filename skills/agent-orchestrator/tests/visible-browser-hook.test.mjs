@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -115,6 +115,39 @@ test('Codex accepts shell argv and inspects only added apply_patch lines', () =>
   assert.equal(run(visible).status, 2);
   assertAllowed(run(visible, false));
   assertAllowed(run(patch('-p.chromium.launch(headless=False)\n+p.chromium.launch(headless=True)')));
+});
+
+test('the Codex example matches and refuses both captured PreToolUse payloads', () => {
+  const config = JSON.parse(readFileSync(new URL('../../../integrations/codex/hooks.example.json', import.meta.url)));
+  const entry = config.hooks.PreToolUse.find(group =>
+    group.hooks.some(handler => handler.command.includes('block-visible-browser.sh')));
+  assert.ok(entry);
+  const matcher = new RegExp(entry.matcher);
+
+  // Tool names and command fields captured from codex exec 0.172.0, with synthetic paths.
+  for (const [tool_name, command] of [
+    ['Bash', 'node -e "const x={connectOverCDP(){return 1}}; console.log(x.connectOverCDP())"'],
+    ['apply_patch', '*** Begin Patch\n*** Add File: /tmp/example-workspace/probe.mjs\n+const o = { headless: false };\n*** End Patch'],
+  ]) {
+    const payload = {
+      session_id: 'example-session',
+      turn_id: 'example-turn',
+      transcript_path: '/tmp/example-workspace/session.jsonl',
+      cwd: '/tmp/example-workspace',
+      hook_event_name: 'PreToolUse',
+      model: 'gpt-6-luna',
+      permission_mode: 'bypassPermissions',
+      tool_name,
+      tool_input: { command },
+      tool_use_id: 'example-tool-use',
+    };
+    assert.match(tool_name, matcher);
+    const result = run(payload);
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /headless: true/);
+    assertAllowed(run(payload, false));
+  }
 });
 
 test('Cursor denies shell and Write with JSON and allows main sessions', () => {
