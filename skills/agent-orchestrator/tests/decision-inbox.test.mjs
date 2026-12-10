@@ -885,3 +885,83 @@ test('wait keeps session inbox answers pending until wait exits 6', async (t) =>
   assert.equal(secondWait.inboxAnswers[0].item, limitId);
   assert.equal(secondWait.inboxAnswers[0].text, 'Use codex instead');
 });
+
+// Reported live tasks share the dashboard DOM fixture above.
+const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+const REPORT = 'Server ready.';
+const row = (id, extra) => ({
+  key: id, id, run: 'run-reported', agent: 'claude', model: 'm', modelLabel: 'm', mode: 'no-edit', state: 'running', phase: 'running', health: 'ok',
+  attempt: 1, elapsed: '5m', steps: 3, tokensIn: 10, tokensOut: 20, tokensExact: true, depth: 0, closed: false, ...extra,
+});
+
+async function openBoard(tasks, digest) {
+  const state = [{
+    id: 'run-reported', goal: 'Serve the build', createdAt: new Date(now - 600_000).toISOString(), running: true, activeMs: now,
+    runs: [{ id: 'run-reported', goal: 'Serve the build', createdAt: new Date(now - 600_000).toISOString(), parent: null }],
+    totals: { tokensIn: 10, tokensOut: 20, running: 2, finished: 1, exact: true },
+    tasks, attention: [], inbox: [], inboxAnswered: [], digest,
+  }];
+  const document = parseMarkup(indexMarkup);
+  const answer = (body) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => body });
+  const fetch = async (url) => (url === 'api/state'
+    ? { ok: true, status: 200, headers: { get: (k) => (k === 'x-orch-server' ? 's1' : k === 'x-orch-heavy' ? '{"running":0,"waiting":0}' : null) }, text: async () => JSON.stringify(state) }
+    : answer({ events: [] }));
+  class Silent { observe() {} addEventListener() {} close() {} }
+  const ctx = {
+    document, fetch, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    EventSource: Silent, ResizeObserver: Silent, MutationObserver: Silent, CSS: { escape: (s) => String(s) }, URL, AbortSignal: {},
+    setInterval: () => 0, setTimeout: () => 0, clearTimeout() {}, addEventListener() {}, matchMedia: () => ({ matches: true }),
+    getSelection: () => ({ isCollapsed: true, anchorNode: null }), history: { replaceState() {} }, location: { hash: '', pathname: '/', search: '', reload() {} },
+    innerWidth: 1200, window: { focus() {} }, Date,
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(appScript, ctx);
+  await flush();
+  return document;
+}
+
+const reported = row('server', {
+  phase: 'awaiting-review', idle: { since: new Date(now - 60_000).toISOString(), background: 'node server.mjs', steer: 'steer' },
+  reported: { turn: 5, read: false, announced: false, message: REPORT, path: '/state/tasks/server/attempt-1/final.txt' }, finalMessage: REPORT,
+  report: { outcome: 'done', changed: [], checks: [], decisions: [] },
+});
+const idle = row('watcher', { idle: { since: new Date(now - 60_000).toISOString(), background: 'node watch.mjs', steer: 'steer' } });
+const done = row('done', { state: 'completed', phase: 'awaiting-review', agent: 'codex' });
+const entry = (id, agent, outcome, isReported) => ({ key: id, id, name: null, agent, outcome, reported: isReported, finishedMs: now - 30_000 });
+
+test('the digest says a reported task reported and still runs, and a finished one finished', async () => {
+  const document = await openBoard([reported, idle, done], [
+    { runId: 'run-reported', runGoal: 'Serve the build', count: 2, latestMs: now, tasks: [entry('server', 'claude', 'done', true), entry('done', 'codex', null, false)] },
+  ]);
+  const toggle = document.querySelector('.digest-toggle');
+  assert.match(toggle.textContent, /^▶ 1 finished, 1 reported, still running since you looked · Serve the build$/);
+  await toggle.click();
+  assert.deepEqual(document.querySelectorAll('.digest-link').map((l) => l.textContent), ['server · claude · done · still running', 'done · codex']);
+});
+
+test('the digest keeps its wording when nothing in it reported', async () => {
+  // An entry with no `reported` flag, as an older board sent, counts as finished.
+  const { reported: _, ...plain } = entry('done', 'codex', 'done', false);
+  const document = await openBoard([done], [{ runId: 'run-reported', runGoal: 'Serve the build', count: 1, latestMs: now, tasks: [plain] }]);
+  assert.match(document.querySelector('.digest-toggle').textContent, /^▶ 1 finished since you looked/);
+});
+
+test('a reported row says so in its state, and an idle one that did not report does not', async () => {
+  const document = await openBoard([reported, idle, done], []);
+  const states = Object.fromEntries(document.querySelectorAll('tbody.session').map((b) => [b.dataset.key, b.querySelector('td.state').textContent]));
+  assert.deepEqual(states, { 'run-reported/server': 'running · idle · reported', 'run-reported/watcher': 'running · idle', 'run-reported/done': 'completed' });
+});
+
+test('the details panel of a reported task shows its report and where the final report file is', async () => {
+  const document = await openBoard([reported], []);
+  const runs = document.getElementById('runs');
+  await runs.dispatch('click', { target: runs.querySelector('tbody.session[data-key="run-reported/server"]') });
+  await flush();
+  const detail = document.getElementById('detail');
+  const headings = detail.querySelectorAll('h3').map((h) => h.textContent);
+  assert.ok(headings.includes('Reported (its relay still runs)'), headings.join(' | '));
+  assert.ok(!headings.includes('Final report'));
+  assert.equal(detail.querySelector('.final').textContent, REPORT);
+  const fields = Object.fromEntries(detail.querySelectorAll('dt').map((dt, i) => [dt.textContent, detail.querySelectorAll('dd')[i].textContent]));
+  assert.equal(fields['final report file'], '/state/tasks/server/attempt-1/final.txt');
+});

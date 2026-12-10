@@ -33,7 +33,8 @@ const reviewStaleMs = () => envDuration("AGENT_ORCH_REVIEW_STALE", "24h");
 
 const boardRow = ({ result, activeMs, ...t }) => ({
   ...t,
-  finalMessage: result?.finalMessage ?? t.finalMessage ?? null,
+  // A live relay's reported turn is its latest message, until it finishes with a result.
+  finalMessage: t.reported?.message ?? result?.finalMessage ?? t.finalMessage ?? null,
   exitCode: result?.exitCode ?? null,
   readOnlyViolation: result?.readOnlyViolation ?? null,
   touchedFiles: result?.touchedFiles ?? null,
@@ -124,7 +125,8 @@ function primaryAttention(t, closed, now = Date.now()) {
   if (t.phase ? t.phase === "awaiting-review" : t.state === "completed") {
     const waited = t.awaitingReviewMs ?? (t.lastActiveMs ? now - t.lastActiveMs : null);
     if (waited != null && waited >= reviewStaleMs()) return null;
-    return item("awaiting-review", "awaiting review", `waiting ${formatElapsed(waited)}${t.report?.outcome ? ` · reported ${t.report.outcome}` : ""}`);
+    const report = t.report?.outcome ? ` · reported ${t.report.outcome}` : t.reported ? " · reported" : "";
+    return item("awaiting-review", "awaiting review", `waiting ${formatElapsed(waited)}${report}${t.reported ? ", still holds its background work" : ""}`);
   }
   if (t.health === "silent") {
     const doing = String(t.now || "").replace(/^quiet \S+ · /, "");

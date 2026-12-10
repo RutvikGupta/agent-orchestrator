@@ -9,7 +9,7 @@ import { computeEvidence, evidenceWarning } from "../report.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { CACHE_PATH, CLI_PATH, MAX_NEST_DEPTH, QUIET_AFTER_MS, nodeBin, parallelAt } from "../config.mjs";
-import { agoText, formatElapsed, table } from "../format.mjs";
+import { agoText, formatElapsed, shortText, table } from "../format.mjs";
 import { taskPullRequest, viewPullRequest } from "../github.mjs";
 import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { MAX_TASK_FILES, MAX_TASK_OWNS, SPLIT_HINT, briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
@@ -926,8 +926,10 @@ function recoverRun(run, rows, own, dirty) {
   const records = new Map(rows.map((r) => [r.id, loadTask(run, r.id)]));
   const progress = plan ? planProgress(plan, phaseMap(run, rows, plan), run.dir) : { ready: [], unbriefed: [], blocked: [] };
   const planned = new Set((plan?.tasks || []).map((t) => t.id));
-  // A coordinator taken over (`takeover`) has its own line, in no group.
-  const phase = (p) => rows.filter((r) => r.phase === p && !r.takenOver);
+  // A coordinator taken over (`takeover`) has its own line, in no group. A task that reported on
+  // its live relay (`reported`, runs.mjs) is listed once, in the group of its own below, whatever
+  // its review phase: it still holds its background processes.
+  const phase = (p) => rows.filter((r) => r.phase === p && !r.takenOver && !r.reported);
   const closed = (r) => Boolean(records.get(r.id)?.closedAt);
   // A task shows its name (`rename`) in place of its id, a planned one too once it has a record;
   // commands take either.
@@ -942,6 +944,17 @@ function recoverRun(run, rows, own, dirty) {
       items: phase("running"),
       show: (r) => `${label(r)} (${r.agent}, ${r.elapsed}${r.quietMs > QUIET_AFTER_MS ? `, quiet ${formatElapsed(r.quietMs)}` : ""}${r.held ? `, held ${formatElapsed(r.held.ms)}` : ""})`,
       next: () => `${CLI} wait ${run.id} --timeout 0 (in the background)`,
+    },
+    {
+      key: "reported",
+      label: "reported, still holding background processes",
+      items: rows.filter((r) => r.reported && !r.takenOver),
+      show: (r) => {
+        const holds = r.idle?.background ? `background command \`${shortText(r.idle.background, 80)}\`` : "background work";
+        const review = r.phase === "awaiting-review" ? "" : `, ${r.phase.replace("-", " ")}`;
+        return `${label(r)} (${r.agent}, ${r.elapsed}, ${holds}${review}, final report ${r.reported.path})`;
+      },
+      next: (items) => `${CLI} result ${run.id} ${id1(items)} (when finished with its background processes, run ${CLI} close ${run.id} ${id1(items)})`,
     },
     {
       key: "parked",
@@ -1056,8 +1069,9 @@ function recoverRun(run, rows, own, dirty) {
       readOnly: Boolean(mark),
       orphaned: own.orphaned,
       groups: {
-        ...Object.fromEntries(groups.filter((g) => !["awaiting-review", "blocked"].includes(g.key)).map((g) => [g.key, ids(g.items)])),
+        ...Object.fromEntries(groups.filter((g) => !["awaiting-review", "blocked", "reported"].includes(g.key)).map((g) => [g.key, ids(g.items)])),
         "awaiting-review": groups.find((g) => g.key === "awaiting-review").items.map((r) => ({ id: r.id, awaitingReviewMs: r.awaitingReviewMs })),
+        reported: groups.find((g) => g.key === "reported").items.map((r) => ({ id: r.id, turn: r.reported.turn, phase: r.phase, path: r.reported.path ?? null, background: r.idle?.background ?? null })),
         blocked: progress.blocked.map((b) => ({ id: b.task.id, waitsOn: b.waitsOn })),
         manual: [],
         integrated: ids(integrated),
