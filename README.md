@@ -481,6 +481,11 @@ Merge the example entries into your settings, keeping existing entries:
 - `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`;
 - `integrations/cursor/hooks.example.json` into `~/.cursor/hooks.json` (`version: 1`).
 
+In the interactive Codex CLI, open `/hooks` and review and trust the process-kill and
+visible-browser entries after merging them. Codex skips new or changed hook definitions
+until you trust their current hashes. An enabled entry marked **Modified** is skipped in
+`codex exec`, including delegated runs. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
+
 The hooks:
 
 - block process kills by pattern (Claude Code, Codex and Cursor);
