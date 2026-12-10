@@ -2,6 +2,7 @@
 // own session and sub-agent transcripts share one shape, folded into a summary (see events.mjs).
 
 import { relPath, shortText } from "./format.mjs";
+import { lastReportBlock } from "./briefs.mjs";
 import { claudeLimits } from "./limits.mjs";
 
 export function claudeTool(name, input, cwd, width = 60) {
@@ -83,6 +84,10 @@ function applyTurn(s, e) {
   if (!s.turnEnded) s.childAfterTurn = false;
   else if (sub) s.childAfterTurn = true;
   if (!sub && e.type === "result") {
+    s.lastResultLine = s.lines;
+    // A background command ending can start another turn. Only a fresh report replaces the
+    // previous report and its ordinal, even when the new report has exactly the same text.
+    if (lastReportBlock(e.result) !== undefined) s.turnResult = { turn: s.lines, message: e.result };
     for (const [id, tool] of Object.entries(s.openTools)) {
       if (tool.sub) tool.ended = true;
       else delete s.openTools[id];

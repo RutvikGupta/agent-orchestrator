@@ -496,7 +496,8 @@ export function cmdAccept(args) {
   const task = loadTask(run, id) || die(`no task ${id} in run ${run.id}`);
   const g = guard(run, `accept task ${id} of run ${run.id}`, { adopt: args.adopt, refused: [id] });
   const row = describe(run, task);
-  if (row.state !== "completed") {
+  const liveTurn = row.reported?.turn;
+  if (row.state !== "completed" && !row.reported) {
     const why = {
       prepared: "it has not started",
       closed: "it has not started",
@@ -504,6 +505,9 @@ export function cmdAccept(args) {
       "needs-decision": "it handed back a decision: answer it and resume the task",
     }[row.state];
     die(`task ${id} is ${row.state}, not completed${why ? `: ${why}` : ": resume it, or give it to another agent"}; only a completed task can be accepted`);
+  }
+  if (row.reported && row.decisions?.length) {
+    die(`task ${id} handed back a decision on its reported turn: answer it before accepting`);
   }
   const checks = row.report?.checks || [];
   const passing = checks.filter((check) => check?.result === "pass");
@@ -539,25 +543,30 @@ export function cmdAccept(args) {
   const rounds = reviewRoundsOf(run, id);
   const acceptVerifications = unlinkedVerifications(verificationsOf(run, id), rounds);
   const cleanVerdict = rounds.filter((r) => r.attempt === attempt).at(-1)?.verdict === "clean";
+  // The relay can start another turn or be steered into a new attempt during the checks.
+  const latest = row.reported ? loadTask(run, id) : task;
+  if (row.reported && (latest?.attempt !== attempt || describe(run, latest).reported?.turn !== liveTurn)) {
+    die(`task ${id} changed while checking its report; read its current result and accept again`);
+  }
   const accepted = {
-    ...task, acceptedAt: new Date().toISOString(), acceptedAttempt: attempt, acceptedCommit: commit,
+    ...latest, acceptedAt: new Date().toISOString(), acceptedAttempt: attempt, acceptedCommit: commit, acceptedTurn: liveTurn,
     acceptedBy: "coordinator", acceptedActor: g.actor, acceptNote, acceptVerifications, unverifiedReason, acceptedCheckoutGone: !nonEditing && checkoutGone,
     // Accepting overrides an earlier `reject` of this attempt; reviews.jsonl keeps that round.
     ...(task.rejectedAt ? { rejectedAt: null, rejectedAttempt: null } : {}),
   };
   // A different commit, attempt or restored folder needs integration confirmed again.
-  if (task.integratedAt && (task.acceptedCommit !== commit || task.acceptedAttempt !== attempt || Date.parse(task.worktree?.restoredAt) > Date.parse(task.integratedAt))) {
+  if (task.integratedAt && (task.acceptedCommit !== commit || task.acceptedAttempt !== attempt || task.acceptedTurn !== (liveTurn ?? row.resultTurn) || Date.parse(task.worktree?.restoredAt) > Date.parse(task.integratedAt))) {
     Object.assign(accepted, { integratedAt: null, integratedCommit: null });
     delete accepted.integratedVerification;
   }
   saveTask(run, accepted);
   recordChange(run, g, { task: id, attempt, action: "accepted" });
-  reclaimTask(run, task);
+  if (!row.reported) reclaimTask(run, task);
   const empty = !nonEditing && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
   emit(
     args,
-    { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, unverifiedReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone },
-    `accepted ${id}${commit ? ` at ${short(commit)}` : ""} (attempt ${attempt})${empty ? `\nnote: ${task.worktree.branch} has no commits beyond where it started, so integrating it changes nothing` : ""}` +
+    { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedTurn: liveTurn, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, unverifiedReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone },
+    `accepted ${id}${commit ? ` at ${short(commit)}` : ""} (attempt ${attempt}${row.reported ? `, turn ${liveTurn}` : ""})${empty ? `\nnote: ${task.worktree.branch} has no commits beyond where it started, so integrating it changes nothing` : ""}` +
       `${cleanVerdict ? "" : `\nnote: no clean verdict is recorded for attempt ${attempt} (${CLI} verdict ${run.id} ${id} clean records one)`}\nnext: ${CLI} integrate ${run.id} ${id}`,
   );
 }
@@ -603,7 +612,7 @@ function pullRequestTarget(run, number) {
 }
 
 function mergedVerification(run, task, row, args, target, targetHead, fetched = null) {
-  const number = args.pr ?? taskPullRequest(task, row.result?.finalMessage);
+  const number = args.pr ?? taskPullRequest(task, row.result?.finalMessage ?? row.reported?.message);
   const accepted = task.acceptedCommit;
   if (accepted && isAncestor(run.repo, accepted, targetHead)) return `contained in ${target}`;
 
@@ -633,13 +642,14 @@ export async function cmdIntegrate(args) {
   // A dry run changes nothing, so anyone may look.
   const g = dryRun ? null : guard(run, `integrate task ${id} of run ${run.id}`, { adopt: args.adopt, refused: [id] });
   const row = describe(run, task);
+  const live = row.state === "running";
   if (row.phase === "integrated") {
-    if (!dryRun) reclaimTask(run, task);
+    if (!dryRun && !live) reclaimTask(run, task);
     const text = task.integratedAt
       ? `task ${id} is already integrated (${short(task.integratedCommit)})`
       : `task ${id} is read-only and its result was collected, so it already counts as integrated`;
-    const cleanup = dryRun ? null : await collectWorktrees(run, { tasks: [id], actor: g.actor });
-    emit(args, { id, integrated: true, integratedCommit: task.integratedCommit || null, cleanup }, text + (cleanup ? `\n${collectionText(cleanup)}` : ''));
+    const cleanup = dryRun || live ? null : await collectWorktrees(run, { tasks: [id], actor: g.actor });
+    emit(args, { id, integrated: true, integratedCommit: task.integratedCommit || null, cleanup, ...(live ? { live: true } : {}) }, text + (cleanup ? `\n${collectionText(cleanup)}` : ''));
     return;
   }
   if (row.phase !== "accepted") die(`task ${id} is ${row.phase}, not accepted: review its result, commit its work on its branch, then run: ${CLI} accept ${run.id} ${id}`);
@@ -661,16 +671,21 @@ export async function cmdIntegrate(args) {
   const record = async (commit, text, verification) => {
     const receipt = verification ? { integratedVerification: verification } : {};
     if (!dryRun) {
-      saveTask(run, { ...task, integratedAt: new Date().toISOString(), integratedCommit: commit, integratedInto: target, integratedBy: g.actor, ...receipt });
+      const latest = live ? loadTask(run, id) : task;
+      if (live && (latest?.attempt !== task.attempt || latest.acceptedTurn !== task.acceptedTurn || latest.acceptedCommit !== task.acceptedCommit)) {
+        die(`the acceptance changed during integration; review the current result before recording the integration into ${target}`);
+      }
+      saveTask(run, { ...latest, integratedAt: new Date().toISOString(), integratedCommit: commit, integratedInto: target, integratedBy: g.actor, ...receipt });
       recordChange(run, g, { task: id, attempt: task.attempt || null, action: "integrated" });
-      reclaimTask(run, task);
+      if (!live) reclaimTask(run, task);
     }
-    const cleanup = dryRun ? null : await collectWorktrees(run, { tasks: [id], actor: g.actor });
+    const cleanup = dryRun || live ? null : await collectWorktrees(run, { tasks: [id], actor: g.actor });
     const ready = dryRun ? [] : readyAfter(run, id);
+    const keptNote = live && task.worktree?.path ? `\nkept worktree ${task.worktree.path} (task is still running)` : "";
     emit(
       args,
-      { id, dryRun, into: target, integratedCommit: commit, ...receipt, ready, cleanup },
-      `${text}${cleanup ? `\n${collectionText(cleanup)}` : ""}${ready.length ? `\nready to dispatch now: ${ready.join(", ")}\nnext: ${CLI} dispatch ${run.id}` : ""}`,
+      { id, dryRun, into: target, integratedCommit: commit, ...receipt, ready, cleanup, ...(live ? { live: true } : {}) },
+      `${text}${keptNote}${cleanup ? `\n${collectionText(cleanup)}` : ""}${ready.length ? `\nready to dispatch now: ${ready.join(", ")}\nnext: ${CLI} dispatch ${run.id}` : ""}`,
     );
   };
 
@@ -697,6 +712,9 @@ export async function cmdIntegrate(args) {
   if (task.acceptedCommit && tip !== task.acceptedCommit) {
     die(`${branch} is at ${short(tip)}, but ${id} was accepted at ${short(task.acceptedCommit)}: review the newer commits, then run: ${CLI} accept ${run.id} ${id}`);
   }
+  // Pin the merge to the reviewed commit SHA so a live task committing concurrently cannot slip
+  // unreviewed commits into the target branch.
+  const mergeRef = task.acceptedCommit || tip;
   // The merge happens in the user's checkout, so it must be on the target and hold no uncommitted
   // work. Never switch, stash, or reset it on the user's behalf.
   const current = git(run.repo, ["branch", "--show-current"], { allowFail: true }) || null;
@@ -711,9 +729,9 @@ export async function cmdIntegrate(args) {
   if (blockers.length && !dryRun) die(`cannot integrate ${id} yet:\n- ${blockers.join("\n- ")}`);
   const notes = blockers.map((b) => `\nnote: ${b}`).join("");
 
-  if (isAncestor(run.repo, tip, targetHead)) return record(targetHead, `${target} already contains ${branch}; ${dryRun ? "would record" : "recorded"} ${id} as integrated at ${short(targetHead)}${notes}`);
+  if (isAncestor(run.repo, mergeRef, targetHead)) return record(targetHead, `${target} already contains ${branch}; ${dryRun ? "would record" : "recorded"} ${id} as integrated at ${short(targetHead)}${notes}`);
 
-  const check = spawnSync("git", ["-C", run.repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", target, branch], { encoding: "utf8" });
+  const check = spawnSync("git", ["-C", run.repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", target, mergeRef], { encoding: "utf8" });
   if (check.status === 1) {
     const files = check.stdout.split("\n").slice(1).filter(Boolean);
     const where = task.worktree?.path || task.cd;
@@ -749,13 +767,13 @@ export async function cmdIntegrate(args) {
   const goal = mergeGoal(run, task);
   const merge = spawnSync(
     "git",
-    ["-C", run.repo, "merge", "--no-ff", "--no-squash", "--commit", "--no-autostash", "--no-overwrite-ignore", "-m", `Merge ${id}${goal ? `: ${goal}` : ""}`, branch],
+    ["-C", run.repo, "merge", "--no-ff", "--no-squash", "--commit", "--no-autostash", "--no-overwrite-ignore", "-m", `Merge ${id}${goal ? `: ${goal}` : ""}`, mergeRef],
     { encoding: "utf8" },
   );
   const said = (merge.stderr || merge.stdout || "").trim();
   const merging = gitOk(run.repo, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
   const head = git(run.repo, ["rev-parse", "HEAD"]);
-  if (merge.status === 0 && !merging && head !== targetHead && isAncestor(run.repo, tip, head)) {
+  if (merge.status === 0 && !merging && head !== targetHead && isAncestor(run.repo, mergeRef, head)) {
     return record(head, `integrated ${id}: merged ${branch} into ${target} at ${short(head)}`);
   }
   const how = merge.status === 0 ? "stopped without committing the merge" : "failed";

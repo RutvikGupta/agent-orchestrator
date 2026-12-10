@@ -17,9 +17,10 @@ import path from "node:path";
 import { ORCHESTRATOR, waitLive } from "./addressee.mjs";
 import { decisionsIn } from "./briefs.mjs";
 import { CLI_PATH, RUNS_DIR } from "./config.mjs";
+import { summarizeEvents } from "./events.mjs";
 import { openQuestions, readInbox, readQuestions } from "./inbox.mjs";
 import { acceptedNow } from "./lifecycle.mjs";
-import { endedByStop, isParked } from "./runs.mjs";
+import { attemptAgent, describe, endedByStop, hasReportedReceipts, isParked } from "./runs.mjs";
 import { readJson } from "./util.mjs";
 
 export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a run, task or session id, never a path
@@ -102,6 +103,20 @@ export function sessionWork(sessionId, { deadline = Infinity } = {}) {
       const parked = !alive && isParked(run, task);
       if (alive || parked) {
         running.push({ id, ref, label, parked });
+        // Read only the current stream for active workers. Build the report row on a candidate
+        // turn, reusing the process snapshot above instead of launching another ps.
+        if (alive && !task.closedAt && attemptAgent(task, attempt) === "claude" && task.outDir &&
+            summarizeEvents("claude", path.join(task.outDir, "events.jsonl"), task.cd).turnResult) {
+          const row = describe(run, task, { running: true, result: null });
+          if (row.reported && !row.reported.read && !["accepted", "integrated"].includes(row.phase)) {
+            items.push({
+              key: [run.id, id, attempt, "result", row.reported.turn].join(":"),
+              kind: "result",
+              label,
+              text: `${label} reported and nobody has read its result. Read it with \`${cli(`result ${run.id} ${ref}`)}\`. Its background work is still running.`,
+            });
+          }
+        }
         for (const q of openQuestions(readQuestions(dir), readInbox(dir), attempt)) {
           if (q.to !== ORCHESTRATOR) continue;
           items.push({
@@ -116,11 +131,13 @@ export function sessionWork(sessionId, { deadline = Infinity } = {}) {
       const result = task.outDir ? readJson(path.join(task.outDir, "result.json")) : null;
       // An attempt that a stop ended (`stopped`) has no result to read: whoever stopped it knows.
       if (!result || endedByStop(task, result)) continue;
-      const decisions = result.status === "completed" ? decisionsIn(result.finalMessage) : null;
+      // A relay can exit after a live report was collected, or after a later turn superseded it.
+      const row = !task.closedAt && hasReportedReceipts(task) ? describe(run, task, { running: false, result }) : null;
+      const decisions = result.status === "completed" ? row?.decisions || decisionsIn(result.finalMessage) : null;
       const resolved = task.decisionResolvedAttempt === attempt;
       if (decisions) {
         if (task.closedAt || resolved) continue;
-        if (task.decisionSeenAttempt !== attempt) {
+        if (task.decisionSeenAttempt !== attempt && !row?.resultRead) {
           items.push({
             key: [run.id, id, attempt, "result"].join(":"),
             kind: "result",
@@ -141,7 +158,7 @@ export function sessionWork(sessionId, { deadline = Infinity } = {}) {
       }
       // A closed task never counts, accepted or not: `close` retired it, and `result`, which closes
       // a finished task as it hands its report over, cannot be told apart from `close`.
-      if (!task.closedAt && !acceptedNow(task) && !resolved) {
+      if (!task.closedAt && !row?.resultRead && !acceptedNow(task, row) && !resolved) {
         items.push({
           key: [run.id, id, attempt, "result"].join(":"),
           kind: "result",

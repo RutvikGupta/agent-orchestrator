@@ -112,7 +112,8 @@ This task runs in \`--no-edit\` mode:
 // targets), and that a question an agent leaves open stalls the work. It decides what its
 // brief covers, asks about the rest with `ask` while it keeps working, and hands back what is still
 // open at the end in a form `orch.mjs` detects.
-export function decisionNote() {
+export function decisionNote(agent) {
+  const afterReport = agent === "claude" ? "After your final report, if a background command you left running ends, leave it alone and end your turn at once unless a message from your orchestrator asks otherwise.\n\n" : "";
   return `
 
 ---
@@ -138,7 +139,7 @@ Questions reach whoever started you while you work, so never stop to wait for an
 
 Use at most about 25 lines before the \`orch-result\` block. Give one line per changed file, the gate results, the decisions you took, and what is unresolved. Put long evidence (logs, tables, reproductions) in a file outside the repository, for example under \`$TMPDIR\`, and give its path. The \`orch-result\` block is not counted.
 
-## Structured result
+${afterReport}## Structured result
 
 End your final message with this fenced JSON block (including when blocked or handing back a decision), after your human-readable report:
 
@@ -153,6 +154,14 @@ End your final message with this fenced JSON block (including when blocked or ha
 - \`decisions\`: questions beyond this brief, each as {"question":"...","options":["..."],"recommendation":"..."}; use [] when none. A choice you already made is not one: put it in the message. A non-empty list also requires the \`NEEDS DECISION:\` first line above.
 - \`unresolved\`: remaining problems or unfinished work as strings; use [] when none.
 `;
+}
+
+// Cursor can join consecutive messages at the closing fence. A line starting with a fence
+// still closes the block even when more prose follows it. An unfinished block does not count.
+export function lastReportBlock(message) {
+  let last;
+  for (const block of String(message || "").matchAll(/^[\t ]*```orch-result[\t ]*\r?\n([\s\S]*?)^[\t ]*```/gm)) last = block[1];
+  return last;
 }
 
 // Whether an entry of a report's `decisions` hands a question back. Agents also list there the

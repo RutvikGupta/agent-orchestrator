@@ -17,8 +17,9 @@ in `references/messages.md`; the dashboard is in `references/dashboard.md`.
 
 `$ORCH recover [<run>] [--all]` is a read-only summary of the runs this session launched (`--all`:
 every run active in the last 24 hours). It lists tasks by phase, blocked tasks, dirty worktrees,
-dead processes, branches merged by hand, and the next command for each. `SKILL.md` ("Setup") says
-when to run it.
+dead processes, branches merged by hand, and the next command for each. For an idle task that
+reported and still holds background processes, it gives the report path and the `result` command.
+`SKILL.md` ("Setup") says when to run it.
 
 ## Skill changes
 
@@ -37,9 +38,9 @@ untouched.
 
 ## What wakes `wait`
 
-- **Exit 0:** a task it watches has an unread result, and `wait` names it. `--all` waits instead
-  until every task has finished. A task that finished while no `wait` ran wakes the next `wait` at
-  once.
+- **Exit 0:** a task it watches has an unread result, and `wait` names it. An idle Claude task
+  can also report while its background command still runs. `--all` waits until each watched task
+  has finished or reported. A result that arrives between waits wakes the next `wait` at once.
 - **Exit 3:** the timeout passed.
 - **Exit 5:** a task newly needs **attention**: a decision, a question, a failure, a dead, stuck,
   silent or held task, or a transient error with no retries left.
@@ -73,6 +74,13 @@ marks the decision resolved. `resolve` moves the task to awaiting review, where 
 
 A task that a stop ended (`stopped`) has no unread result. It counts as finished, so `wait` returns
 once nothing else it watches runs, but it never wakes `wait` by itself.
+
+For an idle Claude task, `wait` announces each turn that ends with an `orch-result` block once.
+A `done` outcome with no open decision wakes it with exit 0. A different or invalid outcome or
+an open decision wakes it with exit 5. The Stop hook still lists the report as unread after
+`wait` announces it. Read it with `result` or handle it with `accept`. Both keep the task and
+its background work running. A wake that ends without a new report keeps the original report
+and its read and announcement receipts. A later report wakes `wait` again, even with the same text.
 
 ## How `wait` and `nap` idle
 

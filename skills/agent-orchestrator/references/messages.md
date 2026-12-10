@@ -210,6 +210,14 @@ parent's own. Such a task is **idle**:
 - A message from the dashboard's box interrupts an idle task at once, since nothing else would
   deliver it.
 
+If the idle agent has returned an `orch-result` block in this attempt, its row also has `reported`.
+For example, an agent can report that a test server is ready while the server keeps running.
+`wait` announces that turn once. Use `result` to read the report and `accept` to accept the work.
+Both leave the relay and its background command running. `integrate` merges the accepted commit
+and keeps the live worktree. Use `close` or `stop` when the background work can end.
+If the command ends on its own and wakes Claude, its brief directs it to leave the command alone
+and end the turn unless its orchestrator asks otherwise. The previous report remains available.
+
 A Codex agent is never idle: `codex exec` ends its process when its turn ends. An interrupt of a
 Codex agent that is not in a shell command resumes its thread the same way.
 
