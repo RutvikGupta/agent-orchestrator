@@ -635,7 +635,7 @@ export function childrenWaitingOn(run, id) {
       const task = loadTask(childRun, c.task);
       if (!task || task.closedAt) continue;
       const row = describe(childRun, task);
-      const kind = row.state === "needs-decision" ? "needs your decision" : row.phase === "awaiting-review" ? "awaiting your review" : null;
+      const kind = row.phase === "needs-decision" ? "needs your decision" : row.phase === "awaiting-review" ? "awaiting your review" : null;
       if (kind) waiting.push({ run: c.run, task: c.task, name: task.name || null, state: row.state, kind });
     } catch {
       // A child run that is gone or unreadable waits on nobody.

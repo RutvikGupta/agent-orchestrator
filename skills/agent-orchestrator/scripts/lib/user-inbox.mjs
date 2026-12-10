@@ -382,8 +382,11 @@ export function buildSectionInbox({ sectionId, secRuns, tasks, records, now, tab
       }
     }
 
-    // 3. Routine completions: finished tasks awaiting their orchestrator's review.
-    if (t.attention?.kind === "awaiting-review" && t.attention?.to === "agent") {
+    // 3. Routine completions: finished tasks awaiting their orchestrator's review, and tasks that
+    // reported on a live relay (`reported`) and wait for it. The lane may show such a task under
+    // another kind, such as `unreachable`, which does not make its report any less waiting.
+    const waitsOnReview = t.attention?.kind === "awaiting-review" || (t.reported && t.phase === "awaiting-review");
+    if (waitsOnReview && t.attention?.to === "agent") {
       const entry = digestByRun.get(t.run) || {
         runId: t.run,
         runGoal: run?.goal || null,
@@ -398,6 +401,7 @@ export function buildSectionInbox({ sectionId, secRuns, tasks, records, now, tab
         name: t.name || null,
         agent: t.agent,
         outcome: t.report?.outcome || null,
+        reported: Boolean(t.reported),
         finishedMs,
       });
       entry.count = entry.tasks.length;

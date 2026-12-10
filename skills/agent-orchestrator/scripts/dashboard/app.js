@@ -208,7 +208,7 @@ function sectionView(run){
         t.scopeViolations?.length?$("span",{class:"warn",title:"changed outside its planned files:\n"+t.scopeViolations.join("\n")},"⚠"):null,
         t.inbox?.unread>0?$("span",{class:"mail"},"✉ "+t.inbox.unread+" waiting"):null,
         shut&&nd?$("span",{class:"more"},"+"+nd+" hidden"+(busy.get(t.key)?" · "+busy.get(t.key)+" running":"")):null),$("td",{},t.coordinator?"coordinator":t.kind||t.agent),$("td",{},t.modelLabel),$("td",{},t.mode),
-      $("td",{class:"state "+(reviewing(t)?"s-ask":cls(outcome(t)))},exitedLabel(t)+(outcome(t)==="running"?t.interrupting?" · resuming":t.idle?" · idle":"":"")),$("td",ticking(t)?{class:"num el","data-start":String(Date.parse(t.startedAt))}:{class:"num"},ticking(t)?elapsedText(Date.now()-Date.parse(t.startedAt)):shortElapsed(t.elapsed)),$("td",{class:"num"},t.steps),
+      $("td",{class:"state "+(reviewing(t)?"s-ask":cls(outcome(t)))},exitedLabel(t)+(outcome(t)==="running"?t.interrupting?" · resuming":t.idle?" · idle"+(t.reported?" · reported":""):"":"")),$("td",ticking(t)?{class:"num el","data-start":String(Date.parse(t.startedAt))}:{class:"num"},ticking(t)?elapsedText(Date.now()-Date.parse(t.startedAt)):shortElapsed(t.elapsed)),$("td",{class:"num"},t.steps),
       $("td",{class:"num"},(t.tokensExact?"":"~")+fmt(t.tokensIn)),$("td",{class:"num"},(t.tokensExact?"":"~")+fmt(t.tokensOut)),
       $("td",{},t.session?t.session.slice(0,8):"-")),
       $("tr",{class:"nowrow"},$("td",{...indent(32,true),colspan:"10"},nowText(t))))});
@@ -303,11 +303,13 @@ function digestNode(){
     ...digests.map(d=>{
       const isOpen=digestOpen.has(d.runId);
       const label=d.runGoal||d.runId.replace(/^\d{8}-\d{6}-/,"");
+      const reported=d.tasks.filter(t=>t.reported).length,finished=d.count-reported;
+      const counts=[finished&&finished+" finished",reported&&reported+" reported, still running"].filter(Boolean).join(", ");
       return $("div",{class:"digest-run","data-run":d.runId},
         $("button",{type:"button",class:"digest-toggle","data-run":d.runId,"aria-expanded":String(isOpen),onclick:()=>{if(!digestOpen.delete(d.runId))digestOpen.add(d.runId);redrawDigest()}},
-          (isOpen?"▼ ":"▶ ")+d.count+" finished since you looked",$("span",{class:"muted"}," · "+label)),
+          (isOpen?"▼ ":"▶ ")+counts+" since you looked",$("span",{class:"muted"}," · "+label)),
         ...(isOpen?[$("div",{class:"digest-list"},...d.tasks.map(t=>$("button",{type:"button",class:"linkish digest-link","data-key":d.sectionId+"/"+t.key,onclick:()=>reveal(d.sectionId+"/"+t.key)},
-          (t.name||t.id)+" · "+t.agent+(t.outcome?" · "+t.outcome:""))))]:[]));
+          (t.name||t.id)+" · "+t.agent+(t.outcome?" · "+t.outcome:"")+(t.reported?" · still running":""))))]:[]));
     }));
 }
 function redrawDigest(){
@@ -453,12 +455,12 @@ function paint(key,t,ext,ev,keep){
       $("button",{class:"close","aria-label":"Close the details",onclick:closeDetail},"×")),
     $("dl",{},...[["id",t.name?t.id:null],["earlier names",[...new Set((t.names||[]).map(n=>n&&n.name).filter(n=>n&&n!==t.name))].join(", ")],["state",(t.phase==="parked"?"parked":t.state)+(t.exitCode!=null?" (exit "+t.exitCode+")":"")],["phase",t.phase!==t.state&&t.phase!=="parked"?t.phase:null],["parked",t.parked?t.parked.waitsFor+" · watcher "+t.parked.watcher+(t.parked.lastCheckAt?" · checked "+timeText(t.parked.lastCheckAt):""):null],["health",t.health!=="ok"?t.health:null],["session",t.session],["model",t.model?t.model+(t.coordinator?" (coordinator)":t.tier?" ("+t.tier+" tier)":""):t.command?"none":null],["command",t.command?"$ "+t.command:null],["runs",t.runs?t.runs.map(a=>a.kind+" · "+(a.modelLabel||"model not known yet")+" · "+a.state+(a.session?" · "+a.session.slice(0,8):"")).join("\n"):null],["why this agent",t.why],["attempt",t.attempt],["started in",startedIn(t,up)?"attempt "+startedIn(t,up)+" of its task":null],["mode",t.mode],
       ["working dir",own?null:t.cd],["branch",own?null:t.branch],["tokens",fmt(t.tokensIn)+" in ("+fmt(t.tokensCached)+" cached) / "+fmt(t.tokensOut)+" out"],
-      ["touched files",t.touchedFiles?t.touchedFiles.join("  "):null],[ext?"transcript":"artifacts",t.outDir]].filter(([,v])=>v!=null&&v!=="").flatMap(([k,v])=>[$("dt",{},k),$("dd",{},v)])),
+      ["touched files",t.touchedFiles?t.touchedFiles.join("  "):null],["final report file",t.reported?.path],[ext?"transcript":"artifacts",t.outDir]].filter(([,v])=>v!=null&&v!=="").flatMap(([k,v])=>[$("dt",{},k),$("dd",{},v)])),
     ...agentsView(key,t),
     ...(own?[...contextView(t,n),...briefView(key,t,n),...attemptsView(key,t,n)]:[]),
     ...reportView(t),
     ...reviewView(t),
-    ...(message?[$("h3",{},ext?"Latest message":"Final report"),$("div",{class:"final","data-sk":"final"},$("pre",{},message))]:[]),
+    ...(message?[$("h3",{},ext?"Latest message":t.reported?"Reported (its relay still runs)":"Final report"),$("div",{class:"final","data-sk":"final"},$("pre",{},message))]:[]),
     ...(t.main?[$("p",{class:"muted"},"The session that launched this run. Its counts cover the whole session and are not in the run's totals.")]:[]),
     ...messagesView(key,t,prompts),
     $("h3",{},t.external&&!src?"Events: its transcript was not found":failed&&!good?"Events: could not be read, trying again"

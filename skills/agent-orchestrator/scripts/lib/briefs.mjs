@@ -193,7 +193,7 @@ export function waitingChildrenNote(children) {
 
 ## Tasks you started that wait on you
 
-These finished while you were not running, or before you acted on them. Read each result, then \`accept\` it (with \`--note\`), resume it, or \`close\` it if you no longer need it:
+These tasks have results for you. Read each result, then \`accept\` it (with \`--note\`), resume it, or \`close\` it if you no longer need it:
 
 ${lines.join("\n")}
 `;

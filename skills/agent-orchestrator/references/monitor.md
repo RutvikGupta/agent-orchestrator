@@ -18,7 +18,9 @@ in `references/messages.md`; the dashboard is in `references/dashboard.md`.
 `$ORCH recover [<run>] [--all]` is a read-only summary of the runs this session launched (`--all`:
 every run active in the last 24 hours). It lists tasks by phase, blocked tasks, dirty worktrees,
 dead processes, branches merged by hand, and the next command for each. For an idle task that
-reported and still holds background processes, it gives the report path and the `result` command.
+reported and still holds background processes, it gives the report path and the `result` command
+under a separate heading. The same tasks appear in `groups.reported` in JSON. The dashboard
+marks a live report as still running in its review digest and shows the report in the task details.
 `SKILL.md` ("Setup") says when to run it.
 
 ## Skill changes
