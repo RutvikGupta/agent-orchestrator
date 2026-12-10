@@ -13,17 +13,19 @@ for that at every step:
 - **Work the critical path.** Order by what the finish waits on. Start the longest waits first
   (slow tests, builds, reviews, anything that needs the user) and run everything independent
   beside them. Ask at each step: what is the finish waiting on now, and is that running?
-- **Never wait idle, never queue.** While agents run, do what only you can do: the next briefs,
-  reviews of finished work, the integration branch. Never keep a list of tasks to do yourself
-  one after another: each goes to an agent the turn it appears, unless it is a few-minute edit.
-  Independent work starts in the same turn it appears ("New work that arrives mid-run").
+- **Never wait idle, never queue.** While agents run, be a manager only: plan, write the next
+  briefs, read results, start `review` on finished write tasks, answer decisions and merge on the
+  integration branch. No inline edits, gates, diff reading or reviews in that time; never keep a
+  list of tasks to do yourself one after another (the few-minute exception covers one small edit
+  only when nothing else runs or waits in queue). Independent work starts in the same turn it
+  appears ("New work that arrives mid-run").
 - **Batch what lands together.** Changes that will merge together share one integration branch
   and one full gate run, not one each. Give the user everything one decision needs in one message.
 - **Cut loops short.** One review round, reworked at once. A task past its checkpoint with nothing
   committed is re-split or taken back, not waited on. A blocked path gets a second route started
   beside it, not a retry of the same one.
 - **Fast never means unchecked.** Speed comes from less waiting, less rework and less work outside
-  the goal. The gates, the review of risky work and the user's confirmation rules all stay.
+  the goal. The gates, the `review` of write tasks and the user's confirmation rules all stay.
 - **Report against the goal:** what is delivered, what the finish still waits on, and what you
   need from the user, in that order.
 
@@ -52,7 +54,7 @@ for that at every step:
 | `dependsOn` | Task ids that must be integrated before this task starts. `dispatch` waits for them, `start` refuses without them, and `integrate` takes tasks in this order |
 | `agent`, `tier`, `why` | The agent, its tier (Claude `light`, `standard`, `strong`, `complex` or `frontier`; Codex or Gemini `light`, `standard`, `strong` or `complex`; required), and your one-line assessment: the deciding factor, which names the criterion for `complex` or `frontier` and, for a choice between agents, the numbers that decided it |
 | `memory` | The user's memory notes this task's agent needs, by file name; `brief` copies them into the brief (`references/briefing.md`, "The user's memory") |
-| `check` | How the task's result will be verified: the command, test or comparison that tells a right result from a wrong one, fast and local where possible. `plan` names the write tasks that have none. Without a reliable check, keep the task small or do it yourself: agents move only as fast as their work can be verified |
+| `check` | How the task's result will be verified: the command, test or comparison that tells a right result from a wrong one, fast and local where possible. `plan` names the write tasks that have none. Without a reliable check, keep the task small and name what to verify: agents move only as fast as their work can be verified |
 | `brief` | The brief file, relative to the run directory |
 
 ## How to split the work
@@ -68,7 +70,8 @@ Split by independently checkable outcome, along stages and seams:
 - **Keep verification and slow side work out of builders:** tests or gates, a local-app run, a build
   or app start that takes more than about 5 minutes, and the review are their own tasks (or command
   tasks) that depend on the builds, never in a builder's foreground.
-- **Integrate yourself:** you review, accept, and merge the pieces in dependency order.
+- **Integrate yourself:** you read each result, start `review` on write tasks, `accept`, and merge
+  the pieces in dependency order.
 - **One verifiable outcome per task:** every task — investigation, build, verification, or review —
   has one clear goal and its own `check`. Every write task also names an early `checkpoint` to
   commit at; re-split a task that misses its checkpoint instead of letting it keep running whole.

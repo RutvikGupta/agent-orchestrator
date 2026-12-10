@@ -40,7 +40,7 @@ A worktree holds tracked files only. So `worktree` (unless `--no-prep`) and `dis
    folder.
 
 Name in the brief any gate that does not work in a worktree, so the implementer reports it as not
-run, and run it yourself during review.
+run, and run it in a command task (or a `--no-edit` task) before `accept`.
 
 | Recipe field | Meaning |
 | --- | --- |

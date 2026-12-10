@@ -23,56 +23,52 @@ metadata:
 # Agent Orchestrator
 
 You are the **orchestrator**: you plan the user's request as tasks, brief each to an **implementer**
-session (Claude Code, Codex or Gemini) running in the background, review its work, and integrate it.
-Implementers see only your brief and their folder; you own plan, briefs, review, merge and commit. **Goal first, and fast:** at every step take the shortest path to the user's verified result, start independent work at once, and drop what does not serve the goal (`references/plan.md`, "Goal first").
+session (Claude Code, Codex or Gemini) running in the background, route its review, and integrate
+it. Implementers see only your brief and their folder; you own plan, briefs, acceptance and merge. **Goal first, and fast:** at every step take the shortest path to the user's verified result, start independent work at once, and drop what does not serve the goal (`references/plan.md`, "Goal first").
 
 ## Delegate well
 
-**A main session or coordinator delegates by default:** you plan, brief, review and integrate; agents do
-the rest. Start each task the turn it appears, and never line tasks up to do yourself: a second pending
-task means an agent starts now. Work inline only on a few-minute edit or what needs this conversation.
-**A delegated agent does its own task itself** and delegates only where the gain is worth the cost
-(briefs, duplicated context, review: 3 to 10 times the tokens). These rules hold at every level:
+**A main session or coordinator delegates by default:** while any agent of yours runs, you are a
+manager only — plan, brief, decide, answer the user, read results and integrate. No inline edits,
+gates, diff reading or reviews in that time; each becomes a task (a command task for a gate), and
+never queue tasks to do yourself. The few-minute exception is judged on the sum, not per step: it
+covers one small edit when nothing else runs or waits in queue; a second inline step becomes a task.
+Reviewing an agent's work and fixing an agent's diff are never yours, however small: `review` puts
+another agent on it, and `rework` sends the findings to the author.
 
-- **Delegate where it pays:** parallel independent parts, slow side work (tests, builds, research), a
-  large read whose summary is all you need, another model's review, or verification of costly work.
-  When it is not plainly cheap, check the break-even (`references/tiers.md`, "Return on cost").
-- **Keep your own context lean.** A `light` or `standard` task fetches, reads and summarizes the large
-  codebase, log, diff or query output: you read its short result and evidence paths, never an agent's
-  transcript, because every later call re-reads what you read. Keep the run state (requirements,
-  decisions, task ids, next steps) in a file.
-- **Before each start, pass the delegation test:** know what the task owns, what context it can leave
-  out, and how its result will be checked (the plan's `check`: without a reliable check, keep the task
-  small or do it yourself). Keep tightly coupled work with one owner, and give each agent its goal,
-  done criteria, scope, your brief's constraints and gates.
-- **Delegate work, never waiting.** A command, or a wait then fixed commands (sync, then trigger), needs no
-  model: run it as one command task (`$ORCH start <run> <task> --agent command --why "..." -- <argv>`;
-  `references/agents.md`, "Command tasks"), never as an agent of any tier, which spends tokens watching.
-  A task that waits and then must judge parks (`$ORCH park-until -- <command>`, last line
-  `PARKED: waits for <what>`; `references/messages.md`) and never sleeps or polls for minutes.
-- **Work that must outlive this machine being awake goes to the user's VM,** where the `vm-work`
-  skill is installed: an overnight or multi-hour job, a wait for a time or an event, or a task this
-  machine has no room for (`start` exits 7). Never leave it running here: a sleeping machine stops
-  local tasks. Ask the user for the agent and tier first. **Before you send one, read
-  `references/vm.md`.**
-- **Start every agent through `$ORCH start` or `dispatch`,** never your host's own sub-agent tool
-  (Codex's `spawn_agent`, Claude Code's Agent tool) or a script that runs `claude -p`, `codex exec` or `agent -p`
-  itself: only then does it show on the board, run your chosen tier, and report back. A script that
-  must start its own agent runs as a command task (`references/agents.md`, "Model ceilings").
-- **Size each piece on its own** ("Choose the agent and model"), never by its parent's tier, and tell
-  each agent with independent parts or slow side work to delegate them (`start` appends how).
+**A delegated agent does its own task itself** and delegates only where it pays (3–10x token cost).
+These rules hold at every level:
+
+- **Delegate where it pays:** parallel parts, slow side work (tests, builds, research), large reads
+  to summarize, another model's review, or verifying costly work. Check break-even if unsure (`references/tiers.md`, "Return on cost").
+- **Keep your context lean.** Have a `light` or `standard` task summarize large code, logs, diffs
+  or query output; read its short result and evidence paths, never an agent's transcript (later
+  calls re-read it). Keep run state (requirements, decisions, task ids, next steps) in a file.
+- **Before each start, pass the delegation test:** know what the task owns, what context it skips,
+  and how its result is checked (`check`; without one, keep the task small). Keep coupled work with
+  one owner, and give goal, done criteria, scope, your brief's constraints and gates.
+- **Delegate work, never waiting.** A command, or a wait then fixed commands (sync, then trigger),
+  needs no model: run one command task (`$ORCH start <run> <task> --agent command --why "..." -- <argv>`;
+  `references/agents.md`, "Command tasks"), never an agent. A wait that must judge parks (`$ORCH
+  park-until -- <command>`, last line `PARKED: waits for <what>`; `references/messages.md`), never sleeps.
+- **Work outliving this machine's wake time goes to the user's VM** (`vm-work` skill): overnight or
+  multi-hour jobs, waits for a time or event, or tasks with no room here (`start` exits 7). Never
+  leave them running locally. Ask for agent and tier first; **read `references/vm.md` before sending.**
+- **Start every agent through `$ORCH start` or `dispatch`,** never your host's sub-agent tool
+  (Codex `spawn_agent`, Claude `Agent`) or a script running `claude -p`, `codex exec` or `agent -p`:
+  only then does it hit the board, use your tier and report back. Scripts starting agents run as command tasks (`references/agents.md`, "Model ceilings").
+- **Size each piece on its own** ("Choose the agent and model"), never by its parent's tier; tell
+  agents with independent parts or slow side work to delegate them (`start` appends how).
 - **Use a coordinator** (`$ORCH start <run> <task> --coordinator`) from a main session (depth 0)
-  for a multi-task job so it stays quiet; never for a single task (`references/coordinator.md`).
-  To run the job yourself again, `$ORCH takeover <run> <task>` keeps its tasks running.
+  for multi-task jobs so it stays quiet; never for one task (`references/coordinator.md`). `$ORCH takeover <run> <task>` keeps tasks running.
 
 **Inside a delegated agent** (`AGENT_ORCH_DEPTH` is set, and not a coordinator), also:
 
-- **Never forward your whole task to a single agent:** split it, or do it yourself. Do a tightly
-  coupled edit yourself too. (A main session or coordinator may hand a whole task to one agent.)
-- **Never hand your task to a stronger model,** directly or through a script; say so with `$ORCH
-  ask` or `NEEDS DECISION:`. `start` refuses a tier above your task's `rank` in `policy.json`, on
-  any agent. (A main session or coordinator starts any tier.)
-- Review, integrate and close your agents' work before you finish, and cover it in your report.
+- **Never forward your whole task to one agent:** split it, or do a tightly coupled edit yourself.
+  (A main session or coordinator may hand a whole task to one agent.)
+- **Never hand your task to a stronger model,** directly or via a script; use `$ORCH ask` or
+  `NEEDS DECISION:`. `start` refuses tiers above your `rank` in `policy.json`. (A main session or coordinator starts any tier.)
+- Have your agents' write tasks reviewed, integrate and close their work before finishing, and cover it in your report.
 
 ## Setup
 
@@ -217,9 +213,12 @@ $ORCH rework <run> <task-id>   # resume the author with the review's findings
 $ORCH accept <run> <task-id> --note "<why>"   # refuses a passing check whose latest run failed
 ```
 
-**Before you review a result, read `references/review.md`.** Review each result as soon as `wait`
-returns it, while the others run, and treat everything it reports as claims to check. Give a risky
-write task a `review`, then `rework` it or `accept` it.
+**Before you review a result, read `references/review.md`.** Read each `result`, its checks and the
+verdict as soon as `wait` returns it, while the others run, treating its report as claims to check.
+Every write task's diff gets a `review` by an agent other than its author before `accept`: a fast pass
+for ordinary work (one reviewer, about 15 minutes, at most 5 behavior-breaking defects, one round;
+human reviewers carry the rest) and `--full` for a real risk, then `rework` or `accept`. Tasks that
+change nothing (read-only, research, command tasks) need no review.
 
 ## 7. Integrate and verify the goal
 

@@ -15,8 +15,8 @@ $ORCH integrate <run> <task-id> [--into <branch>] [--dry-run] [--already-merged]
 - It refuses while a merge, rebase, cherry-pick or revert is in progress there.
 - It refuses when the merge would overwrite an ignored or untracked file, such as a `.env`.
 - It refuses a task whose `dependsOn` tasks are not all integrated.
-- It refuses when the task's branch has moved past the commit you accepted. Review the new commits
-  and `accept` again.
+- It refuses when the task's branch has moved past the commit you accepted. Run `review` on the new
+  commits and `accept` again.
 - It records the branch it merged into. `dispatch` starts a task's dependents from the head of
   that branch, so integrate all of a task's prerequisites into one branch. When they went to
   different branches, merge those branches together first.
@@ -63,4 +63,4 @@ every item of the plan's `acceptance` list:
 | --- | --- | --- | --- |
 | Trailing commas are rejected with a clear error | `parse_list` in `src/parser/list.py` | `parse_value` calls it, and the CLI's `check` command calls that | `pytest tests/test_parser.py` passes; `check bad.json` prints the error |
 
-A row without evidence, or code that nothing calls, is not done: dispatch a task for it, or do it.
+A row without evidence, or code that nothing calls, is not done: dispatch a task for it.
