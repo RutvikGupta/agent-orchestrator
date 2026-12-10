@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -151,4 +154,61 @@ test('pattern-kill retains exit 2 for Claude/Codex and returns Cursor JSON', () 
   assert.equal(JSON.parse(cursorResult.stdout).permission, 'deny');
   assert.match(JSON.parse(cursorResult.stdout).agent_message, /kills processes by pattern/);
   assertAllowed(run(cursorShell('kill 12345'), false, script));
+});
+
+test('missing Node fails open using the host allow response', t => {
+  const path = mkdtempSync(join(tmpdir(), 'browser-hook-path-'));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const env = { ...process.env, AGENT_ORCH_TASK: 't', PATH: path };
+  for (const [payload, stdout] of [
+    [claude('Bash', { command: 'ls' }), ''],
+    [cursorShell('ls'), '{}\n'],
+  ]) {
+    const result = spawnSync('/bin/bash', [hook], { env, input: JSON.stringify(payload), encoding: 'utf8' });
+    assertAllowed(result);
+    assert.equal(result.stdout, stdout);
+  }
+});
+
+test('an internal exception discards partial output and fails open', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'browser-hook-crash-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const crash = join(folder, 'crash.cjs');
+  writeFileSync(crash, 'console.log("partial output"); throw new Error("synthetic crash");');
+  const env = { ...process.env, AGENT_ORCH_TASK: 't', NODE_OPTIONS: '--require=' + JSON.stringify(crash) };
+  for (const [payload, stdout] of [
+    [claude('Bash', { command: 'open https://example.com' }), ''],
+    [cursorShell('open https://example.com'), '{}\n'],
+  ]) {
+    const result = spawnSync('/bin/bash', [hook], { env, input: JSON.stringify(payload), encoding: 'utf8' });
+    assertAllowed(result);
+    assert.equal(result.stdout, stdout);
+  }
+});
+
+test('escaped double quotes in inline code or a shell script preserve the command', () => {
+  for (const command of [
+    String.raw`node -e "chromium.launch({ channel: \"chrome\", headless: false })"`,
+    String.raw`bash -c "open -a \"Google Chrome\""`,
+  ]) assert.equal(run(claude('Bash', { command })).status, 2, command);
+});
+
+test('heredocs retain trailing file targets and find their command in a chain', () => {
+  for (const command of [
+    "cat <<'JS' > smoke.mjs\nchromium.launch({ headless: false });\nJS",
+    "cd tmp && node <<'JS'\nchromium.launch({ headless: false });\nJS",
+  ]) assert.equal(run(claude('Bash', { command })).status, 2, command);
+});
+
+test('apostrophes in inline comments leave later quoted source as data', () => {
+  const content = "const ok = true; // don't use visible mode\nconst msg = 'avoid headless: false here';\n";
+  assertAllowed(run(claude('Write', { file_path: 'test.mjs', content })));
+});
+
+test('heredocs honor documentation paths and descriptor redirects do not write files', () => {
+  for (const command of [
+    "cat > README.md <<'MD'\nAvoid headless: false\nMD",
+    "tee README.md <<'MD'\nAvoid headless: false\nMD",
+    "echo 'avoid headless: false' >&2",
+  ]) assertAllowed(run(claude('Bash', { command })), command);
 });
