@@ -82,6 +82,20 @@ The user asked to review this work before it lands: do not commit, push, or open
 `;
 }
 
+// Appended to every agent task's brief: keep browser work hidden, reuse one page, and close it.
+export function browserNote() {
+  return `
+
+---
+
+## Browser
+
+- Use a hidden (headless) browser only; never connect to or raise a visible browser window.
+- Open one page and reuse it rather than opening a tab per step, and close the browser in a \`finally\` when done.
+- Say in the report if a step could not be done hidden.
+`;
+}
+
 // Appended to every --no-edit task's brief: what the mode allows and denies, and what this agent
 // enforces vs leaves to the brief and post-run git tripwire.
 export function noEditNote({ key, noPublish = false, sandbox = false, offline = false } = {}) {
