@@ -83,6 +83,8 @@ relay flags.
 - Flags after `--` go to the relay unchanged; `relay.mjs --help` lists them. Common ones: Codex
   `--network-access` and `--web-search live`; Claude `--max-turns 60` and `--max-budget-usd 10`;
   Gemini `--deny RULE` and `--allow RULE`.
+- Never brief a task to open, connect to, or raise a visible browser window: use a hidden
+  (headless) browser only, and a hook refuses these in delegated tasks.
 
 ### Plan checks
 

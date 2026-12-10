@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fixture } from './helpers.mjs';
+import * as briefs from '../scripts/lib/briefs.mjs';
+
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
+const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+test('browserNote() is at most 5 lines and states all hidden-browser requirements', () => {
+  assert.equal(typeof briefs.browserNote, 'function', 'briefs.mjs must export browserNote()');
+  const note = briefs.browserNote();
+  assert.match(note, /^(\r?\n)+---\r?\n\r?\n## Browser\r?\n\r?\n/);
+  const section = note.slice(note.indexOf('## Browser')).trimEnd();
+  const lines = section.split('\n');
+  assert.ok(lines.length <= 5, `## Browser section must be at most 5 lines, got ${lines.length}`);
+  assert.match(section, /hidden|headless/i);
+  assert.match(section, /never connect to.*visible|visible browser window/i);
+  assert.match(section, /one page.*reuse|reuse.*page/i);
+  assert.match(section, /tab per step/i);
+  assert.match(section, /close.*`?finally`?/i);
+  assert.match(section, /report.*could not be done hidden/i);
+});
+
+test('start appends the Browser rule to claude, codex and gemini briefs across tiers and modes, and not to command tasks', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('browser-rule');
+  const cases = [
+    ['claude-light', { agent: 'claude', flags: ['--tier', 'light'] }],
+    ['claude-ro', { agent: 'claude', flags: ['--tier', 'complex', '--read-only'] }],
+    ['codex-std', { agent: 'codex', flags: ['--tier', 'standard'] }],
+    ['codex-noedit', { agent: 'codex', flags: ['--tier', 'strong', '--no-edit'] }],
+    ['gemini-std', { agent: 'gemini', flags: ['--tier', 'standard'] }],
+    ['gemini-strong', { agent: 'gemini', flags: ['--tier', 'strong'] }],
+  ];
+
+  const expected = briefs.browserNote().trim();
+  for (const [id, opts] of cases) {
+    const started = await f.start(run, id, opts);
+    await f.finished(run, id);
+    const brief = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
+    assert.ok(brief.includes(expected), `${id} brief must include the appended Browser rule`);
+  }
+
+  const cmd = await f.json([
+    'start', run.id, 'cmd-task', '--agent', 'command',
+    '--why', 'Runs a command with no model', '--', process.execPath, '-e', 'process.exit(0)',
+  ]);
+  await f.finished(run, 'cmd-task');
+  assert.equal(fs.existsSync(path.join(cmd.outDir, 'orch-brief.md')), false, 'command task has no brief');
+});
+
+test('browser agent and chrome-devtools MCP start headless with an isolated profile and close opened pages', () => {
+  const mcp = JSON.parse(read('integrations/claude/mcp/chrome-devtools.json'));
+  const mcpArgs = mcp?.mcpServers?.['chrome-devtools']?.args || [];
+  assert.ok(mcpArgs.includes('--headless'), 'chrome-devtools.json must pass --headless');
+  assert.ok(mcpArgs.includes('--isolated'), 'chrome-devtools.json must pass --isolated');
+
+  const agentMd = read('integrations/claude/agents/browser.md');
+  const frontmatter = agentMd.split('---')[1] || '';
+  assert.match(frontmatter, /--headless/, 'browser.md must pass --headless');
+  assert.match(frontmatter, /--isolated/, 'browser.md must pass --isolated');
+  const body = agentMd.split('---').slice(2).join('---');
+  assert.match(body, /close every page you opened/i);
+  assert.doesNotMatch(body, /Open each page in a new tab/i);
+});
+
+test('briefing and dispatch references document the Browser rule and hook', () => {
+  const briefing = read('skills/agent-orchestrator/references/briefing.md').replace(/\s+/g, ' ');
+  const appendedSection = briefing.slice(briefing.indexOf('## What `start` appends'));
+  assert.match(appendedSection, /\*\*"Browser"\*\*/);
+  assert.match(appendedSection, /a hook refuses these in delegated tasks/);
+
+  const dispatch = read('skills/agent-orchestrator/references/dispatch.md').replace(/\s+/g, ' ');
+  assert.match(dispatch, /visible browser window/i);
+  assert.match(dispatch, /a hook refuses these in delegated tasks/);
+});

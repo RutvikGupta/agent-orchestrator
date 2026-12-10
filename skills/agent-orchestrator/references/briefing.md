@@ -94,3 +94,7 @@ Put the decisions you already made in the brief.
 - **"Delegating further"** tells the agent how to delegate its own pieces. Only a write task that is
   neither sandboxed nor offline gets it, and only above the last level of nesting
   (`AGENT_ORCH_MAX_DEPTH`).
+- **"Browser"** tells every agent task (not command tasks) to use a hidden (headless) browser only,
+  never connect to or raise a visible window, reuse one page rather than opening a tab per step,
+  close the browser in `finally`, and report any step that could not be done hidden
+  (a hook refuses these in delegated tasks).
