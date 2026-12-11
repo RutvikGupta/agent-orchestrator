@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { NOTES_FILE, markNotesRead, noteMainWait, noteText, reviewRemindMs, unreadNotes } from "../addressee.mjs";
-import { callerTask } from "../finish-notice.mjs";
+import { callerTask, runById } from "../finish-notice.mjs";
 import { agoText, shortText, table } from "../format.mjs";
 import { INBOX_FILE, QUESTIONS_FILE, agentQuestion, inboxWake } from "../inbox.mjs";
 import { acceptedNow, lifecycleHints, phaseMap } from "../lifecycle.mjs";
@@ -306,9 +306,12 @@ export async function cmdWait(args, resumed = null) {
   // --notes, for a session that wants each note at once, the first new note ends the wait (exit 6).
   const caller = callerTask();
   const main = !caller && may;
-  // A coordinator waiting on its own run takes the questions its run's tasks asked the launching
-  // session, as it takes their reports while it runs (finish-notice.mjs, parentOf).
-  const leads = Boolean(caller && caller.run === run.id && loadTask(run, caller.task)?.coordinator);
+  // A coordinator's wait takes the open questions that the watched tasks asked it, in any run. On
+  // its own run it also takes those they asked the launching session, as it takes their reports
+  // while it runs (finish-notice.mjs, parentOf).
+  const callerRun = caller && (caller.run === run.id ? run : runById(caller.run));
+  const me = callerRun && loadTask(callerRun, caller.task)?.coordinator ? `agent:${caller.run}/${caller.task}` : null;
+  const leads = Boolean(me && caller.run === run.id);
   const wakeOnNotes = Boolean(args.notes);
   const ids = args._.slice(1);
   const timeout = args.timeout === undefined ? 9 * 60000 : parseDuration(args.timeout);
@@ -431,9 +434,9 @@ export async function cmdWait(args, resumed = null) {
     const due = may ? reviewsDue(run, tasks) : [];
     // An open question for the session wakes its wait every time, until it is answered with
     // `send`, even one asked before this wait began. So does one for the coordinator that waits.
-    const asked = main || leads ? tasks.flatMap((t) => {
+    const asked = main || me ? tasks.flatMap((t) => {
       if (t.state !== "running" || (leads && t.id === caller.task)) return [];
-      const question = t.sessionQuestion || (leads ? agentQuestion(run, t, `agent:${run.id}/${caller.task}`) : null);
+      const question = ((main || leads) && t.sessionQuestion) || (me ? agentQuestion(run, t, me) : null);
       return question ? [{ ...t, sessionQuestion: question }] : [];
     }) : [];
     const askedBelow = runningBelow.filter(({ t }) => t.sessionQuestion);

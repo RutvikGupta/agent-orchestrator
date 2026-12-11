@@ -44,7 +44,7 @@ import { durationText, shortText } from "./format.mjs";
 import { INBOX_FILE, fromAgent, markRead, readInbox, replyHint, senderLabel } from "./inbox.mjs";
 import { sendFinishNotice, watchForFinish } from "./finish-notice.mjs";
 import { lowerCeiling, lowerEffort } from "./policy.mjs";
-import { CHILDREN_FILE, PARK_CHECK_FILE, PARK_UNTIL_FILE, WAKE_TOKEN_ENV, WAKE_TOKEN_FILE, attemptAgent, commandText, exists, isParked, lateNotices, loadTask, parkClaim, parkClaimFile, parkProcessTable, parkWatcher, parkWatcherAlive, parkWatcherFile, parkedOf, processStarted, relayAlive, saveTask, taskDir } from "./runs.mjs";
+import { CHILDREN_FILE, PARK_CHECK_FILE, PARK_UNTIL_FILE, attemptAgent, commandText, exists, isParked, lateNotices, loadTask, parkClaim, parkClaimFile, parkProcessTable, parkWatcher, parkWatcherAlive, parkWatcherFile, parkedOf, processStarted, relayAlive, saveTask, taskDir } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -474,11 +474,8 @@ const CLEAN_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL",
 // the watcher's (the environment of whoever started the attempt) with the user's extra agent
 // environment and the PATH the agent had; for a Codex task started with --clean-env, only what
 // that option keeps. The task's AGENT_ORCH_* identity is added, so that `orch.mjs` commands in the
-// condition act as the task. A coordinator's condition never gets its standing, but carries the
-// token of its run (`token`, WAKE_TOKEN_ENV) so that, while that run lasts and the coordinator is
-// parked, it acts with the coordinator's ownership (runs.mjs, isCoordinatorCondition): what the
-// coordinator may change, its condition may.
-export function conditionEnv(run, task, condition, base = process.env, agentEnv = {}, token = null) {
+// condition act as the task.
+export function conditionEnv(run, task, condition, base = process.env, agentEnv = {}) {
   const full = { ...base, ...agentEnv, ...(condition.path ? { PATH: condition.path } : {}) };
   const argv = Array.isArray(task.argv) ? task.argv : [];
   const clean = attemptAgent(task, task.attempt) === "codex" && argv.includes("--clean-env");
@@ -486,9 +483,7 @@ export function conditionEnv(run, task, condition, base = process.env, agentEnv 
   const env = keep ? Object.fromEntries(keep.filter((key) => full[key] !== undefined).map((key) => [key, full[key]])) : { ...full };
   delete env.AGENT_ORCH_COORDINATOR;
   delete env.AGENT_ORCH_COORDINATOR_ATTEMPT;
-  delete env[WAKE_TOKEN_ENV];
-  const marked = token ? { [WAKE_TOKEN_ENV]: token } : {};
-  return { ...env, ...marked, AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: task.id, AGENT_ORCH_DEPTH: String((Number.isInteger(task.startDepth) ? task.startDepth : 0) + 1) };
+  return { ...env, AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: task.id, AGENT_ORCH_DEPTH: String((Number.isInteger(task.startDepth) ? task.startDepth : 0) + 1) };
 }
 
 // Names of variables whose values are secrets, and shapes of tokens that give themselves away.
@@ -532,17 +527,11 @@ export function runCondition(run, task, dir, condition, agentEnv = {}) {
   const left = Date.parse(condition.until) - Date.now();
   const timeoutMs = Math.max(1000, Math.round(Math.min(conditionTimeout(condition.every), Number.isFinite(left) ? left : Infinity)));
   let r;
-  // A coordinator's condition holds its ownership for this run only: the token file goes when the
-  // condition exits, so a process it leaves running holds nothing (runs.mjs, isCoordinatorCondition).
-  const token = task.coordinator && !task.takenOver ? randomUUID() : null;
-  const tokenFile = path.join(dir, WAKE_TOKEN_FILE);
   const fd = fs.openSync(log, "w");
   try {
-    if (token) writeJson(tokenFile, { token, at: ranAt });
-    r = spawnSync(program, args, { cwd, env: conditionEnv(run, task, condition, process.env, agentEnv, token), stdio: ["ignore", fd, fd], timeout: timeoutMs, killSignal: "SIGKILL" });
+    r = spawnSync(program, args, { cwd, env: conditionEnv(run, task, condition, process.env, agentEnv), stdio: ["ignore", fd, fd], timeout: timeoutMs, killSignal: "SIGKILL" });
   } finally {
     fs.closeSync(fd);
-    if (token) fs.rmSync(tokenFile, { force: true });
   }
   const output = shownOutput(log);
   if (r.error?.code === "ETIMEDOUT") return { ranAt, code: null, signal: r.signal || null, timedOut: true, timeoutMs, output };

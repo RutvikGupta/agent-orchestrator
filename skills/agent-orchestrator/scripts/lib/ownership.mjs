@@ -4,8 +4,7 @@
 // Code or Codex session, named by its session id; the user, for a run launched from a terminal; or,
 // for a nested run, the orch task whose agent ran `new` (its AGENT_ORCH_RUN and AGENT_ORCH_TASK),
 // whatever the root. A caller owns a run when it is that launcher, or owns the parent task's run, up
-// the chain. A running coordinator also owns its containing run and that run's descendants, and so
-// does its wake condition while it is parked.
+// the chain. A running coordinator also owns its containing run and that run's descendants.
 // The user, at a terminal (no session variables and outside an orch task) or through the dashboard,
 // may act on any run. Agent sessions may not act on the user's runs; a caller whose identity
 // cannot be read may act on an agent's run, and its owner is told.
@@ -23,7 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, RUNS_DIR } from "./config.mjs";
-import { agentOfCommand, detectOrchestrator, exists, interruptHeld, isCoordinatorCaller, isCoordinatorCondition, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
+import { agentOfCommand, detectOrchestrator, exists, interruptHeld, isCoordinatorCaller, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
 import { die, parseDuration, readJson, writeJson } from "./util.mjs";
 import { SendError, deliverMessage } from "./commands/inbox.mjs";
 
@@ -453,10 +452,9 @@ function orphanState(links, broken) {
 }
 
 // A RUN argument can be a directory. Scope coordinator standing to this state root even if a
-// different directory holds a run with the same id. Accept symlinks to the actual run. A parked
-// coordinator's wake condition owns what the coordinator owns (runs.mjs, isCoordinatorCondition).
+// different directory holds a run with the same id. Accept symlinks to the actual run.
 function coordinatorOwns(run, links, caller) {
-  if (caller.kind !== "task" || !links.some((l) => l.run.id === caller.record.parentRun) || !(isCoordinatorCaller() || isCoordinatorCondition())) return false;
+  if (caller.kind !== "task" || !links.some((l) => l.run.id === caller.record.parentRun) || !isCoordinatorCaller()) return false;
   const dir = path.join(RUNS_DIR, run.id);
   if (run.dir === dir) return true;
   try { return fs.realpathSync(run.dir) === fs.realpathSync(dir); } catch { return false; }
@@ -559,10 +557,20 @@ function insteadText(own, what) {
   return `Ask that session to do it: ${askHow(own.direct)}.${recent}`;
 }
 
+// A coordinator's process without its standing is its `park-until` wake condition (park.mjs,
+// conditionEnv), or a process that condition left running: the refusal says what a condition is for.
+function conditionNote(caller) {
+  const me = caller.kind === "task" ? caller.record : null;
+  if (!me?.parentRun || !me.parentTask || isCoordinatorCaller()) return [];
+  const task = loadTask({ id: me.parentRun, dir: path.join(RUNS_DIR, me.parentRun) }, me.parentTask);
+  return task?.coordinator ? ["A `park-until` wake condition only tests: it runs without the coordinator's standing and ownership. Let it exit 0, and act once the coordinator is resumed."] : [];
+}
+
 // The refusal: whose run it is, what to do instead, and what was refused.
 function refusalText(run, own, what, refused) {
   return [
     `refusing to ${what}: run ${run.id} belongs to ${ownerText(own)}, not to you.`,
+    ...conditionNote(own.caller),
     insteadText(own, what),
     `Nothing was changed.${refused.length ? ` Refused: ${refused.join(", ")}.` : ""}`,
   ].join("\n  ");

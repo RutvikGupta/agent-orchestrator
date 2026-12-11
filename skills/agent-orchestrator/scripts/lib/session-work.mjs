@@ -62,11 +62,11 @@ export function sessionWork(sessionId, { deadline = Infinity } = {}) {
     // While a coordinator runs in the run, every task but it reports to it; otherwise a task another
     // task started reports to that task, unless that task is a coordinator that has ended.
     const coordinator = liveCoordinator(run, { alive: relayAlive });
-    const starterGone = (by) => coordinatorGone(`agent:${by.run}/${by.task}`, relayAlive);
+    const starterGone = (by) => coordinatorGone(run, `agent:${by.run}/${by.task}`, relayAlive);
     return {
       counts: (id, task) => (coordinator ? id === coordinator.id : !task.startedBy || starterGone(task.startedBy)),
       // Its open questions for this session, and those for a coordinator that has ended.
-      takes: (q) => q.to === ORCHESTRATOR || coordinatorGone(q.to, relayAlive),
+      takes: (q) => q.to === ORCHESTRATOR || coordinatorGone(run, q.to, relayAlive),
     };
   }, { deadline });
 }
@@ -89,7 +89,7 @@ export function coordinatorWork(me, { deadline = Infinity } = {}) {
   const byCoordinator = (by) => by.run === run.id && NAME.test(by.task || "") && readJson(path.join(dir, "tasks", by.task, "task.json"))?.coordinator;
   const work = collectWork([run], (r, relayAlive) => ({
     counts: (id, task) => id !== me.task && !task.coordinator && (!task.startedBy || byCoordinator(task.startedBy)),
-    takes: (q) => q.to === to || q.to === ORCHESTRATOR || coordinatorGone(q.to, relayAlive),
+    takes: (q) => q.to === to || q.to === ORCHESTRATOR || coordinatorGone(run, q.to, relayAlive),
   }), { deadline });
   return work && { runs: [], items: work.items };
 }
