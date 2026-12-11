@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `park-until` takes `--pid PID` (repeatable) for the processes its condition depends on: when
+  they are gone and the condition is still false, the task is woken at once and told so, instead
+  of staying parked until `--for` runs out. A reused PID counts as gone (identity by start time);
+  `status`, `wait` and `recover` show the watched PIDs. Every agent is told to pass `--pid` when
+  it parks on a process it started.
+- A coordinator started in a run takes over that run's tasks: while it runs, their questions,
+  finish notices, `tell` notes and unread results go to it (results already unread at hand-over
+  included, once), and the launcher's Stop hook and `wait` report only the coordinator. When it
+  ends, is stopped or is taken over, what is unread goes back to the launcher. Starting a
+  coordinator is not checked for owned-path conflicts and needs no `--force`; a second running
+  coordinator in a run is refused. The hand-over covers the coordinator's own run; a
+  coordinator's wake condition only tests and cannot change a run.
 - A main session or coordinator is a manager only while any of its agents runs: no inline edits,
   gates, diff reading or reviews; each becomes a task. The few-minute exception covers one small
   edit when nothing else runs or waits. Reviewing an agent's work or fixing its diff is never the
