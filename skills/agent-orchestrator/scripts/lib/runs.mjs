@@ -494,7 +494,10 @@ export function parkedOf(run, task, result) {
   const check = readJson(path.join(dir, PARK_CHECK_FILE));
   const claim = parkClaim(dir);
   const watcher = parkWatcher(dir);
-  const condition = basis.condition ? { command: commandText(basis.condition.command), every: basis.condition.every, until: basis.condition.until, why: basis.condition.why || null } : null;
+  const pids = Array.isArray(basis.condition?.pids)
+    ? basis.condition.pids.map((p) => (typeof p === "number" ? p : p?.pid)).filter((p) => Number.isSafeInteger(p) && p > 0)
+    : [];
+  const condition = basis.condition ? { command: commandText(basis.condition.command), every: basis.condition.every, until: basis.condition.until, why: basis.condition.why || null, ...(pids.length ? { pids } : {}) } : null;
   const waitsFor = said || condition?.why || (condition ? `\`${shortText(condition.command, 80)}\`` : "the tasks it started");
   return {
     attempt: task.attempt,
@@ -791,8 +794,9 @@ function parkedNow(p) {
   const watcher = p.resuming ? "resuming" : p.watcher === "dead" || p.watcher === "none" ? "watcher not running (status, start or the dashboard restarts it)" : null;
   const since = Date.parse(p.resumeWaitsSince) || 0;
   const blocked = p.resumeWaits && since && Date.now() - since >= resumeBlockedMs() ? `resume blocked for ${formatElapsed(Date.now() - since)}: ${p.resumeWaits}` : null;
+  const pids = p.condition?.pids?.length ? `PID${p.condition.pids.length === 1 ? "" : "s"} ${p.condition.pids.join(", ")}` : null;
   const extra = [watcher, blocked ? null : p.resumeWaits ? `resume waits: ${p.resumeWaits}` : null, p.lastCheckError ? `last check failed: ${p.lastCheckError}` : null].filter(Boolean);
-  return shortText(`parked${blocked ? ` · ${blocked}` : ""} · ${p.waitsFor}${extra.length ? ` · ${extra.join(" · ")}` : ""}`, 300);
+  return shortText(`parked${blocked ? ` · ${blocked}` : ""}${pids ? ` · ${pids}` : ""} · ${p.waitsFor}${extra.length ? ` · ${extra.join(" · ")}` : ""}`, 300);
 }
 
 // What an earlier attempt's result.json says, reread only when the file changes: the dashboard

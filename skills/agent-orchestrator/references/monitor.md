@@ -102,13 +102,16 @@ A task that has only a wait left can **park**: it ends its turn, its agent exits
 memory, and a small watcher wakes the same session later. The watcher is a shell loop with no model.
 Any Claude, Codex or Gemini task can park for a wait of more than a few minutes.
 
-- **Record the wait.** `$ORCH park-until [--every DUR] [--for DUR] [--why TEXT] -- COMMAND [ARGS...]`
+- **Record the wait.** `$ORCH park-until [--every DUR] [--for DUR] [--why TEXT] [--pid PID]... -- COMMAND [ARGS...]`
   runs inside a task's shell: it finds the task from `AGENT_ORCH_RUN` and `AGENT_ORCH_TASK`. It
   records a **wake condition** for the task's current attempt in `park-until.json` in the attempt's
   folder. A later call in the same attempt replaces it.
   - `--every` defaults to `2m` and is at least `30s`. `--for` defaults to `6h` and is at most `24h`.
-  - It refuses (exit 2) outside a task, in a command task, with a bad `--every` or `--for`, and when
-    `COMMAND` is neither a file nor a program on `PATH`.
+  - `--pid PID` (repeatable) names the process(es) the condition depends on. It records each
+    process's start time at park time so a reused PID counts as gone, and refuses (exit 2) a PID
+    that is already gone unless `COMMAND` already exits 0.
+  - It refuses (exit 2) outside a task, in a command task, with a bad `--every`, `--for` or `--pid`,
+    and when `COMMAND` is neither a file nor a program on `PATH`.
   - It prints what the agent must do next: end its turn with `PARKED: waits for <what>` and an
     `orch-result` outcome `parked`.
 - **Who parks.** Any Claude, Codex or Gemini task whose attempt ends with `PARKED:`, when either it
@@ -128,18 +131,23 @@ Any Claude, Codex or Gemini task can park for a wait of more than a few minutes.
 - **What wakes the task.** The watcher resumes the same session, at the same tier and with the same
   relay options, when:
   - the command exits 0;
+  - every process named with `--pid` has ended (or its PID was reused) while the command still exits
+    non-zero (the watcher checks the command once more after they end, then wakes the task naming
+    the PIDs so it can inspect the log);
   - `--for` has passed;
   - an unread message arrives;
   - a task it started finishes (its finish notice is a message).
 
   A command that cannot run (a missing program, a folder that is gone) wakes the task with the error
-  instead of trying forever. A run that exited 0 or could not run stays the event until a resume
-  delivers it, also when the machine has no room for the resume at first. The resume brief says
+  instead of trying forever. A run that exited 0, could not run, or saw every `--pid` process end
+  without satisfying the condition stays the event until a resume delivers it, also when the machine
+  has no room for the resume at first. The resume brief says
   which of these happened, gives the command's exit code and its last 40 lines of output when they
   matter, with obvious secrets replaced by `[redacted]`, and says not to run the condition again to
   check. A sandboxed Codex task with the network on resumes with its sandbox named
   (`--sandbox workspace-write`), which the Codex relay needs to resume it.
-- **How it shows.** `status` and the dashboard show the task as `parked`, with what it waits for.
+- **How it shows.** `status`, `wait`, `recover` and the dashboard show the task as `parked`, with
+  what it waits for (including any `--pid` PIDs).
   `wait` treats it as running. It takes no parallel slot and keeps its checkout. `stop` and `close`
   end the watcher. `status`, `start`, `wait`, `dispatch` and the dashboard restart a watcher that
   died.

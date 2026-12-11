@@ -5,10 +5,12 @@
 // message arrives, or when a task the agent started finishes. The condition is park-until.json in
 // the attempt's folder; a later `park-until` in the same attempt replaces it.
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { CLI_PATH } from "../config.mjs";
 import { callerTask, ensureFinishWatcher, runById } from "../finish-notice.mjs";
+import { conditionTimeout, watchedProcessInfo } from "../park.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
 import { PARK_UNTIL_FILE, attemptAgent, commandText, loadTask } from "../runs.mjs";
 import { die, emit, parseDuration, which, writeJson } from "../util.mjs";
@@ -24,7 +26,7 @@ function runnable(program, cwd) {
 }
 
 export function cmdParkUntil(args) {
-  const usage = "park-until [--every DUR] [--for DUR] [--why TEXT] -- COMMAND [ARG...]";
+  const usage = "park-until [--every DUR] [--for DUR] [--why TEXT] [--pid PID]... -- COMMAND [ARG...]";
   const caller = callerTask();
   if (!caller) die(`park-until runs inside a task, whose agent then parks: AGENT_ORCH_RUN and AGENT_ORCH_TASK are not set here. Outside a task, wait with \`node ${CLI_PATH} wait\` or run the command yourself`, 2);
   const run = runById(caller.run) || die(`run ${caller.run} (from AGENT_ORCH_RUN) does not exist`, 2);
@@ -39,10 +41,41 @@ export function cmdParkUntil(args) {
   if (!(longest > 0) || longest > MAX_FOR) die(`--for must be more than 0 and at most 24h (got ${args.for}): the longest the task waits`, 2);
   const cwd = process.cwd();
   if (!runnable(argv[0], cwd)) die(`cannot run \`${argv[0]}\`: it is not a file here or a program on PATH. Give a command the watcher can run`, 2);
+  const pidList = [];
+  const seenPids = new Set();
+  for (const raw of Array.isArray(args.pid) ? args.pid : []) {
+    const text = String(raw ?? "").trim();
+    const pid = /^[1-9]\d*$/.test(text) ? Number(text) : NaN;
+    if (!Number.isSafeInteger(pid) || pid <= 0) die(`bad --pid "${raw}": give a positive integer process id`, 2);
+    if (seenPids.has(pid)) continue;
+    seenPids.add(pid);
+    pidList.push(pid);
+  }
+  const pids = [];
+  const gone = [];
+  for (const pid of pidList) {
+    const info = watchedProcessInfo(pid);
+    if (info === null) gone.push(pid);
+    pids.push({ pid, started: info?.started ?? null });
+  }
+  if (gone.length) {
+    const probe = spawnSync(argv[0], argv.slice(1), {
+      cwd,
+      env: process.env,
+      stdio: "ignore",
+      timeout: Math.min(conditionTimeout(every), longest),
+      killSignal: "SIGKILL",
+    });
+    if (probe.error || probe.status !== 0) {
+      const who = gone.length === 1 ? `PID ${gone[0]} is` : `PIDs ${gone.join(", ")} are`;
+      die(`cannot park: ${who} already gone and the wake condition does not hold yet; check its log before parking`, 2);
+    }
+  }
   const why = String(args.why ?? "").replace(/\s+/g, " ").trim() || null;
   const at = new Date();
   const record = {
     attempt: task.attempt, command: argv, cwd, path: process.env.PATH || null, every, for: longest,
+    ...(pids.length ? { pids } : {}),
     why, at: at.toISOString(), until: new Date(at.getTime() + longest).toISOString(),
   };
   const file = path.join(task.outDir, PARK_UNTIL_FILE);
@@ -56,8 +89,10 @@ export function cmdParkUntil(args) {
   // watcher once this relay ends.
   ensureFinishWatcher(run, task);
   const line = `\`${commandText(argv)}\``;
+  const pidNote = pids.length ? `, watching ${pids.length === 1 ? `PID ${pids[0].pid}` : `PIDs ${pids.map((p) => p.pid).join(", ")}`}` : "";
+  const pidWake = pids.length ? `when ${pids.length === 1 ? `PID ${pids[0].pid} ends` : `PIDs ${pids.map((p) => p.pid).join(", ")} end`} without satisfying it, ` : "";
   emit(args, { run: run.id, task: task.id, ...record, replaced }, [
-    `${replaced ? "replaced the" : "recorded a"} wake condition for attempt ${task.attempt} of ${task.id}: ${line} in ${cwd}, every ${durationText(every)}, for at most ${durationText(longest)} (until ${record.until}).`,
-    `next: end your turn now, with a final message whose first line is \`PARKED: waits for ${why || "<what>"}\` and an \`orch-result\` block with outcome \`parked\`. Do not run the command yourself, and do not sleep, nap or poll: a watcher with no model runs it every ${durationText(every)} and resumes this session when it exits 0, when it cannot run, after ${durationText(longest)}, when a message arrives, or when a task you started finishes.`,
+    `${replaced ? "replaced the" : "recorded a"} wake condition for attempt ${task.attempt} of ${task.id}: ${line} in ${cwd}${pidNote}, every ${durationText(every)}, for at most ${durationText(longest)} (until ${record.until}).`,
+    `next: end your turn now, with a final message whose first line is \`PARKED: waits for ${why || "<what>"}\` and an \`orch-result\` block with outcome \`parked\`. Do not run the command yourself, and do not sleep, nap or poll: a watcher with no model runs it every ${durationText(every)} and resumes this session when it exits 0, when it cannot run, ${pidWake}after ${durationText(longest)}, when a message arrives, or when a task you started finishes.`,
   ].join("\n"));
 }

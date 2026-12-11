@@ -422,6 +422,31 @@ const CONDITION_LINES = 40;
 // minutes. A run cut off at the limit counts as not met: a condition must check and exit, not wait.
 export const conditionTimeout = (every) => Math.max(10000, Math.min(Number(every) || 0, 10 * 60000));
 
+// A watched process's identity: { started } (from `ps -o stat=,lstart=` in UTC/C locale), null when
+// the PID does not exist or is a zombie (state Z), or undefined when `ps` cannot read a live PID.
+export function watchedProcessInfo(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || !exists(pid)) return null;
+  const r = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+    timeout: 5000,
+  });
+  if (r.error) return exists(pid) ? undefined : null;
+  const m = /^\s*(\S+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s*$/.exec((r.stdout || "").trim());
+  if (m) return m[1].startsWith("Z") ? null : { started: m[2].replace(/\s+/g, " ") };
+  return exists(pid) ? undefined : null;
+}
+
+// Whether a recorded watched process ({ pid, started }) is still the same live process. A PID whose
+// start time changed was reused by another process and counts as gone.
+export function watchedPidAlive(entry, info) {
+  const current = arguments.length >= 2 ? info : watchedProcessInfo(entry?.pid);
+  if (current === null) return false;
+  if (current === undefined) return true;
+  if (entry?.started && current.started && current.started !== entry.started) return false;
+  return true;
+}
+
 // The last `n` lines of a file, or "".
 function tailLines(file, n, bytes = 256 * 1024) {
   try {
@@ -523,17 +548,22 @@ function runText(c) {
 }
 
 // The resume brief's lines on the wake condition (`wake`: the record the watcher kept, with `met`,
-// `expired` or `error` saying what woke the task).
+// `pidsGone`, `expired` or `error` saying what woke the task).
 function conditionLines(wake, quote) {
   // The command line too may carry a secret, such as a header with a token.
   const cmd = `\`${shortText(redactSecrets(commandText(wake.command)), 200)}\``;
+  const pidsGone = Array.isArray(wake.pidsGone) && wake.pidsGone.length ? wake.pidsGone : null;
   const head = wake.met
     ? `- Your wake condition ${cmd} exited 0 (${wake.ranAt}).`
     : wake.error
       ? `- Your wake condition ${cmd} could not run (${wake.ranAt}): ${wake.error}.`
-      : wake.expired
-        ? `- Your wake condition ${cmd} was not met within the longest wait you gave it (${durationText(wake.for)}, until ${wake.until}): ${runText(wake)}.`
-        : `- Your wake condition ${cmd} is not met yet: ${runText(wake)}.`;
+      : pidsGone
+        ? pidsGone.length === 1
+          ? `- Process ${pidsGone[0]} ended without satisfying your wake condition ${cmd}: ${runText(wake)}. Check its log and decide what to do next.`
+          : `- Processes ${pidsGone.join(", ")} ended without satisfying your wake condition ${cmd}: ${runText(wake)}. Check their logs and decide what to do next.`
+        : wake.expired
+          ? `- Your wake condition ${cmd} was not met within the longest wait you gave it (${durationText(wake.for)}, until ${wake.until}): ${runText(wake)}.`
+          : `- Your wake condition ${cmd} is not met yet: ${runText(wake)}.`;
   const lines = [head];
   if (wake.output?.trim()) {
     lines.push(quote
@@ -643,11 +673,18 @@ export async function checkPark(dir, generation) {
   const condition = readJson(path.join(dir, PARK_UNTIL_FILE));
   if (Array.isArray(condition?.command) && condition.command.length) {
     const last = previous?.condition || null;
-    const latched = last?.met || last?.error ? last : null;
+    const latched = last?.met || last?.error || last?.pidsGone?.length ? last : null;
     const expired = Date.now() >= Date.parse(condition.until);
     const due = !last?.ranAt || Date.now() - Date.parse(last.ranAt) >= condition.every;
+    const watchedPids = Array.isArray(condition.pids)
+      ? condition.pids.map((p) => (typeof p === "number" ? { pid: p, started: null } : p)).filter((p) => Number.isSafeInteger(p?.pid) && p.pid > 0)
+      : [];
+    // Check watched PIDs before running the condition: if every named process is already gone, run
+    // the condition once more (even before --every) so a process that satisfied it right before
+    // exiting wakes normally, and one that died without satisfying it wakes immediately.
+    const pidsGoneBefore = !latched && !expired && watchedPids.length > 0 && watchedPids.every((p) => !watchedPidAlive(p));
     let ran = null;
-    if (!latched && !expired && due) {
+    if (!latched && !expired && (due || pidsGoneBefore)) {
       const { readAgentEnv } = await import("./commands/start.mjs");
       ran = runCondition(run, task, dir, condition, readAgentEnv());
     }
@@ -655,20 +692,26 @@ export async function checkPark(dir, generation) {
     // The output of a run before this check is in its log; the check's record keeps none of it.
     const output = ran ? ran.output : latest.ranAt ? shownOutput(path.join(dir, CONDITION_LOG)) : "";
     wake = { command: condition.command, every: condition.every, for: condition.for, until: condition.until, why: condition.why || null, ...latest, output };
+    const pidsGoneEvent = (pids) => (pids.length === 1
+      ? `process ${pids[0]} ended without satisfying the wake condition`
+      : `processes ${pids.join(", ")} ended without satisfying the wake condition`);
     if (latched) {
-      conditionEvents.push(latched.met ? "the wake condition exited 0" : `the wake condition could not run: ${latched.error}`);
+      conditionEvents.push(latched.met ? "the wake condition exited 0" : latched.error ? `the wake condition could not run: ${latched.error}` : pidsGoneEvent(latched.pidsGone));
     } else if (ran?.error) {
       wake.error = ran.error;
       conditionEvents.push(`the wake condition could not run: ${ran.error}`);
     } else if (ran && ran.code === 0) {
       wake.met = true;
       conditionEvents.push("the wake condition exited 0");
+    } else if (pidsGoneBefore) {
+      wake.pidsGone = watchedPids.map((p) => p.pid);
+      conditionEvents.push(pidsGoneEvent(wake.pidsGone));
     } else if (expired || Date.now() >= Date.parse(condition.until)) {
       wake.expired = true;
       conditionEvents.push("the wake condition's longest wait has passed");
     }
     const { output: shown, ...kept } = latest;
-    record.condition = { ...kept, ...(wake.met ? { met: true } : {}), ...(wake.error ? { error: wake.error } : {}) };
+    record.condition = { ...kept, ...(wake.met ? { met: true } : {}), ...(wake.error ? { error: wake.error } : {}), ...(wake.pidsGone ? { pidsGone: wake.pidsGone } : {}) };
   }
   record.events = [...conditionEvents, ...messages.map((m) => `message ${m.id}`)];
   if (!record.events.length) {

@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
-// Pure: what a resume brief may quote of a condition's output.
-import { redactSecrets } from '../scripts/lib/park.mjs';
+// Pure: what a resume brief may quote of a condition's output, and watched-PID liveness.
+import { redactSecrets, watchedPidAlive } from '../scripts/lib/park.mjs';
 
 const SLOW = 20_000; // a watcher's check is a fresh Node process, slow on a loaded machine
 const PARKED = (what) => [
@@ -265,4 +266,35 @@ test('a parent keeps waiting for a child\'s late notice, and its watcher writes 
   assert.ok(readJson(path.join(child.outDir, 'parent-notice.json')).sentAt);
   f.release(second);
   await f.finished(run, 'lead');
+});
+
+test('watchedPidAlive treats a reused PID whose start time changed as gone', async (t) => {
+  assert.equal(watchedPidAlive({ pid: 123, started: 'Fri Dec 11 18:00:00 2026' }, { started: 'Fri Dec 11 18:00:00 2026' }), true);
+  assert.equal(watchedPidAlive({ pid: 123, started: 'Fri Dec 11 18:00:00 2026' }, { started: 'Fri Dec 11 19:00:00 2026' }), false);
+  assert.equal(watchedPidAlive({ pid: 123, started: 'Fri Dec 11 18:00:00 2026' }, null), false);
+  assert.equal(watchedPidAlive({ pid: 123, started: 'Fri Dec 11 18:00:00 2026' }, undefined), true);
+
+  // End-to-end: a live PID whose recorded start time no longer matches wakes the parked task.
+  const f = await fixture(t);
+  f.env.AGENT_ORCH_PARK_INTERVAL = '1s';
+  f.env.FAKE_RELAY_CONFIG = JSON.stringify({ hold: true, finalMessage: 'Checked reused PID.' });
+  const run = await f.newRun();
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  t.after(() => {
+    try {
+      process.kill(child.pid, 'SIGKILL');
+    } catch {}
+  });
+  const task = await f.start(run, 'reused', { config: { hold: true, finalMessage: PARKED('the job') } });
+  await f.ready(task);
+  await f.command(['park-until', '--every', '24h', '--pid', String(child.pid), '--', process.execPath, '-e', 'process.exit(1)'], { env: inTask(run, 'reused') });
+  // Simulate PID reuse by changing the recorded start time in park-until.json.
+  recordEdit(task, { pids: [{ pid: child.pid, started: 'Mon Jan 1 00:00:00 2020' }] });
+  f.release(task);
+  const woke = await attempt(f, run, 'reused', 2);
+  await f.ready(woke);
+  assert.match(briefOf(woke), new RegExp(`- Process ${child.pid} ended without satisfying your wake condition`));
+  assert.match(briefOf(woke), /Check its log and decide what to do next/);
+  f.release(woke);
+  await f.finished(run, 'reused');
 });

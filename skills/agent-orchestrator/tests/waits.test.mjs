@@ -41,6 +41,7 @@ test('every brief says to park instead of waiting in the session, and the decisi
     const note = inboxNote({ id: 'run' }, 'task', agent);
     assert.match(note, /Never wait in your session for more than a few minutes: no sleep, nap or polling loops/);
     assert.match(note, /park-until --every 2m -- <command that exits 0 once it is done>/);
+    assert.match(note, /--pid PID/);
     assert.match(note, /end your turn with a final message whose first line is `PARKED: waits for <what>`/);
     assert.doesNotMatch(note, /nap 30s \|\| break/, 'no polling loop is suggested');
   }
