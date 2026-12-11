@@ -281,9 +281,11 @@ test('watchedPidAlive treats a reused PID whose start time changed as gone', asy
   const run = await f.newRun();
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   t.after(() => {
-    try {
-      process.kill(child.pid, 'SIGKILL');
-    } catch {}
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+    }
   });
   const task = await f.start(run, 'reused', { config: { hold: true, finalMessage: PARKED('the job') } });
   await f.ready(task);
@@ -297,4 +299,31 @@ test('watchedPidAlive treats a reused PID whose start time changed as gone', asy
   assert.match(briefOf(woke), /Check its log and decide what to do next/);
   f.release(woke);
   await f.finished(run, 'reused');
+});
+
+test('a watched process that exits during a failed condition check wakes in the same watcher cycle', async (t) => {
+  const f = await fixture(t);
+  f.env.AGENT_ORCH_PARK_INTERVAL = '60s';
+  f.env.FAKE_RELAY_CONFIG = JSON.stringify({ hold: true, finalMessage: 'Handled mid-check exit.' });
+  const run = await f.newRun();
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+    }
+  });
+  const task = await f.start(run, 'midcheck', { config: { hold: true, finalMessage: PARKED('the job') } });
+  await f.ready(task);
+  // First run kills the watched process and exits 1; with a 60s interval, waking quickly proves
+  // the watcher detected the exit in the same cycle rather than waiting another interval.
+  const killDuringCheck = `try{process.kill(${child.pid},'SIGKILL')}catch{} const end=Date.now()+2000; while(Date.now()<end){try{process.kill(${child.pid},0)}catch{break}} process.exit(1)`;
+  await f.command(['park-until', '--every', '24h', '--pid', String(child.pid), '--', process.execPath, '-e', killDuringCheck], { env: inTask(run, 'midcheck') });
+  f.release(task);
+  const woke = await attempt(f, run, 'midcheck', 2);
+  await f.ready(woke);
+  assert.match(briefOf(woke), new RegExp(`- Process ${child.pid} ended without satisfying your wake condition`));
+  f.release(woke);
+  await f.finished(run, 'midcheck');
 });

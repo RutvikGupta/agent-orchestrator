@@ -420,7 +420,7 @@ const CONDITION_LINES = 40;
 
 // How long one run of a wake condition may take: its interval, at least 10 seconds and at most 10
 // minutes. A run cut off at the limit counts as not met: a condition must check and exit, not wait.
-export const conditionTimeout = (every) => Math.max(10000, Math.min(Number(every) || 0, 10 * 60000));
+export const conditionTimeout = (every) => Math.max(10000, Math.min(Math.round(Number(every) || 0), 10 * 60000));
 
 // A watched process's identity: { started } (from `ps -o stat=,lstart=` in UTC/C locale), null when
 // the PID does not exist or is a zombie (state Z), or undefined when `ps` cannot read a live PID.
@@ -525,7 +525,7 @@ export function runCondition(run, task, dir, condition, agentEnv = {}) {
   if (!cwd || !fs.existsSync(cwd)) return { ranAt, error: `its folder ${cwd} is gone` };
   const log = path.join(dir, CONDITION_LOG);
   const left = Date.parse(condition.until) - Date.now();
-  const timeoutMs = Math.max(1000, Math.min(conditionTimeout(condition.every), Number.isFinite(left) ? left : Infinity));
+  const timeoutMs = Math.max(1000, Math.round(Math.min(conditionTimeout(condition.every), Number.isFinite(left) ? left : Infinity)));
   let r;
   const fd = fs.openSync(log, "w");
   try {
@@ -673,22 +673,30 @@ export async function checkPark(dir, generation) {
   const condition = readJson(path.join(dir, PARK_UNTIL_FILE));
   if (Array.isArray(condition?.command) && condition.command.length) {
     const last = previous?.condition || null;
-    const latched = last?.met || last?.error || last?.pidsGone?.length ? last : null;
+    const initialMet = !last && condition.met?.ranAt ? { ...condition.met, met: true } : null;
+    const latched = last?.met || last?.error || last?.pidsGone?.length ? last : initialMet;
     const expired = Date.now() >= Date.parse(condition.until);
     const due = !last?.ranAt || Date.now() - Date.parse(last.ranAt) >= condition.every;
     const watchedPids = Array.isArray(condition.pids)
       ? condition.pids.map((p) => (typeof p === "number" ? { pid: p, started: null } : p)).filter((p) => Number.isSafeInteger(p?.pid) && p.pid > 0)
       : [];
+    const allPidsGone = () => watchedPids.length > 0 && watchedPids.every((p) => !watchedPidAlive(p));
     // Check watched PIDs before running the condition: if every named process is already gone, run
     // the condition once more (even before --every) so a process that satisfied it right before
-    // exiting wakes normally, and one that died without satisfying it wakes immediately.
-    const pidsGoneBefore = !latched && !expired && watchedPids.length > 0 && watchedPids.every((p) => !watchedPidAlive(p));
+    // exiting wakes normally, and one that died without satisfying it wakes immediately. If they
+    // all exit during a failed run, re-run once in the same cycle.
+    let pidsGone = !latched && !expired && allPidsGone();
     let ran = null;
-    if (!latched && !expired && (due || pidsGoneBefore)) {
+    if (!latched && !expired && (due || pidsGone)) {
       const { readAgentEnv } = await import("./commands/start.mjs");
-      ran = runCondition(run, task, dir, condition, readAgentEnv());
+      const agentEnv = readAgentEnv();
+      ran = runCondition(run, task, dir, condition, agentEnv);
+      if (!pidsGone && !ran.error && ran.code !== 0 && allPidsGone()) {
+        pidsGone = true;
+        ran = runCondition(run, task, dir, condition, agentEnv);
+      }
     }
-    const latest = ran || last || {};
+    const latest = ran || last || initialMet || {};
     // The output of a run before this check is in its log; the check's record keeps none of it.
     const output = ran ? ran.output : latest.ranAt ? shownOutput(path.join(dir, CONDITION_LOG)) : "";
     wake = { command: condition.command, every: condition.every, for: condition.for, until: condition.until, why: condition.why || null, ...latest, output };
@@ -703,7 +711,7 @@ export async function checkPark(dir, generation) {
     } else if (ran && ran.code === 0) {
       wake.met = true;
       conditionEvents.push("the wake condition exited 0");
-    } else if (pidsGoneBefore) {
+    } else if (pidsGone) {
       wake.pidsGone = watchedPids.map((p) => p.pid);
       conditionEvents.push(pidsGoneEvent(wake.pidsGone));
     } else if (expired || Date.now() >= Date.parse(condition.until)) {

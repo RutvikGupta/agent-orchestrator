@@ -215,13 +215,17 @@ test('a task parks while a task it started runs, and that task\'s finish wakes i
   assert.deepEqual([stopped.state, stopped.parked], ['stopped', undefined]);
 });
 
+function killChild(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill('SIGKILL');
+    } catch {}
+  }
+}
+
 function spawnSleeper(t) {
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
-  t.after(() => {
-    try {
-      process.kill(child.pid, 'SIGKILL');
-    } catch {}
-  });
+  t.after(() => killChild(child));
   return child;
 }
 
@@ -229,11 +233,7 @@ function exitProcess(child) {
   return new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) return resolve();
     child.once('exit', () => resolve());
-    try {
-      process.kill(child.pid, 'SIGKILL');
-    } catch {
-      resolve();
-    }
+    killChild(child);
   });
 }
 
@@ -255,9 +255,32 @@ test('park-until --pid validates PIDs, refuses already-gone PIDs unless the cond
   assert.match(refused.stderr, new RegExp(`PID ${dead.pid} is already gone and the wake condition does not hold yet`));
   assert.equal(fs.existsSync(path.join(task.outDir, 'park-until.json')), false);
 
-  // The same gone PID is allowed when the condition already holds.
-  const allowed = await f.command(['park-until', '--pid', String(dead.pid), '--', 'true'], { env });
+  // The same gone PID is allowed when the condition already holds, including with fractional --for durations.
+  const allowed = await f.command(['park-until', '--for', '32.2s', '--pid', String(dead.pid), '--', 'true'], { env });
   assert.match(allowed.stdout, new RegExp(`watching PID ${dead.pid}`));
+
+  // A live PID whose start time cannot be read is refused rather than watched without identity.
+  const pUnreadable = spawnSleeper(t);
+  const badBin = path.join(f.root, 'bad-ps-bin');
+  fs.mkdirSync(badBin, { recursive: true });
+  fs.writeFileSync(path.join(badBin, 'ps'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  fs.rmSync(path.join(task.outDir, 'park-until.json'), { force: true });
+  const unreadable = await f.command(['park-until', '--pid', String(pUnreadable.pid), '--', 'true'], {
+    code: 2,
+    env: { ...env, PATH: `${badBin}:${process.env.PATH || ''}` },
+  });
+  assert.match(unreadable.stderr, new RegExp(`could not read the start time for PID ${pUnreadable.pid}`));
+  assert.equal(fs.existsSync(path.join(task.outDir, 'park-until.json')), false);
+
+  // Teardown helper does not signal an already-exited child handle.
+  await exitProcess(pUnreadable);
+  let signaledAfterExit = false;
+  pUnreadable.kill = () => {
+    signaledAfterExit = true;
+    return true;
+  };
+  killChild(pUnreadable);
+  assert.equal(signaledAfterExit, false);
 
   // Live repeatable --pid (with duplicate deduplicated) records each PID and start time, and shows in status, wait, and recover.
   const p1 = spawnSleeper(t);
@@ -346,4 +369,23 @@ test('a parked task with --pid stays parked while alive, wakes at once when ever
   assert.doesNotMatch(brief2, /ended without satisfying/);
   f.release(woke2);
   await f.finished(run, 'normal');
+
+  // Case 3: gone PID whose registration probe succeeded delivers that met result even if the marker disappears before the watcher runs.
+  const done3 = path.join(f.root, 'done-3');
+  fs.writeFileSync(done3, '');
+  const dead3 = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  await new Promise((resolve) => dead3.once('exit', resolve));
+  const task3 = await f.start(run, 'probed', { config: { hold: true, finalMessage: PARKED('the finished job') }, flags: ['--force'] });
+  await f.ready(task3);
+  await f.command(['park-until', '--every', '24h', '--pid', String(dead3.pid), '--', ...condition(done3)], { env: inTask(run, 'probed') });
+  fs.rmSync(done3);
+  f.release(task3);
+  const woke3 = await attempt(f, run, 'probed', 2);
+  await f.ready(woke3);
+  const brief3 = fs.readFileSync(path.join(woke3.outDir, 'orch-brief.md'), 'utf8');
+  assert.match(brief3, /- Your wake condition `.*` exited 0 \(/);
+  assert.match(brief3, / {4}checked the deploy\n {4}state: done/);
+  assert.doesNotMatch(brief3, /ended without satisfying/);
+  f.release(woke3);
+  await f.finished(run, 'probed');
 });

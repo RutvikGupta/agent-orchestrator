@@ -6,11 +6,12 @@
 // the attempt's folder; a later `park-until` in the same attempt replaces it.
 
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CLI_PATH } from "../config.mjs";
 import { callerTask, ensureFinishWatcher, runById } from "../finish-notice.mjs";
-import { conditionTimeout, watchedProcessInfo } from "../park.mjs";
+import { CONDITION_LOG, conditionTimeout, watchedProcessInfo } from "../park.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
 import { PARK_UNTIL_FILE, attemptAgent, commandText, loadTask } from "../runs.mjs";
 import { die, emit, parseDuration, which, writeJson } from "../util.mjs";
@@ -53,29 +54,49 @@ export function cmdParkUntil(args) {
   }
   const pids = [];
   const gone = [];
+  const unreadable = [];
   for (const pid of pidList) {
     const info = watchedProcessInfo(pid);
     if (info === null) gone.push(pid);
+    else if (!info?.started) unreadable.push(pid);
     pids.push({ pid, started: info?.started ?? null });
   }
+  if (unreadable.length) {
+    const who = unreadable.length === 1 ? `PID ${unreadable[0]}` : `PIDs ${unreadable.join(", ")}`;
+    die(`cannot park: could not read the start time for ${who}, so PID reuse cannot be detected`, 2);
+  }
+  let met = null;
   if (gone.length) {
-    const probe = spawnSync(argv[0], argv.slice(1), {
-      cwd,
-      env: process.env,
-      stdio: "ignore",
-      timeout: Math.min(conditionTimeout(every), longest),
-      killSignal: "SIGKILL",
-    });
+    const ranAt = new Date().toISOString();
+    const tmp = path.join(task.outDir, `.${CONDITION_LOG}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+    const timeoutMs = Math.max(1, Math.round(Math.min(conditionTimeout(every), longest)));
+    let probe;
+    const fd = fs.openSync(tmp, "w");
+    try {
+      probe = spawnSync(argv[0], argv.slice(1), {
+        cwd,
+        env: process.env,
+        stdio: ["ignore", fd, fd],
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
     if (probe.error || probe.status !== 0) {
+      fs.rmSync(tmp, { force: true });
       const who = gone.length === 1 ? `PID ${gone[0]} is` : `PIDs ${gone.join(", ")} are`;
       die(`cannot park: ${who} already gone and the wake condition does not hold yet; check its log before parking`, 2);
     }
+    fs.renameSync(tmp, path.join(task.outDir, CONDITION_LOG));
+    met = { ranAt, code: 0, signal: null };
   }
   const why = String(args.why ?? "").replace(/\s+/g, " ").trim() || null;
   const at = new Date();
   const record = {
     attempt: task.attempt, command: argv, cwd, path: process.env.PATH || null, every, for: longest,
     ...(pids.length ? { pids } : {}),
+    ...(met ? { met } : {}),
     why, at: at.toISOString(), until: new Date(at.getTime() + longest).toISOString(),
   };
   const file = path.join(task.outDir, PARK_UNTIL_FILE);
