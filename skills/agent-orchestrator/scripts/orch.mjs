@@ -310,17 +310,20 @@ Usage: node orch.mjs <command> [args] [--json]
                                   this. Inside an agent task, an attempt's naps may add up
                                   to AGENT_ORCH_NAP_BUDGET (default 10m): past it nap refuses (exit
                                   2) and says to park with park-until
-  park-until [--every DUR] [--for DUR] [--why TEXT] -- COMMAND [ARG...]
+  park-until [--every DUR] [--for DUR] [--why TEXT] [--pid PID]... -- COMMAND [ARG...]
                                   Run inside a task: record a wake condition for its current
                                   attempt, then end the turn with "PARKED: waits for <what>". A
                                   watcher with no model runs COMMAND every --every (default 2m, at
                                   least 30s) in this folder with the task's environment, and
-                                  resumes the same session when it exits 0, cannot run, --for has
-                                  passed (default 6h, at most 24h), a message arrives, or a task
-                                  it started finishes. Any agent task parks this way, or
-                                  with no condition while a task it started still runs; a PARKED:
-                                  with neither ends it completed. Refused outside a task and in a
-                                  command task
+                                  resumes the same session when it exits 0, cannot run, every
+                                  --pid process ends without satisfying it, --for has passed
+                                  (default 6h, at most 24h), a message arrives, or a task it
+                                  started finishes. --pid (repeatable) records each process's start
+                                  time to guard against PID reuse, and refuses a PID that is already
+                                  gone unless COMMAND already exits 0. Any agent task parks this
+                                  way, or with no condition while a task it started still runs; a
+                                  PARKED: with neither ends it completed. Refused outside a task
+                                  and in a command task
   inbox RUN TASK [--ack] [--all]  A task's unread messages (--all: every one), with when the agent
                                   reads them; --ack marks them read
   questions RUN [TASK] [--all]    Every open question or to-do that the run's session or agents
@@ -462,7 +465,7 @@ const specs = {
   brief: { value: ["type", "out", "memory"], bool: ["force", "read-only", "adopt"] },
   send: { value: ["file"], bool: ["steer", "adopt"] },
   nap: {},
-  "park-until": { value: ["every", "for", "why"] },
+  "park-until": { value: ["every", "for", "why"], multi: ["pid"] },
   heavy: { value: ["label"] },
   reclaim: { bool: ["dry-run"] },
   steer: { bool: ["adopt"] },

@@ -113,8 +113,8 @@ $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
   (`references/monitor.md`, "Parked tasks"), and every brief ends its messages section with a
   paragraph that says so:
   - Never wait in the session for more than a few minutes: no sleep, nap or polling loops.
-  - To wait for CI, a DAG run, a deploy or a command task, run `$ORCH park-until` and end the turn
-    with `PARKED:`.
+  - To wait for CI, a DAG run, a deploy or a command task, run `$ORCH park-until` (passing `--pid
+    PID`, repeatable, when parking on a process it started) and end the turn with `PARKED:`.
   - To wait for tasks it started, nothing needs recording.
 - **The nap budget.** Inside a Claude, Codex or Gemini task, each `nap` adds its duration to a total for
   the attempt (`naps.json` in the attempt's folder). Once the total would pass

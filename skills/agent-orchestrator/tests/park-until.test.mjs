@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
@@ -213,4 +213,179 @@ test('a task parks while a task it started runs, and that task\'s finish wakes i
   assert.equal(watchers(run, 'lead', 2), 0);
   const stopped = await rowOf(f, run, 'lead');
   assert.deepEqual([stopped.state, stopped.parked], ['stopped', undefined]);
+});
+
+function killChild(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill('SIGKILL');
+    } catch {}
+  }
+}
+
+function spawnSleeper(t) {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  t.after(() => killChild(child));
+  return child;
+}
+
+function exitProcess(child) {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    child.once('exit', () => resolve());
+    killChild(child);
+  });
+}
+
+test('park-until --pid validates PIDs, refuses already-gone PIDs unless the condition holds, and status/wait/recover show watched PIDs', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await f.start(run, 'runner', { config: { hold: true, finalMessage: PARKED('the test run') } });
+  await f.ready(task);
+  const env = inTask(run, 'runner');
+
+  // Bad --pid values are refused.
+  assert.match((await f.command(['park-until', '--pid', 'abc', '--', 'true'], { code: 2, env })).stderr, /bad --pid "abc"/);
+  assert.match((await f.command(['park-until', '--pid', '0', '--', 'true'], { code: 2, env })).stderr, /bad --pid "0"/);
+
+  // An already-gone PID is refused when the condition is false, and nothing is written.
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  await new Promise((resolve) => dead.once('exit', resolve));
+  const refused = await f.command(['park-until', '--pid', String(dead.pid), '--', process.execPath, '-e', 'process.exit(1)'], { code: 2, env });
+  assert.match(refused.stderr, new RegExp(`PID ${dead.pid} is already gone and the wake condition does not hold yet`));
+  assert.equal(fs.existsSync(path.join(task.outDir, 'park-until.json')), false);
+
+  // The same gone PID is allowed when the condition already holds, including with fractional --for durations.
+  const allowed = await f.command(['park-until', '--for', '32.2s', '--pid', String(dead.pid), '--', 'true'], { env });
+  assert.match(allowed.stdout, new RegExp(`watching PID ${dead.pid}`));
+
+  // A live PID whose start time cannot be read is refused rather than watched without identity.
+  const pUnreadable = spawnSleeper(t);
+  const badBin = path.join(f.root, 'bad-ps-bin');
+  fs.mkdirSync(badBin, { recursive: true });
+  fs.writeFileSync(path.join(badBin, 'ps'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  fs.rmSync(path.join(task.outDir, 'park-until.json'), { force: true });
+  const unreadable = await f.command(['park-until', '--pid', String(pUnreadable.pid), '--', 'true'], {
+    code: 2,
+    env: { ...env, PATH: `${badBin}:${process.env.PATH || ''}` },
+  });
+  assert.match(unreadable.stderr, new RegExp(`could not read the start time for PID ${pUnreadable.pid}`));
+  assert.equal(fs.existsSync(path.join(task.outDir, 'park-until.json')), false);
+
+  // Teardown helper does not signal an already-exited child handle.
+  await exitProcess(pUnreadable);
+  let signaledAfterExit = false;
+  pUnreadable.kill = () => {
+    signaledAfterExit = true;
+    return true;
+  };
+  killChild(pUnreadable);
+  assert.equal(signaledAfterExit, false);
+
+  // Live repeatable --pid (with duplicate deduplicated) records each PID and start time, and shows in status, wait, and recover.
+  const p1 = spawnSleeper(t);
+  const p2 = spawnSleeper(t);
+  const recOut = await f.command(['park-until', '--every', '30s', '--why', 'the test run', '--pid', String(p1.pid), '--pid', String(p2.pid), '--pid', String(p1.pid), '--', process.execPath, '-e', 'process.exit(1)'], { env });
+  assert.match(recOut.stdout, new RegExp(`watching PIDs ${p1.pid}, ${p2.pid}`));
+  const record = readJson(path.join(task.outDir, 'park-until.json'));
+  assert.equal(record.pids.length, 2);
+  assert.deepEqual(record.pids.map((p) => p.pid), [p1.pid, p2.pid]);
+  assert.ok(record.pids.every((p) => typeof p.started === 'string' && p.started.length > 0));
+
+  f.release(task);
+  const row = await parkedRow(f, run, 'runner');
+  assert.deepEqual(row.parked.condition.pids, [p1.pid, p2.pid]);
+  const pidLabel = `PIDs ${p1.pid}, ${p2.pid}`;
+  assert.match((await f.command(['status', run.id])).stdout, new RegExp(`^runner .*parked.*parked · ${pidLabel} · waits for the test run`, 'm'));
+  assert.match((await f.command(['wait', run.id, 'runner', '--timeout', '1ms'], { code: 3 })).stdout, new RegExp(`parked · ${pidLabel} · waits for the test run`));
+  assert.match((await f.command(['recover', run.id])).stdout, new RegExp(`runner \\(waits for the test run; ${pidLabel}\\)`));
+  await f.command(['stop', run.id, 'runner']);
+});
+
+test('a parked task with --pid stays parked while alive, wakes at once when every process dies with condition false, and wakes normally when condition holds', async (t) => {
+  const f = await fixture(t);
+  f.env.AGENT_ORCH_PARK_INTERVAL = '1s';
+  f.env.FAKE_RELAY_CONFIG = JSON.stringify({ hold: true, finalMessage: 'Checked log.' });
+  const run = await f.newRun();
+
+  // Case 1: two processes; one dies -> still parked; both die with condition false -> woken with PID message.
+  const done1 = path.join(f.root, 'done-1');
+  const p1 = spawnSleeper(t);
+  const p2 = spawnSleeper(t);
+  const task1 = await f.start(run, 'runner', { config: { hold: true, finalMessage: PARKED('the test run') } });
+  await f.ready(task1);
+  await f.command(['park-until', '--every', '24h', '--pid', String(p1.pid), '--pid', String(p2.pid), '--', ...condition(done1)], { env: inTask(run, 'runner') });
+  f.release(task1);
+  await parkedRow(f, run, 'runner');
+
+  // First check runs the condition (exits 1), both processes alive -> stays parked.
+  await eventually(() => {
+    try {
+      const c = readJson(path.join(attemptDir(run, 'runner', 1), 'park-check.json'));
+      return c.condition?.code === 1 ? c : null;
+    } catch {
+      return null;
+    }
+  }, 'initial park check did not run', SLOW);
+  assert.equal(readJson(f.taskFile(run, 'runner')).attempt, 1);
+
+  // Kill only p1: p2 is still alive, so the task stays parked.
+  await exitProcess(p1);
+  const afterOne = readJson(path.join(attemptDir(run, 'runner', 1), 'park-check.json')).at;
+  await eventually(() => {
+    try {
+      const c = readJson(path.join(attemptDir(run, 'runner', 1), 'park-check.json'));
+      return c.at !== afterOne ? c : null;
+    } catch {
+      return null;
+    }
+  }, 'watcher did not check after first process exited', SLOW);
+  assert.equal(readJson(f.taskFile(run, 'runner')).attempt, 1, 'task woke while one watched PID was still alive');
+
+  // Kill p2: every watched process is gone and condition is still false -> wakes immediately (despite --every 24h).
+  await exitProcess(p2);
+  const woke1 = await attempt(f, run, 'runner', 2);
+  await f.ready(woke1);
+  const brief1 = fs.readFileSync(path.join(woke1.outDir, 'orch-brief.md'), 'utf8');
+  assert.match(brief1, new RegExp(`- Processes ${p1.pid}, ${p2.pid} ended without satisfying your wake condition`));
+  assert.match(brief1, /Check their logs and decide what to do next/);
+  f.release(woke1);
+  await f.finished(run, 'runner');
+
+  // Case 2: single process finishes normally (satisfies condition right before exiting) -> normal wake (exited 0).
+  const done2 = path.join(f.root, 'done-2');
+  const p3 = spawnSleeper(t);
+  const task2 = await f.start(run, 'normal', { config: { hold: true, finalMessage: PARKED('the normal run') }, flags: ['--force'] });
+  await f.ready(task2);
+  await f.command(['park-until', '--every', '24h', '--pid', String(p3.pid), '--', ...condition(done2)], { env: inTask(run, 'normal') });
+  f.release(task2);
+  await parkedRow(f, run, 'normal');
+  fs.writeFileSync(done2, '');
+  await exitProcess(p3);
+  const woke2 = await attempt(f, run, 'normal', 2);
+  await f.ready(woke2);
+  const brief2 = fs.readFileSync(path.join(woke2.outDir, 'orch-brief.md'), 'utf8');
+  assert.match(brief2, /- Your wake condition `.*` exited 0 \(/);
+  assert.doesNotMatch(brief2, /ended without satisfying/);
+  f.release(woke2);
+  await f.finished(run, 'normal');
+
+  // Case 3: gone PID whose registration probe succeeded delivers that met result even if the marker disappears before the watcher runs.
+  const done3 = path.join(f.root, 'done-3');
+  fs.writeFileSync(done3, '');
+  const dead3 = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  await new Promise((resolve) => dead3.once('exit', resolve));
+  const task3 = await f.start(run, 'probed', { config: { hold: true, finalMessage: PARKED('the finished job') }, flags: ['--force'] });
+  await f.ready(task3);
+  await f.command(['park-until', '--every', '24h', '--pid', String(dead3.pid), '--', ...condition(done3)], { env: inTask(run, 'probed') });
+  fs.rmSync(done3);
+  f.release(task3);
+  const woke3 = await attempt(f, run, 'probed', 2);
+  await f.ready(woke3);
+  const brief3 = fs.readFileSync(path.join(woke3.outDir, 'orch-brief.md'), 'utf8');
+  assert.match(brief3, /- Your wake condition `.*` exited 0 \(/);
+  assert.match(brief3, / {4}checked the deploy\n {4}state: done/);
+  assert.doesNotMatch(brief3, /ended without satisfying/);
+  f.release(woke3);
+  await f.finished(run, 'probed');
 });
