@@ -289,11 +289,12 @@ function prepareStart(args, extra = {}) {
   }
   const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
   // One coordinator at a time takes a run's tasks (finish-notice.mjs, parentOf): --force does not
-  // override this.
-  const otherCoordinator = isCoordinator ? liveCoordinator(run, { except: id }) : null;
-  if (otherCoordinator) {
-    refuse(`coordinator ${shownName(otherCoordinator)} already runs in run ${run.id}, and one coordinator at a time takes a run's tasks; send it the new work, or take it over (takeover) or wait for it to end before starting another`);
-  }
+  // override this. `launch` checks again under the machine lock, for a start that waited for it.
+  const oneCoordinator = () => {
+    const other = isCoordinator ? liveCoordinator(run, { except: id }) : null;
+    if (other) refuse(`coordinator ${shownName(other)} already runs in run ${run.id}, and one coordinator at a time takes a run's tasks; send it the new work, or take it over (takeover) or wait for it to end before starting another`);
+  };
+  oneCoordinator();
   const effectiveArgs = isCoordinator ? { ...args, agent: "claude", coordinator: true } : args;
   extra = { ...extra, ...planChecks(run, id, effectiveArgs, previous, { note: true }) };
   const key = isCoordinator ? "claude" : (args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2));
@@ -432,6 +433,7 @@ function prepareStart(args, extra = {}) {
     // The plan's constraints and the run's limits as they are now, not as validation saw them.
     const fields = { ...extra, ...planChecks(run, id, effectiveArgs, previous) };
     checkSlots(run, id, args, cd, { writes: !readOnly && !noEdit });
+    oneCoordinator();
     if (admissionEnabled()) {
       const reason = admissionReason(undefined, { replacement: replacement || !locked });
       owner();

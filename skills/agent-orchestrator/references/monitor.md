@@ -80,8 +80,8 @@ once nothing else it watches runs, but it never wakes `wait` by itself.
 While a coordinator runs in the run, the run's other tasks report to it (`references/coordinator.md`,
 "Handing running tasks over"). The launching session's `wait <run>` and Stop hook then count only the
 coordinator: its result, its questions and attention on it. The coordinator's own `wait <run>` wakes
-for the other tasks' unread results and for the questions they asked the launching session; their new
-questions, notices and notes reach its inbox. Once it ends, is stopped or is taken over, all of it
+for the other tasks' unread results, and exits 5 for their open questions to it or to the launching
+session until it answers them; their new questions, notices and notes reach its inbox. Once it ends, is stopped or is taken over, all of it
 counts for the launching session again at once.
 
 For an idle Claude task, `wait` announces each turn that ends with an `orch-result` block once.

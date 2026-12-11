@@ -377,6 +377,20 @@ function takenOverAgent(to) {
 // `handedBack(to)` says whether a question's addressee no longer takes it, so that it is the
 // launching session's: by default a coordinator taken over; describe() also passes one that counts a
 // coordinator that has ended (runs.mjs, coordinatorGone).
+// The oldest of a list of open questions, as a task's row shows it; `open` counts the list.
+const brief = (list) => ({ id: list[0].id, time: list[0].time, text: list[0].question.slice(0, 2000), options: list[0].options || [], recommend: list[0].recommend || null, open: list.length, to: list[0].to });
+
+// The oldest open question that the running task of `row` asked agent `to` ("agent:<run>/<task>")
+// in its current attempt, shown as inboxFields shows a session question, or null. A coordinator's
+// `wait` wakes for it until it is answered, however long ago its notice reached the inbox.
+export function agentQuestion(run, row, to) {
+  const dir = folder(run, row.id);
+  if (row.state !== "running" || !fs.existsSync(path.join(dir, QUESTIONS_FILE))) return null;
+  const messages = readInbox(dir);
+  const open = readQuestions(dir).filter((q) => q.kind !== "todo" && q.to === to && q.attempt === row.attempt && !q.withdrawnAt && !answerOf(q, messages));
+  return open.length ? brief(open) : null;
+}
+
 export function inboxFields(run, task, row, { handedBack = takenOverAgent } = {}) {
   const dir = folder(run, task.id);
   const asked = row.state === "running" && fs.existsSync(path.join(dir, QUESTIONS_FILE));
@@ -391,7 +405,6 @@ export function inboxFields(run, task, row, { handedBack = takenOverAgent } = {}
   // Each question keeps its own addressee. `question`, which the lane shows, is the oldest open
   // question for the user, else the oldest for the session; `sessionQuestion`, which wakes the
   // session's `wait`, is the oldest open question for the session. `open` counts that addressee's.
-  const brief = (list) => ({ id: list[0].id, time: list[0].time, text: list[0].question.slice(0, 2000), options: list[0].options || [], recommend: list[0].recommend || null, open: list.length, to: list[0].to });
   const forUser = open.filter((q) => q.to === "user");
   const forSession = open.filter((q) => q.to !== "user");
   const question = {

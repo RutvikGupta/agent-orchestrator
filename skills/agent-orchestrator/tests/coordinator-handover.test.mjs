@@ -94,9 +94,10 @@ test('a handed-over task\'s finish notice goes to the coordinator, and the launc
   // Its wait on the run watches the coordinator alone, and does not wake for the builder's result.
   const quiet = JSON.parse((await f.command(['wait', run.id, '--timeout', '1s', '--json'], { code: 3, env })).stdout);
   assert.deepEqual(quiet.tasks.map((x) => x.id), ['coord']);
-  // The coordinator's own wait on the run wakes for it.
-  const woke = await f.json(['wait', run.id, '--timeout', '10s'], { env: coordinatorEnv(run, coord) });
+  // The coordinator's own wait on the run wakes for it, and for the question the asker left it open.
+  const woke = JSON.parse((await f.command(['wait', run.id, '--timeout', '10s', '--json'], { code: 5, env: coordinatorEnv(run, coord) })).stdout);
   assert.ok(woke.tasks.some((x) => x.id === 'builder' && x.state === 'completed'), JSON.stringify(woke.tasks.map((x) => x.id)));
+  assert.deepEqual(woke.questions.map((q) => q.task), ['asker']);
 
   // Once the coordinator ends, the builder's unread result and the question it left open are the
   // launcher's again, at once.
@@ -206,4 +207,141 @@ test('a coordinator starts beside running tasks of the plan without --force; a s
       '--brief', f.brief('handover-plan-coord2')], { code: 1, env });
     assert.match(refused.stderr, /coordinator coord already runs in run/, refused.stderr);
   }
+});
+
+// Review findings on the hand-over (one test each).
+
+const readMaybe = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+const sh = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+const parkedMessage = ['PARKED: waits for its wake condition', '```orch-result', '{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}', '```'].join('\n');
+
+test('a process the wake condition leaves running loses the coordinator\'s ownership once the condition exits', async (t) => {
+  const f = await fixture(t);
+  const { run, coord } = await handedOver(f, 'handover-orphan', ['builder'], { finalMessage: parkedMessage });
+  const go = path.join(f.root, 'orphan-go');
+  const code = path.join(f.root, 'orphan-code');
+  const log = path.join(f.root, 'orphan.log');
+  const once = path.join(f.root, 'orphan-spawned');
+  const start = [process.execPath, cli, 'start', run.id, 'review-orphan', '--agent', 'claude', '--tier', 'light', '--read-only',
+    '--why', 'Started after its wake condition exited', '--brief', f.brief('review-orphan')].map(sh).join(' ');
+  // The condition leaves a process behind, which tries to start a review once the condition has
+  // exited; the condition itself exits 1, so the coordinator stays parked.
+  const script = `[ -e ${sh(once)} ] || { : > ${sh(once)}; ( n=0; until [ -e ${sh(go)} ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done; ${start} > ${sh(log)} 2>&1; echo $? > ${sh(code)} ) < /dev/null > /dev/null 2>&1 & }; exit 1`;
+  await f.command(['park-until', '--why', 'a review start', '--', '/bin/sh', '-c', script], { env: coordinatorEnv(run, coord) });
+  f.release(coord);
+  await eventually(() => readMaybe(path.join(coord.outDir, 'park-check.json'))?.condition?.ranAt, 'the wake condition did not run', SLOW);
+  fs.writeFileSync(go, '');
+  await eventually(() => fs.existsSync(code) && fs.readFileSync(code, 'utf8').trim(), 'the left-behind process did not try its start', SLOW);
+  const output = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+  assert.notEqual(fs.readFileSync(code, 'utf8').trim(), '0', output);
+  assert.equal(fs.existsSync(f.taskFile(run, 'review-orphan')), false, output);
+});
+
+test('a task the coordinator started in a builder\'s run reports to that builder once the coordinator ends', async (t) => {
+  const f = await fixture(t);
+  const { run, coord } = await handedOver(f, 'handover-nested');
+  // The builder delegates in a run of its own; the coordinator starts a job there.
+  const nested = await f.newRun('handover-nested-below', taskEnv(run, 'builder'));
+  const job = await f.start(nested, 'job', { config: { hold: true }, flags: ['--read-only'], env: coordinatorEnv(run, coord) });
+  await f.ready(job);
+  assert.equal((await f.json(['ask', 'Before: who reads this?'], { env: taskEnv(nested, 'job') })).to, `agent:${run.id}/coord`);
+
+  f.release(coord);
+  await f.finished(run, 'coord');
+  const asked = await f.json(['ask', 'Which table?'], { env: taskEnv(nested, 'job') });
+  assert.equal(asked.to, `agent:${run.id}/builder`);
+  const told = await f.json(['tell', 'The table is in place.'], { env: taskEnv(nested, 'job') });
+  assert.equal(told.to, `agent:${run.id}/builder`);
+});
+
+// A Stop hook run inside a task: the coordinator's own session.
+function taskStopHook(f, sessionId, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [hook], { cwd: f.repo, env: { ...f.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', (s) => { stdout += s; });
+    child.on('error', reject);
+    child.on('close', () => resolve(stdout ? JSON.parse(stdout).reason : null));
+    child.stdin.end(JSON.stringify({ session_id: sessionId, stop_hook_active: false, transcript_path: '/dev/null', cwd: '/' }));
+  });
+}
+
+test('a result left unread before the coordinator started reaches it once, and its Stop hook holds it until it reads it', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('handover-unread');
+  const env = launcher(f, run, 'claude-handover-unread');
+  const cd = path.join(f.root, 'checkout-builder');
+  fs.mkdirSync(cd, { recursive: true });
+  const builder = await f.start(run, 'builder', { config: { hold: true }, flags: ['--cd', cd], env });
+  await f.ready(builder);
+  f.release(builder);
+  await f.finished(run, 'builder');
+
+  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--why', 'Takes over the finished builder',
+    '--brief', f.brief('handover-unread-coord', { hold: true })], { env });
+  await f.ready(coord);
+  const notices = inboxOf(run, 'coord').filter((m) => m.kind === 'finished' && m.about?.task === 'builder');
+  assert.equal(notices.length, 1, JSON.stringify(inboxOf(run, 'coord')));
+
+  const coordEnv = coordinatorEnv(run, coord);
+  const blocked = await taskStopHook(f, 'claude-handover-unread-coord', coordEnv);
+  assert.match(blocked ?? '(allowed)', new RegExp(`${run.id}/builder finished`));
+  await f.command(['result', run.id, 'builder'], { env: coordEnv });
+  assert.equal(await taskStopHook(f, 'claude-handover-unread-coord', coordEnv), null);
+  // A task that is not a coordinator keeps no Stop check.
+  assert.equal(await taskStopHook(f, 'claude-handover-unread-builder', taskEnv(run, 'builder')), null);
+});
+
+test('the coordinator\'s wait wakes for a question it was asked before the wait, until it answers', async (t) => {
+  const f = await fixture(t);
+  const { run, coord } = await handedOver(f, 'handover-asked');
+  const coordEnv = coordinatorEnv(run, coord);
+  assert.equal((await f.json(['ask', 'Which column type?'], { env: taskEnv(run, 'builder') })).to, `agent:${run.id}/coord`);
+  // Its notice was read already, as the inbox hook delivers it.
+  await f.command(['inbox', run.id, 'coord', '--ack'], { env: coordEnv });
+  const woke = JSON.parse((await f.command(['wait', run.id, '--timeout', '1s', '--json'], { code: 5, env: coordEnv })).stdout);
+  assert.deepEqual(woke.questions.map((q) => q.task), ['builder']);
+  await f.command(['send', run.id, 'builder', 'Use text.'], { env: coordEnv });
+  await f.command(['wait', run.id, '--timeout', '1s'], { code: 3, env: coordEnv });
+});
+
+// A CLI process that runs on in the background, as admission.test.mjs starts one.
+function child(t, f, args, env = {}) {
+  const proc = spawn(process.execPath, [cli, ...args], { cwd: f.repo, env: { ...f.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  proc.stdout.on('data', (s) => { stdout += s; });
+  proc.stderr.on('data', (s) => { stderr += s; });
+  const done = new Promise((resolve, reject) => { proc.on('error', reject); proc.on('close', (code) => resolve({ code, stdout, stderr })); });
+  t.after(async () => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); await done; });
+  return { done, output: () => stdout + stderr };
+}
+
+test('two coordinators queued for the machine cannot both start in one run', async (t) => {
+  const f = await fixture(t);
+  f.env.AGENT_ORCH_MAX_TOTAL = '2';
+  const run = await f.newRun('handover-race');
+  const env = launcher(f, run, 'claude-handover-race');
+  const builders = [];
+  for (const id of ['b1', 'b2']) {
+    const cd = path.join(f.root, `checkout-${id}`);
+    fs.mkdirSync(cd, { recursive: true });
+    builders.push(await f.start(run, id, { config: { hold: true }, flags: ['--cd', cd], env }));
+    await f.ready(builders.at(-1));
+  }
+  // Both pass the first check while no coordinator runs, and wait for a place on the machine.
+  // --force lets both write in the main checkout: only the one-coordinator rule tells them apart.
+  const queued = ['one', 'two'].map((id) => child(t, f, ['start', run.id, `coord-${id}`, '--coordinator', '--force', '--why', 'A queued coordinator',
+    '--wait', '60s', '--json', '--brief', f.brief(`handover-race-${id}`, { hold: true })], env));
+  await eventually(() => queued.every((q) => /waiting:/.test(q.output())), 'the coordinators did not wait for the machine', SLOW);
+  for (const b of builders) f.release(b);
+  const results = await Promise.all(queued.map((q) => q.done));
+  assert.deepEqual(results.map((r) => r.code).sort(), [0, 1], results.map((r) => r.stdout + r.stderr).join('\n---\n'));
+  assert.match(results.find((r) => r.code === 1).stderr, /already runs in run/);
 });

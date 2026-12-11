@@ -21,7 +21,7 @@ import { ORCHESTRATOR, waitLive } from "./addressee.mjs";
 import { decisionsIn } from "./briefs.mjs";
 import { CLI_PATH, RUNS_DIR } from "./config.mjs";
 import { summarizeEvents } from "./events.mjs";
-import { answerOf, openQuestions, readInbox, readQuestions } from "./inbox.mjs";
+import { answerOf, readInbox, readQuestions } from "./inbox.mjs";
 import { acceptedNow } from "./lifecycle.mjs";
 import { attemptAgent, coordinatorGone, describe, endedByStop, hasReportedReceipts, isParked, liveCoordinator } from "./runs.mjs";
 import { readJson } from "./util.mjs";
@@ -58,7 +58,45 @@ export function sessionRuns(sessionId) {
 export function sessionWork(sessionId, { deadline = Infinity } = {}) {
   const runs = sessionRuns(sessionId);
   if (!runs.length) return { runs: [], items: [] };
+  return collectWork(runs, (run, relayAlive) => {
+    // While a coordinator runs in the run, every task but it reports to it; otherwise a task another
+    // task started reports to that task, unless that task is a coordinator that has ended.
+    const coordinator = liveCoordinator(run, { alive: relayAlive });
+    const starterGone = (by) => coordinatorGone(`agent:${by.run}/${by.task}`, relayAlive);
+    return {
+      counts: (id, task) => (coordinator ? id === coordinator.id : !task.startedBy || starterGone(task.startedBy)),
+      // Its open questions for this session, and those for a coordinator that has ended.
+      takes: (q) => q.to === ORCHESTRATOR || coordinatorGone(q.to, relayAlive),
+    };
+  }, { deadline });
+}
 
+// A running coordinator's work, for its own Stop hook: the items that address it in its run, as
+// sessionWork lists a session's, from the tasks that report to it while it runs (finish-notice.mjs,
+// parentOf): those the launching session started and those a coordinator of the run started. Their
+// questions for it, and those for the launching session or a coordinator that has ended, which it
+// takes while it runs (monitor.mjs, wait). `runs` is always empty: a coordinator waits by parking.
+// `me` is { run, task, attempt } from its environment; anything else has no work.
+export function coordinatorWork(me, { deadline = Infinity } = {}) {
+  const none = { runs: [], items: [] };
+  if (!NAME.test(me.run || "") || !NAME.test(me.task || "")) return none;
+  const dir = path.join(RUNS_DIR, me.run);
+  const record = readJson(path.join(dir, "run.json"));
+  const self = record ? readJson(path.join(dir, "tasks", me.task, "task.json")) : null;
+  if (!self?.coordinator || self.takenOver || self.attempt !== Number(me.attempt)) return none;
+  const run = { ...record, id: record.id || me.run, dir };
+  const to = `agent:${run.id}/${me.task}`;
+  const byCoordinator = (by) => by.run === run.id && NAME.test(by.task || "") && readJson(path.join(dir, "tasks", by.task, "task.json"))?.coordinator;
+  const work = collectWork([run], (r, relayAlive) => ({
+    counts: (id, task) => id !== me.task && !task.coordinator && (!task.startedBy || byCoordinator(task.startedBy)),
+    takes: (q) => q.to === to || q.to === ORCHESTRATOR || coordinatorGone(q.to, relayAlive),
+  }), { deadline });
+  return work && { runs: [], items: work.items };
+}
+
+// The work of `runs`: `scope(run, relayAlive)` gives { counts(id, task), takes(question) }, which
+// say which tasks of the run report to the reader and which of their questions it answers.
+function collectWork(runs, scope, { deadline }) {
   // One snapshot of the process table, taken before any result is read: a relay that is gone here
   // wrote its result before it exited, so a result read afterwards is never missing.
   const ps = spawnSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 1000 });
@@ -93,15 +131,11 @@ export function sessionWork(sessionId, { deadline = Infinity } = {}) {
       taskIds = fs.readdirSync(path.join(run.dir, "tasks"));
     } catch {}
     const running = [];
-    const coordinator = liveCoordinator(run, { alive: relayAlive });
-    const starterGone = (by) => coordinatorGone(`agent:${by.run}/${by.task}`, relayAlive);
+    const { counts, takes } = scope(run, relayAlive);
     for (const id of taskIds) {
       const dir = path.join(run.dir, "tasks", id);
       const task = readJson(path.join(dir, "task.json"));
-      if (!task || !NAME.test(id)) continue;
-      // A task another task started reports to that task, not to this session, unless that task is a
-      // coordinator that has ended; and every task but a running coordinator reports to it.
-      if (coordinator ? id !== coordinator.id : task.startedBy && !starterGone(task.startedBy)) continue;
+      if (!task || !NAME.test(id) || !counts(id, task)) continue;
       const attempt = task.attempt || 0;
       if (!attempt || !task.pid) continue;
       const ref = task.name && NAME.test(task.name) ? task.name : id;
@@ -124,12 +158,9 @@ export function sessionWork(sessionId, { deadline = Infinity } = {}) {
             });
           }
         }
-        const questions = readQuestions(dir);
         const messages = readInbox(dir);
-        // Its open questions for this session, and those for a coordinator that has ended.
-        const handed = questions.filter((q) => q.kind !== "todo" && q.attempt === attempt && !q.withdrawnAt && coordinatorGone(q.to, relayAlive) && !answerOf(q, messages));
-        for (const q of [...openQuestions(questions, messages, attempt), ...handed]) {
-          if (q.to !== ORCHESTRATOR && !handed.includes(q)) continue;
+        const open = readQuestions(dir).filter((q) => q.kind !== "todo" && q.attempt === attempt && !q.withdrawnAt && takes(q) && !answerOf(q, messages));
+        for (const q of open) {
           items.push({
             key: [run.id, id, attempt, "question", q.id].join(":"),
             kind: "question",

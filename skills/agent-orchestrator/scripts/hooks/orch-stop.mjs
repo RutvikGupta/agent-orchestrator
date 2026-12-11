@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Claude Code and Codex Stop hook: keeps a main session from ending its turn while items wait on it,
 // or while nothing will wake it. Registered in the user's settings as `node <skill>/scripts/hooks/orch-stop.mjs`
-// for every session. It does nothing inside an orch task (AGENT_ORCH_TASK) and when
+// for every session. Inside an orch task (AGENT_ORCH_TASK) it checks only a coordinator
+// (AGENT_ORCH_COORDINATOR=1), for case 1 below with the items that address it in its run
+// (session-work.mjs, coordinatorWork); it does nothing inside any other task, and nothing when
 // AGENT_ORCH_STOP_HOOK=off. The input on stdin is Claude Code's Stop event: {session_id,
 // stop_hook_active, transcript_path, cwd}.
 //
@@ -56,14 +58,17 @@ async function stop() {
   const { default: path } = await import("node:path");
   const { createHash } = await import("node:crypto");
   const { CLI_PATH, STATE_ROOT } = await import("../lib/config.mjs");
-  const { sessionWork } = await import("../lib/session-work.mjs");
+  const { coordinatorWork, sessionWork } = await import("../lib/session-work.mjs");
   const { readJson } = await import("../lib/util.mjs");
 
   const recordFile = path.join(STATE_ROOT, "stop-hook", `${sessionId}.json`);
   const allow = () => { fs.rmSync(recordFile, { force: true }); };
 
   // The items that address this session, and its runs with a running task and no wait.
-  const work = sessionWork(sessionId, { deadline: started + BUDGET_MS });
+  const env = process.env;
+  const work = env.AGENT_ORCH_TASK
+    ? coordinatorWork({ run: env.AGENT_ORCH_RUN, task: env.AGENT_ORCH_TASK, attempt: env.AGENT_ORCH_COORDINATOR_ATTEMPT }, { deadline: started + BUDGET_MS })
+    : sessionWork(sessionId, { deadline: started + BUDGET_MS });
   if (!work) return;
   const cli = (words) => `node ${CLI_PATH} ${words}`;
   const items = work.items;
@@ -91,7 +96,7 @@ async function stop() {
   process.stdout.write(`${JSON.stringify({ decision: "block", reason })}\n`);
 }
 
-if (!process.env.AGENT_ORCH_TASK && process.env.AGENT_ORCH_STOP_HOOK !== "off") {
+if ((!process.env.AGENT_ORCH_TASK || process.env.AGENT_ORCH_COORDINATOR === "1") && process.env.AGENT_ORCH_STOP_HOOK !== "off") {
   setTimeout(() => process.exit(0), 1900).unref(); // a hook must never wedge a session
   try {
     await stop();

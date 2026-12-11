@@ -6,7 +6,7 @@ import path from "node:path";
 import { NOTES_FILE, markNotesRead, noteMainWait, noteText, reviewRemindMs, unreadNotes } from "../addressee.mjs";
 import { callerTask } from "../finish-notice.mjs";
 import { agoText, shortText, table } from "../format.mjs";
-import { INBOX_FILE, QUESTIONS_FILE, inboxWake } from "../inbox.mjs";
+import { INBOX_FILE, QUESTIONS_FILE, agentQuestion, inboxWake } from "../inbox.mjs";
 import { acceptedNow, lifecycleHints, phaseMap } from "../lifecycle.mjs";
 import { TASK_TYPES, manualMerge, planProgress, readPlan, waitsOnText } from "../plan.mjs";
 import { reviveParked } from "../park.mjs";
@@ -430,8 +430,12 @@ export async function cmdWait(args, resumed = null) {
     const sessionWake = sessionMessages.length > 0;
     const due = may ? reviewsDue(run, tasks) : [];
     // An open question for the session wakes its wait every time, until it is answered with
-    // `send`, even one asked before this wait began.
-    const asked = main || leads ? tasks.filter((t) => t.state === "running" && t.sessionQuestion && !(leads && t.id === caller.task)) : [];
+    // `send`, even one asked before this wait began. So does one for the coordinator that waits.
+    const asked = main || leads ? tasks.flatMap((t) => {
+      if (t.state !== "running" || (leads && t.id === caller.task)) return [];
+      const question = t.sessionQuestion || (leads ? agentQuestion(run, t, `agent:${run.id}/${caller.task}`) : null);
+      return question ? [{ ...t, sessionQuestion: question }] : [];
+    }) : [];
     const askedBelow = runningBelow.filter(({ t }) => t.sessionQuestion);
     const reportAttention = reports.filter(({ t }) => needsAnswer(t)).map(({ run: r, t }) => ({
       task: t.id, attempt: t.attempt, kind: "reported", label: "reported", reason: t.decisions?.[0] || `outcome: ${t.report.outcome || "unknown"}`,
