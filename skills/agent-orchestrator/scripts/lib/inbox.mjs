@@ -374,9 +374,6 @@ function takenOverAgent(to) {
 // readsWhen); the latest messages for the thread; and `question`, the oldest question of a running
 // task that waits on the user (`open` counts them all), which attentionOf() lists. Nothing when no
 // message was ever sent or asked.
-// `handedBack(to)` says whether a question's addressee no longer takes it, so that it is the
-// launching session's: by default a coordinator taken over; describe() also passes one that counts a
-// coordinator that has ended (runs.mjs, coordinatorGone).
 // The oldest of a list of open questions, as a task's row shows it; `open` counts the list.
 const brief = (list) => ({ id: list[0].id, time: list[0].time, text: list[0].question.slice(0, 2000), options: list[0].options || [], recommend: list[0].recommend || null, open: list.length, to: list[0].to });
 
@@ -391,7 +388,9 @@ export function agentQuestion(run, row, to) {
   return open.length ? brief(open) : null;
 }
 
-export function inboxFields(run, task, row, { handedBack = takenOverAgent } = {}) {
+// `ended(to)` says whether a question's addressee is a coordinator of the run that has ended, so
+// that the question is the launching session's (describe() passes runs.mjs, coordinatorGone).
+export function inboxFields(run, task, row, { ended = () => false } = {}) {
   const dir = folder(run, task.id);
   const asked = row.state === "running" && fs.existsSync(path.join(dir, QUESTIONS_FILE));
   const sent = fs.existsSync(path.join(dir, INBOX_FILE));
@@ -400,7 +399,7 @@ export function inboxFields(run, task, row, { handedBack = takenOverAgent } = {}
   const questions = asked ? readQuestions(dir) : [];
   // A question to a coordinator whose job its launcher took back (`takeover`), or that has ended, is
   // the session's now.
-  const handed = questions.filter((q) => q.kind !== "todo" && q.attempt === row.attempt && !q.withdrawnAt && handedBack(q.to) && !answerOf(q, messages));
+  const handed = questions.filter((q) => q.kind !== "todo" && q.attempt === row.attempt && !q.withdrawnAt && (takenOverAgent(q.to) || ended(q.to)) && !answerOf(q, messages));
   const open = [...(asked ? openQuestions(questions, messages, row.attempt) : []), ...handed].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
   // Each question keeps its own addressee. `question`, which the lane shows, is the oldest open
   // question for the user, else the oldest for the session; `sessionQuestion`, which wakes the

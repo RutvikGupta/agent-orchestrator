@@ -9,9 +9,8 @@ While your coordinator attempt is running, you may manage every task in `AGENT_O
 in runs below it, including tasks the launcher started before you. The launcher's other runs
 keep their usual owners. In your own run, `close --all` skips your coordinator task.
 
-- While you are parked, your wake condition (`park-until`) acts with your ownership while it runs:
-  what you may change, it may. A process it leaves running in the background has none once it
-  exits. It does not get your coordinator standing, so what it starts follows a task's usual limits.
+- Your wake condition (`park-until`) only tests: it has neither your standing nor your ownership,
+  and a command in it that changes a run is refused. Act once you are resumed.
 - The run's other tasks report to you while you run: their questions, finish notices and notes come
   to your inbox, not to the launcher (`references/coordinator.md`, "Handing running tasks over").
 

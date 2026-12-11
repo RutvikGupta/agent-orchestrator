@@ -13,7 +13,7 @@ import { guard, ownershipOf, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
-import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isCoordinatorCondition, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
+import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, tail } from "../util.mjs";
 
 const short = (sha) => String(sha || "").slice(0, 12);
@@ -356,7 +356,7 @@ export function cmdStop(args) {
 export async function cmdClose(args) {
   const run = loadRun(args._[0]);
   const rows = args.all ? listTasks(run) : null;
-  const self = args.all && process.env.AGENT_ORCH_RUN === run.id && (isCoordinatorCaller() || isCoordinatorCondition()) ? process.env.AGENT_ORCH_TASK : null;
+  const self = args.all && process.env.AGENT_ORCH_RUN === run.id && isCoordinatorCaller() ? process.env.AGENT_ORCH_TASK : null;
   const ids = rows ? rows.filter((t) => t.id !== self).map((t) => t.id) : args._.slice(1).map(validTask);
   if (!ids.length && !self) die("name the tasks to close, or pass --all", 2);
   const tasks = ids.map((id) => loadTask(run, id) || die(`no task ${id} in run ${run.id}`));

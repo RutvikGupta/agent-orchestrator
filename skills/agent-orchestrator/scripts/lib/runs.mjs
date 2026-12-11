@@ -1134,7 +1134,7 @@ export function describe(run, task, status = taskStatus(task)) {
   if (state === "stopped") reported.health = "ok";
   const staged = { ...reported, ...lifecycleFields(run, task, reported) };
   if (parked) Object.assign(staged, { phase: "parked", awaitingReviewMs: null });
-  const described = { ...staged, ...inboxFields(run, task, staged, { handedBack: coordinatorGone }) };
+  const described = { ...staged, ...inboxFields(run, task, staged, { ended: (to) => coordinatorGone(run, to) }) };
   described.attempts = attemptsOf(task, seen, described);
   const history = failureHistory(task, described.attempts, described.reviewRounds, verificationFacts(run, task.id));
   described.failureCount = history.failureCount;
@@ -1196,30 +1196,6 @@ export function isCoordinatorCaller() {
   return Boolean(record.pid && relayAlive(record.pid, record.startedAt, record.outDir));
 }
 
-// A parked coordinator's wake condition carries a token for this one run of it (WAKE_TOKEN_ENV),
-// which park.mjs (runCondition) writes to WAKE_TOKEN_FILE in the attempt's folder before the run and
-// removes once the condition exits.
-export const WAKE_TOKEN_ENV = "AGENT_ORCH_WAKE_TOKEN";
-export const WAKE_TOKEN_FILE = "park-condition-token.json";
-
-// Whether the calling process is the wake condition of a parked coordinator, while that condition
-// runs: its environment names the coordinator task and the token of the condition's current run
-// (WAKE_TOKEN_ENV), and that coordinator is parked, not taken over. A process the condition leaves
-// running keeps the token but loses the match once the condition exits. The condition acts with the
-// coordinator's ownership (ownership.mjs), so it may change what the coordinator may; it holds no
-// standing (isCoordinatorCaller), so what it starts follows a task's usual limits. Fails closed as
-// that does.
-export function isCoordinatorCondition() {
-  const runId = process.env.AGENT_ORCH_RUN;
-  const taskId = process.env.AGENT_ORCH_TASK;
-  const token = process.env[WAKE_TOKEN_ENV];
-  if (!runId || !taskId || !token) return false;
-  const run = { dir: path.join(RUNS_DIR, runId), id: runId };
-  const record = fs.existsSync(path.join(run.dir, "run.json")) ? loadTask(run, taskId) : null;
-  if (!record?.coordinator || record.takenOver || !(record.attempt > 0)) return false;
-  return readJson(path.join(taskDir(run, taskId), `attempt-${record.attempt}`, WAKE_TOKEN_FILE))?.token === token && isParked(run, record);
-}
-
 // Whether coordinator task `task` of `run` runs now: its launcher has not taken it over, and its
 // current attempt's relay runs, it is parked, or an interrupt is resuming it. `alive` decides
 // whether a relay runs (session-work.mjs passes one that reads its own process snapshot).
@@ -1247,13 +1223,13 @@ export function liveCoordinator(run, { except = null, alive = relayAlive } = {})
   return null;
 }
 
-// Whether a question's addressee `to` ("agent:<run>/<task>") is a coordinator that no longer takes
-// it: taken over, or ended (not coordinatorLive). Its open questions are the launching session's
-// then (inbox.mjs, inboxFields; session-work.mjs).
-export function coordinatorGone(to, alive = relayAlive) {
+// Whether a question's addressee `to` ("agent:<run>/<task>") is a coordinator of `run` itself that no
+// longer takes it: taken over, or ended (not coordinatorLive). Its open questions from the run's
+// tasks are the launching session's then (inbox.mjs, inboxFields; session-work.mjs). A task in
+// another run keeps its addressee, as before a coordinator could take a run over.
+export function coordinatorGone(run, to, alive = relayAlive) {
   const m = /^agent:([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(String(to || ""));
-  if (!m) return false;
-  const run = { dir: path.join(RUNS_DIR, m[1]), id: m[1] };
+  if (!m || m[1] !== run.id) return false;
   const task = loadTask(run, m[2]);
   return Boolean(task?.coordinator && (task.takenOver || !coordinatorLive(run, task, alive)));
 }

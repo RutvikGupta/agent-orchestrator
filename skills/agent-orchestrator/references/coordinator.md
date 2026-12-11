@@ -49,11 +49,10 @@ Inside the coordinator, `start` and `dispatch` work as in a main session:
 - The main parallel limit (8 tasks at once).
 - Nesting depth and tier caps count from the coordinator as from a main session: the agents it
   starts are depth 1, run up to 6 at a time, and follow their own tier caps.
-- Standing never passes down: only the coordinator's own process has it. While it is parked, its
-  wake condition (`park-until`) has its ownership but not its standing: it may start, review,
-  accept or close what the coordinator may, and what it starts follows a task's usual limits. That
-  ownership lasts only while the condition runs: a process the condition leaves running in the
-  background has none once the condition exits.
+- Standing never passes down: only the coordinator's own process has it. Its wake condition
+  (`park-until`) has neither its standing nor its ownership: a wake condition only tests. A command
+  in it that changes a run (`start`, `close`, `accept`) is refused. Let the condition exit 0, and
+  start the review, or act otherwise, once you are resumed.
 - While its attempt runs, it owns the run it is a task of and the runs below it, as its launcher
   does: it can rework, start, accept, integrate and close that run's other tasks, including ones
   the launcher started before it. It owns none of the launcher's other runs. There,
@@ -89,9 +88,14 @@ the tasks it starts.
 
 When it ends (it finishes, fails or is stopped), or you take it over, everything routes back to you
 at once: the tasks' unread results, the questions they asked it that are still open, and their next
-questions, notices and notes. The tasks it started report to you then, too; one it started in a run
-another task created reports to that task, as after `takeover`. When it runs again, they report to it
-again.
+questions, notices and notes. The tasks it started in its run report to you then, too. When it runs
+again, they report to it again.
+
+The hand-over covers the coordinator's own run. A task in another run (one the coordinator or a
+builder created) reports to whoever started it, as always: a task the coordinator started there
+reports to the coordinator, and once the coordinator has ended its questions go to the user and its
+`tell` notes are refused, until you take the coordinator over (`takeover`) or it runs again. The
+coordinator's `wait` on such a run still wakes for the open questions its tasks there asked it.
 
 A coordinator parks on the tasks it started by default. To wait on tasks it was handed, it parks with
 a wake condition (`park-until`); their finish notices and questions still wake it at once.
