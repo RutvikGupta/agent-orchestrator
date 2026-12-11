@@ -18,7 +18,7 @@ import { CLI_PATH, SKILL_ROOTS, nodeBin } from "./config.mjs";
 import { startDetached } from "./detach.mjs";
 import { claudeTurnEnded, subagentEvent } from "./claude.mjs";
 import { commandRuns, eventShape, openToolNow, summarizeEvents } from "./events.mjs";
-import { watchForFinish } from "./finish-notice.mjs";
+import { underLiveCoordinator, watchForFinish } from "./finish-notice.mjs";
 import { markRead, markSteered, readInbox, replyHint, senderLabel } from "./inbox.mjs";
 import { parkEnv } from "./park.mjs";
 import { COMMAND_AGENT } from "./policy.mjs";
@@ -450,7 +450,7 @@ export function adoptResume(run, task) {
   };
   saveTask(run, saved);
   writeJson(file, { ...record, attempt: saved.attempt, pid: saved.pid, resumedAt: saved.startedAt, adopted: true });
-  if (saved.startedBy) watchForFinish(run, saved);
+  if (saved.startedBy || underLiveCoordinator(run, saved)) watchForFinish(run, saved);
   return saved;
 }
 

@@ -4,7 +4,8 @@
 // Code or Codex session, named by its session id; the user, for a run launched from a terminal; or,
 // for a nested run, the orch task whose agent ran `new` (its AGENT_ORCH_RUN and AGENT_ORCH_TASK),
 // whatever the root. A caller owns a run when it is that launcher, or owns the parent task's run, up
-// the chain. A running coordinator also owns its containing run and that run's descendants.
+// the chain. A running coordinator also owns its containing run and that run's descendants, and so
+// does its wake condition while it is parked.
 // The user, at a terminal (no session variables and outside an orch task) or through the dashboard,
 // may act on any run. Agent sessions may not act on the user's runs; a caller whose identity
 // cannot be read may act on an agent's run, and its owner is told.
@@ -22,7 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, RUNS_DIR } from "./config.mjs";
-import { agentOfCommand, detectOrchestrator, exists, interruptHeld, isCoordinatorCaller, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
+import { agentOfCommand, detectOrchestrator, exists, interruptHeld, isCoordinatorCaller, isCoordinatorCondition, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
 import { die, parseDuration, readJson, writeJson } from "./util.mjs";
 import { SendError, deliverMessage } from "./commands/inbox.mjs";
 
@@ -452,9 +453,10 @@ function orphanState(links, broken) {
 }
 
 // A RUN argument can be a directory. Scope coordinator standing to this state root even if a
-// different directory holds a run with the same id. Accept symlinks to the actual run.
+// different directory holds a run with the same id. Accept symlinks to the actual run. A parked
+// coordinator's wake condition owns what the coordinator owns (runs.mjs, isCoordinatorCondition).
 function coordinatorOwns(run, links, caller) {
-  if (caller.kind !== "task" || !links.some((l) => l.run.id === caller.record.parentRun) || !isCoordinatorCaller()) return false;
+  if (caller.kind !== "task" || !links.some((l) => l.run.id === caller.record.parentRun) || !(isCoordinatorCaller() || isCoordinatorCondition())) return false;
   const dir = path.join(RUNS_DIR, run.id);
   if (run.dir === dir) return true;
   try { return fs.realpathSync(run.dir) === fs.realpathSync(dir); } catch { return false; }

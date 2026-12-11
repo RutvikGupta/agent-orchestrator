@@ -49,16 +49,52 @@ Inside the coordinator, `start` and `dispatch` work as in a main session:
 - The main parallel limit (8 tasks at once).
 - Nesting depth and tier caps count from the coordinator as from a main session: the agents it
   starts are depth 1, run up to 6 at a time, and follow their own tier caps.
-- Standing never passes down: only the coordinator's own process has it.
+- Standing never passes down: only the coordinator's own process has it. While it is parked, its
+  wake condition (`park-until`) has its ownership but not its standing: it may start, review,
+  accept or close what the coordinator may, and what it starts follows a task's usual limits. That
+  ownership lasts only while the condition runs: a process the condition leaves running in the
+  background has none once the condition exits.
 - While its attempt runs, it owns the run it is a task of and the runs below it, as its launcher
   does: it can rework, start, accept, integrate and close that run's other tasks, including ones
   the launcher started before it. It owns none of the launcher's other runs. There,
   `close --all` skips its own task and `wait` leaves its own hold notice for the launcher.
-  To hand existing tasks over, start the coordinator in the same run and name them in its brief.
+  To hand existing tasks over, start the coordinator in the same run and name them in its brief
+  (see "Handing running tasks over").
 
 The coordinator's brief gets a coordinator note in place of the delegated nesting note. It works
 through `SKILL.md` (plan, dispatch, review, integrate, pull request, bigger-PR review), must close
 its agents before finishing, and ends with a fixed hand-back.
+
+## Handing running tasks over
+
+To hand tasks you already started to a coordinator, start it in the same run and name them in its
+brief. It needs no `--force`: a coordinator holds no owned path of the run's plan, so it never
+conflicts with the run's tasks, and they never conflict with it. Pass `--unplanned` when the run has
+a plan. One coordinator runs in a run at a time: `start` refuses a second one while the first runs,
+even with `--force`, also when two starts wait for a place on the machine at once.
+
+While the coordinator runs (its attempt runs, is parked or is being resumed, and it was not taken
+over), every other task of its run reports to it: the tasks you started before it or beside it, and
+the tasks it starts.
+
+- Their `ask` questions, finish notices and `tell` notes go to its inbox. A task that had already
+  finished when it started, with its result unread, gets its finish notice sent to it once, then.
+- Its `wait <run>` wakes for their unread results, and for their open questions to it or to you,
+  every time until it answers them with `send`, however long ago they were asked.
+- Its own Stop hook blocks its turn once for the same items, as yours does: an unread result, an
+  open question, a decision it read and has not resolved.
+- Your Stop hook and your `wait <run>` count only the coordinator: its result, its questions to you,
+  and attention on it. `wait <run> <task>` still watches a task you name.
+- The notes the tasks sent you before it started stay yours: your next `wait` prints them.
+
+When it ends (it finishes, fails or is stopped), or you take it over, everything routes back to you
+at once: the tasks' unread results, the questions they asked it that are still open, and their next
+questions, notices and notes. The tasks it started report to you then, too; one it started in a run
+another task created reports to that task, as after `takeover`. When it runs again, they report to it
+again.
+
+A coordinator parks on the tasks it started by default. To wait on tasks it was handed, it parks with
+a wake condition (`park-until`); their finish notices and questions still wake it at once.
 
 ## Limits
 
