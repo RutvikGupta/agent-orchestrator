@@ -1,6 +1,7 @@
 // `ask`: a delegated agent posts a question to whoever started it and keeps working. The question
 // goes into the parent task's inbox when the parent is an orch task that is running and reads its
-// messages. In a top-level run, whose parent is the launching main session (a Claude Code or Codex
+// messages; while a coordinator runs in the asker's run, that is the coordinator (finish-notice.mjs,
+// parentOf). In a top-level run, whose parent is the launching main session (a Claude Code or Codex
 // session with no inbox), it becomes a `question` attention item for that session, which wakes its
 // `wait` on the run (exit 5); the user gets it only once that session is gone (addressee.mjs). It
 // goes to the user directly with --user, from a run started from a terminal, or when the parent task

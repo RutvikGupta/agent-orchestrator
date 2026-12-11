@@ -77,8 +77,9 @@ function stopHook(f, sessionId) {
 
 test('a handed-over task\'s finish notice goes to the coordinator, and the launcher hears only of the coordinator until it ends', async (t) => {
   const f = await fixture(t);
-  const { run, env, coord, tasks } = await handedOver(f, 'handover-finish');
+  const { run, env, coord, tasks } = await handedOver(f, 'handover-finish', ['builder', 'asker']);
   const session = 'claude-handover-finish';
+  assert.equal((await f.json(['ask', 'Which index name?'], { env: taskEnv(run, 'asker') })).to, `agent:${run.id}/coord`);
 
   f.release(tasks.builder);
   await f.finished(run, 'builder');
@@ -97,14 +98,17 @@ test('a handed-over task\'s finish notice goes to the coordinator, and the launc
   const woke = await f.json(['wait', run.id, '--timeout', '10s'], { env: coordinatorEnv(run, coord) });
   assert.ok(woke.tasks.some((x) => x.id === 'builder' && x.state === 'completed'), JSON.stringify(woke.tasks.map((x) => x.id)));
 
-  // Once the coordinator ends, the builder's unread result is the launcher's again, at once.
+  // Once the coordinator ends, the builder's unread result and the question it left open are the
+  // launcher's again, at once.
   f.release(coord);
   await f.finished(run, 'coord');
-  const back = await f.json(['wait', run.id, '--timeout', '10s'], { env });
-  assert.deepEqual(back.tasks.map((x) => x.id).sort(), ['builder', 'coord']);
+  const back = JSON.parse((await f.command(['wait', run.id, '--timeout', '10s', '--json'], { code: 5, env })).stdout);
+  assert.deepEqual(back.tasks.map((x) => x.id).sort(), ['asker', 'builder', 'coord']);
+  assert.deepEqual(back.questions.map((q) => q.task), ['asker']);
   const after = await stopHook(f, session);
   assert.match(after, new RegExp(`${run.id}/builder finished`), after);
   assert.match(after, new RegExp(`${run.id}/coord finished`), after);
+  assert.match(after, new RegExp(`${run.id}/asker asked a question`), after);
 });
 
 test('a note and a later task\'s question go to the running coordinator; after takeover they go to the launcher again', async (t) => {

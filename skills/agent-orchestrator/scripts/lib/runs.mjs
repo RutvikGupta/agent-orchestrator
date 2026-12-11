@@ -1134,7 +1134,7 @@ export function describe(run, task, status = taskStatus(task)) {
   if (state === "stopped") reported.health = "ok";
   const staged = { ...reported, ...lifecycleFields(run, task, reported) };
   if (parked) Object.assign(staged, { phase: "parked", awaitingReviewMs: null });
-  const described = { ...staged, ...inboxFields(run, task, staged) };
+  const described = { ...staged, ...inboxFields(run, task, staged, { handedBack: coordinatorGone }) };
   described.attempts = attemptsOf(task, seen, described);
   const history = failureHistory(task, described.attempts, described.reviewRounds, verificationFacts(run, task.id));
   described.failureCount = history.failureCount;
@@ -1194,6 +1194,63 @@ export function isCoordinatorCaller() {
   if (!record?.coordinator) return false;
   if (Number(process.env.AGENT_ORCH_COORDINATOR_ATTEMPT) !== record.attempt) return false;
   return Boolean(record.pid && relayAlive(record.pid, record.startedAt, record.outDir));
+}
+
+// The variable that marks a parked coordinator's wake condition (park.mjs, conditionEnv): the
+// attempt that parked.
+export const PARKED_ATTEMPT_ENV = "AGENT_ORCH_PARKED_ATTEMPT";
+
+// Whether the calling process is the wake condition of a parked coordinator: its environment names
+// the coordinator task and its parked attempt (PARKED_ATTEMPT_ENV), and that attempt is still the
+// task's current one, parked, and not taken over. The condition acts with the coordinator's
+// ownership (ownership.mjs), so it may change what the coordinator may; it holds no standing
+// (isCoordinatorCaller), so what it starts follows a task's usual limits. Fails closed as that does.
+export function isCoordinatorCondition() {
+  const runId = process.env.AGENT_ORCH_RUN;
+  const taskId = process.env.AGENT_ORCH_TASK;
+  const attempt = Number(process.env[PARKED_ATTEMPT_ENV]);
+  if (!runId || !taskId || !(attempt > 0)) return false;
+  const run = { dir: path.join(RUNS_DIR, runId), id: runId };
+  const record = fs.existsSync(path.join(run.dir, "run.json")) ? loadTask(run, taskId) : null;
+  return Boolean(record?.coordinator && !record.takenOver && record.attempt === attempt && isParked(run, record));
+}
+
+// Whether coordinator task `task` of `run` runs now: its launcher has not taken it over, and its
+// current attempt's relay runs, it is parked, or an interrupt is resuming it. `alive` decides
+// whether a relay runs (session-work.mjs passes one that reads its own process snapshot).
+export function coordinatorLive(run, task, alive = relayAlive) {
+  return Boolean(task?.coordinator && !task.takenOver && task.attempt && task.pid &&
+    (alive(task.pid, task.startedAt, task.outDir) || isParked(run, task) || interruptHeld(task)));
+}
+
+// The coordinator that runs in `run` now (coordinatorLive), other than task `except`, or null. While
+// it runs, it takes the reports of the run's other tasks that would go to the launching session
+// (finish-notice.mjs, parentOf), and that session's `wait` and Stop hook leave them to it. `start`
+// refuses a second one in the same run.
+export function liveCoordinator(run, { except = null, alive = relayAlive } = {}) {
+  let ids = [];
+  try {
+    ids = fs.readdirSync(path.join(run.dir, "tasks"));
+  } catch {
+    return null;
+  }
+  for (const id of ids) {
+    if (id === except || !TASK_ID.test(id)) continue;
+    const task = loadTask(run, id);
+    if (coordinatorLive(run, task, alive)) return task;
+  }
+  return null;
+}
+
+// Whether a question's addressee `to` ("agent:<run>/<task>") is a coordinator that no longer takes
+// it: taken over, or ended (not coordinatorLive). Its open questions are the launching session's
+// then (inbox.mjs, inboxFields; session-work.mjs).
+export function coordinatorGone(to, alive = relayAlive) {
+  const m = /^agent:([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(String(to || ""));
+  if (!m) return false;
+  const run = { dir: path.join(RUNS_DIR, m[1]), id: m[1] };
+  const task = loadTask(run, m[2]);
+  return Boolean(task?.coordinator && (task.takenOver || !coordinatorLive(run, task, alive)));
 }
 
 // Effective nesting depth for delegation limits (parallel limit, child depth, max nest depth):

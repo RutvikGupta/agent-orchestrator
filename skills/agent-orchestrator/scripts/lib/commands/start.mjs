@@ -9,7 +9,7 @@ import { browserNote, coordinatorNote, costNote, decisionNote, nestingNote, noEd
 import { priceOf } from "../cost.mjs";
 import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
-import { ensureFinishWatcher, runById, startedByCaller, watchForFinish } from "../finish-notice.mjs";
+import { ensureFinishWatcher, runById, startedByCaller, underLiveCoordinator, watchForFinish, watchHandedOver } from "../finish-notice.mjs";
 import { inboxNote, inboxWake } from "../inbox.mjs";
 import { launcherClaudeModel } from "../native.mjs";
 import { claimParked, reviveParked } from "../park.mjs";
@@ -22,7 +22,7 @@ import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, lowerCeiling, modelFor, readPolicy, strongerThan, tierText } from "../policy.mjs";
-import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, loadRun, loadTask, recordChild, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
+import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
@@ -213,9 +213,10 @@ export function startTask(args, extra = {}) {
 
 // The plan's checks on a task's first start, against the tasks that run now: it must be in the plan
 // (or --unplanned), its dependencies integrated, and it must not share an owned path or a resource
-// with a running task; --force skips the last two. Run when a start is validated and again at each
-// launch attempt, since a start that waits for the machine sees the run change meanwhile. Returns the
-// plan fields to record in the task.
+// with a running task; --force skips the last two. A coordinator holds no owned path: it manages
+// the run's tasks, so it neither conflicts with them nor they with it. Run when a start is validated
+// and again at each launch attempt, since a start that waits for the machine sees the run change
+// meanwhile. Returns the plan fields to record in the task.
 function planChecks(run, id, args, previous, { note = false } = {}) {
   const plan = readPlan(run.dir);
   const entry = plan?.tasks.find((task) => task.id === id);
@@ -228,11 +229,11 @@ function planChecks(run, id, args, previous, { note = false } = {}) {
     if (badType) {
       refuse(`cannot start ${id}: ${badType}; replace or remove it in the plan and record it again`);
     }
-    const nonEditing = Boolean(args["read-only"] || args["no-edit"] || args.agent === COMMAND_AGENT);
-    const reservation = { ...(entry || { id, owns: nonEditing ? [] : ["."] }), agent: args.agent, readOnly: nonEditing };
+    const nonEditing = Boolean(args["read-only"] || args["no-edit"] || args.agent === COMMAND_AGENT || args.coordinator);
+    const reservation = { ...(entry || { id, owns: nonEditing ? [] : ["."] }), ...(args.coordinator ? { owns: [], resources: [] } : {}), agent: args.agent, readOnly: nonEditing };
     const phases = phaseMap(run, rows, plan);
     const waiting = (entry?.dependsOn || []).filter((dep) => phases.get(dep) !== "integrated");
-    const held = rows.filter((row) => row.id !== id && row.state === "running" && row.phase !== "parked").map((row) => {
+    const held = rows.filter((row) => row.id !== id && row.state === "running" && row.phase !== "parked" && !row.coordinator).map((row) => {
       const record = loadTask(run, row.id);
       const current = plan.tasks.find((task) => task.id === row.id);
       const original = record?.plan || current || { id: row.id, owns: record?.readOnly || record?.noEdit ? [] : ["."] };
@@ -287,7 +288,13 @@ function prepareStart(args, extra = {}) {
     if (args.tier !== undefined || hasModelOverride) refuse(`task ${id} is a coordinator and follows the main session's model; omit --tier, --model and --effort`, 2);
   }
   const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
-  const effectiveArgs = isCoordinator ? { ...args, agent: "claude" } : args;
+  // One coordinator at a time takes a run's tasks (finish-notice.mjs, parentOf): --force does not
+  // override this.
+  const otherCoordinator = isCoordinator ? liveCoordinator(run, { except: id }) : null;
+  if (otherCoordinator) {
+    refuse(`coordinator ${shownName(otherCoordinator)} already runs in run ${run.id}, and one coordinator at a time takes a run's tasks; send it the new work, or take it over (takeover) or wait for it to end before starting another`);
+  }
+  const effectiveArgs = isCoordinator ? { ...args, agent: "claude", coordinator: true } : args;
   extra = { ...extra, ...planChecks(run, id, effectiveArgs, previous, { note: true }) };
   const key = isCoordinator ? "claude" : (args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2));
   if (key === COMMAND_AGENT) return () => startCommand(run, id, args, extra);
@@ -618,12 +625,16 @@ function prepareStart(args, extra = {}) {
     if (parkClaim) Object.assign(task, endedSince(since, loadTask(run, id)) || {});
     saveTask(run, task);
     parkClaim?.done(task);
-    // A coordinator running again gets back the runs its launcher used while it had ended.
-    if (isCoordinator && !task.closedAt && !task.stoppedAt) returnReclaimed(run, id);
-    // Started once the record is saved, so the watcher always reads this attempt. A delegated task
-    // and a task that started tasks get one: when its attempt ends parked, the watcher starts its
-    // park watcher (park.mjs).
-    if (startedBy || fs.existsSync(path.join(taskDir(run, id), CHILDREN_FILE))) watchForFinish(run, task);
+    // A coordinator running again gets back the runs its launcher used while it had ended, and takes
+    // the reports of its run's other running tasks: each gets a finish watcher.
+    if (isCoordinator && !task.closedAt && !task.stoppedAt) {
+      returnReclaimed(run, id);
+      watchHandedOver(run, id);
+    }
+    // Started once the record is saved, so the watcher always reads this attempt. A delegated task,
+    // a task that started tasks, and a task that reports to a coordinator get one: when its attempt
+    // ends parked, the watcher starts its park watcher (park.mjs).
+    if (startedBy || fs.existsSync(path.join(taskDir(run, id), CHILDREN_FILE)) || underLiveCoordinator(run, task)) watchForFinish(run, task);
     if (startedBy) noteChild(run, id, attempt, startedBy);
     const warnings = briefModeWarnings(briefText, {
       agent: key,
@@ -965,7 +976,7 @@ function startCommand(run, id, args, extra) {
   if (claim) Object.assign(task, endedSince(since, loadTask(run, id)) || {});
   saveTask(run, task);
   claim?.done(task);
-  if (startedBy) watchForFinish(run, task);
+  if (startedBy || underLiveCoordinator(run, task)) watchForFinish(run, task);
   if (startedBy) noteChild(run, id, attempt, startedBy);
   const opts = [done !== null ? `done marker ${JSON.stringify(done)}` : null, timeout !== null ? `timeout ${timeout}` : null].filter(Boolean);
   return {

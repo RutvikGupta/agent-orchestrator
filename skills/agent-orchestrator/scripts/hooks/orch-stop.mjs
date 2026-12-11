@@ -9,9 +9,11 @@
 // blocks the stop, with {"decision":"block","reason":"..."} on stdout, in two cases (both read by
 // lib/session-work.mjs, which the question-dialog hook, orch-ask.mjs, shares):
 //
-// 1. Items address the session. Only tasks it started itself count (no `startedBy`): an open
-//    question for it, an unread result, and a decision it read but has not resolved. A closed task
-//    never counts, whether or not it was accepted, nor does one whose attempt a stop ended.
+// 1. Items address the session. Only tasks that report to it count (session-work.mjs): those it
+//    started itself (no `startedBy`) or that a coordinator started that has ended, and, while a
+//    coordinator runs in the run, that coordinator alone. Items are an open question for it, an
+//    unread result, and a decision it read but has not resolved. A closed task never counts,
+//    whether or not it was accepted, nor does one whose attempt a stop ended.
 // 2. Nothing will wake it: a task of the run runs, or is parked, and no `orch.mjs wait` is live.
 //
 // It never loops. STATE_ROOT/stop-hook/<session>.json keeps a hash of the last blocked set; the same

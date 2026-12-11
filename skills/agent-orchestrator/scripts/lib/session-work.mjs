@@ -3,11 +3,14 @@
 // question-dialog hook (hooks/orch-ask.mjs) refuses a dialog for it. Both load this module only once
 // they have a session id.
 //
-// Only tasks the session started itself count (no `startedBy`). For each run it lists the tasks that
-// run or are parked, and whether a `wait` on the run is live. It also lists the items that address
-// the session: an open question for it from a task that runs, an unread result, and a decision it
-// read but has not resolved. A closed task never counts, whether or not it was accepted, nor does one
-// whose attempt a stop ended.
+// Only tasks that report to the session count: those it started itself (no `startedBy`), and those
+// a coordinator started that has ended or was taken over. While a coordinator runs in a run, that
+// run's other tasks report to it (finish-notice.mjs, parentOf), so only the coordinator counts there.
+// For each run it lists the tasks that run or are parked, and whether a `wait` on the run is live. It
+// also lists the items that address the session: an open question for it from a task that runs (or
+// for a coordinator that has ended or was taken over), an unread result, and a decision it read but
+// has not resolved. A closed task never counts, whether or not it was accepted, nor does one whose
+// attempt a stop ended.
 //
 // It reads files and runs one `ps`: no network and no board build.
 
@@ -18,9 +21,9 @@ import { ORCHESTRATOR, waitLive } from "./addressee.mjs";
 import { decisionsIn } from "./briefs.mjs";
 import { CLI_PATH, RUNS_DIR } from "./config.mjs";
 import { summarizeEvents } from "./events.mjs";
-import { openQuestions, readInbox, readQuestions } from "./inbox.mjs";
+import { answerOf, openQuestions, readInbox, readQuestions } from "./inbox.mjs";
 import { acceptedNow } from "./lifecycle.mjs";
-import { attemptAgent, describe, endedByStop, hasReportedReceipts, isParked } from "./runs.mjs";
+import { attemptAgent, coordinatorGone, describe, endedByStop, hasReportedReceipts, isParked, liveCoordinator } from "./runs.mjs";
 import { readJson } from "./util.mjs";
 
 export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a run, task or session id, never a path
@@ -90,11 +93,15 @@ export function sessionWork(sessionId, { deadline = Infinity } = {}) {
       taskIds = fs.readdirSync(path.join(run.dir, "tasks"));
     } catch {}
     const running = [];
+    const coordinator = liveCoordinator(run, { alive: relayAlive });
+    const starterGone = (by) => coordinatorGone(`agent:${by.run}/${by.task}`, relayAlive);
     for (const id of taskIds) {
       const dir = path.join(run.dir, "tasks", id);
       const task = readJson(path.join(dir, "task.json"));
-      // A task another task started reports to that task, not to this session.
-      if (!task || task.startedBy || !NAME.test(id)) continue;
+      if (!task || !NAME.test(id)) continue;
+      // A task another task started reports to that task, not to this session, unless that task is a
+      // coordinator that has ended; and every task but a running coordinator reports to it.
+      if (coordinator ? id !== coordinator.id : task.startedBy && !starterGone(task.startedBy)) continue;
       const attempt = task.attempt || 0;
       if (!attempt || !task.pid) continue;
       const ref = task.name && NAME.test(task.name) ? task.name : id;
@@ -117,8 +124,12 @@ export function sessionWork(sessionId, { deadline = Infinity } = {}) {
             });
           }
         }
-        for (const q of openQuestions(readQuestions(dir), readInbox(dir), attempt)) {
-          if (q.to !== ORCHESTRATOR) continue;
+        const questions = readQuestions(dir);
+        const messages = readInbox(dir);
+        // Its open questions for this session, and those for a coordinator that has ended.
+        const handed = questions.filter((q) => q.kind !== "todo" && q.attempt === attempt && !q.withdrawnAt && coordinatorGone(q.to, relayAlive) && !answerOf(q, messages));
+        for (const q of [...openQuestions(questions, messages, attempt), ...handed]) {
+          if (q.to !== ORCHESTRATOR && !handed.includes(q)) continue;
           items.push({
             key: [run.id, id, attempt, "question", q.id].join(":"),
             kind: "question",

@@ -44,7 +44,7 @@ import { durationText, shortText } from "./format.mjs";
 import { INBOX_FILE, fromAgent, markRead, readInbox, replyHint, senderLabel } from "./inbox.mjs";
 import { sendFinishNotice, watchForFinish } from "./finish-notice.mjs";
 import { lowerCeiling, lowerEffort } from "./policy.mjs";
-import { CHILDREN_FILE, PARK_CHECK_FILE, PARK_UNTIL_FILE, attemptAgent, commandText, exists, isParked, lateNotices, loadTask, parkClaim, parkClaimFile, parkProcessTable, parkWatcher, parkWatcherAlive, parkWatcherFile, parkedOf, processStarted, relayAlive, saveTask, taskDir } from "./runs.mjs";
+import { CHILDREN_FILE, PARKED_ATTEMPT_ENV, PARK_CHECK_FILE, PARK_UNTIL_FILE, attemptAgent, commandText, exists, isParked, lateNotices, loadTask, parkClaim, parkClaimFile, parkProcessTable, parkWatcher, parkWatcherAlive, parkWatcherFile, parkedOf, processStarted, relayAlive, saveTask, taskDir } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -449,7 +449,9 @@ const CLEAN_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL",
 // the watcher's (the environment of whoever started the attempt) with the user's extra agent
 // environment and the PATH the agent had; for a Codex task started with --clean-env, only what
 // that option keeps. The task's AGENT_ORCH_* identity is added, so that `orch.mjs` commands in the
-// condition act as the task.
+// condition act as the task. A coordinator's condition never gets its standing, but is marked
+// (PARKED_ATTEMPT_ENV) so that it acts with the coordinator's ownership while the coordinator is
+// parked (runs.mjs, isCoordinatorCondition): what the coordinator may change, its condition may.
 export function conditionEnv(run, task, condition, base = process.env, agentEnv = {}) {
   const full = { ...base, ...agentEnv, ...(condition.path ? { PATH: condition.path } : {}) };
   const argv = Array.isArray(task.argv) ? task.argv : [];
@@ -458,7 +460,9 @@ export function conditionEnv(run, task, condition, base = process.env, agentEnv 
   const env = keep ? Object.fromEntries(keep.filter((key) => full[key] !== undefined).map((key) => [key, full[key]])) : { ...full };
   delete env.AGENT_ORCH_COORDINATOR;
   delete env.AGENT_ORCH_COORDINATOR_ATTEMPT;
-  return { ...env, AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: task.id, AGENT_ORCH_DEPTH: String((Number.isInteger(task.startDepth) ? task.startDepth : 0) + 1) };
+  delete env[PARKED_ATTEMPT_ENV];
+  const marked = task.coordinator && !task.takenOver ? { [PARKED_ATTEMPT_ENV]: String(task.attempt) } : {};
+  return { ...env, ...marked, AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: task.id, AGENT_ORCH_DEPTH: String((Number.isInteger(task.startDepth) ? task.startDepth : 0) + 1) };
 }
 
 // Names of variables whose values are secrets, and shapes of tokens that give themselves away.

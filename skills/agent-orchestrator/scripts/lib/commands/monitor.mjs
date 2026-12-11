@@ -306,6 +306,9 @@ export async function cmdWait(args, resumed = null) {
   // --notes, for a session that wants each note at once, the first new note ends the wait (exit 6).
   const caller = callerTask();
   const main = !caller && may;
+  // A coordinator waiting on its own run takes the questions its run's tasks asked the launching
+  // session, as it takes their reports while it runs (finish-notice.mjs, parentOf).
+  const leads = Boolean(caller && caller.run === run.id && loadTask(run, caller.task)?.coordinator);
   const wakeOnNotes = Boolean(args.notes);
   const ids = args._.slice(1);
   const timeout = args.timeout === undefined ? 9 * 60000 : parseDuration(args.timeout);
@@ -364,6 +367,11 @@ export async function cmdWait(args, resumed = null) {
     const adopted = takenOver();
     if (main) for (const r of [run, ...adopted]) noteMainWait(r, checkedAt);
     let tasks = snapshot().filter((t) => ids.length ? ids.includes(t.id) : !["prepared", "closed"].includes(t.state));
+    // While a coordinator runs in the run, the launching session's wait watches the coordinator
+    // alone: the run's other tasks report to it. Once it ends, is stopped or is taken over, they are
+    // watched again, unread results and open questions included.
+    const coordinator = main && !ids.length ? tasks.find((t) => t.coordinator && !t.takenOver && t.state === "running") : null;
+    if (coordinator) tasks = [coordinator];
     const sessionMessages = main ? unreadSessionMessages(run) : [];
     const sessionInboxOpen = main && !ids.length && hasOpenSessionInbox(run);
     if (!tasks.length && !(main && !ids.length && (sessionInboxOpen || sessionMessages.length > 0))) {
@@ -423,7 +431,7 @@ export async function cmdWait(args, resumed = null) {
     const due = may ? reviewsDue(run, tasks) : [];
     // An open question for the session wakes its wait every time, until it is answered with
     // `send`, even one asked before this wait began.
-    const asked = main ? tasks.filter((t) => t.state === "running" && t.sessionQuestion) : [];
+    const asked = main || leads ? tasks.filter((t) => t.state === "running" && t.sessionQuestion && !(leads && t.id === caller.task)) : [];
     const askedBelow = runningBelow.filter(({ t }) => t.sessionQuestion);
     const reportAttention = reports.filter(({ t }) => needsAnswer(t)).map(({ run: r, t }) => ({
       task: t.id, attempt: t.attempt, kind: "reported", label: "reported", reason: t.decisions?.[0] || `outcome: ${t.report.outcome || "unknown"}`,
