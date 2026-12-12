@@ -538,3 +538,7 @@ test('every shipped tier has its public index and minutes, and custom tiers may 
     assert.match(policyProblems(custom).join(' '), /codex\.tiers\.light\.timePerTask must be a positive number/);
   }
 });
+
+test('the Gemini tier note does not rank models by token price', () => {
+  assert.doesNotMatch(policy.gemini.note, /price per token/i);
+});

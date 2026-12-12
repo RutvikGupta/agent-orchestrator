@@ -168,11 +168,11 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     return tiers[tier]?.rank ?? (Object.keys(tiers).includes(tier) ? Object.keys(tiers).indexOf(tier) + 1 : Infinity);
   };
   // Keep older models and persistent effort visible in stats, separate from the
-  // current tier's record. Pick reads only finished tasks for the current tier.
+  // current tier's record. Pick counts running and parked tasks toward each share.
   const tierItems = [];
   for (const item of items) {
     const matched = matchedTier(policy, item.first);
-    if (currentTierOnly && (!matched || !item.finished)) continue;
+    if (currentTierOnly && !matched) continue;
     const historical = !matched && item.first?.model ? modelLabel(item.first) : null;
     tierItems.push({ ...item, agent: item.first?.agent || item.agent, tier: matched || item.tier, historical });
   }

@@ -403,3 +403,20 @@ test('pick compares dollars × minutes per accepted task, then uses the existing
   assert.equal(early.publicTimePerTaskMinutes, 14.6);
   assert.equal(early.timePerAcceptedMs, undefined);
 });
+
+test('pick rotates the complex share while a Codex task is still running', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await f.start(run, 'running', { agent: 'codex', flags: ['--tier', 'complex'], config: { hold: true } });
+  await f.ready(task);
+  try {
+    const pick = await f.json(['pick', '--type', 'write', '--tier', 'complex']);
+    const codex = pick.candidates.find((c) => c.agent === 'codex');
+    assert.equal(codex.finished, 1);
+    assert.equal(pick.agent, 'gemini');
+    assert.equal(codex.publicTimePerTaskMinutes, 4.2);
+  } finally {
+    f.release(task);
+    await f.finished(run, 'running');
+  }
+});

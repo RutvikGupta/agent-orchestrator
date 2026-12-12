@@ -125,7 +125,7 @@
     }
   },
   "gemini": {
-    "note": "Gemini 4 only, through Cursor's agent CLI (the cursor-delegate relay). Tiers are listed lightest first. Hydrogen is the fast, cheap model; Neon is the coding model: first on public agentic-coding indexes, at a lower price per token than Opus or astra. Cursor puts the effort in the model id (gemini-4-neon-high).",
+    "note": "Gemini 4 only, through Cursor's agent CLI (the cursor-delegate relay). Tiers are listed lightest first. Hydrogen is the fast, cheap model; Neon is the coding model: first on public agentic-coding indexes. Cursor puts the effort in the model id (gemini-4-neon-high).",
     "tiers": {
       "light": {
         "model": "gemini-4-hydrogen",
