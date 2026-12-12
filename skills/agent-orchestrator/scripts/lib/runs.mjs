@@ -1101,6 +1101,7 @@ export function describe(run, task, status = taskStatus(task)) {
     costUsd,
     costExact: costUsd === null ? null : costExact,
     model: task.model || result?.model || current.model || null,
+    effort: task.effort || null,
     tier: task.tier || null,
     ...(task.persistent ? { persistent: true } : {}),
     ...(task.coordinator ? { coordinator: true } : {}),

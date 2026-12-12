@@ -276,6 +276,24 @@ test('a bad policy.json stops start with a message that names the problem', asyn
       /claude\.tiers\.standard\.model must be a model name; codex\.tiers\.standard\.effort must be a level/],
     [JSON.stringify({ claude: policy.claude, codex: { tiers: {} }, gemini: policy.gemini }), /codex\.tiers must be an object with at least one tier/],
     [JSON.stringify({ claude: policy.claude, codex: policy.codex, gemini: { tiers: {} } }), /gemini\.tiers must be an object with at least one tier/],
+    [JSON.stringify({ ...policy, codex: { ...policy.codex, tiers: { ...policy.codex.tiers, complex: { ...policy.codex.tiers.complex, model: 'gpt-6.2-astra' } } } }),
+      /codex\.tiers\.complex\.model "gpt-6\.2-astra" is retired \(use "gpt-6\.3-astra"\)/],
+    [JSON.stringify({ ...policy, retired: { 'gpt-6.2-astra': 'gpt-6.3-astra', 'gpt-6.3-astra': 'gpt-6.4-astra' } }),
+      /retired\.gpt-6\.2-astra maps to "gpt-6\.3-astra", which is itself retired/],
+    [JSON.stringify({ ...policy, retired: { 'gpt-6.2-astra': 'gpt-6.2-astra' } }),
+      /retired\.gpt-6\.2-astra cannot map a model to itself/],
+    [JSON.stringify({ ...policy, retired: ['gpt-6.2-astra'] }),
+      /retired must be an object/],
+    [JSON.stringify({ ...policy, codingFirst: [{ agent: 'robot', share: 45, tiers: ['complex'] }] }),
+      /codingFirst\[0\] must be \{ agent, share, tiers\? \}/],
+    [JSON.stringify({ ...policy, codingFirst: [{ agent: 'codex', share: 0, tiers: ['complex'] }] }),
+      /codingFirst\[0\] must be \{ agent, share, tiers\? \}/],
+    [JSON.stringify({ ...policy, codingFirst: [{ agent: 'codex', share: 45, tiers: ['imaginary'] }] }),
+      /codingFirst\[0\]\.tiers must be a non-empty list of known tier names/],
+    [JSON.stringify({ ...policy, codingFirst: [{ agent: 'codex', share: 60, tiers: ['complex'] }, { agent: 'gemini', share: 40, tiers: ['complex'] }] }),
+      /codingFirst shares at tier "complex" total 100%, which must be below 100/],
+    [JSON.stringify({ ...policy, codingFirst: [{ agent: 'codex', share: 30, tiers: ['complex'] }, { agent: 'codex', share: 20, tiers: ['complex'] }] }),
+      /codingFirst pins codex more than once at tier "complex"/],
   ]) {
     fs.writeFileSync(path.join(copy, 'policy.json'), content);
     const result = spawnSync(process.execPath, [cli, 'start', run.id, 'bad', '--agent', 'claude', '--why', 'Policy regression',
@@ -335,12 +353,12 @@ test('a delegated task never starts a stronger tier than its own, on either agen
   }
   const as = (task) => ({ AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: parent.id, AGENT_ORCH_TASK: task });
   const cases = [
-    ['luna', 'claude', 'standard', 2, 'codex light (gpt-6-luna)'],
-    ['luna', 'codex', 'standard', 2, 'codex light (gpt-6-luna)'],
+    ['luna', 'claude', 'standard', 2, 'codex light (gpt-6.3-astra low)'],
+    ['luna', 'codex', 'standard', 2, 'codex light (gpt-6.3-astra low)'],
     ['luna', 'claude', 'light', 0],
-    ['sol', 'claude', 'complex', 2, 'codex strong (gpt-6.2-sol)'],
+    ['sol', 'claude', 'complex', 2, 'codex strong (gpt-6.3-astra medium)'],
     ['sol', 'claude', 'standard', 0],
-    ['opus', 'claude', 'frontier', 2, 'claude complex (claude-opus-5-5)'],
+    ['opus', 'claude', 'frontier', 2, 'claude complex (claude-opus-5-5 xhigh)'],
     ['opus', 'codex', 'complex', 0],
   ];
   for (const [caller, agent, tier, code, own] of cases) {

@@ -21,7 +21,7 @@ import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
-import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, strongerThan, tierText } from "../policy.mjs";
+import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, strongerThan, tierText } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
@@ -166,13 +166,29 @@ function endedSince(since, latest) {
 // ones, with this attempt's brief and folder, and without the session it resumed (the caller adds
 // the one to resume). Every other option is kept as it was: model, effort, timeout, sandbox,
 // network, permission rules, and what was passed after `--`.
+function flagValue(argv, flag) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === flag && i + 1 < argv.length) return argv[i + 1];
+    if (argv[i].startsWith(`${flag}=`)) return argv[i].slice(flag.length + 1);
+  }
+  return null;
+}
+
 const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow-write", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
-function rebaseRelayArgs(argv, brief, outDir, override = null) {
+function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   const out = [];
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i];
     if (word === "--resume-last" || word.startsWith("--session=")) continue;
     if (override && (word.startsWith("--model=") || word.startsWith("--effort="))) continue;
+    if (word.startsWith("--model=")) {
+      out.push(`--model=${resolveModel(word.slice("--model=".length), policy)}`);
+      continue;
+    }
+    if (word.startsWith("--subagent-model=")) {
+      out.push(`--subagent-model=${resolveModel(word.slice("--subagent-model=".length), policy)}`);
+      continue;
+    }
     if (!VALUE_FLAGS.has(word)) {
       out.push(word);
       continue;
@@ -180,7 +196,11 @@ function rebaseRelayArgs(argv, brief, outDir, override = null) {
     const value = argv[++i];
     if (word === "--session") continue;
     if (override && (word === "--model" || word === "--effort")) continue;
-    out.push(word, word === "--brief" ? brief : word === "--out-dir" ? outDir : value);
+    const nextValue = word === "--brief" ? brief
+      : word === "--out-dir" ? outDir
+      : (word === "--model" || word === "--subagent-model") ? resolveModel(value, policy)
+      : value;
+    out.push(word, nextValue);
   }
   if (override?.model) {
     out.push("--model", override.model);
@@ -346,14 +366,16 @@ function prepareStart(args, extra = {}) {
   let escalation = automatic?.note || null;
   const tierArgs = automatic?.tier ? { ...args, tier: automatic.tier } : args;
   let choice;
+  let policy = null;
   let persistent = false;
   if (isCoordinator) {
     const resolved = launcherClaudeModel(run);
     if (!resolved.ok) refuse(resolved.reason, 2);
-    choice = { tier: null, model: resolved.model, effort: resolved.effort };
+    try { policy = readPolicy(); } catch {}
+    choice = { tier: null, model: resolveModel(resolved.model, policy), effort: resolved.effort };
   } else {
     try {
-      const policy = loadPolicy();
+      policy = loadPolicy();
       if (args.persistent && !tierArgs.tier && !prevTier && !Object.values(policy[key]?.tiers || {}).some((t) => Boolean(t.persistent))) {
         refuse(persistentRefusal(key, null, policy), 2);
       }
@@ -381,9 +403,15 @@ function prepareStart(args, extra = {}) {
   }
   const { tier } = choice;
   // A resume that keeps the relay's arguments keeps the model and effort they name, except for a
-  // coordinator, whose model and effort are always resolved fresh from the main session's transcript.
+  // coordinator (resolved fresh from the main session's transcript) and a retired model (replaced
+  // with the tier's current model and effort, or its `retired` map target when no tier applies).
   const keep = Array.isArray(args.relayFrom) && args.relayFrom.includes("--brief") && args.relayFrom.includes("--out-dir") && sameAgent;
-  const { model, effort } = keep && !isCoordinator ? { model: prev.model ?? choice.model, effort: prev.effort ?? null } : choice;
+  const relayModel = keep ? flagValue(args.relayFrom, "--model") : null;
+  const rawModel = keep && !isCoordinator ? (prev.model ?? relayModel ?? choice.model) : choice.model;
+  const rawRetired = Boolean((rawModel && resolveModel(rawModel, policy) !== rawModel)
+    || (relayModel && resolveModel(relayModel, policy) !== relayModel));
+  const model = rawRetired ? (choice.model || resolveModel(rawModel, policy)) : resolveModel(rawModel, policy);
+  const effort = keep && !isCoordinator && !rawRetired ? (prev.effort ?? null) : choice.effort;
   if (!isCoordinator && !escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
   if (!isCoordinator) refuseStronger(key, tier);
   const callerHasSession = passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
@@ -473,7 +501,7 @@ function prepareStart(args, extra = {}) {
     if (isCoordinator) {
       const fresh = launcherClaudeModel(run);
       if (!fresh.ok) refuse(fresh.reason, 2);
-      launchModel = fresh.model;
+      launchModel = resolveModel(fresh.model, policy);
       launchEffort = fresh.effort;
     }
 
@@ -529,7 +557,9 @@ function prepareStart(args, extra = {}) {
       throw error;
     }
 
-    const relayArgs = keep ? rebaseRelayArgs(args.relayFrom, brief, outDir, isCoordinator ? { model: launchModel, effort: launchEffort } : null) : ["--brief", brief, "--cd", cd, "--out-dir", outDir];
+    const relayArgs = keep
+      ? rebaseRelayArgs(args.relayFrom, brief, outDir, isCoordinator || rawRetired || launchModel !== rawModel ? { model: launchModel, effort: launchEffort } : null, policy)
+      : ["--brief", brief, "--cd", cd, "--out-dir", outDir];
     if (!keep) {
       if (readOnly) relayArgs.push("--read-only");
       if (noEdit) relayArgs.push("--no-edit");
@@ -554,13 +584,19 @@ function prepareStart(args, extra = {}) {
     // The orch task that runs this `start` is the parent this attempt reports to (finish-notice.mjs).
     // The record is ready before the relay starts, so that a resume can record both at once.
     const startedBy = startedByCaller(run, id);
+    const recordAttemptModels = isCoordinator || Boolean(prev.attemptModels) || Boolean(prev.attempt && prev.model && prev.model !== launchModel);
+    const priorAttemptModels = recordAttemptModels ? {
+      ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.model]).filter(([, m]) => m)),
+      ...(prev.attempt && prev.model ? { [prev.attempt]: prev.model } : {}),
+      ...(prev.attemptModels || {}),
+    } : null;
     const task = {
       ...prev,
       ...(isCoordinator ? {
         coordinator: true,
-        attemptModels: { ...(prev.attemptModels || {}), [attempt]: launchModel },
         ...(launchEffort || prev.attemptEfforts ? { attemptEfforts: { ...(prev.attemptEfforts || {}), [attempt]: launchEffort || null } } : {}),
       } : {}),
+      ...(recordAttemptModels ? { attemptModels: { ...priorAttemptModels, [attempt]: launchModel } } : {}),
       agent: key,
       tier,
       model: launchModel,
@@ -860,9 +896,10 @@ function stripCeilings(env) {
 function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = false, attempt = null, clearCeilings = false, clearEffortEnv = false } = {}) {
   const log = path.join(outDir, "relay.log");
   const base = clearCeilings ? stripCeilings({ ...process.env }) : { ...process.env };
+  let merged = { ...base, ...env };
+  try { merged = resolveRetiredEnv(merged, readPolicy()); } catch {}
   const childEnv = {
-    ...base,
-    ...env,
+    ...merged,
     AGENT_ORCH_HEAVY_ACTIVE: undefined, // A new agent needs its own heavy admissions.
     AGENT_ORCH_DEPTH: String(delegateDepth() + 1),
     AGENT_ORCH_RUN: run.id,

@@ -2,7 +2,7 @@
 // and model"), and print a ready `--why` line.
 import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
-import { loadPolicy, tierText } from "../policy.mjs";
+import { codingFirstFor, loadPolicy, tierText } from "../policy.mjs";
 import { listRuns } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats } from "../stats.mjs";
 import { die, emit } from "../util.mjs";
@@ -135,16 +135,26 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       || b.capability - a.capability
       || (a.costPerAccepted ?? Infinity) - (b.costPerAccepted ?? Infinity)
       || a.agent.localeCompare(b.agent));
-    // policy.json `codingFirst` (the user's choice): for coding work at the Neon tiers that agent
-    // ranks first whatever the scores, and takes `share` percent of the tasks; the others keep
-    // their order by score and split the rest in the usual proportions.
-    const first = CODING_TYPES.has(type) && GEMINI_CODING_TIERS.has(tier) ? policy.codingFirst : null;
-    const at = first ? ranked.findIndex((c) => c.agent === first.agent) : -1;
-    if (at >= 0) ranked.unshift(...ranked.splice(at, 1));
-    pinned = at >= 0 ? first.agent : null;
-    const rest = ranked.slice(pinned ? 1 : 0).map((_, i) => SHARES[Math.min(i, SHARES.length - 1)]);
+    // policy.json `codingFirst` (the user's choice): for coding work, each pinned agent for this
+    // tier ranks first in order with its stated weight; unpinned agents present split 100 minus the
+    // weights of all agents pinned at this tier (present or not) in the usual proportions, and
+    // everything scales to 100%.
+    const pinnedEntries = CODING_TYPES.has(type) ? codingFirstFor(policy, tier) : [];
+    const pinnedWeight = pinnedEntries.reduce((n, entry) => n + entry.share, 0);
+    const presentPinned = [];
+    for (const entry of pinnedEntries) {
+      const at = ranked.findIndex((c) => c.agent === entry.agent);
+      if (at >= 0) presentPinned.push({ candidate: ranked.splice(at, 1)[0], share: entry.share });
+    }
+    if (presentPinned.length) ranked.unshift(...presentPinned.map((p) => p.candidate));
+    pinned = presentPinned.map((p) => p.candidate.agent);
+    const rest = ranked.slice(presentPinned.length).map((_, i) => SHARES[Math.min(i, SHARES.length - 1)]);
     const restTotal = rest.reduce((a, b) => a + b, 0);
-    const weights = pinned ? [first.share, ...rest.map((w) => (w / restTotal) * (100 - first.share))] : rest;
+    const restShare = 100 - pinnedWeight;
+    const weights = [
+      ...presentPinned.map((p) => p.share),
+      ...(restTotal > 0 ? rest.map((w) => (w / restTotal) * restShare) : []),
+    ];
     const total = weights.reduce((a, b) => a + b, 0);
     shared = ranked.map((c, i) => ({ ...c, sharePct: Math.round((weights[i] / total) * 100), behind: c.finished / weights[i], order: i }));
   }
@@ -159,7 +169,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
     winner = records.find((c) => c.agent === next.agent);
     const list = shared.map((c) => `${c.agent} ${c.sharePct}% (score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
-    why = `${winner.agent} ${tier}: its turn among the agents ranked for ${type} work by benchmark and record${pinned ? ` (${pinned} first for coding, by the user's choice)` : ""}: ${list}`;
+    why = `${winner.agent} ${tier}: its turn among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first for coding, by the user's choice)` : ""}: ${list}`;
   } else if (alternate) {
     const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;
@@ -206,10 +216,10 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     }
   }
 
-  const scoreOf = (agent) => shared?.find((c) => c.agent === agent);
-  const candidates = records.map(({ agent, tier: t, model, finished, firstTryPct, costPerAccepted, capability }) => ({
+  const ordered = shared || records;
+  const candidates = ordered.map(({ agent, tier: t, model, finished, firstTryPct, costPerAccepted, capability, score, sharePct }) => ({
     agent, tier: t, model, finished, firstTryPct, costPerAccepted, ...(capability !== null ? { capability } : {}),
-    ...(scoreOf(agent) ? { score: scoreOf(agent).score, sharePct: scoreOf(agent).sharePct } : {}),
+    ...(score !== undefined ? { score, sharePct } : {}),
   }));
   return {
     ok: true,
@@ -235,7 +245,7 @@ export function cmdPick(args) {
   const since = sinceDuration(args.since);
   const cutoff = Date.now() - since;
   const runs = listRuns().filter((run) => Date.parse(run.createdAt) >= cutoff);
-  const { byAgentTierType } = taskStats(runs);
+  const { byAgentTierType } = taskStats(runs, { policy, currentTierOnly: true });
   const choice = chooseAgent({
     type: args.type,
     tier: args.tier,

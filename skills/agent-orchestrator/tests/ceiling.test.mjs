@@ -71,7 +71,7 @@ test('a Codex caller bounds the command effort as well as the model rank', async
   const child = await f.newRun('child', env);
   const inherited = await command(f, child, 'default', [], env);
   assert.equal(inherited.task.maxTier, 'light');
-  assert.equal(inherited.vars.AGENT_ORCH_MAX_EFFORT, 'medium');
+  assert.equal(inherited.vars.AGENT_ORCH_MAX_EFFORT, policy.codex.tiers.light.effort);
 });
 
 test('invalid ceiling names and a ceiling on a modeled task are refused', async (t) => {
@@ -111,7 +111,9 @@ test('rank comparisons and effort limits are independent', () => {
   assert.equal(ceilingEnv('standard', {}).ANTHROPIC_DEFAULT_HAIKU_MODEL, policy.claude.tiers.light.model);
   assert.throws(() => boundedModel('claude', 'standard', { AGENT_ORCH_MAX_EFFORT: 'invalid' }), /unknown effort ceiling/);
   assert.equal(ceilingFor('complex').codex.model, policy.codex.tiers.complex.model);
-  assert.equal(modelExceedsCeiling('codex', policy.codex.tiers.strong.model, 'standard'), true);
+  assert.equal(modelExceedsCeiling('codex', policy.codex.tiers.strong.model, 'light', policy, policy.codex.tiers.strong.effort), true);
+  assert.equal(modelExceedsCeiling('codex', policy.codex.tiers.strong.model, 'standard', policy, policy.codex.tiers.strong.effort), true);
+  assert.equal(modelExceedsCeiling('codex', policy.codex.tiers.standard.model, 'standard', policy, policy.codex.tiers.standard.effort), false);
   assert.equal(modelExceedsCeiling('claude', policy.claude.tiers.standard.model, 'standard'), false);
   assert.equal(modelExceedsCeiling('claude', 'unrecognized-model', 'standard'), false);
   assert.equal(modelExceedsCeiling('claude', policy.claude.tiers.complex.model, null), false);
@@ -235,7 +237,7 @@ test('command ceilings include agent-env values without raising its cheaper choi
   const child = await f.newRun('child', caller);
   const delegated = (await command(f, child, 'inherited-env', [], caller)).vars;
   assert.equal(delegated.ANTHROPIC_MODEL, policy.claude.tiers.light.model);
-  assert.equal(delegated.CLAUDE_CODE_EFFORT_LEVEL, 'medium');
+  assert.equal(delegated.CLAUDE_CODE_EFFORT_LEVEL, policy.codex.tiers.light.effort);
 });
 
 test('modeled starts lower tier and explicit effort to the inherited effort ceiling', async (t) => {
@@ -250,10 +252,10 @@ test('modeled starts lower tier and explicit effort to the inherited effort ceil
     const { argv } = readJson(path.join(task.outDir, 'invocation.json'));
     assert.equal(argv[argv.indexOf('--effort') + 1], 'medium');
   }
-  const lower = await f.start(run, 'already-medium', { agent: 'codex', flags: ['--tier', 'light'],
+  const lower = await f.start(run, 'already-low', { agent: 'codex', flags: ['--tier', 'light'],
     env: { AGENT_ORCH_MAX_EFFORT: 'high' } });
-  await f.finished(run, 'already-medium');
-  assert.equal(lower.effort, 'medium');
+  await f.finished(run, 'already-low');
+  assert.equal(lower.effort, policy.codex.tiers.light.effort);
 });
 
 test('modeled effort ceilings also lower native overrides from the merged environment', async (t) => {

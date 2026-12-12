@@ -135,8 +135,12 @@ function taskItems(runs) {
     if (!task) continue;
     const results = attemptResults(dir, task);
     const row = outcome(run, task, dir, results);
+    const firstModel = results[1]?.model || task.attemptModels?.[1] || (task.attempt === 1 ? task.model : null) || null;
+    const firstEffort = results[1]?.effort || (task.attempt === 1 && (!firstModel || task.model === firstModel) ? task.effort : null) || null;
     items.push({ ...baseItem(task, results[1]), modelLabel: modelLabel(task),
+      currentTier: task.coordinator ? "coordinator" : task.tier || "unknown",
       tier: task.coordinator ? "coordinator" : task.attemptTiers?.[1] || task.tier || "unknown",
+      firstModel, firstEffort,
       // Older records may hold the retired "babysit" plan type; treat them as ordinary tasks.
       type: (TASK_TYPES.includes(task.plan?.type) ? task.plan.type : null) || (task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"),
       integrated: Number(Boolean(task.integratedAt) || row.phase === "integrated"),
@@ -148,17 +152,20 @@ function taskItems(runs) {
   return items;
 }
 
-export function taskStats(runs) {
+export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false } = {}) {
   const items = taskItems(runs);
-  const policy = loadPolicy();
   const rank = ({ agent, tier }) => {
     const tiers = policy[agent]?.tiers || {};
     return tiers[tier]?.rank ?? (Object.keys(tiers).includes(tier) ? Object.keys(tiers).indexOf(tier) + 1 : Infinity);
   };
-  const byAgentTierType = group(items, ({ agent, tier, type }) => ({ agent, tier, type }))
+  const tierItems = currentTierOnly
+    ? items.filter((item) => item.firstModel
+      && tierRunning(policy, item.agent, item.firstModel, item.firstEffort, item.tier === "unknown" ? null : item.tier) === item.tier)
+    : items;
+  const byAgentTierType = group(tierItems, ({ agent, tier, type }) => ({ agent, tier, type }))
     .sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
       || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
-  return { byAgent: group(items, ({ agent, modelLabel }) => ({ agent, modelLabel })),
+  return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
     byType: group(items, ({ type }) => ({ type })), byAgentTierType };
 }
 
@@ -171,17 +178,32 @@ export const EVIDENCE_DAYS = 30;
 // Fewer finished tasks than this say too little about a tier to show a rate.
 export const EVIDENCE_MIN_TASKS = 5;
 
-// The tier of `agent` that runs `model`: the one tier with that model, or, when several tiers
-// share it, the one with that effort. null when no tier, or more than one, fits.
-function tierRunning(policy, agent, model, effort) {
+// Deliberately counts ONLY tasks whose first attempt ran a tier's current model and effort:
+// when a tier's model or effort changes (for example Codex light moving from gpt-6-luna to
+// gpt-6.3-astra), older-model tasks return null here so the tier's measured budget (`cost`),
+// per-tier figures (`agents`, `--tier` error) and `pick` records fall back to the default budget
+// and public benchmark until 5 tasks finish on the new model and effort. Older tasks remain in
+// `stats` under their own model label and price as baselines.
+// When several tiers share both model and effort (such as Codex light and standard), `recordedTier`
+// disambiguates them; when a recorded tier disagrees with the tier running `(model, effort)`,
+// returns null so tasks from one tier cannot pollute another after an effort change.
+function effortFits(tier, effort) {
+  if (!tier.effort) return true;
+  if (tier.effort === effort) return true;
+  return Array.isArray(tier.efforts) && tier.efforts.includes(effort);
+}
+
+function tierRunning(policy, agent, model, effort, recordedTier = null) {
   const named = Object.entries(policy[agent]?.tiers || {}).filter(([, tier]) => tier.model === model);
-  if (named.length === 1) return named[0][0];
-  if (effort === "persistent") {
-    const p = named.filter(([, tier]) => Boolean(tier.persistent));
-    if (p.length === 1) return p[0][0];
+  if (named.length === 1) {
+    const [name, tier] = named[0];
+    if (recordedTier && name !== recordedTier) return null;
+    return effort == null || effortFits(tier, effort) ? name : null;
   }
-  const same = named.filter(([, tier]) => (tier.effort ?? null) === (effort ?? null));
-  return same.length === 1 ? same[0][0] : null;
+  const same = named.filter(([, tier]) => effortFits(tier, effort ?? null) && (tier.effort ?? null ? effort != null : effort == null));
+  if (same.length === 1) return !recordedTier || same[0][0] === recordedTier ? same[0][0] : null;
+  if (recordedTier && same.some(([name]) => name === recordedTier)) return recordedTier;
+  return null;
 }
 
 // One entry per policy tier, in policy order (claude, codex, then gemini, lightest first), from the
@@ -194,7 +216,7 @@ export function tierSummary(items, policy) {
   for (const agent of POLICY_AGENTS) {
     for (const tier of Object.keys(policy[agent]?.tiers || {})) {
       const mine = items.filter(({ first }) => first && first.agent === agent
-        && (first.model ? tierRunning(policy, agent, first.model, first.effort) : first.tier) === tier);
+        && (first.model ? tierRunning(policy, agent, first.model, first.effort, first.tier) : first.tier) === tier);
       const accepted = mine.filter((item) => item.accepted);
       const reviewed = mine.filter((item) => item.reviewed);
       const acceptedFirst = reviewed.filter((item) => item.firstAttemptAccepted).length;
@@ -261,11 +283,18 @@ function newestFileTime(dir) {
 // (`attemptTiers`, which a task from before that record lacks), else a one-attempt task's own
 // record, else the attempt's event log, whose model a Claude log names and a Codex log does not.
 function firstRan(task, result, summary) {
-  if (result?.model) return { model: result.model, effort: result.effort || null, tier: null };
-  const tier = task.attemptTiers?.[1];
-  if (typeof tier === "string" && tier) return { model: null, effort: null, tier };
-  if (task.attempt === 1) return { model: task.model || null, effort: task.effort || null, tier: task.tier || null };
-  return { model: summary.model || null, effort: summary.effort || null, tier: null };
+  const recordedTier = typeof task.attemptTiers?.[1] === "string" && task.attemptTiers[1]
+    ? task.attemptTiers[1]
+    : (task.attempt === 1 && typeof task.tier === "string" && task.tier ? task.tier : null);
+  if (result?.model) {
+    const effort = result.effort || summary?.effort || (task.attempt === 1 && task.model === result.model ? task.effort : null) || null;
+    return { model: result.model, effort, tier: recordedTier };
+  }
+  const recordedModel = task.attemptModels?.[1] || (task.attempt === 1 ? task.model : null) || summary?.model || null;
+  const recordedEffort = summary?.effort || (task.attempt === 1 && (!recordedModel || task.model === recordedModel) ? task.effort : null) || null;
+  if (recordedModel) return { model: recordedModel, effort: recordedEffort, tier: recordedTier };
+  if (recordedTier) return { model: null, effort: null, tier: recordedTier };
+  return { model: null, effort: null, tier: null };
 }
 
 // The tier summary reads far less of a task than `stats` does: its verdict, how its first attempt
@@ -320,7 +349,7 @@ function statKey(file) {
 // their own. A task that finished before the window keeps only its time, so that the file holds
 // no record of work the summary no longer counts. A task whose last attempt still runs is not kept.
 const EVIDENCE_CACHE = path.join(STATE_ROOT, "tier-evidence.json");
-const EVIDENCE_VERSION = 4;
+const EVIDENCE_VERSION = 6;
 
 // The tier summary over the tasks that finished in the last EVIDENCE_DAYS days, in every run (an old
 // run may hold a task that finished today). null when it cannot be read: callers then print no

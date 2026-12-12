@@ -113,10 +113,10 @@ prefer an agent because it is the CLI you run in, and none is the default.
   its model's public benchmark to start with, giving way to its own first-try record here as that
   grows. The best score gets 50% of the tasks, the next 30%, the last 20%, whatever the cost; `pick`
   names whose turn it is.
-- **Gemini Neon for coding.** For implementation, debugging and code review at `strong` or `complex`,
-  Gemini 4 Neon ranks first, above Claude Opus and Codex sol or astra, and takes 60% of the tasks
-  (the user's choice, `codingFirst` in `policy.json`); the others split the rest by score. Never
-  Gemini for live web research (Codex only), `frontier` work, or `--offline` (`references/tiers.md`).
+- **Pinned coding shares.** For implementation, debugging and code review (`codingFirst` in
+  `policy.json`, user's choice): at `complex`, Codex astra takes 45%, Gemini Neon 40%, Claude Opus
+  15%; at `strong`, Neon takes 60% and the others split 40% by score. Never Gemini for live web
+  research (Codex only), `frontier` work, or `--offline` (`references/tiers.md`).
 - `$ORCH pick --type <type> --tier <tier>` applies this rule and prints the `--why`.
 - **Weigh cost against complexity.** The table sets the lowest tier the task's complexity allows
   (costly or subtle mistakes need `complex`). At or above it, take the tier and agent with the lowest
@@ -130,9 +130,9 @@ prefer an agent because it is the CLI you run in, and none is the default.
 
 | The task | Tier |
 | --- | --- |
-| Mechanical steps with nothing to judge: run tests or gates and report, fetch CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merge or enqueue; inventories, summaries, reproducing a bug from given steps, mechanical edits | `light` (Gemini: Hydrogen) |
-| Small judgment calls: a change or test from a clear spec in 1 to 5 files, follow-on fixes, lint or type fixes, docs and config edits; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; status reports; a first review of a small diff | `standard` (Gemini: Hydrogen); `strong` for bounded work that needs more judgment (reviews of medium diffs, debugging in a known area; live web research: Codex only): Claude Opus `high`, Codex sol, Gemini Neon |
-| **Any** of: implementation across several modules or more than about 5 files, or an interface other code depends on; costly or subtle mistakes (concurrency, security or authentication, data migrations or schemas, billing, performance-critical paths, integration between systems); a large, unfamiliar subsystem; an independent review of a large or risky diff; a failed `standard` attempt | `complex` (Gemini: Neon) |
+| Mechanical steps with nothing to judge: run tests or gates and report, fetch CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merge or enqueue; inventories, summaries, reproducing a bug from given steps, mechanical edits | `light` (Codex: astra `low`, Gemini: Hydrogen) |
+| Small judgment calls: a change or test from a clear spec in 1 to 5 files, follow-on fixes, lint or type fixes, docs and config edits; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; status reports; a first review of a small diff | `standard` (Codex: astra `low`, Gemini: Hydrogen); `strong` for bounded work that needs more judgment (reviews of medium diffs, debugging in a known area; live web research: Codex only): Claude Opus `high`, Codex astra `medium`, Gemini Neon |
+| **Any** of: implementation across several modules or more than about 5 files, or an interface other code depends on; costly or subtle mistakes (concurrency, security or authentication, data migrations or schemas, billing, performance-critical paths, integration between systems); a large, unfamiliar subsystem; an independent review of a large or risky diff; a failed `standard` attempt | `complex` (Codex: astra `high`, Gemini: Neon) |
 | Design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed `complex` attempt. Never routine or mechanical work, small reviews or waiting. Read `references/tiers.md` before you choose it | Claude `frontier` (`--effort medium` for less hard work) |
 | A review, verification or second opinion of another agent's work | An agent other than the author: `standard` for a small diff, `strong` for a larger fast pass, `complex` for a shared module or `--full` risky diff, `frontier` when the review itself is difficult |
 

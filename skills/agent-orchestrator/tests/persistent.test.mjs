@@ -53,25 +53,33 @@ test('policy.json validates persistent spec on codex tiers only', () => {
   };
   assert.match(policyProblems(badVer).join('\n'), /codex\.tiers\.complex\.persistent must be \{ minCli: "X\.Y\.Z" \}/);
 
-  // Even when strong and complex share the same model id, persistent is allowed by policy marker only (complex), and stats count persistent under complex.
+  // Even when strong and complex share the same model id, persistent is allowed by policy marker only (complex),
+  // and persistent tasks do not count as ordinary complex tasks in tierSummary.
   const sharedModelPolicy = {
     ...policy,
     codex: {
       ...policy.codex,
       tiers: {
         ...policy.codex.tiers,
-        strong: { ...policy.codex.tiers.strong, model: 'gpt-6.3-astra', effort: 'low' },
+        strong: { ...policy.codex.tiers.strong, model: 'gpt-6.3-astra', effort: 'medium' },
         complex: { ...policy.codex.tiers.complex, model: 'gpt-6.3-astra', effort: 'high', persistent: { minCli: '0.177.1' } },
       },
     },
   };
   assert.equal(persistentRefusal('codex', 'complex', sharedModelPolicy), null);
   assert.match(persistentRefusal('codex', 'strong', sharedModelPolicy), /codex strong does not/);
-  const summary = tierSummary([{
-    first: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent', tier: 'complex' },
-    accepted: true, reviewed: true, firstAttemptAccepted: true, tokensIn: 1000, costUsd: 1, firstMs: 1000,
-  }], sharedModelPolicy);
+  const summary = tierSummary([
+    {
+      first: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent', tier: 'complex' },
+      accepted: true, reviewed: true, firstAttemptAccepted: true, tokensIn: 1000, costUsd: 500, firstMs: 1000,
+    },
+    {
+      first: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', tier: 'complex' },
+      accepted: true, reviewed: true, firstAttemptAccepted: true, tokensIn: 1000, costUsd: 10, firstMs: 1000,
+    },
+  ], sharedModelPolicy);
   assert.equal(summary.find((e) => e.agent === 'codex' && e.tier === 'complex').tasks, 1);
+  assert.equal(summary.find((e) => e.agent === 'codex' && e.tier === 'complex').costPerAccepted, 10);
   assert.equal(summary.find((e) => e.agent === 'codex' && e.tier === 'strong').tasks, 0);
 });
 
@@ -514,4 +522,190 @@ test('a Codex sub-agent rollout with persistent effort does not stay running pas
   assert.match(subLine, /\bcompleted\b/);
   assert.doesNotMatch(subLine, /\brunning\b/);
   assert.doesNotMatch(subLine, /persistent · quiet/);
+});
+
+test('later attempts of a retired persistent task upgrade the model and stay on effort persistent across resume, rework, retry, park wake, and steer', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const PATH = fakeCodexPath(f, `codex-cli ${minCli}`);
+  const OLD_MODEL = 'gpt-6.2-astra';
+  const attemptDir = (id, n) => path.join(run.dir, 'tasks', id, `attempt-${n}`);
+  const val = (argv, flag) => argv[argv.indexOf(flag) + 1];
+  const stampRetired = (id) => {
+    const file = f.taskFile(run, id);
+    const task = readJson(file);
+    const argv = (task.argv || []).map((w) => (w === codexComplexModel ? OLD_MODEL : w));
+    writeJson(file, { ...task, model: OLD_MODEL, argv });
+    const resFile = path.join(task.outDir, 'result.json');
+    if (fs.existsSync(resFile)) writeJson(resFile, { ...readJson(resFile), model: OLD_MODEL });
+  };
+
+  // 1) Resume
+  await f.start(run, 'ret-resumed', { agent: 'codex', flags: ['--tier', 'complex', '--persistent', '--read-only'], env: { PATH } });
+  await f.finished(run, 'ret-resumed');
+  stampRetired('ret-resumed');
+  const resumed = await f.json(['start', run.id, 'ret-resumed', '--agent', 'codex', '--brief', f.brief('ret-resumed-2'), '--', '--session', 'fixture-codex'], { env: { PATH } });
+  await f.finished(run, 'ret-resumed');
+  assert.equal(resumed.model, codexComplexModel);
+  assert.equal(resumed.effort, 'persistent');
+  assert.equal(resumed.persistent, true);
+  const resArgv = readJson(path.join(resumed.outDir, 'invocation.json')).argv;
+  assert.equal(val(resArgv, '--model'), codexComplexModel);
+  assert.equal(val(resArgv, '--effort'), 'persistent');
+
+  // 2) Rework
+  const wt = await f.json(['worktree', run.id, 'ret-reworked']);
+  await f.start(run, 'ret-reworked', { agent: 'codex', flags: ['--tier', 'complex', '--persistent', '--cd', wt.path], env: { PATH } });
+  await f.finished(run, 'ret-reworked');
+  fs.writeFileSync(path.join(wt.path, 'draft.txt'), 'draft\n');
+  stampRetired('ret-reworked');
+  await f.start(run, 'review-ret', {
+    agent: 'claude',
+    flags: ['--tier', 'standard', '--read-only'],
+    config: { finalMessage: 'One issue.\n\nVERDICT: changes\n```orch-result\n{"outcome":"done","changed":[],"checks":[],"decisions":[],"unresolved":["fix draft.txt"]}\n```' },
+    env: { PATH },
+  });
+  await f.finished(run, 'review-ret');
+  writeJson(f.taskFile(run, 'review-ret'), { ...readJson(f.taskFile(run, 'review-ret')), reviews: { task: 'ret-reworked', attempt: 1, round: 1 } });
+  const reworked = await f.json(['rework', run.id, 'ret-reworked', '--from', 'review-ret'], { env: { PATH } });
+  await f.finished(run, 'ret-reworked');
+  assert.equal(reworked.started.model, codexComplexModel);
+  assert.equal(reworked.started.effort, 'persistent');
+  assert.equal(reworked.started.persistent, true);
+  const rewArgv = readJson(path.join(reworked.started.outDir, 'invocation.json')).argv;
+  assert.equal(val(rewArgv, '--model'), codexComplexModel);
+  assert.equal(val(rewArgv, '--effort'), 'persistent');
+
+  // 3) Automatic retry
+  await f.start(run, 'ret-retry', {
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--persistent', '--read-only'],
+    config: { status: 'failed', error: 'HTTP 503 provider unavailable' },
+    env: { PATH },
+  });
+  await f.finished(run, 'ret-retry');
+  stampRetired('ret-retry');
+  const waited = await f.json(['wait', run.id, 'ret-retry', '--timeout', '10s'], { env: { PATH } });
+  assert.equal(waited.tasks.find((r) => r.id === 'ret-retry').attempt, 2);
+  const retTask = readJson(f.taskFile(run, 'ret-retry'));
+  assert.equal(retTask.model, codexComplexModel);
+  assert.equal(retTask.effort, 'persistent');
+  assert.equal(retTask.persistent, true);
+  const retryArgv = readJson(path.join(retTask.outDir, 'invocation.json')).argv;
+  assert.equal(val(retryArgv, '--model'), codexComplexModel);
+  assert.equal(val(retryArgv, '--effort'), 'persistent');
+
+  // 4) Park wake (relayFrom with retired model)
+  const PARKED = 'PARKED: waits for wake\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+  const parked = await f.start(run, 'ret-parked', {
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--persistent', '--read-only'],
+    config: { hold: true, finalMessage: PARKED },
+    env: { PATH },
+  });
+  await f.ready(parked);
+  const wakeFlag = path.join(f.root, 'ret-wake-now');
+  await f.command(['park-until', '--every', '30s', '--why', 'wake', '--', process.execPath, '-e', `process.exit(require("node:fs").existsSync(${JSON.stringify(wakeFlag)}) ? 0 : 1)`], {
+    env: { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'ret-parked', PATH },
+  });
+  const condFile = path.join(parked.outDir, 'park-until.json');
+  writeJson(condFile, { ...readJson(condFile), every: 500 });
+  f.release(parked);
+  await eventually(async () => {
+    const row = (await f.json(['status', run.id])).tasks.find((r) => r.id === 'ret-parked');
+    return row?.phase === 'parked' && row.parked.watcher === 'alive' ? row : null;
+  }, 'ret-parked did not park with a live watcher', 20_000);
+  stampRetired('ret-parked');
+  fs.writeFileSync(wakeFlag, 'go');
+  await eventually(async () => {
+    const row = (await f.json(['status', run.id])).tasks.find((r) => r.id === 'ret-parked');
+    return row?.attempt === 2 && row.state === 'completed' ? row : null;
+  }, 'ret-parked did not wake and complete on attempt 2', 20_000);
+  const parkedTask = readJson(f.taskFile(run, 'ret-parked'));
+  assert.equal(parkedTask.model, codexComplexModel);
+  assert.equal(parkedTask.effort, 'persistent');
+  assert.equal(parkedTask.persistent, true);
+  const parkArgv = readJson(path.join(attemptDir('ret-parked', 2), 'invocation.json')).argv;
+  assert.equal(val(parkArgv, '--model'), codexComplexModel);
+  assert.equal(val(parkArgv, '--effort'), 'persistent');
+
+  // 5) Steer interrupt (relayFrom with retired model)
+  const steered = await f.start(run, 'ret-steered', {
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--persistent', '--read-only'],
+    config: { hold: true },
+    env: { PATH },
+  });
+  await f.ready(steered);
+  stampRetired('ret-steered');
+  await f.command(['send', run.id, 'ret-steered', 'Stay persistent on current model.', '--steer'], {
+    env: { PATH, FAKE_RELAY_CONFIG: JSON.stringify({ hold: true }) },
+  });
+  await eventually(() => fs.existsSync(path.join(attemptDir('ret-steered', 2), 'ready')), 'ret-steered attempt 2 did not start');
+  const steeredTask = readJson(f.taskFile(run, 'ret-steered'));
+  assert.equal(steeredTask.model, codexComplexModel);
+  assert.equal(steeredTask.effort, 'persistent');
+  assert.equal(steeredTask.persistent, true);
+  const steerArgv = readJson(path.join(attemptDir('ret-steered', 2), 'invocation.json')).argv;
+  assert.equal(val(steerArgv, '--model'), codexComplexModel);
+  assert.equal(val(steerArgv, '--effort'), 'persistent');
+  f.release({ outDir: attemptDir('ret-steered', 2) });
+  await f.finished(run, 'ret-steered');
+});
+
+test('persistent tasks do not feed codex complex measured budget or pick record, while staying visible in stats', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const PATH = fakeCodexPath(f, `codex-cli ${minCli}`);
+
+  // 6 expensive accepted persistent implement tasks ($400+ each) + 1 ordinary complex task.
+  for (let i = 1; i <= 6; i++) {
+    const id = `persist-${i}`;
+    await f.start(run, id, {
+      agent: 'codex',
+      flags: ['--tier', 'complex', '--persistent', '--read-only'],
+      config: {
+        extraEvents: [{ type: 'turn.completed', usage: { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 10_000_000 } }],
+      },
+      env: { PATH },
+    });
+    await f.finished(run, id);
+    writeJson(f.taskFile(run, id), { ...readJson(f.taskFile(run, id)), plan: { type: 'implement' } });
+    await f.command(['accept', run.id, id, '--note', 'accepted persistent task']);
+  }
+
+  await f.start(run, 'ordinary', {
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--read-only'],
+    config: {
+      extraEvents: [{ type: 'turn.completed', usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 50_000 } }],
+    },
+    env: { PATH },
+  });
+  await f.finished(run, 'ordinary');
+  writeJson(f.taskFile(run, 'ordinary'), { ...readJson(f.taskFile(run, 'ordinary')), plan: { type: 'implement' } });
+  await f.command(['accept', run.id, 'ordinary', '--note', 'accepted ordinary task']);
+
+  // cost tier table counts only the 1 ordinary complex task (< 5 needed -> default budget, not $400+).
+  const costTable = await f.json(['cost']);
+  const complexTier = costTable.tiers.find((r) => r.agent === 'codex' && r.tier === 'complex');
+  assert.equal(complexTier.tasks, 1);
+  assert.equal(complexTier.costPerAccepted, null);
+  assert.equal(complexTier.budget, codexComplexBudget);
+
+  // Per-task cost budget for ordinary complex stays at the default ($15).
+  const ordCost = await f.json(['cost', run.id, 'ordinary']);
+  assert.equal(ordCost.budget, codexComplexBudget);
+
+  // pick excludes persistent tasks from codex complex's finished count and first-try record.
+  const pickJson = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  const codexCand = pickJson.candidates.find((c) => c.agent === 'codex');
+  assert.equal(codexCand.finished, 1);
+
+  // stats still shows persistent tasks in their own modelLabel row (separate from 6.3-astra high).
+  const statsJson = await f.json(['stats']);
+  const persistRow = statsJson.byAgent.find((g) => g.agent === 'codex' && g.modelLabel === '6.3-astra persistent');
+  const highRow = statsJson.byAgent.find((g) => g.agent === 'codex' && g.modelLabel === '6.3-astra high');
+  assert.equal(persistRow.tasks, 6);
+  assert.equal(highRow.tasks, 1);
 });

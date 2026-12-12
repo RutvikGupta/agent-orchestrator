@@ -32,7 +32,7 @@ The attention lane: decisions, failures, results awaiting review and silent task
 - **Held tasks**: a running write task with no new commit for 45 minutes (`AGENT_ORCH_HOLD_AFTER`, `0` turns it off) is flagged. `wait` returns it once, so you can split it, steer it or leave it.
 - **Coordinator tasks**: `start --coordinator` runs a background Claude task at the main session's level, on the main session's model, read again at each attempt. It plans, dispatches, reviews and integrates a whole job with several tasks while the main session stays free to answer you.
 - **Dispatch**: `dispatch` starts every ready task, up to 8 per run and the machine's limits on live agents and free memory. Each writer gets its own worktree and branch.
-- **Three agents, tiers by complexity**: Claude `light`, `standard`, `strong`, `complex` and `frontier`; Codex and Gemini 4 `light`, `standard`, `strong` and `complex`. `pick` shares tasks between agents by public benchmark and measured first-try record, with Gemini Neon first for coding. Each start records why. On Codex `complex`, opt-in `--persistent` (or `"persistent": true` in a plan) runs Codex Persistent mode for long, unsplittable tasks without flagging them silent or held while alive.
+- **Three agents, tiers by complexity**: Claude `light`, `standard`, `strong`, `complex` and `frontier`; Codex and Gemini 4 `light`, `standard`, `strong` and `complex`. `pick` shares tasks between agents by public benchmark and measured first-try record, with pinned coding shares at `strong` and `complex`. Each start records why. On Codex `complex`, opt-in `--persistent` (or `"persistent": true` in a plan) runs Codex Persistent mode for long, unsplittable tasks without flagging them silent or held while alive.
 - **Cost**: every task has a budget. `cost` and `stats` show cost per accepted task by agent, tier and task type.
 - **Command tasks and parking**: a command that only runs or waits needs no model (`start --agent command`). A task that must judge after a wait ends its turn with `park-until`, and a watcher with no model wakes it.
 - **Monitoring**: `wait` returns when a task finishes or needs you, `status` lists tasks, and `recover` summarizes a run after a restart.
@@ -307,7 +307,7 @@ flowchart TD
     N -->|"live web"| CX["Codex only"]
     N -->|"offline"| ND["Drop Gemini"]
     N -->|"neither"| Q{"Coding at strong or complex?"}
-    Q -->|"yes"| G["Gemini Neon first with 60%, the others split 25% and 15% by score"]
+    Q -->|"yes"| G["complex: Codex astra 45%, Gemini Neon 40%, Claude Opus 15%<br/>strong: Gemini Neon 60%, others 25% and 15% by score"]
     Q -->|"no"| SC["Score each agent: benchmark blended with its first-try record"]
     ND --> SC
     SC --> SH["Shares: best 50%, next 30%, last 20%"]
@@ -323,8 +323,9 @@ The tier table sets the lowest tier a task's complexity allows; at or above that
 per accepted task decides, never a bigger model for comfort. `pick --type <type> --tier <tier>` then
 chooses the agent: each agent's score blends its model's public benchmark with its own first-try
 acceptance on this kind of task, so the record takes over as it grows, and the agent furthest behind
-its share goes next. For coding at `strong` and `complex`, Gemini Neon ranks first by the user's choice
-(`codingFirst` in `policy.json`). Live web research is Codex only, `frontier` is Claude only, and
+its share goes next. For coding at `complex`, Codex astra ranks first (45%) and Gemini Neon second
+(40%), with Claude Opus taking 15%; at `strong`, Gemini Neon stays first (60%) — all by the user's
+choice (`codingFirst` in `policy.json`). Live web research is Codex only, `frontier` is Claude only, and
 `--offline` rules out Gemini.
 
 ### Independent review of a bigger pull request

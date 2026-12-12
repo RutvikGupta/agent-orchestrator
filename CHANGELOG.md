@@ -7,6 +7,19 @@
   persistent` to the Codex relay, carries over on follow-up attempts (resume, `rework`, retry, park
   wake), shows as persistent in `status`, `result`, `cost` and the dashboard, and is never flagged
   `silent` or `held` while its process is alive (`--timeout` and tier budget warnings still apply).
+- All four Codex tiers run `gpt-6.3-astra` (`light` and `standard` at `low`, `strong` at `medium`,
+  `complex` at `high`, replacing `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.2-astra`),
+  with `prices.json`, budgets and `policy.json` capability scores updated. `retired` in
+  `policy.json` retires all four older models (mapped to `gpt-6.3-astra`): validation refuses tiers
+  naming a retired model, and resumes, `rework`, automatic retries, park wakes, interrupts and
+  inherited ceilings replace them with the tier's current model and effort while finished tasks keep
+  their recorded model and pricing. `stats`, `status`, `cost` and `pick` tell all four Codex tiers
+  apart, attributing by the recorded tier when model and effort are shared (`light` vs `standard` on
+  `gpt-6.3-astra low`).
+- `codingFirst` in `policy.json` accepts a list of `{ agent, share, tiers? }` entries (the single
+  object stays valid). By the user's choice, coding work at `complex` pins Codex astra first (45%)
+  and Gemini Neon second (40%), with Claude Opus taking 15%; `strong` keeps Neon at 60%, and
+  missing candidates scale the remaining shares to 100%.
 - `park-until` takes `--pid PID` (repeatable) for the processes its condition depends on: when
   they are gone and the condition is still false, the task is woken at once and told so, instead
   of staying parked until `--for` runs out. A reused PID counts as gone (identity by start time);
