@@ -6,11 +6,49 @@ holds each tier's model, effort and one-line use.
 
 ## The models
 
-| Agent | `light` | `standard` | `strong` | `complex` | `frontier` |
-| --- | --- | --- | --- | --- | --- |
-| Claude | `claude-haiku-5-5`, `xhigh` | `claude-sonnet-5-5`, `xhigh` | `claude-opus-5-5`, `high` | `claude-opus-5-5`, `xhigh` | `claude-fable-5-2`, `high` (never above) |
-| Codex | `gpt-6.3-astra`, `low` | `gpt-6.3-astra`, `low` | `gpt-6.3-astra`, `medium` | `gpt-6.3-astra`, `high` | |
-| Gemini | `gemini-4-hydrogen`, `low` | `gemini-4-hydrogen`, `high` | `gemini-4-neon`, `medium` | `gemini-4-neon`, `high` | |
+Artificial Analysis Intelligence Index v5.0.2 and estimated minutes per index task, read from
+each model's page on 2026-12-11 at the effort shown. `policy.json` stores these as
+`capability.general` and `timePerTask`.
+
+| Agent | Tier | Model | Effort | Index | Minutes per index task |
+| --- | --- | --- | --- | ---: | ---: |
+| Claude | light | `claude-haiku-5-5` | xhigh | 35 | 9.8 |
+| Claude | standard | `claude-sonnet-5-5` | xhigh | 50 | 14.6 |
+| Claude | strong | `claude-opus-5-5` | high | 52 | 9.2 |
+| Claude | complex | `claude-opus-5-5` | xhigh | 58 | 15.5 |
+| Claude | frontier | `claude-fable-5-2` | high | 62 | 15.4 |
+| Codex | light | `gpt-6.3-astra` | low | 43 | 0.9 |
+| Codex | standard | `gpt-6.3-astra` | low | 43 | 0.9 |
+| Codex | strong | `gpt-6.3-astra` | medium | 57 | 2.3 |
+| Codex | complex | `gpt-6.3-astra` | high | 61 | 4.2 |
+| Gemini | light | `gemini-4-hydrogen` | low | 27 | 1.3 |
+| Gemini | standard | `gemini-4-hydrogen` | high | 51 | 7.8 |
+| Gemini | strong | `gemini-4-neon` | medium | 55 | 7.3 |
+| Gemini | complex | `gemini-4-neon` | high | 60 | 13.5 |
+
+Fable defaults to `high` and never goes above it. At `medium` it scores 56 and takes an
+estimated 6.8 minutes per index task. Astra has no published time at `max` or `persistent`.
+
+The public time is a weighted estimate. Artificial Analysis divides each benchmark's answer
+and reasoning tokens per task by API output speed, then weights the results as in the index.
+It did not time a run. An index task differs from the work we give an agent.
+
+### Cost and time per accepted task
+
+Start with the lowest tier the task's complexity allows. Compare the same kind of work in
+`stats` under "By agent, tier and task type". For each tier in the selected window, add up
+the dollars and the run time of **all attempts of every finished task**, including failures
+and rework. Count each attempt from start to finish, leaving out gaps for parking or review.
+Divide each total by the number of accepted tasks. With no acceptances, both figures are unknown.
+
+`pick`, `stats` and the tier list in `cost` show public minutes per index task until 5 tasks
+finish in that group. Then use measured cost and time per accepted task. Never mix public
+and measured times. The first attempt's model and effort determine which tier gets the record.
+
+For cost ranking, minimize **dollars per accepted task × minutes per accepted task**.
+Half the cost at three times the duration gives a product 50% higher. No dollar value for a
+minute is needed. The product also breaks capability ties. If either measured time is missing,
+keep the dollar comparison. Time leaves the capability score and the prescribed shares unchanged.
 
 Retired models (`retired` in `../policy.json`, currently `gpt-6.2-astra`, `gpt-6.2-sol`,
 `gpt-6.1-terra` and `gpt-6-luna` → `gpt-6.3-astra`) are refused in tiers and replaced with the tier's current model
@@ -65,49 +103,11 @@ What follows:
 - **The orchestrator caps the Claude agents it starts** at 300k tokens of context by default, through
   `AGENT_ORCH_CLAUDE_COMPACT_WINDOW`.
 
-## Prices
-
-`prices.json`, beside `policy.json`, holds each model's API list price in dollars per million
-tokens. The figures are API-equivalent, for comparing models and tasks, not the subscription bill.
-It is kept apart from the policy because every task's cost is read from it, and reading a task must
-not read the policy.
-
-| Model | Input | Cache write | Cache read | Output |
-| --- | ---: | ---: | ---: | ---: |
-| `claude-haiku-5-5` (prompt up to 100k; above: 5 times) | $0.10 | $0.20 | $0.01 | $0.50 |
-| `claude-sonnet-5-5` | $2 | $4 | $0.10 | $10 |
-| `claude-opus-5-5` | $4 | $8 | $0.20 | $20 |
-| `claude-fable-5-2` | $8 | $16 | $0.20 | $40 |
-| `gpt-6.3-astra` (prompt up to 272k; above: $16, $0.80 cached, $60 output) | $8 | | $0.40 | $40 |
-| `gemini-4-hydrogen` | $1.50 | | $0.075 | $7.50 |
-| `gemini-4-neon` | $3 | | $0.15 | $15 |
-
-Claude: Anthropic's rate card effective 2026-11-09 (the 1-hour cache write, which `claude -p`
-sessions use). Codex: OpenAI's API prices, with no cache-write charge counted; `gpt-6.3-astra` from
-the vendor pricing page, read 2026-12-11 (`prices.json` keeps retired rows for pricing finished
-tasks). Gemini: Google's Gemini API pricing page
-(`https://aistudio.google.com/docs/pricing`, standard paid tier), read 2026-11-23. It has implicit
-caching only, so no cache-write charge is counted, and no long-context price step.
-
-How a task's cost is found. A finished Claude attempt reports its own cost, which is used as is.
-Otherwise it is estimated: a Claude attempt call by call at that call's model and long-context band,
-a Codex or Gemini attempt from its token totals (a running Gemini attempt from the relay's estimate,
-until Cursor reports exact totals and no cost at the end). `status --json` and `result` give a task's `costUsd`, and `costExact` is false when
-any part is an estimate. A superseded attempt that writes after it was replaced can still shift that
-attempt's token and cost figures (and `stats`); the task's result and state are not affected.
-
 ## Return on cost
 
-Delegation and model choice are both judged by what a successful result costs, not by what a call
-costs.
+Compare the cost and time of getting an accepted result, as described above.
+A failed review adds the cost and time of rework.
 
-- **Cost per accepted task.** Every attempt of a group's tasks, accepted or not, over the accepted
-  ones: a cheap attempt that fails review costs a rework attempt and another review. `stats` ("cost
-  per accepted") and `cost` show it in dollars.
-- **Complexity sets the floor; cost picks above it.** The tier table in `SKILL.md` names the lowest
-  tier a task's complexity allows. At or above that floor, take the tier and agent with the lowest
-  cost per accepted task for the kind of work, in "By agent, tier and task type". When a tier's
-  first-try acceptance is low for a task type, its cost per accepted task already shows it.
 - **The break-even.** Starting an agent (or a stronger model) pays when the value of one success is
   more than its extra cost over the gain in success rate: `(cost with − cost without) ÷ (success with
   − success without)`. For example, an orchestrated attempt at $9 against $5 done alone, succeeding
@@ -135,7 +135,7 @@ run and before it starts agents.
 
 ```bash
 $ORCH cost [<run> <task>]   # inside a task, its own: spend, its agents' spend, the budget, % used
-$ORCH cost                  # outside a task: each tier's price, tasks, first-try rate, cost per accepted task
+$ORCH cost                  # outside a task: each tier's tasks, first-try rate, cost and time per accepted task
 ```
 
 Past the budget, the agent stops and judges before it spends more: a task harder than its tier is
@@ -143,11 +143,43 @@ handed back (`ask`, or `NEEDS DECISION:`), work going in circles changes approac
 done for a clear reason finishes with the reason in the report. A budget is a point to reassess, not
 a limit that stops the task.
 
+## Prices
+
+### Token prices only supply a task's dollar cost
+
+`prices.json` holds API list prices in dollars per million tokens. Use them to calculate
+API-equivalent task costs. The subscription bill can differ.
+
+| Model | Input | Cache write | Cache read | Output |
+| --- | ---: | ---: | ---: | ---: |
+| `claude-haiku-5-5` (prompt up to 100k; above: 5 times) | $0.10 | $0.20 | $0.01 | $0.50 |
+| `claude-sonnet-5-5` | $2 | $4 | $0.10 | $10 |
+| `claude-opus-5-5` | $4 | $8 | $0.20 | $20 |
+| `claude-fable-5-2` | $8 | $16 | $0.20 | $40 |
+| `gpt-6.3-astra` (prompt up to 272k; above: $16, $0.80 cached, $60 output) | $8 | | $0.40 | $40 |
+| `gemini-4-hydrogen` | $1.50 | | $0.075 | $7.50 |
+| `gemini-4-neon` | $3 | | $0.15 | $15 |
+
+Claude: Anthropic's rate card effective 2026-11-09 (the 1-hour cache write, which `claude -p`
+sessions use). Codex: OpenAI's API prices, with no cache-write charge counted; `gpt-6.3-astra` from
+the vendor pricing page, read 2026-12-11 (`prices.json` keeps retired rows for pricing finished
+tasks). Gemini: Google's Gemini API pricing page
+(`https://aistudio.google.com/docs/pricing`, standard paid tier), read 2026-11-23. It has implicit
+caching only, so no cache-write charge is counted, and no long-context price step.
+
+How a task's cost is found. A finished Claude attempt reports its own cost, which is used as is.
+Otherwise it is estimated: a Claude attempt call by call at that call's model and long-context band,
+a Codex or Gemini attempt from its token totals (a running Gemini attempt from the relay's estimate,
+until Cursor reports exact totals and no cost at the end). `status --json` and `result` give a task's `costUsd`, and `costExact` is false when
+any part is an estimate. A superseded attempt that writes after it was replaced can still shift that
+attempt's token and cost figures (and `stats`); the task's result and state are not affected.
+
 ## Codex Persistent mode
 
 Persistent mode (`start --persistent`, or `"persistent": true` in a plan; Codex `complex` only)
 gives Codex much more time to work on one request, from hours to more than a day, with long silent
-stretches.
+stretches. Astra has no published time at `persistent` effort. Its separate `stats` row
+keeps these runs out of the ordinary `complex` record.
 
 - **When to use it:** one long, hard problem that cannot be split (a long development or a hard
   root cause). Never use it for work that splits into parallel tasks, and never for waiting (use a
@@ -209,7 +241,7 @@ $ORCH stats [<run>] [--since DUR]   # default: the last 30 days
 "By agent and model" and "By task type" (the plan's type, or `read-only` or `write`), with
 the columns `tasks`, `attempts`, `first accepted`, `accepted`, `integrated`, `failed`, `limit hits`,
 `transient`, `first elapsed`, `review wait`, `tokens in`, `tokens out`, `tokens in per accepted`,
-`cost` and `cost per accepted` (dollars, "Prices" above).
+`cost`, `cost per accepted` (dollars) and `time`.
 "By agent and model" shows each group's tier beside its model so tiers sharing a model and effort
 stay separate; "By agent, tier and task type" is the table for choosing an agent ("Choosing between
 the agents", below).
@@ -223,6 +255,9 @@ the agents", below).
   its acceptance.
 - `tokens in per accepted` and `cost per accepted` are all the group's input and cost over its
   accepted tasks, as defined above.
+- `time` labels public index estimates separately from measured run time per accepted task.
+  JSON keeps the measured `timePerAcceptedMs` even for small samples. For those tiers,
+  `publicTimePerTaskMinutes` supplies the display value.
 
 ### Choosing between the agents
 
@@ -242,11 +277,10 @@ task type":
    takes everything and each keeps building a record. `policy.json` holds each
    tier's public scores under `capability`: `coding` (Artificial Analysis Coding Agent Index) ranks
    implement, debug and review tasks when every candidate has one, and `general` (its Intelligence
-   Index, at the tier's effort) ranks the rest. Capability comes before cost: `prefer` in
-   `policy.json` is `"capability"`. Set it to `"cost"` to rank by cost per accepted task instead.
-3. Equal scores are ranked by the higher benchmark, then the lower cost per accepted task (`cost per
-   accepted`). When a candidate has no benchmark, or `prefer` is `"cost"`, the records decide alone:
-   the lowest cost per accepted task, then first-try acceptance.
+   Index, at the tier's effort) ranks the rest. The default `prefer` is `"capability"`.
+3. Break equal scores by the higher benchmark, then the lower cost × time per accepted task.
+   Without a benchmark, compare first-try acceptance before that product. With `--prefer cost`
+   or `"prefer": "cost"`, the lower product wins and higher first-try acceptance breaks a tie.
 4. Under a cost preference only: while any of them has fewer than 5 finished tasks of that kind,
    alternate between them, starting the next task on the one with the fewest (`tasks`).
 5. Write the deciding numbers in the task's `--why`; `pick` prints them.
@@ -278,10 +312,6 @@ the named source states, as read on its date. "Inferences" are this skill's own 
 
 Source facts:
 
-- **Google's Gemini API pricing page** (`https://aistudio.google.com/docs/pricing`, read
-  2026-11-23). Per million tokens, Neon costs $3 input, $15 output and $0.15 cached input, and
-  Hydrogen $1.50, $7.50 and $0.075. Carbon and Argon cost $2 input and $10 output until 2026-11-30,
-  then $4 and $20. Caching is implicit only, and there is no long-context price step.
 - **Valyu's comparison of the four Gemini 4 models**
   (`https://www.valyu.ai/blogs/gemini-4-neon-vs-carbon-vs-hydrogen-vs-argon`), with figures from
   Artificial Analysis snapshots of 2026-11-19:
@@ -300,20 +330,18 @@ Source facts:
 Inferences:
 
 - Neon leads the coding index among the four models and scores above Opus 5.5 and GPT-6.2 Sol on
-  the intelligence index. Its price per token ($3 and $15) is below Opus's ($4 and $20) and astra's
-  ($8 and $40) in "Prices", above. So at `strong` and `complex` it belongs beside them.
+  the intelligence index in that comparison. At `strong` and `complex`, compare its current
+  index and time with Opus and Astra in the table above.
 - Carbon scores lower than Neon on coding, costs more per coding task ($9.75 against $6.86) and runs
-  slower, and its price doubles on 2026-12-01. Argon is the oldest model and the weakest at coding.
+  slower. Argon is the oldest model and the weakest at coding.
   Neither earns a tier.
 - Hydrogen costs less per coding task ($4.45) and runs faster than Neon, at a lower coding score
   (52.32 against 58.64). That fits `light` and `standard`, where a cheap, fast model can do the work.
 - The tiers use Neon at `medium` and `high`, never at `xhigh`, where it is verbose. A first token that
   takes about 40 seconds matters little to a background task that runs for minutes.
 
-None of this is measured on this machine. Public indexes score public tasks, and a price says nothing
-about first-try acceptance on this work. Neon's first turn in the alternation builds a record; it is
-not a verdict. Measure it on the work you give it: `$ORCH stats` and `$ORCH cost` ("Return on cost",
-above) decide once Gemini has 5 finished tasks of a kind.
+These comparisons cover public tasks. Use `$ORCH stats` and `$ORCH cost` for measured
+first-try acceptance, dollars and run time on the work you give each tier.
 
 ## Why `frontier`
 
@@ -321,6 +349,6 @@ above) decide once Gemini has 5 finished tasks of a kind.
   and 65.5%).
 - It keeps going until a long job is done.
 - At `high` it matches Opus's best at about half the cost per task.
-- It costs about twice Opus per token, which is why it is for design and difficult work: complicated
+- Reserve it for design and difficult work, including complicated
   or long development, hard investigation, verification of complicated work. Routine or mechanical
   work, small reviews and waiting never go to it.
