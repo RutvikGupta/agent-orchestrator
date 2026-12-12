@@ -8,7 +8,7 @@ import { readJson } from "./util.mjs";
 let policyMemo = null;
 // Only old attempts without a recorded tier need this fallback. A missing or half-saved policy
 // must not interrupt status, the dashboard or the processes watching for finished attempts.
-function tierForModel(agent, model) {
+function tierForModel(agent, model, effort = null) {
   if (!model) return null;
   let stamp;
   try {
@@ -20,7 +20,9 @@ function tierForModel(agent, model) {
   }
   if (policyMemo?.stamp !== stamp) policyMemo = { stamp, value: readJson(POLICY_PATH) };
   const tiers = policyMemo.value?.[agent]?.tiers || {};
-  return Object.keys(tiers).find((t) => tiers[t]?.model === model) || null;
+  const matching = Object.keys(tiers).filter((t) => tiers[t]?.model === model);
+  if (matching.length === 1) return matching[0];
+  return (effort && matching.find((t) => tiers[t]?.effort === effort)) || matching[0] || null;
 }
 
 // Results and their usage-limit/report flags come from runs.mjs's per-attempt cache. Review and
@@ -29,7 +31,7 @@ export function failureHistory(task, facts, rounds = [], verifications = []) {
   const attempts = facts.map((fact) => {
     const { n, agent } = fact;
     const tier = task.coordinator ? null : (task.attemptTiers?.[n] || (n === task.attempt ? task.tier : null)
-      || tierForModel(agent, fact.model) || (agent === "claude" ? CLAUDE_DEFAULT_TIER : null));
+      || tierForModel(agent, fact.model, fact.effort) || (agent === "claude" ? CLAUDE_DEFAULT_TIER : null));
     const stopped = Boolean(task.attemptStops?.[n] || (n === task.attempt && task.stoppedAt));
     const continued = n < task.attempt && attemptReasonOf(task, n + 1) === "retry";
     const failedResult = ["failed", "timeout", "aborted"].includes(fact.state);

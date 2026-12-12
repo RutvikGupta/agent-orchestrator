@@ -30,20 +30,20 @@ async function finishedTask(f, run, id, { agent, tier, type, accepted = true, at
 test('pick lists the right candidates per tier and applies empty-record tie-breaks', async (t) => {
   const f = await fixture(t);
 
-  // light: all three; lowest default budget is codex ($0.25 vs claude $1, gemini $1).
+  // light: all three; all tie on default budget ($1 each), so claude wins alphabetically.
   const light = await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'light']);
   assert.deepEqual(light.candidates.map((c) => c.agent), ['claude', 'codex', 'gemini']);
   assert.deepEqual(light.excluded, []);
-  assert.equal(light.agent, 'codex');
+  assert.equal(light.agent, 'claude');
   assert.equal(light.rule, 'alternate');
 
-  // standard: all three; lowest default budget is codex ($1 vs gemini $3, claude $10).
+  // standard: all three; lowest default budget is codex ($2 vs gemini $3, claude $10).
   const standard = await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'standard']);
   assert.deepEqual(standard.candidates.map((c) => c.agent), ['claude', 'codex', 'gemini']);
   assert.equal(standard.agent, 'codex');
 
   // strong: all three (Claude strong runs Opus at high effort); coding type prefers gemini over the
-  // others despite its higher budget ($6 vs codex $3).
+  // others despite its higher budget ($6 vs codex $5).
   for (const type of ['implement', 'debug', 'review']) {
     const strong = await f.json(['pick', '--prefer', 'cost', '--type', type, '--tier', 'strong']);
     assert.deepEqual(strong.candidates.map((c) => c.agent), ['claude', 'codex', 'gemini']);
@@ -52,7 +52,7 @@ test('pick lists the right candidates per tier and applies empty-record tie-brea
     assert.match(strong.why, new RegExp(`Gemini's first coding tasks of this kind \\(0 of 5 finished ${type} tasks\\)`));
   }
 
-  // strong + non-coding type: budget tie-break picks codex ($3 < $6).
+  // strong + non-coding type: budget tie-break picks codex ($5 < $6).
   const researchStrong = await f.json(['pick', '--prefer', 'cost', '--type', 'research', '--tier', 'strong']);
   assert.equal(researchStrong.agent, 'codex');
 
@@ -135,7 +135,7 @@ test('pick alternates from real run history and switches to records once each ca
     await finishedTask(f, run, `g${i}`, { agent: 'gemini', tier: 'strong', type: 'implement', accepted: true, attempts: i === 2 ? 2 : 1, tokensIn: 100_000 });
   }
   for (let i = 1; i <= 5; i++) {
-    await finishedTask(f, run, `c${i}`, { agent: 'codex', tier: 'strong', type: 'implement', accepted: true, attempts: 1, tokensIn: 50_000 });
+    await finishedTask(f, run, `c${i}`, { agent: 'codex', tier: 'strong', type: 'implement', accepted: true, attempts: 1, tokensIn: 20_000 });
   }
   // claude strong (Opus at high effort) is a candidate too: 3/5 first-try (60%).
   for (let i = 1; i <= 5; i++) {
@@ -146,7 +146,7 @@ test('pick alternates from real run history and switches to records once each ca
   assert.equal(rec.rule, 'records');
   assert.equal(rec.agent, 'codex');
   assert.equal(rec.tier, 'strong');
-  assert.equal(rec.model, 'gpt-6.2-sol');
+  assert.equal(rec.model, 'gpt-6.3-astra');
   assert.equal(rec.effort, 'medium');
   assert.equal(typeof rec.why, 'string');
   assert.match(rec.why, /100% first try/);
@@ -158,9 +158,9 @@ test('pick alternates from real run history and switches to records once each ca
 
   // Human output shows chosen tierText, one line per candidate, and ready --why line.
   const human = (await f.command(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'strong'])).stdout;
-  assert.match(human, /pick: codex strong \(gpt-6\.2-sol\)/);
-  assert.match(human, /codex strong \(gpt-6\.2-sol\)\s+5 finished, 100% first try/);
-  assert.match(human, /gemini strong \(gemini-4-neon\)\s+5 finished, 80% first try/);
+  assert.match(human, /pick: codex strong \(gpt-6\.3-astra medium\)/);
+  assert.match(human, /codex strong \(gpt-6\.3-astra medium\)\s+5 finished, 100% first try/);
+  assert.match(human, /gemini strong \(gemini-4-neon medium\)\s+5 finished, 80% first try/);
   assert.match(human, /^--why "codex strong: .+"$/m);
 });
 
@@ -292,4 +292,81 @@ test('codingFirst ranks its agent first for coding at strong and complex, with i
   assert.doesNotMatch(pick('implement', 'standard').why, /first for coding/);
   // Without the pinned agent among the candidates, the usual shares hold.
   assert.match(chooseAgent({ type: 'implement', tier: 'strong', needs: ['offline'], policy, byAgentTierType: [] }).result.why, /claude 63%|claude 62%/);
+});
+
+test('codingFirst list pins astra 45% and Neon 40% at complex, keeps Neon 60% at strong, and handles missing candidates', async (t) => {
+  const f = await fixture(t);
+  const policy = loadPolicy();
+
+  // Default policy at complex: codex first with 45%, gemini 40%, claude 15%, --why names both.
+  const complexOut = (await f.command(['pick', '--type', 'implement', '--tier', 'complex'])).stdout;
+  const complex = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(complex.agent, 'codex');
+  assert.equal(complex.model, 'gpt-6.3-astra');
+  assert.deepEqual(complex.candidates.map((c) => [c.agent, c.sharePct]), [
+    ['codex', 45],
+    ['gemini', 40],
+    ['claude', 15],
+  ]);
+  assert.match(complex.why, /\(codex, then gemini first for coding, by the user's choice\): codex 45% .*gemini 40% .*claude 15% /);
+  const candLines = complexOut.split('\n').filter((line) => line.startsWith('  '));
+  assert.match(candLines[0], /codex complex \(gpt-6\.3-astra high\).*share 45%/);
+  assert.match(candLines[1], /gemini complex \(gemini-4-neon high\).*share 40%/);
+  assert.match(candLines[2], /claude complex \(claude-opus-5-5 xhigh\).*share 15%/);
+
+  // Over 100 complex implement tasks, shares match 45 / 40 / 15.
+  const counts = { codex: 0, gemini: 0, claude: 0 };
+  const rows = () => Object.entries(counts).map(([agent, tasks]) => ({ agent, tier: 'complex', type: 'implement', tasks, firstAttemptAcceptance: 0.7, costPerAccepted: 2 }));
+  for (let i = 0; i < 100; i++) {
+    counts[chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType: rows() }).result.agent] += 1;
+  }
+  assert.deepEqual(counts, { codex: 45, gemini: 40, claude: 15 });
+
+  // Strong keeps Gemini Neon at 60%, claude 25%, codex 15%.
+  const strong = await f.json(['pick', '--type', 'implement', '--tier', 'strong']);
+  assert.equal(strong.agent, 'gemini');
+  assert.deepEqual(strong.candidates.map((c) => [c.agent, c.sharePct]), [
+    ['gemini', 60],
+    ['claude', 25],
+    ['codex', 15],
+  ]);
+  assert.match(strong.why, /\(gemini first for coding, by the user's choice\)/);
+
+  // Non-coding work at complex uses the capability rule (no codingFirst pinning).
+  const research = chooseAgent({ type: 'research', tier: 'complex', policy, byAgentTierType: [] }).result;
+  assert.doesNotMatch(research.why, /first for coding/);
+  assert.deepEqual(research.candidates.map((c) => [c.agent, c.sharePct]), [
+    ['codex', 50],
+    ['gemini', 30],
+    ['claude', 20],
+  ]);
+
+  // Missing one candidate at complex for coding: weights scale to 100%.
+  // Without codex: gemini 40 / (40 + 15) = 73%, claude 15 / 55 = 27%.
+  const noCodexPolicy = structuredClone(policy);
+  delete noCodexPolicy.codex.tiers.complex;
+  const noCodex = chooseAgent({ type: 'implement', tier: 'complex', policy: noCodexPolicy, byAgentTierType: [] }).result;
+  assert.deepEqual(noCodex.candidates.map((c) => [c.agent, c.sharePct]), [
+    ['gemini', 73],
+    ['claude', 27],
+  ]);
+  assert.match(noCodex.why, /\(gemini first for coding, by the user's choice\)/);
+
+  // Without gemini (--needs offline): codex 45 / (45 + 15) = 75%, claude 15 / 60 = 25%.
+  const noGemini = chooseAgent({ type: 'implement', tier: 'complex', needs: ['offline'], policy, byAgentTierType: [] }).result;
+  assert.deepEqual(noGemini.candidates.map((c) => [c.agent, c.sharePct]), [
+    ['codex', 75],
+    ['claude', 25],
+  ]);
+  assert.match(noGemini.why, /\(codex first for coding, by the user's choice\)/);
+
+  // Without claude: codex 45 / (45 + 40) = 53%, gemini 40 / 85 = 47%.
+  const noClaudePolicy = structuredClone(policy);
+  delete noClaudePolicy.claude.tiers.complex;
+  const noClaude = chooseAgent({ type: 'implement', tier: 'complex', policy: noClaudePolicy, byAgentTierType: [] }).result;
+  assert.deepEqual(noClaude.candidates.map((c) => [c.agent, c.sharePct]), [
+    ['codex', 53],
+    ['gemini', 47],
+  ]);
+  assert.match(noClaude.why, /\(codex, then gemini first for coding, by the user's choice\)/);
 });

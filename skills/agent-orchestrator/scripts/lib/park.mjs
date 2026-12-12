@@ -43,7 +43,7 @@ import { startDetached } from "./detach.mjs";
 import { durationText, shortText } from "./format.mjs";
 import { INBOX_FILE, fromAgent, markRead, readInbox, replyHint, senderLabel } from "./inbox.mjs";
 import { sendFinishNotice, watchForFinish } from "./finish-notice.mjs";
-import { lowerCeiling, lowerEffort } from "./policy.mjs";
+import { lowerCeiling, lowerEffort, readPolicy, resolveRetiredEnv } from "./policy.mjs";
 import { CHILDREN_FILE, PARK_CHECK_FILE, PARK_UNTIL_FILE, attemptAgent, commandText, exists, isParked, lateNotices, loadTask, parkClaim, parkClaimFile, parkProcessTable, parkWatcher, parkWatcherAlive, parkWatcherFile, parkedOf, processStarted, relayAlive, saveTask, taskDir } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
@@ -84,7 +84,8 @@ export function parkEnv(task, base = process.env) {
   if (parent?.run && parent?.task) Object.assign(env, { AGENT_ORCH_RUN: parent.run, AGENT_ORCH_TASK: parent.task });
   const depth = Number.isInteger(task.startDepth) ? task.startDepth : parent ? 1 : 0;
   if (depth > 0) env.AGENT_ORCH_DEPTH = String(depth);
-  return withCeiling(task, env);
+  const out = withCeiling(task, env);
+  try { return resolveRetiredEnv(out, readPolicy()); } catch { return out; }
 }
 
 // `env` with the model ceiling the task's attempt was started under (`start` records it as
