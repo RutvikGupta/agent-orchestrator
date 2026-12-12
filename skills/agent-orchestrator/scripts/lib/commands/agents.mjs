@@ -1,7 +1,6 @@
 // `agents`: installed agent CLIs, their relays and login state, the model policy, and usage limits.
 
 import { admissionSettingsError, machineStatus } from "../admission.mjs";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { AGENTS, HOME, POLICY_PATH, SKILL_ROOTS, STATE_ROOT, USAGE_CACHE, relayFolder } from "../config.mjs";
 import { outsideTerminal } from "../detach.mjs";
@@ -10,7 +9,7 @@ import { codexLimits, limitsText, probeClaudeLimits } from "../limits.mjs";
 import { relayHasNetworkPatch } from "../permissions.mjs";
 import { POLICY_AGENTS, loadPolicy } from "../policy.mjs";
 import { evidenceNote, tierEvidence } from "../stats.mjs";
-import { agentLogin, die, emit, findRelay, readJson, which } from "../util.mjs";
+import { agentLogin, cliVersion, die, emit, findRelay, readJson, which } from "../util.mjs";
 
 export function cmdAgents(args) {
   const badSetting = admissionSettingsError();
@@ -23,8 +22,7 @@ export function cmdAgents(args) {
     let version = null;
     let auth = binPath ? "unknown" : "-";
     if (binPath) {
-      const v = spawnSync(binPath, ["--version"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
-      version = `${v.stdout || ""}${v.stderr || ""}`.trim().split("\n")[0] || null;
+      version = cliVersion(binPath);
       auth = agentLogin(key, binPath);
     }
     const missing = [!binPath && `install ${meta.bin}`, !relay && `install ${relayFolder(key)}`, auth === "logged-out" && "log in"]

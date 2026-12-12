@@ -10,7 +10,7 @@ import { AGENTS, POLICY_PATH, agentName } from "./config.mjs";
 // stats.mjs imports this module too. Neither uses the other's exports until a function runs, so
 // the cycle is safe.
 import { evidenceNote, tierEvidence } from "./stats.mjs";
-import { die, readJson } from "./util.mjs";
+import { cliVersion, die, readJson, which } from "./util.mjs";
 
 // Not a default for new tasks: the tier of a Claude task recorded before Claude had tiers (which
 // ran `complex`, then Opus).
@@ -62,6 +62,12 @@ export function policyProblems(policy) {
       if (tier.rank !== undefined && !(Number.isInteger(tier.rank) && tier.rank > 0)) problems.push(`${at}.rank must be a positive whole number`);
       if (tier.use !== undefined && typeof tier.use !== "string") problems.push(`${at}.use must be a string`);
       if (tier.budget !== undefined && !(typeof tier.budget === "number" && tier.budget > 0)) problems.push(`${at}.budget must be a positive number of US dollars`);
+      if (tier.persistent !== undefined) {
+        if (key !== "codex") problems.push(`${at}.persistent is only supported on codex tiers`);
+        else if (!isObject(tier.persistent) || typeof tier.persistent.minCli !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(tier.persistent.minCli)) {
+          problems.push(`${at}.persistent must be { minCli: "X.Y.Z" }`);
+        }
+      }
       // A public capability score of the tier's model at its effort (policy.json's capabilityNote names the index).
       // Either one number, or { general, coding }: coding ranks implement, debug and review tasks.
       const score = (v) => typeof v === "number" && v > 0;
@@ -194,6 +200,57 @@ export function modelFor(key, args, previousTier = null) {
 export function modelLabel(task) {
   if (!task.model) return "-";
   return `${task.model.replace(/^(claude|gpt|gemini)-/, "")} ${task.effort || ""}`.trim();
+}
+
+// Persistent mode spec for a tier (e.g. { minCli: "0.177.1" }), or null when the tier has none.
+export function persistentTierSpec(key, name, policy = loadPolicy()) {
+  const tier = tierOf(policy[key]?.tiers || {}, name);
+  return tier?.persistent || null;
+}
+
+// Single-line refusal when --persistent is requested for an agent/tier that does not support it.
+export function persistentRefusal(key, name, policy = loadPolicy(), subject = null) {
+  if (key && name && persistentTierSpec(key, name, policy)) return null;
+  const supported = policyAgents(policy).flatMap((a) =>
+    Object.entries(policy[a]?.tiers || {})
+      .filter(([, spec]) => Boolean(spec.persistent))
+      .map(([t, spec]) => `${agentName(a)} ${t} (${spec.model})`),
+  );
+  const who = subject || (name ? `${key} ${name}` : key || "this task");
+  if (!supported.length) return `--persistent is not enabled for any tier in ${POLICY_PATH}; ${who} cannot use it`;
+  const list = supported.length === 1
+    ? `${supported[0]}, the only tier whose model has Persistent mode`
+    : supported.join(" or ");
+  return `--persistent needs ${list}; ${who} does not`;
+}
+
+// Parse the first X.Y.Z semver tuple from CLI version text (e.g. "codex-cli 0.177.1").
+export function parseSemver(text) {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(text || ""));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+export function compareSemver(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+// Check the installed CLI meets persistent.minCli. When a CLI binary is installed on PATH and older
+// than minCli (or reports no parseable version), refuse with the version needed and found.
+export function persistentCliRefusal(key, spec) {
+  if (!spec?.minCli) return null;
+  const bin = AGENTS[key]?.bin;
+  const binPath = bin ? which(bin) : null;
+  if (!binPath) return null;
+  const raw = cliVersion(binPath);
+  const found = parseSemver(raw);
+  const needed = parseSemver(spec.minCli);
+  if (!found || (needed && compareSemver(found, needed) < 0)) {
+    return `--persistent requires ${bin} ${spec.minCli} or newer; found ${raw || "unknown version"}`;
+  }
+  return null;
 }
 
 // How strong a tier's model is, on one scale for every agent: policy.json's `rank`, or, for an agent
