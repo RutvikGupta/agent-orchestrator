@@ -9,8 +9,15 @@ holds each tier's model, effort and one-line use.
 | Agent | `light` | `standard` | `strong` | `complex` | `frontier` |
 | --- | --- | --- | --- | --- | --- |
 | Claude | `claude-haiku-5-5`, `xhigh` | `claude-sonnet-5-5`, `xhigh` | `claude-opus-5-5`, `high` | `claude-opus-5-5`, `xhigh` | `claude-fable-5-2`, `high` (never above) |
-| Codex | `gpt-6-luna`, `medium` | `gpt-6.1-terra`, `medium` | `gpt-6.2-sol`, `medium` | `gpt-6.2-astra`, `high` | |
+| Codex | `gpt-6.3-astra`, `low` | `gpt-6.3-astra`, `low` | `gpt-6.3-astra`, `medium` | `gpt-6.3-astra`, `high` | |
 | Gemini | `gemini-4-hydrogen`, `low` | `gemini-4-hydrogen`, `high` | `gemini-4-neon`, `medium` | `gemini-4-neon`, `high` | |
+
+Retired models (`retired` in `../policy.json`, currently `gpt-6.2-astra`, `gpt-6.2-sol`,
+`gpt-6.1-terra` and `gpt-6-luna` → `gpt-6.3-astra`) are refused in tiers and replaced with the tier's current model
+and effort on every resume, rework, retry, park wake, interrupt or inherited ceiling. To move a
+task running on a retired model, run `$ORCH stop <run> <task>` then
+`$ORCH start <run> <task> --agent codex --brief <delta> -- --session <session-id>` (same session and
+worktree). Finished tasks keep their recorded model for `stats` and `cost`.
 
 Gemini is Gemini 4 through Cursor's `agent` CLI (`--agent gemini`). Its four tiers have ranks 1 to 4,
 on the same scale as the other agents' tiers in `../policy.json`, and default budgets of $1, $3, $6
@@ -69,16 +76,14 @@ not read the policy.
 | `claude-sonnet-5-5` | $2 | $4 | $0.10 | $10 |
 | `claude-opus-5-5` | $4 | $8 | $0.20 | $20 |
 | `claude-fable-5-2` | $8 | $16 | $0.20 | $40 |
-| `gpt-6-luna` | $0.10 | | $0.01 | $0.50 |
-| `gpt-6.1-terra` | $1 | | $0.05 | $5 |
-| `gpt-6.2-sol` | $2 | | $0.10 | $10 |
-| `gpt-6.2-astra` | $8 | | $0.40 | $40 |
+| `gpt-6.3-astra` (prompt up to 272k; above: $16, $0.80 cached, $60 output) | $8 | | $0.40 | $40 |
 | `gemini-4-hydrogen` | $1.50 | | $0.075 | $7.50 |
 | `gemini-4-neon` | $3 | | $0.15 | $15 |
 
 Claude: Anthropic's rate card effective 2026-11-09 (the 1-hour cache write, which `claude -p`
-sessions use). Codex: OpenAI's API prices, with no cache-write charge counted; gpt-6.2 from its
-2026-11-17 release as secondary sources report it. Gemini: Google's Gemini API pricing page
+sessions use). Codex: OpenAI's API prices, with no cache-write charge counted; `gpt-6.3-astra` from
+the vendor pricing page, read 2026-12-11 (`prices.json` keeps retired rows for pricing finished
+tasks). Gemini: Google's Gemini API pricing page
 (`https://aistudio.google.com/docs/pricing`, standard paid tier), read 2026-11-23. It has implicit
 caching only, so no cache-write charge is counted, and no long-context price step.
 
@@ -151,8 +156,12 @@ The figures in `agents` and in that error:
 
 - **Window.** The last 30 days, over every run. A task falls in the window by when it finished.
 - **Tasks.** The finished tasks: Claude, Codex and Gemini tasks whose last attempt has ended. A task still
-  running or a command task is not counted. A task counts toward the tier its first
-  attempt ran at, even when it was redone one tier up.
+  running or a command task is not counted. A task counts toward a tier only when its first attempt
+  ran that tier's current model and effort (even when later redone one tier up). When a tier changes
+  model or effort, older-model tasks no longer count toward the tier's `agents` figures, `cost`
+  budget or `pick` record — so the tier falls back to its default budget and public benchmark until
+  5 tasks finish on the new model and effort, while older-model tasks stay in `stats` under their
+  own model label and price as baselines.
 - **Accepted first try.** The share of the tier's reviewed tasks that were accepted on attempt 1.
   A task is reviewed once it was accepted or rejected, needed another attempt, or its first attempt
   failed. A task closed with no verdict is not in this share.
@@ -179,8 +188,9 @@ $ORCH stats [<run>] [--since DUR]   # default: the last 30 days
 the columns `tasks`, `attempts`, `first accepted`, `accepted`, `integrated`, `failed`, `limit hits`,
 `transient`, `first elapsed`, `review wait`, `tokens in`, `tokens out`, `tokens in per accepted`,
 `cost` and `cost per accepted` (dollars, "Prices" above).
-They do not show tier names: find a tier by its model. "By agent, tier and task type" names each tier,
-and is the table for choosing an agent ("Choosing between the agents", below).
+"By agent and model" shows each group's tier beside its model so tiers sharing a model and effort
+stay separate; "By agent, tier and task type" is the table for choosing an agent ("Choosing between
+the agents", below).
 
 - It reads the runs created in the window; with a run named, only that run, whatever `--since` says.
 - `tasks` counts every Claude, Codex and Gemini task of those runs that started, running ones too.
@@ -219,11 +229,13 @@ task type":
    alternate between them, starting the next task on the one with the fewest (`tasks`).
 5. Write the deciding numbers in the task's `--why`; `pick` prints them.
 
-**Gemini Neon for coding.** For coding work (implementation, debugging, code review) at `strong` or
-`complex`, Gemini Neon ranks first, above Claude Opus and Codex sol or astra, whatever the scores,
-and takes 60% of the tasks: the user's choice, `codingFirst` in `policy.json` (`{ agent, share }`).
-The others keep their order by score and split the rest, 25% and 15%; remove `codingFirst` to rank
-by score alone. (Under a cost preference only: while Gemini
+**Pinned coding shares (`codingFirst`).** For coding work (implementation, debugging, code review),
+`codingFirst` in `policy.json` (the user's choice, 2026-12-11) pins shares by tier: at `complex`,
+Codex astra ranks first with 45%, Gemini Neon second with 40%, and Claude Opus takes the remaining
+15%; at `strong`, Gemini Neon stays first with 60% and the others split 40% by score (25% and 15%).
+When a candidate is missing (not ready, `--offline`, live web), each present pinned agent keeps its
+weight, present unpinned agents split 100 minus all pinned weights for that tier, and everything
+scales to 100%. Remove `codingFirst` to rank by score alone. (Under a cost preference only: while Gemini
 has fewer than 5 finished tasks of a coding kind, its turn in the alternation comes first.) Hydrogen
 (`light`, `standard`) is scored the same way as the other light tiers. Gemini is not offered live web research (Codex only), `frontier` work
 (Claude Fable) or a task that needs `--offline`. Why Neon, with its sources: "Why Gemini 4 Neon for coding", below.

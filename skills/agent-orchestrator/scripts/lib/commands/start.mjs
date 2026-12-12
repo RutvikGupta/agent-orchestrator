@@ -162,6 +162,14 @@ function endedSince(since, latest) {
 // ones, with this attempt's brief and folder, and without the session it resumed (the caller adds
 // the one to resume). Every other option is kept as it was: model, effort, timeout, sandbox,
 // network, permission rules, and what was passed after `--`.
+function flagValue(argv, flag) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === flag && i + 1 < argv.length) return argv[i + 1];
+    if (argv[i].startsWith(`${flag}=`)) return argv[i].slice(flag.length + 1);
+  }
+  return null;
+}
+
 const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow-write", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
 function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   const out = [];
@@ -376,8 +384,10 @@ function prepareStart(args, extra = {}) {
   // coordinator (resolved fresh from the main session's transcript) and a retired model (replaced
   // with the tier's current model and effort, or its `retired` map target when no tier applies).
   const keep = Array.isArray(args.relayFrom) && args.relayFrom.includes("--brief") && args.relayFrom.includes("--out-dir") && sameAgent;
-  const rawModel = keep && !isCoordinator ? (prev.model ?? choice.model) : choice.model;
-  const rawRetired = Boolean(rawModel && resolveModel(rawModel, policy) !== rawModel);
+  const relayModel = keep ? flagValue(args.relayFrom, "--model") : null;
+  const rawModel = keep && !isCoordinator ? (prev.model ?? relayModel ?? choice.model) : choice.model;
+  const rawRetired = Boolean((rawModel && resolveModel(rawModel, policy) !== rawModel)
+    || (relayModel && resolveModel(relayModel, policy) !== relayModel));
   const model = rawRetired ? (choice.model || resolveModel(rawModel, policy)) : resolveModel(rawModel, policy);
   const effort = keep && !isCoordinator && !rawRetired ? (prev.effort ?? null) : choice.effort;
   if (!isCoordinator && !escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);

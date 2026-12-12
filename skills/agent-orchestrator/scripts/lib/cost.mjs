@@ -66,6 +66,7 @@ export function attemptModel(task, n, agent, policy = null, dir = null) {
   if (priceOf(saved)) return saved;
   const recorded = task.attemptModels?.[n];
   if (recorded) return recorded;
+  if (n === task.attempt && task.model) return task.model;
   const tier = task.attemptTiers?.[n];
   return (policy && tier && policy[agent]?.tiers?.[tier]?.model) || task.model || null;
 }
