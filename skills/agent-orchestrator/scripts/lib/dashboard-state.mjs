@@ -70,7 +70,7 @@ export function heldReason(info, now = Date.now()) {
 }
 
 export function heldAttention(t, closed, now = Date.now()) {
-  if (closed || !t || t.main || t.native || t.phase === "parked" || t.state !== "running" || !t.held) return null;
+  if (closed || !t || t.main || t.native || t.persistent || t.phase === "parked" || t.state !== "running" || !t.held) return null;
   return { kind: "held", rank: ATTENTION.held, label: "held", reason: heldReason(t.held, now), sinceMs: t.held.sinceMs || t.lastActiveMs || 0 };
 }
 
@@ -128,7 +128,7 @@ function primaryAttention(t, closed, now = Date.now()) {
     const report = t.report?.outcome ? ` · reported ${t.report.outcome}` : t.reported ? " · reported" : "";
     return item("awaiting-review", "awaiting review", `waiting ${formatElapsed(waited)}${report}${t.reported ? ", still holds its background work" : ""}`);
   }
-  if (t.health === "silent") {
+  if (t.health === "silent" && !t.persistent) {
     const doing = String(t.now || "").replace(/^quiet \S+ · /, "");
     return item("silent", "silent", `no events for ${formatElapsed(t.quietMs)}${doing ? ` · ${doing}` : ""}`);
   }

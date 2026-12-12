@@ -130,12 +130,12 @@ export function cmdResult(args) {
   const earlier = earlierNames(task);
   const humanNotes = humanReviewerNotesOf(run, id, d.reviewRounds || []);
   const lines = [
-    `task ${shownName(d)} → ${d.coordinator ? "coordinator" : d.agent} (${d.mode}), attempt ${d.attempt}: ${d.phase === "parked" ? "parked" : d.state}${r?.exitCode != null ? ` (exit ${r.exitCode})` : ""}${d.takenOver ? `; ${d.now}` : ""}`,
+    `task ${shownName(d)} → ${d.coordinator ? "coordinator" : d.agent} (${d.mode}${d.persistent ? ", persistent" : ""}), attempt ${d.attempt}: ${d.phase === "parked" ? "parked" : d.state}${r?.exitCode != null ? ` (exit ${r.exitCode})` : ""}${d.takenOver ? `; ${d.now}` : ""}`,
     d.name || earlier.length ? `id: ${id}${d.name ? ` · name: ${d.name}` : ""}${earlier.length ? ` · earlier names: ${earlier.join(", ")}` : ""}` : null,
     `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`,
     d.why ? `why: ${d.why}` : null,
     `cd: ${d.cd}${d.branch ? `  [branch ${d.branch}]` : ""}`,
-    `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.model ? ` · model ${d.model}` : ""}`,
+    `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.model ? ` · model ${d.model}${d.persistent ? " (persistent)" : ""}` : ""}`,
     session ? `session: ${session}  (resume with: start ... -- --session ${session})` : null,
     d.modeHint ? `hint: ${d.modeHint.line}` : null,
     d.notParked ? `not parked: ${d.notParked}` : null,

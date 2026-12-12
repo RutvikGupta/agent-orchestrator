@@ -116,7 +116,7 @@ function whyLines(tasks) {
   const chosen = tasks.filter((t) => t.why);
   if (!chosen.length) return [];
   const width = Math.max(...chosen.map((t) => shownName(t).length));
-  return ["why:", ...chosen.map((t) => `  ${shownName(t).padEnd(width)}  ${t.agent}${t.coordinator ? " coordinator" : t.tier ? ` ${t.tier}` : ""}: ${shortText(t.why, 110)}`)];
+  return ["why:", ...chosen.map((t) => `  ${shownName(t).padEnd(width)}  ${t.agent}${t.coordinator ? " coordinator" : t.tier ? ` ${t.tier}${t.persistent ? " persistent" : ""}` : ""}: ${shortText(t.why, 110)}`)];
 }
 
 function orchestratorLabel(run) {

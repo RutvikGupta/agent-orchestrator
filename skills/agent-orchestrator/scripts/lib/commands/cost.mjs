@@ -79,7 +79,7 @@ export function cmdCost(args) {
   const over = budget && tree.usd > budget.usd;
   const exact = task.coordinator ? (tree.priced && tree.exact) : tree.exact;
   const est = exact ? "" : "~";
-  const role = task.coordinator ? `coordinator, ${task.model || "unknown model"}` : `${task.agent} ${tier || "no tier"}`;
+  const role = task.coordinator ? `coordinator, ${task.model || "unknown model"}` : `${task.agent} ${tier || "no tier"}${task.persistent ? ", persistent" : ""}`;
   const ownText = !task.coordinator || tree.ownPriced ? `${est}${usdText(tree.own)}` : "unknown";
   const totalText = !task.coordinator || tree.priced ? `${est}${usdText(tree.usd)}` : "unknown";
   const lines = [
@@ -94,6 +94,6 @@ export function cmdCost(args) {
   }
   const json = task.coordinator
     ? { run: run.id, task: task.id, coordinator: true, model: task.model || null, tier, usd: tree.priced ? tree.usd : null, ownUsd: tree.ownPriced ? tree.own : null, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) }
-    : { run: run.id, task: task.id, tier, usd: tree.usd, ownUsd: tree.own, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) };
+    : { run: run.id, task: task.id, tier, ...(task.persistent ? { persistent: true } : {}), usd: tree.usd, ownUsd: tree.own, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) };
   emit(args, json, `${lines.join("\n")}\n(API-equivalent dollars${exact ? "" : "; ~ marks an estimate from token counts"}.)`);
 }
