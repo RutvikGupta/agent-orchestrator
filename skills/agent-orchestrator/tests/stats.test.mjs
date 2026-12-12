@@ -102,3 +102,21 @@ test('stats prints empty input and excludes prepared worktrees', async (t) => {
   await f.command(['worktree', run.id, 'prepared', '--no-prep']);
   assert.equal((await f.command(['stats', run.id])).stdout.trim(), 'no tasks in range');
 });
+
+test('stats sums all attempt times, excluding parked gaps, over accepted tasks', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const fields = { plan: { type: 'implement' } };
+  const first = await task(f, run, 'parked', { fields, elapsed: 60000 });
+  const second = await f.start(run, 'parked', { agent: 'codex' });
+  await f.finished(run, 'parked');
+  const result = path.join(second.outDir, 'result.json');
+  writeJson(result, { ...readJson(result), startedAt: '2026-01-02T00:00:00Z', finishedAt: '2026-01-02T00:02:00Z' });
+  writeJson(first.file, { ...readJson(first.file), acceptedAt: '2026-01-02T00:10:00Z', acceptedAttempt: 2 });
+  await task(f, run, 'failed', { fields, config: { status: 'failed' }, elapsed: 90000 });
+  const stats = await f.json(['stats', run.id]);
+  for (const [group] of [stats.byAgent, stats.byType, stats.byAgentTierType]) {
+    assert.equal(group.timePerAcceptedMs, 270000);
+    assert.equal(group.medianFirstAttemptMs, 75000);
+  }
+});

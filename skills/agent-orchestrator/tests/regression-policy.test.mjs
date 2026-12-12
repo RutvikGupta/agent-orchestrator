@@ -522,3 +522,19 @@ test('a removed tier is refused instead of escalating to the lightest model', as
   assert.match(next.stderr, /unknown --tier "retired"/);
   assert.equal(readJson(file).attempt, 2);
 });
+
+test('every shipped tier has its public index and minutes, and custom tiers may omit minutes', async () => {
+  const { policyProblems } = await import('../scripts/lib/policy.mjs');
+  for (const [agent, expected] of Object.entries({
+    claude: [[35, 9.8], [50, 14.6], [52, 9.2], [58, 15.5], [62, 15.4]],
+    codex: [[43, 0.9], [43, 0.9], [57, 2.3], [61, 4.2]],
+    gemini: [[27, 1.3], [51, 7.8], [55, 7.3], [60, 13.5]],
+  })) assert.deepEqual(tiersOf(agent).map(([, tier]) => [tier.capability.general, tier.timePerTask]), expected);
+  const custom = structuredClone(policy);
+  delete custom.codex.tiers.light.timePerTask;
+  assert.deepEqual(policyProblems(custom), []);
+  for (const value of [0, -1, '2', null, Infinity]) {
+    custom.codex.tiers.light.timePerTask = value;
+    assert.match(policyProblems(custom).join(' '), /codex\.tiers\.light\.timePerTask must be a positive number/);
+  }
+});

@@ -42,7 +42,7 @@ test('the tier summary counts a task at the tier of its first attempt and rates 
   const light = entry(items, 'light');
   // The cost of an accepted task is all five tasks' 1000 input tokens over the three that were accepted.
   assert.deepEqual(light, { agent: 'codex', tier: 'light', tasks: 5, reviewed: 4, firstAttemptAccepted: 2,
-    firstAttemptAcceptance: 0.5, accepted: 3, tokensInPerAccepted: 333, costPerAccepted: null, medianCost: null,
+    firstAttemptAcceptance: 0.5, accepted: 3, tokensInPerAccepted: 333, costPerAccepted: null, medianCost: null, timePerAcceptedMs: null,
     medianFirstAttemptMs: 180000 });
   assert.equal(entry(items, 'standard').tasks, 0);
   assert.equal(evidenceText(light),
@@ -189,7 +189,7 @@ test('agents, the --tier error and stats show each tier\'s results from the last
   const { costPerAccepted, medianCost, ...counts } = entryOf(await evidence(f), 'codex', 'light');
   assert.deepEqual(counts,
     { agent: 'codex', tier: 'light', tasks: 6, reviewed: 5, firstAttemptAccepted: 3, firstAttemptAcceptance: 0.6,
-      accepted: 4, tokensInPerAccepted: 210, medianFirstAttemptMs: 210000 });
+      accepted: 4, tokensInPerAccepted: 210, timePerAcceptedMs: 375000, medianFirstAttemptMs: 210000 });
   // The seeded tokens are priced at gpt-6.3-astra's rates (prices.json): fractions of a cent.
   assert.ok(costPerAccepted > 0 && costPerAccepted < 0.01 && medianCost > 0, `${costPerAccepted} ${medianCost}`);
 
@@ -354,4 +354,16 @@ test('the summary keeps one record per task and reads again only the tasks that 
   fs.rmSync(path.join(run.dir, 'tasks', 'l6'), { recursive: true });
   assert.equal((await lightOf()).tasks, 5);
   assert.equal(Object.keys(readJson(cache).tasks).length, 5);
+});
+
+test('time per accepted task includes every finished task at the current model and effort', async () => {
+  const { tierSummary } = await import('../scripts/lib/stats.mjs');
+  const { model, effort } = codexTiers.complex;
+  const record = (runMs, accepted, at = effort) => item('codex', model, {
+    first: { agent: 'codex', model, effort: at, tier: 'complex' }, runMs, accepted,
+  });
+  const time = (items) => tierSummary(items, policy).find((e) => e.agent === 'codex' && e.tier === 'complex').timePerAcceptedMs;
+  assert.equal(time([record(60000, 1), record(30000, 1), record(120000, 0), record(800000, 1, 'persistent')]), 105000);
+  assert.equal(time([record(60000, 0)]), null);
+  assert.equal(time([record(null, 1)]), null);
 });

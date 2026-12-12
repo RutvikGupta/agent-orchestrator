@@ -99,6 +99,9 @@ export function policyProblems(policy) {
           problems.push(`${at}.persistent must be { minCli: "X.Y.Z" }`);
         }
       }
+      if (tier.timePerTask !== undefined && !(Number.isFinite(tier.timePerTask) && tier.timePerTask > 0)) {
+        problems.push(`${at}.timePerTask must be a positive number of minutes`);
+      }
       // A public capability score of the tier's model at its effort (policy.json's capabilityNote names the index).
       // Either one number, or { general, coding }: coding ranks implement, debug and review tasks.
       const score = (v) => typeof v === "number" && v > 0;
