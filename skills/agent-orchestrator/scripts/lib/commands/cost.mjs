@@ -8,7 +8,7 @@ import { CLI_PATH } from "../config.mjs";
 import { budgetFor, priceOf, prices, usdText } from "../cost.mjs";
 import { POLICY_AGENTS, loadPolicy, tierModelLabel } from "../policy.mjs";
 import { childrenOf, describe, loadRun, loadTask, taskIdOf } from "../runs.mjs";
-import { EVIDENCE_MIN_TASKS, tierEvidence } from "../stats.mjs";
+import { EVIDENCE_MIN_TASKS, tierEvidence, tierTime, timeText } from "../stats.mjs";
 import { die, emit } from "../util.mjs";
 
 // The cost of a task and, below it, of every task it started, each once.
@@ -50,18 +50,19 @@ function tierTable(args) {
         inputPerMillion: price?.input ?? null, outputPerMillion: price?.output ?? null,
         tasks: entry?.tasks ?? 0, firstTry: enough ? entry.firstAttemptAcceptance : null,
         costPerAccepted: enough ? entry.costPerAccepted : null, medianCost: enough ? entry.medianCost : null,
+        ...tierTime(entry, spec),
         budget: budgetFor(agent, tier, evidence, EVIDENCE_MIN_TASKS, policy)?.usd ?? null });
     }
   }
   const pct = (x) => (x === null || x === undefined ? "-" : `${Math.round(x * 100)}%`);
   const labels = rows.map((r) => tierModelLabel(policy[r.agent]?.tiers, r.tier));
   const modelWidth = Math.max(18, ...labels.map((s) => s.length));
-  const lines = rows.map((r, i) => `${`${r.agent} ${r.tier}`.padEnd(16)} ${labels[i].padEnd(modelWidth)} ${`$${r.inputPerMillion ?? "?"}/$${r.outputPerMillion ?? "?"}`.padEnd(10)} ${String(r.tasks).padStart(5)}  ${pct(r.firstTry).padStart(5)}  ${usdText(r.costPerAccepted).padStart(9)}  ${usdText(r.medianCost).padStart(7)}`);
+  const lines = rows.map((r, i) => `${`${r.agent} ${r.tier}`.padEnd(16)} ${labels[i].padEnd(modelWidth)} ${`$${r.inputPerMillion ?? "?"}/$${r.outputPerMillion ?? "?"}`.padEnd(10)} ${String(r.tasks).padStart(5)}  ${pct(r.firstTry).padStart(5)}  ${usdText(r.costPerAccepted).padStart(9)}  ${usdText(r.medianCost).padStart(7)}  ${timeText(r)}`);
   const text = [
     "What each tier costs here (API-equivalent dollars, last 30d; prices per million input/output tokens):",
-    `${"TIER".padEnd(16)} ${"MODEL".padEnd(modelWidth)} ${"PRICE".padEnd(10)} ${"TASKS".padStart(5)}  ${"FIRST".padStart(5)}  ${"PER ACCEPT".padStart(9)}  ${"MEDIAN".padStart(7)}`,
+    `${"TIER".padEnd(16)} ${"MODEL".padEnd(modelWidth)} ${"PRICE".padEnd(10)} ${"TASKS".padStart(5)}  ${"FIRST".padStart(5)}  ${"PER ACCEPT".padStart(9)}  ${"MEDIAN".padStart(7)}  TIME`,
     ...lines,
-    `Above the tier the task's complexity requires, take the one with the lowest cost per accepted task for this kind of work (stats: "By agent, tier and task type"). Fewer than ${EVIDENCE_MIN_TASKS} tasks shows "-".`,
+    `Compare dollars × minutes per accepted task for this kind of work (stats). Below ${EVIDENCE_MIN_TASKS} finished tasks, time is the public index estimate.`,
   ].join("\n");
   emit(args, { tiers: rows }, text);
 }

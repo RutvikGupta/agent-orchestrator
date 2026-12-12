@@ -402,16 +402,17 @@ Usage: node orch.mjs <command> [args] [--json]
                                   after 1h while the disk is low (AGENT_ORCH_MIN_FREE_DISK).
   runs                            List runs, newest first
   stats [RUN] [--since DUR]        Task outcomes by agent/model, type and agent/tier/type (default: last 30d),
-                                  with input tokens and dollars per accepted task (all the group's
-                                  input and cost over its accepted tasks)
+                                  with input tokens, dollars and run time per accepted task.
+                                  Below 5 finished tasks, tiers show public index time
   pick --type TYPE --tier TIER [--needs web|offline] [--since DUR] [--prefer capability|cost]
-                                  Choose the agent for a task type and tier by the rule in
-                                  SKILL.md (alternation below 5 tasks, then first-try
-                                  acceptance and cost per accepted over --since, default 30d),
-                                  and print a ready --why line. --needs may be repeated
+                                  Choose by capability and record (default 30d). With --prefer cost,
+                                  alternate until each has 5 finished tasks, then minimize dollars
+                                  × minutes per accepted task. Print each time (public below 5)
+                                  and a ready --why line. --needs may be repeated
   cost [RUN TASK]                 What a task and the tasks it started have cost, against its tier's
-                                  budget (inside a task, its own); without a task, what each tier
-                                  costs here per accepted task. API-equivalent dollars.
+                                  budget (inside a task, its own). Without a task, show each tier's
+                                  API-equivalent dollars and time per accepted task (public index
+                                  time below 5 finished tasks).
   skill [--loaded]                Whether the skill's instructions (SKILL.md, references/, policy.json)
                                   changed since this session or task first ran an orch.mjs command:
                                   the fingerprint recorded for the caller, the current one, and the

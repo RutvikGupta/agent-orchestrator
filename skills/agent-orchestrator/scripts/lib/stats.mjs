@@ -167,17 +167,17 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     const tiers = policy[agent]?.tiers || {};
     return tiers[tier]?.rank ?? (Object.keys(tiers).includes(tier) ? Object.keys(tiers).indexOf(tier) + 1 : Infinity);
   };
-  let byAgentTierType;
-  if (currentTierOnly) {
-    const tierItems = [];
-    for (const item of items) {
-      const matched = matchedTier(policy, item.first);
-      if (matched) tierItems.push({ ...item, firstAgent: item.first.agent, firstTier: matched });
-    }
-    byAgentTierType = group(tierItems, ({ firstAgent, firstTier, type }) => ({ agent: firstAgent, tier: firstTier, type }));
-  } else {
-    byAgentTierType = group(items, ({ agent, tier, type }) => ({ agent, tier, type }));
+  // Keep older models and persistent effort visible in stats, separate from the
+  // current tier's record. Pick reads only finished tasks for the current tier.
+  const tierItems = [];
+  for (const item of items) {
+    const matched = matchedTier(policy, item.first);
+    if (currentTierOnly && (!matched || !item.finished)) continue;
+    const historical = !matched && item.first?.model ? modelLabel(item.first) : null;
+    tierItems.push({ ...item, agent: item.first?.agent || item.agent, tier: matched || item.tier, historical });
   }
+  const byAgentTierType = group(tierItems, ({ agent, tier, type, historical }) =>
+    ({ agent, tier, type, ...(historical ? { modelLabel: historical } : {}) }));
   byAgentTierType.sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
     || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
   return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
@@ -192,6 +192,22 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
 export const EVIDENCE_DAYS = 30;
 // Fewer finished tasks than this say too little about a tier to show a rate.
 export const EVIDENCE_MIN_TASKS = 5;
+
+// Only the local measurement can enter a cost comparison. Keep the public
+// estimate in its own field with its own unit until there is enough history.
+export function tierTime(record, spec) {
+  if ((record?.finished ?? record?.tasks ?? 0) < EVIDENCE_MIN_TASKS) {
+    return { publicTimePerTaskMinutes: spec?.timePerTask ?? null };
+  }
+  return { timePerAcceptedMs: record.timePerAcceptedMs ?? null };
+}
+
+export function timeText(record) {
+  if (Object.hasOwn(record, "publicTimePerTaskMinutes")) {
+    return record.publicTimePerTaskMinutes == null ? "-" : `${record.publicTimePerTaskMinutes} min per index task (public)`;
+  }
+  return record.timePerAcceptedMs == null ? "unknown per accepted" : `${formatElapsed(record.timePerAcceptedMs)} per accepted`;
+}
 
 // Deliberately counts ONLY tasks whose first attempt ran a tier's current model and effort:
 // when a tier's model or effort changes (for example Codex light moving from gpt-6-luna to

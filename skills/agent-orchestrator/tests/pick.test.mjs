@@ -14,6 +14,11 @@ async function finishedTask(f, run, id, { agent, tier, type, accepted = true, at
   }
   const file = f.taskFile(run, id);
   const record = readJson(file);
+  // Fix each duration so machine load cannot change the cost × time ranking.
+  for (let n = 1; n <= attempts; n++) {
+    const result = path.join(path.dirname(file), `attempt-${n}`, 'result.json');
+    writeJson(result, { ...readJson(result), startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:00Z' });
+  }
   // Adjust events.jsonl token counts so costPerAccepted differs predictably across agents.
   const eventsFile = path.join(started.outDir, 'events.jsonl');
   const event = agent === 'codex'
@@ -151,7 +156,8 @@ test('pick alternates from real run history and switches to records once each ca
   assert.equal(typeof rec.why, 'string');
   assert.match(rec.why, /100% first try/);
   for (const c of rec.candidates) {
-    assert.deepEqual(Object.keys(c).sort(), ['agent', 'capability', 'costPerAccepted', 'finished', 'firstTryPct', 'model', 'tier']);
+    assert.deepEqual(Object.keys(c).sort(), ['agent', 'capability', 'costPerAccepted', 'finished', 'firstTryPct', 'model', 'tier', 'timePerAcceptedMs']);
+    assert.equal(c.timePerAcceptedMs, { claude: 84000, codex: 60000, gemini: 72000 }[c.agent]);
     assert.equal(c.finished, 5);
     assert.equal(typeof c.costPerAccepted, 'number');
   }
@@ -369,4 +375,31 @@ test('codingFirst list pins astra 45% and Neon 40% at complex, keeps Neon 60% at
     ['gemini', 47],
   ]);
   assert.match(noClaude.why, /\(codex, then gemini first for coding, by the user's choice\)/);
+});
+
+test('pick compares dollars × minutes per accepted task, then uses the existing tie-breaks', () => {
+  const policy = structuredClone(loadPolicy());
+  const tier = 'standard', type = 'research';
+  for (const agent of ['claude', 'codex']) policy[agent].tiers[tier].capability = { general: 50 };
+  const pick = (prefer, minutes, rate = 0.8, tasks = 5) => chooseAgent({
+    type, tier, needs: ['offline'], policy: { ...policy, prefer },
+    byAgentTierType: [
+      { agent: 'claude', tier, type, tasks, firstAttemptAcceptance: 0.8, costPerAccepted: 1, timePerAcceptedMs: minutes * 60000 },
+      { agent: 'codex', tier, type, tasks, firstAttemptAcceptance: rate, costPerAccepted: 2, timePerAcceptedMs: 60000 },
+    ],
+  }).result;
+  // Half the cost and three times the time loses. Equal products go to the better first-try rate.
+  assert.equal(pick('cost', 3, 0.7).agent, 'codex');
+  assert.equal(pick('cost', 2, 0.9).agent, 'codex');
+  assert.equal(pick('cost', 2, 0.7).agent, 'claude');
+  assert.equal(pick('cost', 3, 0.7, 4).rule, 'alternate');
+  // Equal scores and benchmarks use the product, then agent name.
+  assert.equal(pick('capability', 3).candidates[0].agent, 'codex');
+  assert.equal(pick('capability', 2).candidates[0].agent, 'claude');
+  // Below five tasks both times are public. The lower dollar cost still breaks the tie.
+  const missing = pick('capability', 3, 0.8, 4);
+  const early = missing.candidates[0];
+  assert.equal(early.agent, 'claude');
+  assert.equal(early.publicTimePerTaskMinutes, 14.6);
+  assert.equal(early.timePerAcceptedMs, undefined);
 });

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { attemptCost, budgetFor, claudeCallCost, priceOf, prices, pricesProblems, usdText } from '../scripts/lib/cost.mjs';
 import { policyProblems } from '../scripts/lib/policy.mjs';
-import { fixture } from './helpers.mjs';
+import { fixture, readJson, writeJson } from './helpers.mjs';
 
 const policy = JSON.parse(fs.readFileSync(new URL('../policy.json', import.meta.url), 'utf8'));
 const table = JSON.parse(fs.readFileSync(new URL('../prices.json', import.meta.url), 'utf8'));
@@ -94,4 +94,36 @@ test('a task brief carries its model, price and budget, and `cost` reports its s
   const tiers = await f.command(['cost']);
   assert.match(tiers.stdout, /^What each tier costs here/);
   assert.match(tiers.stdout, /^claude complex\s+claude-opus-5-5 xhigh\s+\$4\/\$20/m);
+});
+
+test('cost, stats and pick switch from index time to measured time at five finished tasks', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const pick = ['pick', '--type', 'implement', '--tier', 'complex'];
+  const commands = [['cost'], ['stats', run.id], pick];
+  for (let i = 1; i <= 5; i++) {
+    const id = `history-${i}`;
+    const { outDir } = await f.start(run, id, { agent: 'codex', flags: ['--tier', 'complex'] });
+    await f.finished(run, id);
+    const file = f.taskFile(run, id);
+    const result = path.join(outDir, 'result.json');
+    const end = Date.now();
+    writeJson(result, { ...readJson(result), startedAt: new Date(end - 120000).toISOString(), finishedAt: new Date(end).toISOString() });
+    writeJson(file, { ...readJson(file), plan: { type: 'implement' },
+      ...(i <= 2 ? { acceptedAt: new Date(end).toISOString(), acceptedAttempt: 1 } : {}) });
+    if (i < 4) continue;
+    for (const args of commands) {
+      const data = await f.json(args);
+      const row = (data.tiers ?? data.byAgentTierType ?? data.candidates).find((r) => r.agent === 'codex' && r.tier === 'complex');
+      const text = (await f.command(args)).stdout;
+      if (i === 4) {
+        assert.equal(row.publicTimePerTaskMinutes, 4.2);
+        assert.match(text, /codex complex.*4\.2 min per index task \(public\)/);
+      } else {
+        assert.equal(row.timePerAcceptedMs, 300000);
+        assert.equal(row.publicTimePerTaskMinutes, undefined);
+        assert.match(text, /codex complex.*5m00s per accepted/);
+      }
+    }
+  }
 });

@@ -120,3 +120,26 @@ test('stats sums all attempt times, excluding parked gaps, over accepted tasks',
     assert.equal(group.medianFirstAttemptMs, 75000);
   }
 });
+
+test('stats separates persistent and retired attempts from the current tier and type', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  for (const [id, model, effort, elapsed] of [
+    ['current', 'gpt-6.3-astra', 'high', 60000], ['long', 'gpt-6.3-astra', 'persistent', 900000],
+    ['older', 'gpt-6.2-astra', 'high', 300000],
+  ]) {
+    const { resultFile } = await task(f, run, id, { elapsed, fields: {
+      model, effort, tier: 'complex', attemptTiers: { 1: 'complex' }, plan: { type: 'implement' },
+      acceptedAt: '2026-01-02T00:00:00Z', acceptedAttempt: 1,
+    } });
+    writeJson(resultFile, { ...readJson(resultFile), model, effort });
+  }
+  const { byAgentTierType } = await f.json(['stats', run.id]);
+  assert.equal(byAgentTierType.length, 3);
+  const current = byAgentTierType.find((row) => !row.modelLabel);
+  assert.equal(current.timePerAcceptedMs, 60000);
+  assert.equal(current.publicTimePerTaskMinutes, 4.2);
+  assert.equal(byAgentTierType.find((row) => row.modelLabel === '6.3-astra persistent').timePerAcceptedMs, 900000);
+  assert.equal(byAgentTierType.find((row) => row.modelLabel === '6.2-astra high').timePerAcceptedMs, 300000);
+  assert.ok(byAgentTierType.filter((row) => row.modelLabel).every((row) => !('publicTimePerTaskMinutes' in row)));
+});
