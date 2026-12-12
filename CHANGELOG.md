@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Codex Persistent mode is available as an opt-in per task (`start --persistent` and plan field
+  `"persistent": true`) on Codex `complex` (requires `codex` `0.177.1` or newer): passes `--effort
+  persistent` to the Codex relay, carries over on follow-up attempts (resume, `rework`, retry, park
+  wake), shows as persistent in `status`, `result`, `cost` and the dashboard, and is never flagged
+  `silent` or `held` while its process is alive (`--timeout` and tier budget warnings still apply).
 - All four Codex tiers run `gpt-6.3-astra` (`light` and `standard` at `low`, `strong` at `medium`,
   `complex` at `high`, replacing `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.2-astra`),
   with `prices.json`, budgets and `policy.json` capability scores updated. `retired` in

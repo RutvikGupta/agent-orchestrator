@@ -53,6 +53,7 @@ for that at every step:
 | `resources` | Shared runtime state it needs: `port:8080`, `db:local-postgres`, `file:generated/schema.json` |
 | `dependsOn` | Task ids that must be integrated before this task starts. `dispatch` waits for them, `start` refuses without them, and `integrate` takes tasks in this order |
 | `agent`, `tier`, `why` | The agent, its tier (Claude `light`, `standard`, `strong`, `complex` or `frontier`; Codex or Gemini `light`, `standard`, `strong` or `complex`; required), and your one-line assessment: the deciding factor, which names the criterion for `complex` or `frontier` and, for a choice between agents, the numbers that decided it |
+| `persistent` | Optional boolean (`true` only on Codex `complex` with `codex` `0.177.1` or newer). Opts the task into Codex Persistent mode (`--effort persistent`; never flagged `silent` or `held` while alive); `plan` validates it and `dispatch` passes it to `start` |
 | `memory` | The user's memory notes this task's agent needs, by file name; `brief` copies them into the brief (`references/briefing.md`, "The user's memory") |
 | `check` | How the task's result will be verified: the command, test or comparison that tells a right result from a wrong one, fast and local where possible. `plan` names the write tasks that have none. Without a reliable check, keep the task small and name what to verify: agents move only as fast as their work can be verified |
 | `brief` | The brief file, relative to the run directory |

@@ -29,6 +29,13 @@ export function which(bin) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
+// First line of `<bin> --version` output, or null when unreadable.
+export function cliVersion(binPath) {
+  if (!binPath) return null;
+  const v = spawnSync(binPath, ["--version"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+  return `${v.stdout || ""}${v.stderr || ""}`.trim().split("\n")[0] || null;
+}
+
 export function git(cwd, args, { allowFail = false } = {}) {
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
   if (r.status !== 0) {

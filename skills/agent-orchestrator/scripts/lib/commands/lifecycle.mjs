@@ -307,7 +307,7 @@ function dispatchWave(args, until = null) {
         started.push({ id: entry.id, where: how.where });
         if (entry.agent !== "command") projectedAgents++;
         reserved.push(entry);
-        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier)` : ""}, ${how.where}`);
+        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.persistent ? ", persistent" : ""})` : ""}, ${how.where}`);
         continue;
       }
       const { task, text, warnings = [] } = startTask(
@@ -315,6 +315,7 @@ function dispatchWave(args, until = null) {
           _: [run.dir, entry.id],
           agent: entry.agent,
           ...(entry.tier ? { tier: entry.tier } : {}),
+          ...(entry.persistent ? { persistent: true } : {}),
           why: entry.why,
           brief: briefPath(run.dir, entry.brief),
           cd: how.cd,
@@ -951,7 +952,7 @@ function recoverRun(run, rows, own, dirty) {
       key: "running",
       label: "running",
       items: phase("running"),
-      show: (r) => `${label(r)} (${r.agent}, ${r.elapsed}${r.quietMs > QUIET_AFTER_MS ? `, quiet ${formatElapsed(r.quietMs)}` : ""}${r.held ? `, held ${formatElapsed(r.held.ms)}` : ""})`,
+      show: (r) => `${label(r)} (${r.agent}${r.persistent ? ", persistent" : ""}, ${r.elapsed}${r.quietMs > QUIET_AFTER_MS ? `, quiet ${formatElapsed(r.quietMs)}` : ""}${r.held ? `, held ${formatElapsed(r.held.ms)}` : ""})`,
       next: () => `${CLI} wait ${run.id} --timeout 0 (in the background)`,
     },
     {

@@ -103,6 +103,9 @@
         "model": "gpt-6.3-astra",
         "rank": 4,
         "effort": "high",
+        "persistent": {
+          "minCli": "0.177.1"
+        },
         "use": "hard or high-risk implementation: several modules, costly or subtle mistakes, a large unfamiliar subsystem, a large or risky review, a failed strong attempt",
         "budget": 15,
         "capability": {

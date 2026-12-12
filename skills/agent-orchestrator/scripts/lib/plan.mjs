@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { AGENTS, TASK_ID, agentName } from "./config.mjs";
-import { POLICY_AGENTS, loadPolicy } from "./policy.mjs";
+import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec } from "./policy.mjs";
 import { readJson } from "./util.mjs";
 
 export const TASK_TYPES = ["implement", "review", "research", "debug"];
@@ -121,6 +121,12 @@ export function validatePlan(plan, held = new Map()) {
     if (task.readOnly !== undefined && typeof task.readOnly !== "boolean") bad("readOnly must be true or false");
     if (task.noEdit !== undefined && typeof task.noEdit !== "boolean") bad("noEdit must be true or false");
     if (task.worktree !== undefined && typeof task.worktree !== "boolean") bad("worktree must be true or false");
+    if (task.persistent !== undefined && typeof task.persistent !== "boolean") bad("persistent must be true or false");
+    if (task.persistent === true && Object.hasOwn(AGENTS, task.agent) && !tierProblem(task, policy)) {
+      const refusal = persistentRefusal(task.agent, task.tier, policy)
+        || persistentCliRefusal(task.agent, persistentTierSpec(task.agent, task.tier, policy));
+      if (refusal) bad(refusal);
+    }
     if (task.readOnly && task.noEdit) bad("cannot set both readOnly and noEdit: use readOnly for read-only inspection or noEdit for shell and network without editing the repository");
     const nonEditing = Boolean(task.readOnly || task.noEdit);
     if (nonEditing && Array.isArray(task.owns) && task.owns.length) bad(`is ${task.readOnly ? "read-only" : "no-edit"}, so it owns nothing: empty owns, and list what it reads under uses`);

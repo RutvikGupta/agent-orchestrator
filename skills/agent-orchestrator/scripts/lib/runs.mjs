@@ -1069,7 +1069,7 @@ export function describe(run, task, status = taskStatus(task)) {
   let now;
   const activity = command ? progress?.line || `$ ${shortText(commandText(task.command), 200)}` : current.activity || "starting";
   if (reportedTurn) now = `reported · ${idleText(idle)}`;
-  else if (running) now = `${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${idle ? idleText(idle) : activity}`;
+  else if (running) now = `${task.persistent ? "persistent · " : ""}${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${idle ? idleText(idle) : activity}`;
   else if (interrupting) now = "interrupted to deliver a message: resuming its session";
   else if (decisions) now = firstLine(`asks: ${decisions.join(" · ")}`);
   else if (parked) now = parkedNow(parked);
@@ -1103,6 +1103,7 @@ export function describe(run, task, status = taskStatus(task)) {
     model: task.model || result?.model || current.model || null,
     effort: task.effort || null,
     tier: task.tier || null,
+    ...(task.persistent ? { persistent: true } : {}),
     ...(task.coordinator ? { coordinator: true } : {}),
     ...(task.takenOver ? { takenOver: task.takenOver } : {}),
     startedAt: task.startedAt || null,

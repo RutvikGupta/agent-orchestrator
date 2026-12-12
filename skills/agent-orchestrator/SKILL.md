@@ -161,7 +161,7 @@ start first, dispatch them, and write the others while they run.
 ```bash
 $ORCH dispatch <run> [--follow] [--max N] [--dry-run]
 $ORCH start <run> <task-id> --agent claude|codex|gemini --tier <tier> --why "<assessment>" --brief <brief-file> \
-  [--read-only | --no-edit] [--timeout 2h] [-- <agent-specific relay flags>]
+  [--persistent] [--read-only | --no-edit] [--timeout 2h] [-- <agent-specific relay flags>]
 ```
 
 **Before your first `dispatch` or `start` in a session, read `references/dispatch.md`.** Once the

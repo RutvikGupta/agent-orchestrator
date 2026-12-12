@@ -55,12 +55,13 @@ export function nativeRow({ id, agent, parent, startedMs, lastMs, running, summa
     costUsd: null,
     model,
     tier: null,
+    ...(summary.effort === "persistent" ? { persistent: true } : {}),
     modelLabel: model ? `${model.replace(/^(claude|gpt|codex)-/, "")} ${summary.effort || ""}`.trim() : "-",
     why: why || `started with ${agent === "codex" ? "Codex's spawn_agent" : "Claude Code's Agent tool"}, not orch.mjs${description ? `: ${description}` : ""}`,
     session: sessionId,
     quietMs,
     touched: "-",
-    now: status?.waiting ? status.waitingFor || "waiting for input" : running ? `${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${summary.activity || "starting"}` : decisions ? firstLine(`asks: ${decisions.join(" · ")}`) : firstLine(summary.lastMessage) || summary.activity || "",
+    now: status?.waiting ? status.waitingFor || "waiting for input" : running ? `${summary.effort === "persistent" ? "persistent · " : ""}${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${summary.activity || "starting"}` : decisions ? firstLine(`asks: ${decisions.join(" · ")}`) : firstLine(summary.lastMessage) || summary.activity || "",
     decisions,
     cd: null,
     branch: null,
@@ -238,8 +239,8 @@ export function mainRow(run, liveness = (run) => sessionsEnded(ownershipOf(run, 
   const stat = fs.statSync(file);
   const summary = o.agent === "codex" ? summarizeRollout(file) : summarizeEvents("claude", file, run.repo);
   // Both hosts mark each turn's start and end; a turn left open but silent for long was cut off
-  // (the session was killed mid-turn).
-  const running = Boolean(summary.busy) && Date.now() - stat.mtimeMs < TURN_SILENT_MS;
+  // (the session was killed mid-turn). A Codex Persistent-mode turn can stay silent for hours.
+  const running = Boolean(summary.busy) && (summary.effort === "persistent" || Date.now() - stat.mtimeMs < TURN_SILENT_MS);
   const startedMs = (o.agent === "codex" && codexThreadStart(o.sessionId)) || stat.birthtimeMs || stat.mtimeMs;
   // Claude Code also writes bookkeeping lines (costs, titles) to an idle session; its last message dates it.
   const lastMs = Math.min(Date.parse(summary.lastAt) || stat.mtimeMs, stat.mtimeMs);

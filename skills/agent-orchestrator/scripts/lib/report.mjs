@@ -546,7 +546,7 @@ export function evidenceWarning(check) {
 
 function health(task, row) {
   if (task.pid && row.state !== "running" && !row.result && !(task.outDir && fs.existsSync(path.join(task.outDir, "result.json")))) return "dead";
-  if (row.state === "running") return !row.reported && row.quietMs > QUIET_MS ? "silent" : "ok";
+  if (row.state === "running") return !row.reported && !task.persistent && row.quietMs > QUIET_MS ? "silent" : "ok";
   if (!row.limitHit && !["prepared", "completed", "needs-decision", "stopped", "timeout"].includes(row.state)) {
     const eventError = task.outDir ? summarizeEvents(task.agent, path.join(task.outDir, "events.jsonl"), task.cd).error : null;
     const errors = [row.result?.error, row.result?.stderrTail, eventError]
@@ -618,7 +618,7 @@ function branchTip(dir, ref) {
 function held(run, task, row, now = Date.now()) {
   const after = holdAfterMs();
   if (!(after > 0)) return null;
-  if (row.state !== "running" || row.parked || row.reported || task.readOnly || task.noEdit) return null;
+  if (row.state !== "running" || row.parked || row.reported || task.readOnly || task.noEdit || task.persistent) return null;
   const agent = task.attemptAgents?.[task.attempt] || task.agent;
   if (agent === COMMAND_AGENT) return null;
   const started = task.startedAt ? Date.parse(task.startedAt) : null;
@@ -673,7 +673,8 @@ const TIER_EVERY_ATTEMPT = new Set(["codex", "gemini"]);
 export function resumeCommand(run, task, { readOnly = task.mode?.split("+")[0] === "read-only", brief = "<delta>" } = {}) {
   const briefArg = brief === "<delta>" || brief === "<same>" ? brief : quote(brief);
   const modeFlag = readOnly ? " --read-only" : task.mode?.split("+")[0] === "no-edit" ? " --no-edit" : "";
-  return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} ${task.coordinator ? "--coordinator" : `--agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}`}${modeFlag} --brief ${briefArg} -- --session ${task.session ? quote(task.session) : "<id>"}`;
+  const persistentFlag = task.persistent ? " --persistent" : "";
+  return `node ${quote(CLI_PATH)} start ${quote(run.id)} ${quote(task.id)} ${task.coordinator ? "--coordinator" : `--agent ${quote(task.agent)}${TIER_EVERY_ATTEMPT.has(task.agent) && task.tier ? ` --tier ${quote(task.tier)}` : ""}`}${persistentFlag}${modeFlag} --brief ${briefArg} -- --session ${task.session ? quote(task.session) : "<id>"}`;
 }
 
 export function heldHint(runId, taskId, label, hold) {

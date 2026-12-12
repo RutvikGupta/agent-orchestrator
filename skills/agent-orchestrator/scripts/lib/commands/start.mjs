@@ -21,7 +21,7 @@ import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
-import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, readPolicy, resolveModel, resolveRetiredEnv, strongerThan, tierText } from "../policy.mjs";
+import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, strongerThan, tierText } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
@@ -120,7 +120,11 @@ function callerTier() {
   if (!record || record.coordinator) return null;
   const agent = attemptAgent(record, record.attempt) || record.agent;
   const tier = record.tier || (agent === "claude" ? CLAUDE_DEFAULT_TIER : null);
-  return agent === COMMAND_AGENT || !tier ? null : { run: runId, task: taskId, agent, tier, effort: record.effort || null };
+  let effort = record.effort || null;
+  if (record.persistent && tier) {
+    try { effort = readPolicy()[agent]?.tiers?.[tier]?.effort || null; } catch { effort = null; }
+  }
+  return agent === COMMAND_AGENT || !tier ? null : { run: runId, task: taskId, agent, tier, effort };
 }
 
 // A delegated agent never starts a stronger model than its own: it was given its task at a tier
@@ -298,12 +302,14 @@ function prepareStart(args, extra = {}) {
   const hasModelOverride = args.model !== undefined || args.effort !== undefined
     || passthrough.some((arg) => arg === "--model" || arg.startsWith("--model=") || arg === "--effort" || arg.startsWith("--effort="));
   if (args.coordinator) {
+    if (args.persistent) refuse(persistentRefusal("coordinator", null, loadPolicy(), "a coordinator"), 2);
     if (args.agent !== undefined) refuse("--coordinator cannot be combined with --agent (a coordinator always runs Claude on the main session's model)", 2);
     if (args.tier !== undefined) refuse("--coordinator cannot be combined with --tier (a coordinator runs the main session's model, not a policy tier)", 2);
     if (hasModelOverride) refuse("--coordinator takes no --model or --effort: it follows the launching main Claude session's model and effort", 2);
     if (previous?.attempt && !previous.coordinator) refuse(`task ${id} was started as a regular task, not a coordinator; start a new task with --coordinator`, 2);
   } else if (previous?.coordinator) {
     if (DEPTH > 0 || COORDINATOR) refuse("only a main session (depth 0) may start or resume a coordinator", 2);
+    if (args.persistent) refuse(persistentRefusal("coordinator", null, loadPolicy(), "a coordinator"), 2);
     if (args.agent !== undefined && args.agent !== "claude") refuse(`task ${id} is a coordinator and cannot switch to --agent ${args.agent}`, 2);
     if (args.tier !== undefined || hasModelOverride) refuse(`task ${id} is a coordinator and follows the main session's model; omit --tier, --model and --effort`, 2);
   }
@@ -361,6 +367,7 @@ function prepareStart(args, extra = {}) {
   const tierArgs = automatic?.tier ? { ...args, tier: automatic.tier } : args;
   let choice;
   let policy = null;
+  let persistent = false;
   if (isCoordinator) {
     const resolved = launcherClaudeModel(run);
     if (!resolved.ok) refuse(resolved.reason, 2);
@@ -369,8 +376,23 @@ function prepareStart(args, extra = {}) {
   } else {
     try {
       policy = loadPolicy();
+      if (args.persistent && !tierArgs.tier && !prevTier && !Object.values(policy[key]?.tiers || {}).some((t) => Boolean(t.persistent))) {
+        refuse(persistentRefusal(key, null, policy), 2);
+      }
+      if (args.persistent && args.effort !== undefined) {
+        refuse("--persistent cannot be combined with --effort (Persistent mode sets the effort to persistent)", 2);
+      }
       choice = modelFor(key, !tierArgs.tier && prevTier ? { ...tierArgs, tier: prevTier } : tierArgs, prevTier);
-      if (!callerIsCoordinator && process.env.AGENT_ORCH_MAX_EFFORT !== undefined) {
+      persistent = Boolean(args.persistent || (sameAgent && prev.persistent && (!tierArgs.tier || tierArgs.tier === prevTier)));
+      if (persistent) {
+        const refusal = persistentRefusal(key, choice.tier, policy)
+          || persistentCliRefusal(key, persistentTierSpec(key, choice.tier, policy));
+        if (refusal) refuse(refusal, 2);
+        if (!callerIsCoordinator && process.env.AGENT_ORCH_MAX_EFFORT) {
+          refuse(`--persistent cannot be used under AGENT_ORCH_MAX_EFFORT=${process.env.AGENT_ORCH_MAX_EFFORT}`, 2);
+        }
+        choice.effort = "persistent";
+      } else if (!callerIsCoordinator && process.env.AGENT_ORCH_MAX_EFFORT !== undefined) {
         choice.effort = lowerEffort(choice.effort, process.env.AGENT_ORCH_MAX_EFFORT);
       }
     } catch (error) {
@@ -582,6 +604,7 @@ function prepareStart(args, extra = {}) {
       tier,
       model: launchModel,
       effort: launchEffort,
+      ...(persistent ? { persistent: true } : prev.persistent ? { persistent: false } : {}),
       why,
       attemptAgents: { ...(prev.attemptAgents || {}), [attempt]: key },
       attemptTiers: { ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.tier])), [attempt]: tier },
@@ -910,6 +933,7 @@ function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = 
 // claim its folder as a writer. Its environment links any agent it starts to the task.
 function startCommand(run, id, args, extra) {
   const prev = loadTask(run, id) || { id, createdAt: new Date().toISOString() };
+  if (args.persistent) refuse(persistentRefusal(COMMAND_AGENT, null, loadPolicy(), "a command task"), 2);
   try {
     modelFor(COMMAND_AGENT, args); // refuses --tier, --model and --effort
   } catch (error) {

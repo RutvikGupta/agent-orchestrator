@@ -81,7 +81,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   unless the plan says otherwise. Writes the plan's brief path
                                   (default <run-dir>/briefs/TASK.md) or --out, and refuses to
                                   overwrite it without --force
-  start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--effort medium|high] [--cd DIR]
+  start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--effort medium|high] [--persistent] [--cd DIR]
         [--read-only | --no-edit] [--sandbox] [--confine] [--offline] [--no-publish] [--timeout DUR] [--title TEXT]
         [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
                                   Launch the agent's relay in the background; returns at once.
@@ -116,6 +116,9 @@ Usage: node orch.mjs <command> [args] [--json]
                                   light|standard|strong|complex, Gemini light|standard|strong|complex
                                   (Gemini 4 Hydrogen and Neon, run through Cursor's agent CLI).
                                   Only frontier takes --effort (medium or high).
+                                  --persistent opts a Codex complex task into Persistent mode
+                                  (passes --effort persistent to the relay; refused elsewhere and
+                                  on older Codex CLIs; never flagged silent or held while alive).
                                   A follow-up by the same agent needs no --tier: it keeps its tier until
                                   two counted failures, then start moves it one tier up in the same
                                   session, and refuses after two more failures or at the top tier.
@@ -444,7 +447,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "read-only", "no-edit", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "persistent", "read-only", "no-edit", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },

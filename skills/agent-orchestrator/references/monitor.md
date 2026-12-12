@@ -242,7 +242,9 @@ timeout and a usage limit are never retried.
   - `accepted`, `integrated`.
 - Its **health** is one of:
   - `ok`;
-  - `silent`: running with no events for longer than its expected quiet time;
+  - `silent`: running with no events for longer than its expected quiet time (persistent Codex
+    tasks are never marked `silent` while their process is alive; they show `persistent · ...` and
+    keep health `ok`);
   - `dead`: its process is gone without a result;
   - `transient-error`: a provider overload or a network failure.
 - A running task is **stuck** when one shell command failed its last 3 runs
@@ -252,7 +254,7 @@ timeout and a usage limit are never retried.
   a hint, steer it, or stop it.
 - A running write task is **held** when its branch or checkout has had no new commit for longer than
   `AGENT_ORCH_HOLD_AFTER` (default `45m`, a duration; `0` turns it off). A parked task, a read-only
-  task and a command task are never flagged. `status` and `watch` mark it with how long, the
+  task, a command task and a persistent Codex task are never flagged. `status` and `watch` mark it with how long, the
   dashboard lists it in its attention lane, and `wait` returns it once per task and attempt (exit 5,
   saying to split it, steer it, or leave it, and noting the missed `checkpoint` when the plan names
   one). A new commit clears the flag.
