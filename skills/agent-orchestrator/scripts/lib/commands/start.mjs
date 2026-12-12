@@ -562,19 +562,22 @@ function prepareStart(args, extra = {}) {
     // The orch task that runs this `start` is the parent this attempt reports to (finish-notice.mjs).
     // The record is ready before the relay starts, so that a resume can record both at once.
     const startedBy = startedByCaller(run, id);
-    const recordAttemptModels = isCoordinator || Boolean(prev.attemptModels) || Boolean(prev.attempt && prev.model && prev.model !== launchModel);
+    const recordAttemptModels = isCoordinator || Boolean(prev.attemptModels) || Boolean(prev.attempt);
     const priorAttemptModels = recordAttemptModels ? {
       ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.model]).filter(([, m]) => m)),
       ...(prev.attempt && prev.model ? { [prev.attempt]: prev.model } : {}),
       ...(prev.attemptModels || {}),
     } : null;
+    const recordAttemptEfforts = Boolean(prev.attempt) || Boolean(prev.attemptEfforts) || (isCoordinator && Boolean(launchEffort));
+    const priorAttemptEfforts = recordAttemptEfforts ? {
+      ...(prev.attempt && prev.effort !== undefined ? { [prev.attempt]: prev.effort ?? null } : {}),
+      ...(prev.attemptEfforts || {}),
+    } : null;
     const task = {
       ...prev,
-      ...(isCoordinator ? {
-        coordinator: true,
-        ...(launchEffort || prev.attemptEfforts ? { attemptEfforts: { ...(prev.attemptEfforts || {}), [attempt]: launchEffort || null } } : {}),
-      } : {}),
+      ...(isCoordinator ? { coordinator: true } : {}),
       ...(recordAttemptModels ? { attemptModels: { ...priorAttemptModels, [attempt]: launchModel } } : {}),
+      ...(recordAttemptEfforts ? { attemptEfforts: { ...priorAttemptEfforts, [attempt]: launchEffort ?? null } } : {}),
       agent: key,
       tier,
       model: launchModel,
