@@ -67,7 +67,7 @@ function group(items, identity) {
     const key = JSON.stringify(labels);
     if (!groups.has(key)) groups.set(key, { ...labels, tasks: 0, attempts: 0, firstAttemptAccepted: 0,
       accepted: 0, integrated: 0, failed: 0, limitHits: 0, transientErrors: 0,
-      tokensIn: 0, tokensOut: 0, costUsd: 0, hasPriced: false, hasUnpriced: false, elapsed: [], reviewWait: [] });
+      tokensIn: 0, tokensOut: 0, runMs: null, finished: 0, costUsd: 0, hasPriced: false, hasUnpriced: false, elapsed: [], reviewWait: [] });
     const g = groups.get(key);
     g.tasks++;
     g.attempts += item.attempts;
@@ -79,11 +79,15 @@ function group(items, identity) {
     } else {
       g.hasUnpriced = true;
     }
+    if (item.finished) {
+      g.finished++;
+      if (item.runMs !== null) g.runMs = (g.runMs ?? 0) + item.runMs;
+    }
     if (item.elapsedMs !== null) g.elapsed.push(item.elapsedMs);
     if (item.reviewWaitMs !== null) g.reviewWait.push(item.reviewWaitMs);
   }
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, g]) => {
-    const { elapsed, reviewWait, hasPriced, hasUnpriced, ...numbers } = g;
+    const { elapsed, reviewWait, runMs, hasPriced, hasUnpriced, ...numbers } = g;
     const costUsd = hasPriced ? g.costUsd : null;
     const costPartial = hasPriced && hasUnpriced;
     // What an accepted task cost: every input token the group's tasks used, accepted or not, over the accepted ones.
@@ -92,6 +96,7 @@ function group(items, identity) {
       tokensInPerAccepted: g.accepted ? Math.round(g.tokensIn / g.accepted) : null,
       // The same for dollars: what each accepted task cost, its failed and reworked attempts included.
       costPerAccepted: g.accepted && costUsd !== null ? costUsd / g.accepted : null,
+      timePerAcceptedMs: g.accepted && runMs !== null ? runMs / g.accepted : null,
       medianFirstAttemptMs: median(elapsed), medianReviewWaitMs: median(reviewWait) };
   });
 }
@@ -118,13 +123,15 @@ function attemptResults(dir, task) {
   return results;
 }
 
-// What the stats groups and the tier summary both read from a task: its verdict and how long its
-// first attempt took.
-function baseItem(task, first) {
+// Sum recorded attempts separately so gaps for parking and review never count as run time.
+function baseItem(task, results) {
+  const durations = results.map((result, i) =>
+    interval(result?.startedAt || (i + 1 === task.attempt ? task.startedAt : null), result?.finishedAt));
+  const recorded = durations.filter((ms) => ms !== null);
   const accepted = Boolean(task.acceptedAt);
   return { agent: task.agent, attempts: task.attempt, accepted: Number(accepted),
     firstAttemptAccepted: Number(accepted && task.acceptedAttempt === 1),
-    elapsedMs: interval(first?.startedAt || (task.attempt === 1 ? task.startedAt : null), first?.finishedAt) };
+    elapsedMs: durations[0], runMs: recorded.length ? recorded.reduce((sum, ms) => sum + ms, 0) : null };
 }
 
 // One record per task, with the numbers the stats groups add up.
@@ -138,7 +145,8 @@ function taskItems(runs, policy = null) {
     const firstSummary = !task.coordinator && !results[1]?.model && !task.attemptModels?.[1]
       ? summarizeEvents(attemptAgent(task, 1), path.join(dir, "attempt-1", "events.jsonl"), task.cd)
       : null;
-    items.push({ ...baseItem(task, results[1]), modelLabel: modelLabel(task),
+    items.push({ ...baseItem(task, Object.values(results)), finished: !["running", "prepared"].includes(row.state),
+      modelLabel: modelLabel(task),
       currentTier: task.coordinator ? "coordinator" : task.tier || "unknown",
       tier: task.coordinator ? "coordinator" : task.attemptTiers?.[1] || task.tier || "unknown",
       first: task.coordinator ? null : firstAttempt(task, results[1], firstSummary, policy || tierPolicy()),
@@ -159,17 +167,17 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     const tiers = policy[agent]?.tiers || {};
     return tiers[tier]?.rank ?? (Object.keys(tiers).includes(tier) ? Object.keys(tiers).indexOf(tier) + 1 : Infinity);
   };
-  let byAgentTierType;
-  if (currentTierOnly) {
-    const tierItems = [];
-    for (const item of items) {
-      const matched = matchedTier(policy, item.first);
-      if (matched) tierItems.push({ ...item, firstAgent: item.first.agent, firstTier: matched });
-    }
-    byAgentTierType = group(tierItems, ({ firstAgent, firstTier, type }) => ({ agent: firstAgent, tier: firstTier, type }));
-  } else {
-    byAgentTierType = group(items, ({ agent, tier, type }) => ({ agent, tier, type }));
+  // Keep older models and persistent effort visible in stats, separate from the
+  // current tier's record. Pick counts running and parked tasks toward each share.
+  const tierItems = [];
+  for (const item of items) {
+    const matched = matchedTier(policy, item.first);
+    if (currentTierOnly && !matched) continue;
+    const historical = !matched && item.first?.model ? modelLabel(item.first) : null;
+    tierItems.push({ ...item, agent: item.first?.agent || item.agent, tier: matched || item.tier, historical });
   }
+  const byAgentTierType = group(tierItems, ({ agent, tier, type, historical }) =>
+    ({ agent, tier, type, ...(historical ? { modelLabel: historical } : {}) }));
   byAgentTierType.sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
     || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
   return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
@@ -184,6 +192,22 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
 export const EVIDENCE_DAYS = 30;
 // Fewer finished tasks than this say too little about a tier to show a rate.
 export const EVIDENCE_MIN_TASKS = 5;
+
+// Only the local measurement can enter a cost comparison. Keep the public
+// estimate in its own field with its own unit until there is enough history.
+export function tierTime(record, spec) {
+  if ((record?.finished ?? record?.tasks ?? 0) < EVIDENCE_MIN_TASKS) {
+    return { publicTimePerTaskMinutes: spec?.timePerTask ?? null };
+  }
+  return { timePerAcceptedMs: record.timePerAcceptedMs ?? null };
+}
+
+export function timeText(record) {
+  if (Object.hasOwn(record, "publicTimePerTaskMinutes")) {
+    return record.publicTimePerTaskMinutes == null ? "-" : `${record.publicTimePerTaskMinutes} min per index task (public)`;
+  }
+  return record.timePerAcceptedMs == null ? "unknown per accepted" : `${formatElapsed(record.timePerAcceptedMs)} per accepted`;
+}
 
 // Deliberately counts ONLY tasks whose first attempt ran a tier's current model and effort:
 // when a tier's model or effort changes (for example Codex light moving from gpt-6-luna to
@@ -257,6 +281,8 @@ export function tierSummary(items, policy) {
         // Dollars only when some task could be priced (prices.json): unknown is not free.
         costPerAccepted: accepted.length && mine.some((item) => Number.isFinite(item.costUsd))
           ? mine.reduce((sum, item) => sum + (item.costUsd || 0), 0) / accepted.length : null,
+        timePerAcceptedMs: accepted.length && mine.some((item) => Number.isFinite(item.runMs))
+          ? mine.reduce((sum, item) => sum + (item.runMs ?? 0), 0) / accepted.length : null,
         medianCost: median(mine.map((item) => item.costUsd).filter((usd) => Number.isFinite(usd))),
         medianFirstAttemptMs: median(mine.map((item) => item.elapsedMs).filter((ms) => ms !== null)) });
     }
@@ -369,7 +395,7 @@ function tierItem(dir, cutoff) {
     if (i === 0) firstSummary = summary;
   });
   return { settled: true, at,
-    item: { ...baseItem(task, first.result), tokensIn, costUsd,
+    item: { ...baseItem(task, attempts.map((a) => a.result)), tokensIn, costUsd,
       first: firstAttempt(task, first.result, firstSummary, tierPolicy()),
       // The first attempt's outcome is known once it was accepted or rejected, once the task needed
       // another attempt, or once the attempt itself failed: a result that is not "completed", or none
@@ -392,7 +418,7 @@ function statKey(file) {
 // their own. A task that finished before the window keeps only its time, so that the file holds
 // no record of work the summary no longer counts. A task whose last attempt still runs is not kept.
 const EVIDENCE_CACHE = path.join(STATE_ROOT, "tier-evidence.json");
-const EVIDENCE_VERSION = 7;
+const EVIDENCE_VERSION = 8;
 
 // The tier summary over the tasks that finished in the last EVIDENCE_DAYS days, in every run (an old
 // run may hold a task that finished today). null when it cannot be read: callers then print no

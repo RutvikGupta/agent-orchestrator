@@ -892,7 +892,7 @@ test('Finding 12: stats preserves unknown cost and marks partial totals for unpr
   assert.equal(unpricedRow.costUsd, null, 'unpriced coordinator must report null costUsd, not 0');
   assert.equal(unpricedRow.costPerAccepted, null);
   const statsTable1 = (await f.command(['stats'])).stdout;
-  assert.match(statsTable1, /claude coordinator write[^\n]*-\s+-\s*$/m);
+  assert.match(statsTable1, /^claude coordinator write[^\n]* +- +- +\d+s per accepted *$/m);
 
   const r12b = await f.newRun('f12-stats-mixed');
   const { env: env12b } = seedClaudeLauncher(f, r12b, 'claude-f12b', [

@@ -120,7 +120,7 @@ prefer an agent because it is the CLI you run in, and none is the default.
 - `$ORCH pick --type <type> --tier <tier>` applies this rule and prints the `--why`.
 - **Weigh cost against complexity.** The table sets the lowest tier the task's complexity allows
   (costly or subtle mistakes need `complex`). At or above it, take the tier and agent with the lowest
-  cost per accepted task (`$ORCH cost`; `$ORCH stats`), never a bigger model for comfort. In November
+  cost and time per accepted task (`$ORCH cost` and `$ORCH stats`), never a bigger model for comfort. In November
   2026, per accepted task, Opus cost 5 times Sonnet; Codex `standard`, 1/14.
 - `start` requires `--tier` and `--why`: one line on the deciding factor, such as `"light: runs the
   tests; nothing to judge"`; for `complex` or `frontier` the table's criterion; between agents the

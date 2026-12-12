@@ -4,7 +4,7 @@ import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
 import { codingFirstFor, loadPolicy, tierText } from "../policy.mjs";
 import { listRuns } from "../runs.mjs";
-import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats } from "../stats.mjs";
+import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
 import { die, emit } from "../util.mjs";
 
 const CODING_TYPES = new Set(["implement", "debug", "review"]);
@@ -46,6 +46,15 @@ function capabilityFor(capability, kind) {
   if (typeof capability === "number") return capability;
   const score = capability && typeof capability === "object" ? capability[kind] : null;
   return typeof score === "number" ? score : null;
+}
+
+// Compare dollars × minutes per accepted task. If either time is unknown,
+// keep the dollar tie-break without mixing index estimates into local results.
+function byCostAndTime(a, b) {
+  const left = a.costPerAccepted ?? Infinity;
+  const right = b.costPerAccepted ?? Infinity;
+  if (a.costPerAccepted == null || b.costPerAccepted == null || a.timePerAcceptedMs == null || b.timePerAcceptedMs == null) return left - right;
+  return left * (a.timePerAcceptedMs / 60000) - right * (b.timePerAcceptedMs / 60000);
 }
 
 // Pure decision rule: given { type, tier, needs, policy, byAgentTierType }, returns either
@@ -103,6 +112,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       judged: firstTryPct === null ? 0 : row?.accepted ?? row?.tasks ?? 0,
       firstTryPct,
       costPerAccepted,
+      ...tierTime(row, spec),
     };
   });
 
@@ -133,7 +143,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     });
     const ranked = scored.sort((a, b) => b.score - a.score
       || b.capability - a.capability
-      || (a.costPerAccepted ?? Infinity) - (b.costPerAccepted ?? Infinity)
+      || byCostAndTime(a, b)
       || a.agent.localeCompare(b.agent));
     // policy.json `codingFirst` (the user's choice): for coding work, each pinned agent for this
     // tier ranks first in order with its stated weight; unpinned agents present split 100 minus the
@@ -191,15 +201,11 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       why = `${winner.agent} ${tier}: alternating while building records (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
     }
   } else {
-    // Under `prefer: "capability"`, competence on this kind of task decides among equally capable
-    // models: the best first-try acceptance, then the lowest cost per accepted task. Under a cost
-    // preference, cost per accepted task decides (it counts every failed and reworked attempt)
-    // and first-try acceptance breaks a tie.
+    // Without benchmark scores, capability puts first-try acceptance first.
+    // The cost preference uses that rate to break equal products.
     const contenders = pool;
-    const costOf = (c) => (c.costPerAccepted === null || c.costPerAccepted === undefined ? Infinity : c.costPerAccepted);
     const byRate = (a, b) => (b.firstTryPct ?? -1) - (a.firstTryPct ?? -1);
-    const byCost = (a, b) => costOf(a) - costOf(b);
-    const order = policy.prefer === "capability" ? [byRate, byCost] : [byCost, byRate];
+    const order = policy.prefer === "capability" ? [byRate, byCostAndTime] : [byCostAndTime, byRate];
     const sorted = [...contenders].sort((a, b) => {
       for (const cmp of order) { const d = cmp(a, b); if (d) return d; }
       if (a.budget !== b.budget) return a.budget - b.budget;
@@ -211,14 +217,17 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : `only agent with ${tier} tier`;
       why = `${winner.agent} ${tier}: only candidate (${note}; ${pctText(winner.firstTryPct)} first try, ${usdText(winner.costPerAccepted)} per accepted)`;
     } else {
-      const vs = others.map((o) => `${o.agent} ${usdText(o.costPerAccepted)} (${pctText(o.firstTryPct)})`).join(", ");
-      why = `${winner.agent} ${tier}: ${usdText(winner.costPerAccepted)} per accepted, ${pctText(winner.firstTryPct)} first try vs ${vs}`;
+      const duration = (c) => c.timePerAcceptedMs == null ? "" : ` × ${(c.timePerAcceptedMs / 60000).toFixed(2)} min`;
+      const vs = others.map((o) => `${o.agent} ${usdText(o.costPerAccepted)}${duration(o)} (${pctText(o.firstTryPct)})`).join(", ");
+      why = `${winner.agent} ${tier}: ${usdText(winner.costPerAccepted)}${duration(winner)} per accepted, ${pctText(winner.firstTryPct)} first try vs ${vs}`;
     }
   }
 
   const ordered = shared || records;
-  const candidates = ordered.map(({ agent, tier: t, model, finished, firstTryPct, costPerAccepted, capability, score, sharePct }) => ({
+  const candidates = ordered.map(({ agent, tier: t, model, finished, firstTryPct, costPerAccepted,
+    timePerAcceptedMs, publicTimePerTaskMinutes, capability, score, sharePct }) => ({
     agent, tier: t, model, finished, firstTryPct, costPerAccepted, ...(capability !== null ? { capability } : {}),
+    ...(publicTimePerTaskMinutes !== undefined ? { publicTimePerTaskMinutes } : { timePerAcceptedMs }),
     ...(score !== undefined ? { score, sharePct } : {}),
   }));
   return {
@@ -259,7 +268,7 @@ export function cmdPick(args) {
   const width = Math.max(...labels.map((s) => s.length));
   const lines = [
     `pick: ${tierText(res.agent, res.tier)}`,
-    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}%` : ""}`),
+    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted, ${timeText(c)}${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}%` : ""}`),
     ...(res.excluded.length ? [`  excluded: ${res.excluded.map((e) => `${e.agent} (${e.reason})`).join("; ")}`] : []),
     `--why "${res.why}"`,
   ];

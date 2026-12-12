@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `pick`, `stats` and `cost` show public index time until 5 tasks finish, then measured time per accepted task. Cost ranking minimizes dollars × minutes per accepted task.
+
 - Codex Persistent mode is available as an opt-in per task (`start --persistent` and plan field
   `"persistent": true`) on Codex `complex` (requires `codex` `0.177.1` or newer): passes `--effort
   persistent` to the Codex relay, carries over on follow-up attempts (resume, `rework`, retry, park
