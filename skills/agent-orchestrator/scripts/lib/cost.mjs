@@ -66,7 +66,17 @@ export function attemptModel(task, n, agent, policy = null, dir = null) {
   if (priceOf(saved)) return saved;
   const recorded = task.attemptModels?.[n];
   if (recorded) return recorded;
+  if (n === task.attempt && task.model) return task.model;
   const tier = task.attemptTiers?.[n];
+  const sameAgent = !task.agent || task.agent === agent;
+  // When an earlier attempt has no result.json and no attemptModels entry, keep the task's own
+  // recorded model whenever it ran the same agent and tier (or task.model is an older/retired
+  // model that no longer matches its tier in policy.json), rather than pricing it at the tier's
+  // new policy model.
+  if (sameAgent && task.model && (!tier || tier === task.tier
+    || (policy && task.tier && policy[agent]?.tiers?.[task.tier]?.model && policy[agent].tiers[task.tier].model !== task.model))) {
+    return task.model;
+  }
   return (policy && tier && policy[agent]?.tiers?.[tier]?.model) || task.model || null;
 }
 

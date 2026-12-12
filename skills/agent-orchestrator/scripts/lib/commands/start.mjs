@@ -162,6 +162,14 @@ function endedSince(since, latest) {
 // ones, with this attempt's brief and folder, and without the session it resumed (the caller adds
 // the one to resume). Every other option is kept as it was: model, effort, timeout, sandbox,
 // network, permission rules, and what was passed after `--`.
+function flagValue(argv, flag) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === flag && i + 1 < argv.length) return argv[i + 1];
+    if (argv[i].startsWith(`${flag}=`)) return argv[i].slice(flag.length + 1);
+  }
+  return null;
+}
+
 const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow-write", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
 function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   const out = [];
@@ -376,8 +384,10 @@ function prepareStart(args, extra = {}) {
   // coordinator (resolved fresh from the main session's transcript) and a retired model (replaced
   // with the tier's current model and effort, or its `retired` map target when no tier applies).
   const keep = Array.isArray(args.relayFrom) && args.relayFrom.includes("--brief") && args.relayFrom.includes("--out-dir") && sameAgent;
-  const rawModel = keep && !isCoordinator ? (prev.model ?? choice.model) : choice.model;
-  const rawRetired = Boolean(rawModel && resolveModel(rawModel, policy) !== rawModel);
+  const relayModel = keep ? flagValue(args.relayFrom, "--model") : null;
+  const rawModel = keep && !isCoordinator ? (prev.model ?? relayModel ?? choice.model) : choice.model;
+  const rawRetired = Boolean((rawModel && resolveModel(rawModel, policy) !== rawModel)
+    || (relayModel && resolveModel(relayModel, policy) !== relayModel));
   const model = rawRetired ? (choice.model || resolveModel(rawModel, policy)) : resolveModel(rawModel, policy);
   const effort = keep && !isCoordinator && !rawRetired ? (prev.effort ?? null) : choice.effort;
   if (!isCoordinator && !escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
@@ -552,19 +562,22 @@ function prepareStart(args, extra = {}) {
     // The orch task that runs this `start` is the parent this attempt reports to (finish-notice.mjs).
     // The record is ready before the relay starts, so that a resume can record both at once.
     const startedBy = startedByCaller(run, id);
-    const recordAttemptModels = isCoordinator || Boolean(prev.attemptModels) || Boolean(prev.attempt && prev.model && prev.model !== launchModel);
+    const recordAttemptModels = isCoordinator || Boolean(prev.attemptModels) || Boolean(prev.attempt);
     const priorAttemptModels = recordAttemptModels ? {
       ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.model]).filter(([, m]) => m)),
       ...(prev.attempt && prev.model ? { [prev.attempt]: prev.model } : {}),
       ...(prev.attemptModels || {}),
     } : null;
+    const recordAttemptEfforts = Boolean(prev.attempt) || Boolean(prev.attemptEfforts) || (isCoordinator && Boolean(launchEffort));
+    const priorAttemptEfforts = recordAttemptEfforts ? {
+      ...(prev.attempt && prev.effort !== undefined ? { [prev.attempt]: prev.effort ?? null } : {}),
+      ...(prev.attemptEfforts || {}),
+    } : null;
     const task = {
       ...prev,
-      ...(isCoordinator ? {
-        coordinator: true,
-        ...(launchEffort || prev.attemptEfforts ? { attemptEfforts: { ...(prev.attemptEfforts || {}), [attempt]: launchEffort || null } } : {}),
-      } : {}),
+      ...(isCoordinator ? { coordinator: true } : {}),
       ...(recordAttemptModels ? { attemptModels: { ...priorAttemptModels, [attempt]: launchModel } } : {}),
+      ...(recordAttemptEfforts ? { attemptEfforts: { ...priorAttemptEfforts, [attempt]: launchEffort ?? null } } : {}),
       agent: key,
       tier,
       model: launchModel,

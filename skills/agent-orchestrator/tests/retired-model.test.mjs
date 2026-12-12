@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
-import { ceilingEnv, modelExceedsCeiling, resolveModel, resolveRetiredEnv } from '../scripts/lib/policy.mjs';
+import { attemptModel } from '../scripts/lib/cost.mjs';
+import { ceilingEnv, loadPolicy, modelExceedsCeiling, resolveModel, resolveRetiredEnv } from '../scripts/lib/policy.mjs';
 
 const OLD_MODEL = 'gpt-6.2-astra';
 const NEW_MODEL = 'gpt-6.3-astra';
@@ -357,4 +360,353 @@ test('stats, status, cost and pick tell all four Codex tiers apart, including li
     const pickText = (await f.command(['pick', '--type', 'implement', '--tier', tier])).stdout;
     assert.match(pickText, new RegExp(`codex ${tier} \\(gpt-6\\.3-astra ${effort}\\)`));
   }
+});
+
+test('tier records (agents, cost budget, pick) count only the tier\'s current model and effort while stats keeps older baselines', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  // Seed 6 accepted Codex light implement tasks on retired gpt-6-luna ($0.10/M input, vs $8/M astra)
+  // plus 1 crashed gpt-6-luna task with no result.json.
+  for (let i = 1; i <= 6; i++) {
+    const id = `luna-${i}`;
+    const started = await f.start(run, id, { agent: 'codex', flags: ['--tier', 'light'] });
+    await f.finished(run, id);
+    stampOldModel(f, run, id, { model: 'gpt-6-luna', effort: 'medium' });
+    jsonl(path.join(started.outDir, 'events.jsonl'), [
+      { type: 'turn.completed', usage: { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 0 } },
+    ]);
+    const file = f.taskFile(run, id);
+    writeJson(file, { ...readJson(file), plan: { type: 'implement' }, acceptedAt: new Date().toISOString(), acceptedAttempt: 1 });
+  }
+  const crashed = await f.start(run, 'luna-crashed', { agent: 'codex', flags: ['--tier', 'light'] });
+  await f.finished(run, 'luna-crashed');
+  stampOldModel(f, run, 'luna-crashed', { model: 'gpt-6-luna', effort: 'medium' });
+  fs.unlinkSync(path.join(crashed.outDir, 'result.json'));
+
+  // 1. agents and cost see 0 finished tasks for Codex light and fall back to its $1.00 default budget.
+  const bin = path.join(f.root, 'only-ps');
+  fs.mkdirSync(bin, { recursive: true });
+  const ps = ['/bin/ps', '/usr/bin/ps'].find((p) => fs.existsSync(p));
+  if (ps && !fs.existsSync(path.join(bin, 'ps'))) fs.symlinkSync(ps, path.join(bin, 'ps'));
+  const agentsJson = await f.json(['agents'], { env: { PATH: bin } });
+  const lightEv = agentsJson.tierEvidence.find((e) => e.agent === 'codex' && e.tier === 'light');
+  assert.equal(lightEv.tasks, 0);
+  const costJson = await f.json(['cost']);
+  const lightCost = costJson.tiers.find((r) => r.agent === 'codex' && r.tier === 'light');
+  assert.equal(lightCost.tasks, 0);
+  assert.equal(lightCost.costPerAccepted, null);
+  assert.equal(lightCost.budget, 1);
+
+  const live = await f.start(run, 'astra-light-new', { agent: 'codex', flags: ['--tier', 'light'] });
+  await f.finished(run, 'astra-light-new');
+  // 50k input tokens on gpt-6.3-astra = $0.40: under the $1.00 default budget, would be over luna's $0.10!
+  jsonl(path.join(live.outDir, 'events.jsonl'), [
+    { type: 'turn.completed', usage: { input_tokens: 50_000, cached_input_tokens: 0, output_tokens: 0 } },
+  ]);
+  const taskCost = await f.json(['cost', run.id, 'astra-light-new']);
+  assert.equal(taskCost.budget, 1);
+  assert.match(taskCost.budgetFrom, /default in policy\.json/);
+  assert.equal(taskCost.over, false);
+
+  // 2. pick sees 0 finished tasks for codex light (benchmark only under capability, alternate under cost).
+  for (const prefer of ['capability', 'cost']) {
+    const pick = await f.json(['pick', '--prefer', prefer, '--type', 'implement', '--tier', 'light']);
+    const codex = pick.candidates.find((c) => c.agent === 'codex');
+    assert.equal(codex.finished, 0);
+    assert.equal(codex.firstTryPct, null);
+    assert.equal(codex.costPerAccepted, null);
+  }
+
+  // 3. stats still keeps all old gpt-6-luna tasks under their own model label and price ($0.10 each).
+  const stats = await f.json(['stats']);
+  const lunaGroup = stats.byAgent.find((g) => g.agent === 'codex' && g.modelLabel === '6-luna medium');
+  assert.ok(lunaGroup, 'stats keeps gpt-6-luna baseline group');
+  assert.equal(lunaGroup.tasks, 7);
+  assert.equal(lunaGroup.accepted, 6);
+  assert.ok(lunaGroup.costPerAccepted > 0.09 && lunaGroup.costPerAccepted < 0.12, `expected luna pricing (~$0.10), got ${lunaGroup.costPerAccepted}`);
+
+  // 4. Same rule holds when a Claude or Gemini tier changes model or effort: prior-model tasks
+  // give the tier no record in cost/pick, while staying in stats under their own model label.
+  for (let i = 1; i <= 5; i++) {
+    const cid = `haiku-${i}`;
+    await f.start(run, cid, { agent: 'claude', flags: ['--tier', 'light'] });
+    await f.finished(run, cid);
+    const cfile = f.taskFile(run, cid);
+    writeJson(cfile, { ...readJson(cfile), plan: { type: 'implement' }, acceptedAt: new Date().toISOString(), acceptedAttempt: 1 });
+    const gid = `hydro-${i}`;
+    await f.start(run, gid, { agent: 'gemini', flags: ['--tier', 'light'] });
+    await f.finished(run, gid);
+    const gfile = f.taskFile(run, gid);
+    writeJson(gfile, { ...readJson(gfile), plan: { type: 'implement' }, acceptedAt: new Date().toISOString(), acceptedAttempt: 1 });
+  }
+  const copy = path.join(f.root, 'shifted-skill');
+  fs.cpSync(fileURLToPath(new URL('../scripts', import.meta.url)), path.join(copy, 'scripts'), { recursive: true });
+  fs.copyFileSync(fileURLToPath(new URL('../prices.json', import.meta.url)), path.join(copy, 'prices.json'));
+  const shiftedPolicy = structuredClone(loadPolicy());
+  shiftedPolicy.claude.tiers.light = { ...shiftedPolicy.claude.tiers.light, model: 'claude-sonnet-5-5', effort: 'low', budget: 4 };
+  shiftedPolicy.gemini.tiers.light = { ...shiftedPolicy.gemini.tiers.light, model: 'gemini-4-neon', effort: 'low', budget: 5 };
+  writeJson(path.join(copy, 'policy.json'), shiftedPolicy);
+  const shiftedCli = path.join(copy, 'scripts', 'orch.mjs');
+  const shiftedJson = (argv) => {
+    const out = spawnSync(process.execPath, [shiftedCli, ...argv, '--json'], { env: f.env, encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    return JSON.parse(out.stdout);
+  };
+  const shiftedCost = shiftedJson(['cost']);
+  const claudeLight = shiftedCost.tiers.find((r) => r.agent === 'claude' && r.tier === 'light');
+  const geminiLight = shiftedCost.tiers.find((r) => r.agent === 'gemini' && r.tier === 'light');
+  assert.deepEqual([claudeLight.tasks, claudeLight.budget], [0, 4]);
+  assert.deepEqual([geminiLight.tasks, geminiLight.budget], [0, 5]);
+  const shiftedPick = shiftedJson(['pick', '--type', 'implement', '--tier', 'light']);
+  for (const agent of ['claude', 'gemini']) {
+    const cand = shiftedPick.candidates.find((c) => c.agent === agent);
+    assert.equal(cand.finished, 0, `${agent} light drops old-model tasks in pick`);
+    assert.equal(cand.firstTryPct, null);
+  }
+  const shiftedStats = shiftedJson(['stats']);
+  assert.ok(shiftedStats.byAgent.some((g) => g.agent === 'claude' && g.modelLabel.includes('haiku-5-5') && g.tasks === 5));
+  assert.ok(shiftedStats.byAgent.some((g) => g.agent === 'gemini' && g.modelLabel.includes('4-hydrogen') && g.tasks === 5));
+});
+
+test('attemptModel preserves task.model for a running or crashed old-model attempt without attemptModels or result.json', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const policy = loadPolicy();
+
+  // Direct check: current attempt on gpt-6-luna with attemptTiers[1]='light' and no attemptModels/result.json.
+  assert.equal(
+    attemptModel({ attempt: 1, model: 'gpt-6-luna', attemptTiers: { 1: 'light' } }, 1, 'codex', policy),
+    'gpt-6-luna',
+  );
+
+  // End-to-end: a crashed task recorded before attemptModels existed keeps gpt-6-luna's price ($0.10, not $8.00).
+  const started = await f.start(run, 'luna-no-result', { agent: 'codex', flags: ['--tier', 'light'] });
+  await f.finished(run, 'luna-no-result');
+  stampOldModel(f, run, 'luna-no-result', { model: 'gpt-6-luna', effort: 'medium' });
+  const file = f.taskFile(run, 'luna-no-result');
+  const rec = readJson(file);
+  delete rec.attemptModels;
+  writeJson(file, rec);
+  fs.unlinkSync(path.join(started.outDir, 'result.json'));
+  jsonl(path.join(started.outDir, 'events.jsonl'), [
+    { type: 'turn.completed', usage: { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 0 } },
+  ]);
+  const row = await rowOf(f, run, 'luna-no-result');
+  assert.ok(Math.abs(row.costUsd - 0.1) < 0.001, `expected $0.10 luna cost, got ${row.costUsd}`);
+});
+
+test('park wake replaces retired model and old effort from relayFrom even when task.model is missing', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const PARKED = 'PARKED: waiting on missing-model wake flag\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+  const flag = path.join(f.root, 'missing-model-flag');
+  const parked = await f.start(run, 'no-model-parked', { agent: 'codex', flags: ['--tier', 'standard'], config: { hold: true, finalMessage: PARKED } });
+  await f.ready(parked);
+  await f.command(['park-until', '--every', '30s', '--why', 'wake', '--', process.execPath, '-e', `process.exit(require("node:fs").existsSync(${JSON.stringify(flag)}) ? 0 : 1)`], {
+    env: { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'no-model-parked' },
+  });
+  const condFile = path.join(parked.outDir, 'park-until.json');
+  writeJson(condFile, { ...readJson(condFile), every: 500 });
+  f.release(parked);
+  await eventually(async () => {
+    const row = await rowOf(f, run, 'no-model-parked');
+    return row?.phase === 'parked' && row.parked.watcher === 'alive' ? row : null;
+  }, 'no-model-parked did not park with a live watcher', 20_000);
+
+  // Stamp argv with retired gpt-6.1-terra + old effort medium, and strip model/effort from task.json.
+  stampOldModel(f, run, 'no-model-parked', { model: 'gpt-6.1-terra', effort: 'medium' });
+  const file = f.taskFile(run, 'no-model-parked');
+  const rec = readJson(file);
+  delete rec.model;
+  delete rec.effort;
+  writeJson(file, rec);
+
+  fs.writeFileSync(flag, 'go');
+  await eventually(async () => {
+    const r = await rowOf(f, run, 'no-model-parked');
+    return r && r.attempt === 2 && r.state === 'completed' ? r : null;
+  }, 'no-model-parked did not resume and complete on attempt 2', 20_000);
+
+  const woken = readJson(file);
+  assert.equal(woken.model, NEW_MODEL);
+  assert.equal(woken.effort, 'low');
+  const wokenArgv = readJson(path.join(woken.outDir, 'invocation.json')).argv;
+  assert.equal(valueOf(wokenArgv, '--model'), NEW_MODEL);
+  assert.equal(valueOf(wokenArgv, '--effort'), 'low');
+});
+
+test('moving a --read-only or --no-edit retired task via steer or stop+start preserves its mode', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  // Documented guidance recommends --steer first and mode flags on stop+start.
+  const tiersDoc = fs.readFileSync(new URL('../references/tiers.md', import.meta.url), 'utf8');
+  assert.match(tiersDoc, /send <run> <task> "<message>" --steer/);
+  assert.match(tiersDoc, /\[--read-only \| --no-edit\]/);
+
+  // 1. One-command move with send --steer preserves --read-only on gpt-6.3-astra.
+  const ro = await f.start(run, 'ro-steer', {
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--read-only'],
+    config: { hold: true, session: 'sess-ro-steer' },
+  });
+  await f.ready(ro);
+  stampOldModel(f, run, 'ro-steer');
+  await f.command(['send', run.id, 'ro-steer', 'continue on 6.3', '--steer']);
+  await eventually(async () => {
+    const r = await rowOf(f, run, 'ro-steer');
+    return r && r.attempt === 2 && r.state === 'completed' ? r : null;
+  }, 'ro-steer did not resume on attempt 2', 20_000);
+  const roAfter = readJson(f.taskFile(run, 'ro-steer'));
+  assert.equal(roAfter.model, NEW_MODEL);
+  assert.equal(roAfter.readOnly, true);
+  const roArgv = readJson(path.join(roAfter.outDir, 'invocation.json')).argv;
+  assert.ok(roArgv.includes('--read-only'), 'steer preserves --read-only');
+
+  // 2. stop then start with --no-edit preserves --no-edit, session, and worktree on gpt-6.3-astra.
+  const ne = await f.start(run, 'ne-stop', {
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--no-edit'],
+    config: { hold: true, session: 'sess-ne-stop' },
+  });
+  await f.ready(ne);
+  stampOldModel(f, run, 'ne-stop');
+  await f.command(['stop', run.id, 'ne-stop']);
+  const moved = await f.json([
+    'start', run.id, 'ne-stop', '--agent', 'codex', '--no-edit',
+    '--brief', f.brief('ne-delta'), '--', '--session', 'sess-ne-stop',
+  ]);
+  await f.finished(run, 'ne-stop');
+  assert.equal(moved.model, NEW_MODEL);
+  assert.equal(moved.noEdit, true);
+  assert.equal(moved.cd, ne.cd);
+  const neArgv = readJson(path.join(moved.outDir, 'invocation.json')).argv;
+  assert.ok(neArgv.includes('--no-edit'), 'stop+start with --no-edit preserves --no-edit');
+  assert.equal(valueOf(neArgv, '--session'), 'sess-ne-stop');
+});
+
+test('pick and cost agree on resultless first attempts (including Gemini cursor model-effort ids) and cross-agent continuations', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  // For each agent: 4 accepted-first-try complex implement tasks + 1 task whose attempt 1 left no
+  // result.json and succeeded on attempt 2 -> 5 finished, 80% first try in both pick and cost.
+  for (const agent of ['claude', 'codex', 'gemini']) {
+    for (let i = 1; i <= 4; i++) {
+      const id = `${agent}-ok-${i}`;
+      const started = await f.start(run, id, { agent, flags: ['--tier', 'complex'] });
+      await f.finished(run, id);
+      if (agent === 'gemini') {
+        jsonl(path.join(started.outDir, 'events.jsonl'), [
+          { type: 'system', subtype: 'init', model: 'gemini-4-neon-high' },
+          { type: 'result', subtype: 'success', usage: { input_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } },
+        ]);
+      }
+      const file = f.taskFile(run, id);
+      writeJson(file, { ...readJson(file), plan: { type: 'implement' }, acceptedAt: new Date().toISOString(), acceptedAttempt: 1 });
+    }
+    const crashId = `${agent}-crash`;
+    const first = await f.start(run, crashId, { agent, flags: ['--tier', 'complex'] });
+    await f.finished(run, crashId);
+    fs.unlinkSync(path.join(first.outDir, 'result.json'));
+    if (agent === 'gemini') {
+      // Cursor events record combined `<model>-<effort>` id (`gemini-4-neon-high`).
+      jsonl(path.join(first.outDir, 'events.jsonl'), [
+        { type: 'system', subtype: 'init', model: 'gemini-4-neon-high' },
+        { type: 'result', subtype: 'success', usage: { input_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } },
+      ]);
+    }
+    const second = await f.start(run, crashId, { agent, flags: ['--tier', 'complex'] });
+    await f.finished(run, crashId);
+    if (agent === 'gemini') {
+      jsonl(path.join(second.outDir, 'events.jsonl'), [
+        { type: 'system', subtype: 'init', model: 'gemini-4-neon-high' },
+        { type: 'result', subtype: 'success', usage: { input_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } },
+      ]);
+    }
+    const cfile = f.taskFile(run, crashId);
+    const crec = readJson(cfile);
+    // Verify attemptModels/attemptEfforts are recorded on multi-attempt tasks.
+    assert.ok(crec.attemptModels?.[1] && crec.attemptModels?.[2], `${agent} records attemptModels`);
+    assert.ok(crec.attemptEfforts?.[1] && crec.attemptEfforts?.[2], `${agent} records attemptEfforts`);
+    // For Gemini, strip attemptModels/attemptEfforts to verify pre-fix tasks with only
+    // `gemini-4-neon-high` in attempt-1/events.jsonl still resolve to gemini-4-neon at high.
+    if (agent === 'gemini') {
+      delete crec.attemptModels;
+      delete crec.attemptEfforts;
+    }
+    writeJson(cfile, { ...crec, plan: { type: 'implement' }, acceptedAt: new Date().toISOString(), acceptedAttempt: 2 });
+  }
+
+  const pick = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  for (const agent of ['claude', 'codex', 'gemini']) {
+    const cand = pick.candidates.find((c) => c.agent === agent);
+    assert.equal(cand.finished, 5, `${agent} pick counts resultless first attempt`);
+    assert.equal(cand.firstTryPct, 80, `${agent} pick first-try rate is 80%`);
+  }
+  const cost = await f.json(['cost']);
+  const gemComplex = cost.tiers.find((r) => r.agent === 'gemini' && r.tier === 'complex');
+  assert.equal(gemComplex.tasks, 5, 'cost counts Gemini task with gemini-4-neon-high event log');
+  // 6M total input tokens across 5 accepted tasks = 6 * $3 / 5 = $3.60 (measured budget, not $12 default).
+  assert.ok(Math.abs(gemComplex.budget - 3.6) < 0.01, `expected ~$3.60 measured budget, got ${gemComplex.budget}`);
+
+  // Cross-agent continuation: start complex implement on Codex, finish & accept attempt 2 on Claude.
+  const run2 = await f.newRun('cross-agent');
+  await f.start(run2, 'handoff', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run2, 'handoff');
+  await f.start(run2, 'handoff', { agent: 'claude', flags: ['--tier', 'complex', '--why', 'hand off to claude'] });
+  await f.finished(run2, 'handoff');
+  const hfile = f.taskFile(run2, 'handoff');
+  writeJson(hfile, { ...readJson(hfile), plan: { type: 'implement' }, acceptedAt: new Date().toISOString(), acceptedAttempt: 2 });
+
+  const pickAfter = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  const codexAfter = pickAfter.candidates.find((c) => c.agent === 'codex');
+  const claudeAfter = pickAfter.candidates.find((c) => c.agent === 'claude');
+  assert.equal(codexAfter.finished, 6, 'cross-agent task counts toward attempt 1 agent (codex)');
+  assert.equal(claudeAfter.finished, 5, 'cross-agent task does not count toward attempt 2 agent (claude)');
+  const costAfter = await f.json(['cost']);
+  assert.equal(costAfter.tiers.find((r) => r.agent === 'codex' && r.tier === 'complex').tasks, 6);
+  assert.equal(costAfter.tiers.find((r) => r.agent === 'claude' && r.tier === 'complex').tasks, 5);
+});
+
+test('two-attempt gpt-6-luna task with resultless attempt 1 keeps luna pricing in stats and does not count as astra', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const policy = loadPolicy();
+
+  // Direct check: earlier attempt on same agent+tier with no attemptModels/result.json keeps task.model.
+  assert.equal(
+    attemptModel({ attempt: 2, agent: 'codex', tier: 'light', model: 'gpt-6-luna', attemptTiers: { 1: 'light', 2: 'light' } }, 1, 'codex', policy),
+    'gpt-6-luna',
+  );
+
+  const a1 = await f.start(run, 'luna-two', { agent: 'codex', flags: ['--tier', 'light'] });
+  await f.finished(run, 'luna-two');
+  const a2 = await f.start(run, 'luna-two', { agent: 'codex', flags: ['--tier', 'light'] });
+  await f.finished(run, 'luna-two');
+  stampOldModel(f, run, 'luna-two', { model: 'gpt-6-luna', effort: 'medium' });
+  const file = f.taskFile(run, 'luna-two');
+  const rec = readJson(file);
+  delete rec.attemptModels;
+  delete rec.attemptEfforts;
+  writeJson(file, { ...rec, plan: { type: 'implement' }, acceptedAt: new Date().toISOString(), acceptedAttempt: 2 });
+  // Attempt 1 left no result.json; both attempts used 1M input tokens ($0.10 each at gpt-6-luna).
+  fs.unlinkSync(path.join(a1.outDir, 'result.json'));
+  for (const outDir of [a1.outDir, a2.outDir]) {
+    jsonl(path.join(outDir, 'events.jsonl'), [
+      { type: 'turn.completed', usage: { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 0 } },
+    ]);
+  }
+
+  const stats = await f.json(['stats', run.id]);
+  const luna = stats.byAgent.find((g) => g.agent === 'codex' && g.modelLabel === '6-luna medium');
+  assert.ok(luna, 'stats keeps 2-attempt luna task under 6-luna medium');
+  assert.ok(Math.abs(luna.costUsd - 0.2) < 0.001, `expected $0.20 (both attempts at luna $0.10/M), got ${luna.costUsd}`);
+  assert.ok(Math.abs(luna.costPerAccepted - 0.2) < 0.001);
+
+  const cost = await f.json(['cost']);
+  assert.equal(cost.tiers.find((r) => r.agent === 'codex' && r.tier === 'light').tasks, 0);
+  const pick = await f.json(['pick', '--type', 'implement', '--tier', 'light']);
+  assert.equal(pick.candidates.find((c) => c.agent === 'codex').finished, 0);
 });

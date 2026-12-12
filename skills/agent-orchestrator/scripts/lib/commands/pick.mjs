@@ -245,7 +245,7 @@ export function cmdPick(args) {
   const since = sinceDuration(args.since);
   const cutoff = Date.now() - since;
   const runs = listRuns().filter((run) => Date.parse(run.createdAt) >= cutoff);
-  const { byAgentTierType } = taskStats(runs);
+  const { byAgentTierType } = taskStats(runs, { policy, currentTierOnly: true });
   const choice = chooseAgent({
     type: args.type,
     tier: args.tier,
