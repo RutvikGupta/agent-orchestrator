@@ -91,7 +91,7 @@ export function codexNativeAgents(rootId, parentLabel, window = [0, Infinity]) {
       if (top && !(startedMs >= window[0] && startedMs < window[1])) continue;
       const summary = summarizeRollout(file);
       const lastMs = fs.statSync(file).mtimeMs;
-      const busy = summary.busy && (summary.effort === "persistent" || Date.now() - lastMs < TURN_SILENT_MS);
+      const busy = summary.busy && Date.now() - lastMs < TURN_SILENT_MS;
       if (meta.thread_source === "guardian_review") {
         reviews.count += 1;
         reviews.summary.tokens.input += summary.tokens.input;

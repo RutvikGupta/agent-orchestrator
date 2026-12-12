@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
+import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
 import { policyProblems, persistentRefusal } from '../scripts/lib/policy.mjs';
 import { tierSummary } from '../scripts/lib/stats.mjs';
 import { attentionOf, heldAttention } from '../scripts/lib/dashboard-state.mjs';
@@ -469,4 +469,49 @@ test('the tier budget warning still applies to a persistent task', async (t) => 
   const costText = (await f.command(['cost', run.id, 'expensive'])).stdout;
   assert.match(costText, /codex complex, persistent/);
   assert.match(costText, /over budget\. Stop and judge before you spend more/);
+});
+
+test('a Codex sub-agent rollout with persistent effort does not stay running past 30m after its parent ended', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const PATH = fakeCodexPath(f, `codex-cli ${minCli}`);
+
+  await f.start(run, 'parent', {
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--persistent', '--read-only'],
+    env: { PATH },
+  });
+  await f.finished(run, 'parent');
+
+  const parentRow = (await f.json(['status', run.id])).tasks.find((r) => r.id === 'parent');
+  assert.ok(parentRow.session, 'expected fake codex relay to record a session id');
+
+  const fortyMinAgo = new Date(Date.now() - 40 * 60_000);
+  const ts = fortyMinAgo.toISOString();
+  const date = ts.slice(0, 10).replaceAll('-', '/');
+  const childId = '019a0000-0000-7000-8000-000000000099';
+  const childFile = jsonl(path.join(f.codex, 'sessions', date, `rollout-${childId}.jsonl`), [
+    {
+      type: 'session_meta',
+      timestamp: ts,
+      payload: {
+        id: childId,
+        timestamp: ts,
+        cwd: f.repo,
+        parent_thread_id: parentRow.session,
+        thread_source: 'subagent',
+        agent_path: 'sub-worker',
+      },
+    },
+    { type: 'turn_context', timestamp: ts, payload: { turn_id: 't1', cwd: f.repo, model: codexComplexModel, effort: 'persistent' } },
+    { type: 'event_msg', timestamp: ts, payload: { type: 'task_started', turn_id: 't1' } },
+  ]);
+  fs.utimesSync(childFile, fortyMinAgo, fortyMinAgo);
+
+  const statusOut = (await f.command(['status', run.id])).stdout;
+  const subLine = statusOut.split('\n').find((l) => l.includes('sub-worker'));
+  assert.ok(subLine, `expected sub-worker row in status output:\n${statusOut}`);
+  assert.match(subLine, /\bcompleted\b/);
+  assert.doesNotMatch(subLine, /\brunning\b/);
+  assert.doesNotMatch(subLine, /persistent · quiet/);
 });
