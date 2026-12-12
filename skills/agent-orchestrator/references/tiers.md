@@ -15,9 +15,11 @@ holds each tier's model, effort and one-line use.
 Retired models (`retired` in `../policy.json`, currently `gpt-6.2-astra`, `gpt-6.2-sol`,
 `gpt-6.1-terra` and `gpt-6-luna` → `gpt-6.3-astra`) are refused in tiers and replaced with the tier's current model
 and effort on every resume, rework, retry, park wake, interrupt or inherited ceiling. To move a
-task running on a retired model, run `$ORCH stop <run> <task>` then
-`$ORCH start <run> <task> --agent codex --brief <delta> -- --session <session-id>` (same session and
-worktree). Finished tasks keep their recorded model for `stats` and `cost`.
+task running on a retired model, run `$ORCH send <run> <task> "<message>" --steer` (keeps the
+task's mode), or `$ORCH stop <run> <task>` then
+`$ORCH start <run> <task> --agent codex [--read-only | --no-edit] --brief <delta> -- --session <session-id>`
+(pass the task's own mode flag, because `start` defaults to write; same session and worktree).
+Finished tasks keep their recorded model for `stats` and `cost`.
 
 Gemini is Gemini 4 through Cursor's `agent` CLI (`--agent gemini`). Its four tiers have ranks 1 to 4,
 on the same scale as the other agents' tiers in `../policy.json`, and default budgets of $1, $3, $6
@@ -178,9 +180,10 @@ The figures in `agents` and in that error:
   running or a command task is not counted. A task counts toward a tier only when its first attempt
   ran that tier's current model and effort (even when later redone one tier up). When a tier changes
   model or effort, older-model tasks no longer count toward the tier's `agents` figures, `cost`
-  budget or `pick` record — so the tier falls back to its default budget and public benchmark until
-  5 tasks finish on the new model and effort, while older-model tasks stay in `stats` under their
-  own model label and price as baselines.
+  budget or `pick` record — so `agents` and `cost` fall back to the default budget until 5 tasks
+  finish on the new model and effort, and `pick` starts fresh from the public benchmark (blending
+  in each new judged task under capability, or alternating until 5 finished tasks under cost),
+  while older-model tasks stay in `stats` under their own model label and price as baselines.
 - **Accepted first try.** The share of the tier's reviewed tasks that were accepted on attempt 1.
   A task is reviewed once it was accepted or rejected, needed another attempt, or its first attempt
   failed. A task closed with no verdict is not in this share.

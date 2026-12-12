@@ -128,19 +128,20 @@ function baseItem(task, first) {
 }
 
 // One record per task, with the numbers the stats groups add up.
-function taskItems(runs) {
+function taskItems(runs, policy = null) {
   const items = [];
   for (const { run, dir } of taskDirs(runs)) {
     const task = dispatchedTask(dir);
     if (!task) continue;
     const results = attemptResults(dir, task);
     const row = outcome(run, task, dir, results);
-    const firstModel = results[1]?.model || task.attemptModels?.[1] || (task.attempt === 1 ? task.model : null) || null;
-    const firstEffort = results[1]?.effort || (task.attempt === 1 && (!firstModel || task.model === firstModel) ? task.effort : null) || null;
+    const firstSummary = !task.coordinator && !results[1]?.model && !task.attemptModels?.[1]
+      ? summarizeEvents(attemptAgent(task, 1), path.join(dir, "attempt-1", "events.jsonl"), task.cd)
+      : null;
     items.push({ ...baseItem(task, results[1]), modelLabel: modelLabel(task),
       currentTier: task.coordinator ? "coordinator" : task.tier || "unknown",
       tier: task.coordinator ? "coordinator" : task.attemptTiers?.[1] || task.tier || "unknown",
-      firstModel, firstEffort,
+      first: task.coordinator ? null : firstAttempt(task, results[1], firstSummary, policy || tierPolicy()),
       // Older records may hold the retired "babysit" plan type; treat them as ordinary tasks.
       type: (TASK_TYPES.includes(task.plan?.type) ? task.plan.type : null) || (task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"),
       integrated: Number(Boolean(task.integratedAt) || row.phase === "integrated"),
@@ -153,18 +154,24 @@ function taskItems(runs) {
 }
 
 export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false } = {}) {
-  const items = taskItems(runs);
+  const items = taskItems(runs, policy);
   const rank = ({ agent, tier }) => {
     const tiers = policy[agent]?.tiers || {};
     return tiers[tier]?.rank ?? (Object.keys(tiers).includes(tier) ? Object.keys(tiers).indexOf(tier) + 1 : Infinity);
   };
-  const tierItems = currentTierOnly
-    ? items.filter((item) => item.firstModel
-      && tierRunning(policy, item.agent, item.firstModel, item.firstEffort, item.tier === "unknown" ? null : item.tier) === item.tier)
-    : items;
-  const byAgentTierType = group(tierItems, ({ agent, tier, type }) => ({ agent, tier, type }))
-    .sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
-      || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
+  let byAgentTierType;
+  if (currentTierOnly) {
+    const tierItems = [];
+    for (const item of items) {
+      const matched = matchedTier(policy, item.first);
+      if (matched) tierItems.push({ ...item, firstAgent: item.first.agent, firstTier: matched });
+    }
+    byAgentTierType = group(tierItems, ({ firstAgent, firstTier, type }) => ({ agent: firstAgent, tier: firstTier, type }));
+  } else {
+    byAgentTierType = group(items, ({ agent, tier, type }) => ({ agent, tier, type }));
+  }
+  byAgentTierType.sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
+    || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
   return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
     byType: group(items, ({ type }) => ({ type })), byAgentTierType };
 }
@@ -187,6 +194,22 @@ export const EVIDENCE_MIN_TASKS = 5;
 // When several tiers share both model and effort (such as Codex light and standard), `recordedTier`
 // disambiguates them; when a recorded tier disagrees with the tier running `(model, effort)`,
 // returns null so tasks from one tier cannot pollute another after an effort change.
+// Cursor's relay writes a combined `<model>-<effort>` id (e.g. `gemini-4-neon-high`) into
+// events.jsonl. Split a trailing `-<effort>` suffix so it compares cleanly against policy tiers.
+const EFFORT_SUFFIX = /-(minimal|low|medium|high|xhigh|max)$/;
+function normalizeModelEffort(agent, model, effort, policy = null) {
+  if (!model) return { model, effort };
+  const tiers = Object.values(policy?.[agent]?.tiers || {});
+  if (tiers.some((t) => t.model === model)) return { model, effort };
+  const match = EFFORT_SUFFIX.exec(model);
+  if (!match) return { model, effort };
+  const base = model.slice(0, match.index);
+  if (agent === "gemini" || tiers.some((t) => t.model === base)) {
+    return { model: base, effort: effort || match[1] };
+  }
+  return { model, effort };
+}
+
 function effortFits(tier, effort) {
   if (!tier.effort) return true;
   if (tier.effort === effort) return true;
@@ -194,16 +217,24 @@ function effortFits(tier, effort) {
 }
 
 function tierRunning(policy, agent, model, effort, recordedTier = null) {
+  ({ model, effort } = normalizeModelEffort(agent, model, effort, policy));
   const named = Object.entries(policy[agent]?.tiers || {}).filter(([, tier]) => tier.model === model);
   if (named.length === 1) {
     const [name, tier] = named[0];
     if (recordedTier && name !== recordedTier) return null;
     return effort == null || effortFits(tier, effort) ? name : null;
   }
-  const same = named.filter(([, tier]) => effortFits(tier, effort ?? null) && (tier.effort ?? null ? effort != null : effort == null));
+  const same = named.filter(([, tier]) => (tier.effort ? effort != null && effortFits(tier, effort) : effort == null));
   if (same.length === 1) return !recordedTier || same[0][0] === recordedTier ? same[0][0] : null;
   if (recordedTier && same.some(([name]) => name === recordedTier)) return recordedTier;
+  if (effort == null && recordedTier && named.some(([name]) => name === recordedTier)) return recordedTier;
   return null;
+}
+
+function matchedTier(policy, first) {
+  if (!first) return null;
+  if (first.model) return tierRunning(policy, first.agent, first.model, first.effort, first.tier);
+  return first.tier && Object.hasOwn(policy[first.agent]?.tiers || {}, first.tier) ? first.tier : null;
 }
 
 // One entry per policy tier, in policy order (claude, codex, then gemini, lightest first), from the
@@ -215,8 +246,7 @@ export function tierSummary(items, policy) {
   const entries = [];
   for (const agent of POLICY_AGENTS) {
     for (const tier of Object.keys(policy[agent]?.tiers || {})) {
-      const mine = items.filter(({ first }) => first && first.agent === agent
-        && (first.model ? tierRunning(policy, agent, first.model, first.effort, first.tier) : first.tier) === tier);
+      const mine = items.filter(({ first }) => first && first.agent === agent && matchedTier(policy, first) === tier);
       const accepted = mine.filter((item) => item.accepted);
       const reviewed = mine.filter((item) => item.reviewed);
       const acceptedFirst = reviewed.filter((item) => item.firstAttemptAccepted).length;
@@ -278,23 +308,36 @@ function newestFileTime(dir) {
   return newest;
 }
 
-// How a task's first attempt ran, as { model, effort, tier }, for the tier it counts toward. Its
-// result names the model. Without one (a crash), the tier recorded for that attempt when it started
-// (`attemptTiers`, which a task from before that record lacks), else a one-attempt task's own
-// record, else the attempt's event log, whose model a Claude log names and a Codex log does not.
-function firstRan(task, result, summary) {
+// Unified first-attempt resolver shared by `pick` and `tierEvidence`: returns
+// `{ agent, model, effort, tier }` for attempt 1 from result.json, recorded attempt metadata
+// (`attemptAgents`, `attemptModels`, `attemptEfforts`, `attemptTiers`, or task fields on a
+// one-attempt or same-tier task), and attempt 1's event log (including Cursor combined
+// `<model>-<effort>` ids such as `gemini-4-neon-high`).
+function firstAttempt(task, firstResult, firstSummary, policy = null) {
+  const agent = attemptAgent(task, 1);
   const recordedTier = typeof task.attemptTiers?.[1] === "string" && task.attemptTiers[1]
     ? task.attemptTiers[1]
     : (task.attempt === 1 && typeof task.tier === "string" && task.tier ? task.tier : null);
-  if (result?.model) {
-    const effort = result.effort || summary?.effort || (task.attempt === 1 && task.model === result.model ? task.effort : null) || null;
-    return { model: result.model, effort, tier: recordedTier };
+  let model = null;
+  let effort = null;
+  if (firstResult?.model) {
+    model = firstResult.model;
+    effort = firstResult.effort || task.attemptEfforts?.[1] || firstSummary?.effort
+      || (task.attempt === 1 && task.model === model ? task.effort : null) || null;
+  } else {
+    const sameAgentTier = (!task.agent || task.agent === agent) && recordedTier && recordedTier === task.tier;
+    model = task.attemptModels?.[1]
+      || (task.attempt === 1 ? task.model : null)
+      || firstSummary?.model
+      || (sameAgentTier ? task.model : null)
+      || null;
+    effort = task.attemptEfforts?.[1]
+      || firstSummary?.effort
+      || ((task.attempt === 1 || sameAgentTier) && (!model || task.model === model) ? task.effort : null)
+      || null;
   }
-  const recordedModel = task.attemptModels?.[1] || (task.attempt === 1 ? task.model : null) || summary?.model || null;
-  const recordedEffort = summary?.effort || (task.attempt === 1 && (!recordedModel || task.model === recordedModel) ? task.effort : null) || null;
-  if (recordedModel) return { model: recordedModel, effort: recordedEffort, tier: recordedTier };
-  if (recordedTier) return { model: null, effort: null, tier: recordedTier };
-  return { model: null, effort: null, tier: null };
+  ({ model, effort } = normalizeModelEffort(agent, model, effort, policy));
+  return { agent, model, effort, tier: recordedTier };
 }
 
 // The tier summary reads far less of a task than `stats` does: its verdict, how its first attempt
@@ -327,7 +370,7 @@ function tierItem(dir, cutoff) {
   });
   return { settled: true, at,
     item: { ...baseItem(task, first.result), tokensIn, costUsd,
-      first: { agent: attemptAgent(task, 1), ...firstRan(task, first.result, firstSummary) },
+      first: firstAttempt(task, first.result, firstSummary, tierPolicy()),
       // The first attempt's outcome is known once it was accepted or rejected, once the task needed
       // another attempt, or once the attempt itself failed: a result that is not "completed", or none
       // at all. A task closed with no verdict says nothing about its tier.
@@ -349,7 +392,7 @@ function statKey(file) {
 // their own. A task that finished before the window keeps only its time, so that the file holds
 // no record of work the summary no longer counts. A task whose last attempt still runs is not kept.
 const EVIDENCE_CACHE = path.join(STATE_ROOT, "tier-evidence.json");
-const EVIDENCE_VERSION = 6;
+const EVIDENCE_VERSION = 7;
 
 // The tier summary over the tasks that finished in the last EVIDENCE_DAYS days, in every run (an old
 // run may hold a task that finished today). null when it cannot be read: callers then print no
