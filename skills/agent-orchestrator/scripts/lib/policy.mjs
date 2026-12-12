@@ -28,12 +28,40 @@ export const COMMAND_AGENT = "command";
 // The model names the relays accept, and an effort level such as "high".
 const MODEL_NAME = /^[A-Za-z0-9._:@/[\]-]+$/;
 const EFFORT = /^[a-z]+$/;
+const DEFAULT_CODING_FIRST_TIERS = ["strong", "complex"];
+const RETIRED_ENV_KEYS = new Set([
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+]);
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 // What is wrong with a parsed policy.json, one entry per problem; [] when it is valid.
 export function policyProblems(policy) {
   if (!isObject(policy)) return ["it must be a JSON object"];
   const problems = [];
+  const retired = policy.retired;
+  const retiredMap = isObject(retired) ? retired : null;
+  if (retired !== undefined) {
+    if (!retiredMap) {
+      problems.push("retired must be an object mapping retired model names to their replacement model names");
+    } else {
+      for (const [oldModel, nextModel] of Object.entries(retiredMap)) {
+        if (!MODEL_NAME.test(oldModel)) problems.push(`retired.${oldModel}: key must be a model name`);
+        if (typeof nextModel !== "string" || !MODEL_NAME.test(nextModel)) {
+          problems.push(`retired.${oldModel} must map to a replacement model name`);
+        } else if (nextModel === oldModel) {
+          problems.push(`retired.${oldModel} cannot map a model to itself`);
+        } else if (Object.hasOwn(retiredMap, nextModel)) {
+          problems.push(`retired.${oldModel} maps to "${nextModel}", which is itself retired`);
+        }
+      }
+    }
+  }
   for (const key of policyAgents(policy)) {
     const tiers = policy[key]?.tiers;
     if (!isObject(tiers) || !Object.keys(tiers).length) {
@@ -48,6 +76,9 @@ export function policyProblems(policy) {
         continue;
       }
       if (typeof tier.model !== "string" || !MODEL_NAME.test(tier.model)) problems.push(`${at}.model must be a model name`);
+      else if (retiredMap && Object.hasOwn(retiredMap, tier.model)) {
+        problems.push(`${at}.model "${tier.model}" is retired (use "${retiredMap[tier.model]}")`);
+      }
       if (tier.effort !== undefined && (typeof tier.effort !== "string" || !EFFORT.test(tier.effort))) {
         problems.push(`${at}.effort must be a level such as "high", or left out for the CLI's default`);
       }
@@ -76,8 +107,40 @@ export function policyProblems(policy) {
   }
   if (policy.prefer !== undefined && !["capability", "cost"].includes(policy.prefer)) problems.push('prefer must be "capability" or "cost"');
   const first = policy.codingFirst;
-  if (first !== undefined && !(isObject(first) && Object.hasOwn(AGENTS, first.agent) && typeof first.share === "number" && first.share > 0 && first.share < 100)) {
-    problems.push("codingFirst must be { agent, share }: an agent's name, and its share of coding tasks in percent (above 0, below 100)");
+  if (first !== undefined) {
+    const isList = Array.isArray(first);
+    if (!isList && !isObject(first)) {
+      problems.push("codingFirst must be { agent, share } or a list of { agent, share, tiers? } entries");
+    } else {
+      const entries = isList ? first : [first];
+      const knownTiers = new Set(policyAgents(policy).flatMap((key) => Object.keys(policy[key]?.tiers || {})));
+      const byTier = new Map();
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const at = isList ? `codingFirst[${i}]` : "codingFirst";
+        if (!isObject(entry) || !Object.hasOwn(AGENTS, entry.agent) || typeof entry.share !== "number" || !Number.isFinite(entry.share) || entry.share <= 0 || entry.share >= 100) {
+          problems.push(`${at} must be { agent, share${isList ? ", tiers?" : ""} }: an agent's name, and its share of coding tasks in percent (above 0, below 100)`);
+          continue;
+        }
+        if (entry.tiers !== undefined) {
+          if (!Array.isArray(entry.tiers) || !entry.tiers.length || entry.tiers.some((t) => typeof t !== "string" || !knownTiers.has(t))) {
+            problems.push(`${at}.tiers must be a non-empty list of known tier names`);
+            continue;
+          }
+        }
+        const tiers = entry.tiers ?? DEFAULT_CODING_FIRST_TIERS;
+        for (const t of tiers) {
+          const state = byTier.get(t) || { agents: new Set(), total: 0 };
+          if (state.agents.has(entry.agent)) problems.push(`codingFirst pins ${entry.agent} more than once at tier "${t}"`);
+          state.agents.add(entry.agent);
+          state.total += entry.share;
+          byTier.set(t, state);
+        }
+      }
+      for (const [t, { total }] of byTier) {
+        if (total >= 100) problems.push(`codingFirst shares at tier "${t}" total ${total}%, which must be below 100`);
+      }
+    }
   }
   return problems;
 }
@@ -94,6 +157,38 @@ export function readPolicy(file = POLICY_PATH) {
 export function loadPolicy() {
   try { return readPolicy(); }
   catch (error) { die(error.message); }
+}
+
+// Replace a retired model id with its replacement from policy.json's `retired` map.
+export function resolveModel(model, policy = loadPolicy()) {
+  if (typeof model !== "string" || !isObject(policy?.retired)) return model;
+  return Object.hasOwn(policy.retired, model) ? policy.retired[model] : model;
+}
+
+// Replace any retired model id in inherited ceiling or model environment variables.
+export function resolveRetiredEnv(env, policy = loadPolicy()) {
+  if (!env || !isObject(policy?.retired)) return env;
+  let out = env;
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== "string") continue;
+    if (!key.startsWith("AGENT_ORCH_MAX_MODEL_") && !RETIRED_ENV_KEYS.has(key)) continue;
+    const next = resolveModel(value, policy);
+    if (next !== value) {
+      if (out === env) out = { ...env };
+      out[key] = next;
+    }
+  }
+  return out;
+}
+
+// Pinned coding-first entries that apply to `tier`, in order: [{ agent, share }].
+export function codingFirstFor(policy, tier) {
+  const first = policy?.codingFirst;
+  if (!first) return [];
+  const entries = Array.isArray(first) ? first : isObject(first) ? [first] : [];
+  return entries
+    .filter((entry) => (Array.isArray(entry?.tiers) ? entry.tiers : DEFAULT_CODING_FIRST_TIERS).includes(tier))
+    .map(({ agent, share }) => ({ agent, share }));
 }
 
 // An agent's tier names, lightest first; none for an agent the policy has no block for.
@@ -113,6 +208,14 @@ function passthroughValue(argv, flag) {
     if (argv[i].startsWith(`${flag}=`)) return argv[i].slice(flag.length + 1);
   }
   return null;
+}
+
+// A tier's model name, with its effort when another tier of the same agent runs the same model.
+export function tierModelLabel(tiers, name) {
+  const tier = tierOf(tiers || {}, name);
+  if (!tier) return "";
+  const shared = Object.values(tiers).filter((t) => t?.model === tier.model).length > 1;
+  return shared && tier.effort ? `${tier.model} ${tier.effort}` : tier.model;
 }
 
 // "light = claude-haiku-5-5, standard = ...": an agent's tiers with their models, for messages.
@@ -171,6 +274,10 @@ export function modelFor(key, args, previousTier = null) {
   if (!policy[key]) noPolicy(key);
   const { tiers } = policy[key];
   const override = args.model ?? passthroughValue(args.passthrough, "--model") ?? passthroughValue(args.passthrough, "--effort");
+  const subagentModel = passthroughValue(args.passthrough, "--subagent-model");
+  if (subagentModel && resolveModel(subagentModel, policy) !== subagentModel) {
+    refuse(`--subagent-model "${subagentModel}" is retired; use "${resolveModel(subagentModel, policy)}" instead`, 2);
+  }
   if (key === "claude") {
     if (override !== null) {
       refuse(`choose the Claude model with --tier (${tierList(tiers)}), not --model/--effort (edit ${POLICY_PATH} to change the models)`, 2);
@@ -218,10 +325,20 @@ export function strongerThan(wanted, own) {
   return w !== null && o !== null && w > o;
 }
 
-// "claude complex (claude-opus-5-5)": a tier with its model, for messages.
+// True when more than one tier of `agent` runs the same model and effort (so tables that show
+// model and effort still need the tier name to tell them apart).
+export function sharedModelEffort(agent, model, effort, policy = null) {
+  let tiers = policy?.[agent]?.tiers;
+  if (!tiers) { try { tiers = readPolicy()[agent]?.tiers; } catch { return false; } }
+  if (!tiers) return false;
+  return Object.values(tiers).filter((t) => t?.model === model && (t?.effort ?? null) === (effort ?? null)).length > 1;
+}
+
+// "codex strong (gpt-6.3-astra medium)": a tier with its model (and effort when tiers share it).
 export function tierText(key, name) {
-  const tier = tierOf(loadPolicy()[key]?.tiers || {}, name);
-  return `${key} ${name}${tier ? ` (${tier.model})` : ""}`;
+  const tiers = loadPolicy()[key]?.tiers || {};
+  const label = tierModelLabel(tiers, name);
+  return `${key} ${name}${label ? ` (${label})` : ""}`;
 }
 
 // Ceilings use Claude tier names, with policy ranks selecting the strongest model each agent
@@ -282,10 +399,13 @@ export function boundedModel(key, name, env = process.env) {
   return choice;
 }
 
-export function modelExceedsCeiling(agent, model, maxTier, policy = loadPolicy()) {
+export function modelExceedsCeiling(agent, model, maxTier, policy = loadPolicy(), effort = null) {
   if (!maxTier || !model) return false;
   if (!policy[agent]) return false;
-  const name = Object.keys(policy[agent].tiers).find((tier) => policy[agent].tiers[tier].model === model);
+  const resolved = resolveModel(model, policy);
+  const tiers = policy[agent].tiers || {};
+  const matching = Object.keys(tiers).filter((tier) => tiers[tier].model === resolved);
+  const name = (effort && matching.find((tier) => tiers[tier].effort === effort)) || matching[0] || null;
   return Boolean(name && rankOf(policy, agent, name) > (typeof maxTier === "object" ? maxTier : ceilingFor(maxTier, policy)).rank);
 }
 
@@ -295,14 +415,15 @@ export function ceilingEnv(name, env = process.env) {
   const cap = ceilingFor(name, policy);
   const effort = lowerEffort(cap.effort, env.AGENT_ORCH_MAX_EFFORT);
   const rankOfModel = (model) => {
-    const tier = Object.keys(policy.claude.tiers).find((tier) => policy.claude.tiers[tier].model === model);
+    const resolved = resolveModel(model, policy);
+    const tier = Object.keys(policy.claude.tiers).find((tier) => policy.claude.tiers[tier].model === resolved);
     return tier ? rankOf(policy, "claude", tier) : null;
   };
   const aliases = Object.fromEntries(Object.entries({ HAIKU: "light", SONNET: "standard", OPUS: "complex", FABLE: "frontier" })
     .filter(([, tier]) => tierOf(policy.claude.tiers, tier))
     .map(([family, tier]) => {
       const key = `ANTHROPIC_DEFAULT_${family}_MODEL`;
-      const pinned = env[key];
+      const pinned = resolveModel(env[key], policy);
       const rank = rankOfModel(pinned);
       return [key, rank !== null && rank <= cap.rank ? pinned
         : boundedModel("claude", tier, { AGENT_ORCH_MAX_TIER: name }).model];
@@ -311,7 +432,9 @@ export function ceilingEnv(name, env = process.env) {
   // A ceiling does not select a model or effort for a script. Only lower existing choices;
   // leaving effort unset lets a script's --effort and cheaper model defaults keep working.
   for (const key of ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]) {
-    if (rankOfModel(env[key]) > cap.rank) lowered[key] = cap.claude.model;
+    const resolved = resolveModel(env[key], policy);
+    if (rankOfModel(resolved) > cap.rank) lowered[key] = cap.claude.model;
+    else if (env[key] && resolved !== env[key]) lowered[key] = resolved;
   }
   for (const key of ["CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_EFFORT"]) {
     if (env[key] && lowerEffort(env[key], effort) !== env[key]) lowered[key] = effort;

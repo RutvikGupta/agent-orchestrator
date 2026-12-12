@@ -577,7 +577,7 @@ export function foldCommandAgents(rows, policyReader = readPolicy) {
           if (!a.model) continue;
           const known = Object.values(policy[a.agent]?.tiers || {}).some((tier) => tier.model === a.model);
           if (!known) warnings.push(`⚠ ${a.id} (${a.agent} ${a.model}) unrecognized model`);
-          else if (modelExceedsCeiling(a.agent, a.model, ceiling, policy)) {
+          else if (modelExceedsCeiling(a.agent, a.model, ceiling, policy, a.effort || null)) {
             warnings.push(`⚠ ${a.id} (${a.agent} ${a.model}) exceeds the ${task.maxTier} ceiling`);
           }
         }

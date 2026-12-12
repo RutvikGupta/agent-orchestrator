@@ -93,5 +93,5 @@ test('a task brief carries its model, price and budget, and `cost` reports its s
   // Outside any task, the tier table.
   const tiers = await f.command(['cost']);
   assert.match(tiers.stdout, /^What each tier costs here/);
-  assert.match(tiers.stdout, /^claude complex\s+claude-opus-5-5\s+\$4\/\$20/m);
+  assert.match(tiers.stdout, /^claude complex\s+claude-opus-5-5 xhigh\s+\$4\/\$20/m);
 });

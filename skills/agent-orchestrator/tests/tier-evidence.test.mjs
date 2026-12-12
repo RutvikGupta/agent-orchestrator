@@ -22,17 +22,20 @@ function item(agent, model, extra = {}) {
 
 test('the tier summary counts a task at the tier of its first attempt and rates only reviewed tasks', async () => {
   const { tierSummary, evidenceText } = await import('../scripts/lib/stats.mjs');
-  const luna = codexTiers.light.model;
-  const terra = codexTiers.standard.model;
+  const lightSpec = codexTiers.light;
+  const standard = codexTiers.standard;
+  const lightItem = (extra) => item('codex', lightSpec.model, {
+    first: { agent: 'codex', model: lightSpec.model, effort: lightSpec.effort, tier: 'light' }, ...extra,
+  });
   const entry = (items, tier) => tierSummary(items, policy).find((e) => e.agent === 'codex' && e.tier === tier);
   const items = [
-    item('codex', luna, { accepted: 1, firstAttemptAccepted: 1, reviewed: true, tokensIn: 100, elapsedMs: 60000 }),
-    item('codex', luna, { accepted: 1, firstAttemptAccepted: 1, reviewed: true, tokensIn: 300, elapsedMs: 120000 }),
+    lightItem({ accepted: 1, firstAttemptAccepted: 1, reviewed: true, tokensIn: 100, elapsedMs: 60000 }),
+    lightItem({ accepted: 1, firstAttemptAccepted: 1, reviewed: true, tokensIn: 300, elapsedMs: 120000 }),
     // Light failed and a stronger tier finished the task: a miss for light, and the task is not the stronger tier's.
-    item('codex', luna, { accepted: 1, reviewed: true, tokensIn: 500, elapsedMs: 180000 }),
+    lightItem({ accepted: 1, reviewed: true, tokensIn: 500, elapsedMs: 180000 }),
     // Rejected, and finished with no verdict: only the rejection says anything about the tier.
-    item('codex', luna, { reviewed: true, tokensIn: 50, elapsedMs: 240000 }),
-    item('codex', luna, { tokensIn: 50, elapsedMs: 300000 }),
+    lightItem({ reviewed: true, tokensIn: 50, elapsedMs: 240000 }),
+    lightItem({ tokensIn: 50, elapsedMs: 300000 }),
     // Not counted: a model no tier runs now.
     item('codex', 'gpt-5-retired', { accepted: 1, firstAttemptAccepted: 1, reviewed: true, tokensIn: 7000 }),
   ];
@@ -50,29 +53,36 @@ test('the tier summary counts a task at the tier of its first attempt and rates 
   assert.equal(evidenceText(entry([], 'light')), tooFew(0));
   assert.equal(evidenceText(undefined), tooFew(0));
   // Five finished and none reviewed or accepted yet: the counts show, and the rates say why they do not.
-  const open = Array.from({ length: 5 }, () => item('codex', terra, { elapsedMs: 90000 }));
+  const open = Array.from({ length: 5 }, () => item('codex', standard.model, {
+    first: { agent: 'codex', model: standard.model, effort: standard.effort, tier: 'standard' }, elapsedMs: 90000,
+  }));
   assert.equal(evidenceText(entry(open, 'standard')),
     'last 30d: 5 tasks, no reviewed task yet, median first attempt 1m30s, no accepted task yet');
 });
 
 test('tokens per accepted task is what it cost to get one: every finished task\'s input tokens, accepted or not', async () => {
   const { tierSummary } = await import('../scripts/lib/stats.mjs');
-  const luna = codexTiers.light.model;
+  const lightSpec = codexTiers.light;
+  const lightItem = (extra) => item('codex', lightSpec.model, {
+    first: { agent: 'codex', model: lightSpec.model, effort: lightSpec.effort, tier: 'light' }, ...extra,
+  });
   // One accepted task of 100 tokens and nine failed ones of 100 each: obtaining the accepted one used 1000.
-  const items = [item('codex', luna, { accepted: 1, firstAttemptAccepted: 1, reviewed: true, tokensIn: 100 }),
-    ...Array.from({ length: 9 }, () => item('codex', luna, { reviewed: true, tokensIn: 100 }))];
+  const items = [lightItem({ accepted: 1, firstAttemptAccepted: 1, reviewed: true, tokensIn: 100 }),
+    ...Array.from({ length: 9 }, () => lightItem({ reviewed: true, tokensIn: 100 }))];
   const light = tierSummary(items, policy).find((e) => e.agent === 'codex' && e.tier === 'light');
   assert.deepEqual([light.tasks, light.accepted, light.tokensInPerAccepted], [10, 1, 1000]);
 });
 
 test('the first attempt\'s model picks the tier, by effort when tiers share a model, else the tier the task recorded', async () => {
   const { tierSummary } = await import('../scripts/lib/stats.mjs');
-  const shared = { claude: { tiers: { low: { model: 'm-1', effort: 'low' }, high: { model: 'm-1', effort: 'high' }, other: { model: 'm-2' } } },
+  const shared = { claude: { tiers: { low: { model: 'm-1', effort: 'low' }, low2: { model: 'm-1', effort: 'low' }, high: { model: 'm-1', effort: 'high' }, other: { model: 'm-2' } } },
     codex: { tiers: { one: { model: 'c-1' } } } };
   const tiersOf = (first) => tierSummary([{ ...item('claude', null), first: { agent: 'claude', model: null, effort: null, tier: null, ...first } }], shared)
     .filter((e) => e.tasks).map((e) => e.tier);
   assert.deepEqual(tiersOf({ model: 'm-1', effort: 'high' }), ['high']);
-  assert.deepEqual(tiersOf({ model: 'm-1', effort: 'low' }), ['low']);
+  assert.deepEqual(tiersOf({ model: 'm-1', effort: 'low', tier: 'low' }), ['low']);
+  assert.deepEqual(tiersOf({ model: 'm-1', effort: 'low', tier: 'low2' }), ['low2']);
+  assert.deepEqual(tiersOf({ model: 'm-1', effort: 'low' }), [], 'two tiers share model and effort, and no recorded tier disambiguates');
   assert.deepEqual(tiersOf({ model: 'm-1', effort: 'medium' }), [], 'two tiers fit and neither has that effort');
   assert.deepEqual(tiersOf({ model: 'm-2' }), ['other']);
   assert.deepEqual(tiersOf({ tier: 'low' }), ['low'], 'a first attempt without a model: the tier a one-attempt task recorded');
@@ -150,7 +160,7 @@ test('agents, the --tier error and stats show each tier\'s results from the last
   seed(source, run, 'l1', { elapsed: 60000, verdict: 'first' });
   seed(source, run, 'l2', { elapsed: 120000, verdict: 'first' });
   seed(source, run, 'l3', { elapsed: 180000, verdict: 'first' });
-  seed(source, run, 'l4', { tier: 'standard', firstTier: 'light', attempts: 2, elapsed: 240000, verdict: 'last' });
+  seed(source, run, 'l4', { tier: 'standard', firstTier: 'light', attempts: 2, attemptTiers: true, elapsed: 240000, verdict: 'last' });
   seed(source, run, 'l5', { elapsed: 300000, verdict: 'rejected' });
   seed(source, run, 'l6', { elapsed: 360000 });
   // standard: five finished tasks (the redone one is light's), and a task on a model no tier runs now.
@@ -180,8 +190,8 @@ test('agents, the --tier error and stats show each tier\'s results from the last
   assert.deepEqual(counts,
     { agent: 'codex', tier: 'light', tasks: 6, reviewed: 5, firstAttemptAccepted: 3, firstAttemptAcceptance: 0.6,
       accepted: 4, tokensInPerAccepted: 210, medianFirstAttemptMs: 210000 });
-  // The seeded tokens are priced at gpt-6-luna's rates (prices.json): a few hundredths of a cent.
-  assert.ok(costPerAccepted > 0 && costPerAccepted < 0.001 && medianCost > 0, `${costPerAccepted} ${medianCost}`);
+  // The seeded tokens are priced at gpt-6.3-astra's rates (prices.json): fractions of a cent.
+  assert.ok(costPerAccepted > 0 && costPerAccepted < 0.01 && medianCost > 0, `${costPerAccepted} ${medianCost}`);
 
   // The error that asks for --tier carries the numbers on each tier's line, for both agents.
   const refused = await f.command(['start', run.id, 'fresh', '--agent', 'codex', '--why', 'Evidence', '--brief', f.brief('fresh')], { code: 2 });
@@ -195,11 +205,10 @@ test('agents, the --tier error and stats show each tier\'s results from the last
   assert.equal(fs.existsSync(path.join(run.dir, 'tasks', 'fresh')), false);
 
   // `stats` adds what an accepted task cost to each group: every input token of the group's tasks over
-  // its accepted ones. Light's own model: five tasks of 120 over three accepted. The standard model:
+  // its accepted ones. Light's own tier: five tasks of 120 over three accepted. The standard tier:
   // 720 from six tasks and 240 from the redone one, over six accepted.
-  const label = (tier) => `${codexTiers[tier].model.replace(/^gpt-/, '')} ${codexTiers[tier].effort}`;
   const stats = await f.json(['stats']);
-  const group = (tier) => stats.byAgent.find((g) => g.agent === 'codex' && g.modelLabel === label(tier));
+  const group = (tier) => stats.byAgent.find((g) => g.agent === 'codex' && g.tier === tier);
   assert.deepEqual([group('light').accepted, group('light').tokensIn, group('light').tokensInPerAccepted], [3, 600, 200]);
   assert.deepEqual([group('standard').accepted, group('standard').tokensIn, group('standard').tokensInPerAccepted], [6, 960, 160]);
   assert.match((await f.command(['stats'])).stdout, /TOKENS IN PER ACCEPTED/);

@@ -7,6 +7,7 @@ import { compact, formatElapsed, shortText, table } from "./format.mjs";
 import { listNative, mainRow } from "./native.mjs";
 import { noticeText, ownershipOf, readOnlyMark, unseenNotices } from "./ownership.mjs";
 import { reviveParked } from "./park.mjs";
+import { sharedModelEffort } from "./policy.mjs";
 import { listRuns, listTasks, shownName } from "./runs.mjs";
 
 export function totals(tasks) {
@@ -44,7 +45,7 @@ function statusRows(tasks) {
     // A named task shows its name in place of its id (`rename`).
     id: t.native && t.parent !== "orchestrator" ? `${t.parent}/${t.id}` : shownName(t),
     agent: t.coordinator ? "coordinator" : t.agent,
-    model: t.modelLabel,
+    model: t.modelLabel !== "-" && t.tier && sharedModelEffort(t.agent, t.model, t.effort) ? `${t.modelLabel} (${t.tier})` : t.modelLabel,
     mode: t.mode,
     state: `${stateLabel(t)}${attemptsLabel(t)}`,
     elapsed: t.elapsed,

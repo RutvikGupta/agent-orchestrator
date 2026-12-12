@@ -6,7 +6,7 @@
 // acceptance, for choosing a model.
 import { CLI_PATH } from "../config.mjs";
 import { budgetFor, priceOf, prices, usdText } from "../cost.mjs";
-import { POLICY_AGENTS, loadPolicy } from "../policy.mjs";
+import { POLICY_AGENTS, loadPolicy, tierModelLabel } from "../policy.mjs";
 import { childrenOf, describe, loadRun, loadTask, taskIdOf } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, tierEvidence } from "../stats.mjs";
 import { die, emit } from "../util.mjs";
@@ -46,17 +46,20 @@ function tierTable(args) {
       const entry = evidence?.find((e) => e.agent === agent && e.tier === tier);
       const enough = entry && entry.tasks >= EVIDENCE_MIN_TASKS;
       const price = priceOf(spec.model, table);
-      rows.push({ agent, tier, model: spec.model, inputPerMillion: price?.input ?? null, outputPerMillion: price?.output ?? null,
+      rows.push({ agent, tier, model: spec.model, effort: spec.effort || null,
+        inputPerMillion: price?.input ?? null, outputPerMillion: price?.output ?? null,
         tasks: entry?.tasks ?? 0, firstTry: enough ? entry.firstAttemptAcceptance : null,
         costPerAccepted: enough ? entry.costPerAccepted : null, medianCost: enough ? entry.medianCost : null,
         budget: budgetFor(agent, tier, evidence, EVIDENCE_MIN_TASKS, policy)?.usd ?? null });
     }
   }
   const pct = (x) => (x === null || x === undefined ? "-" : `${Math.round(x * 100)}%`);
-  const lines = rows.map((r) => `${`${r.agent} ${r.tier}`.padEnd(16)} ${r.model.padEnd(18)} ${`$${r.inputPerMillion ?? "?"}/$${r.outputPerMillion ?? "?"}`.padEnd(10)} ${String(r.tasks).padStart(5)}  ${pct(r.firstTry).padStart(5)}  ${usdText(r.costPerAccepted).padStart(9)}  ${usdText(r.medianCost).padStart(7)}`);
+  const labels = rows.map((r) => tierModelLabel(policy[r.agent]?.tiers, r.tier));
+  const modelWidth = Math.max(18, ...labels.map((s) => s.length));
+  const lines = rows.map((r, i) => `${`${r.agent} ${r.tier}`.padEnd(16)} ${labels[i].padEnd(modelWidth)} ${`$${r.inputPerMillion ?? "?"}/$${r.outputPerMillion ?? "?"}`.padEnd(10)} ${String(r.tasks).padStart(5)}  ${pct(r.firstTry).padStart(5)}  ${usdText(r.costPerAccepted).padStart(9)}  ${usdText(r.medianCost).padStart(7)}`);
   const text = [
     "What each tier costs here (API-equivalent dollars, last 30d; prices per million input/output tokens):",
-    `${"TIER".padEnd(16)} ${"MODEL".padEnd(18)} ${"PRICE".padEnd(10)} ${"TASKS".padStart(5)}  ${"FIRST".padStart(5)}  ${"PER ACCEPT".padStart(9)}  ${"MEDIAN".padStart(7)}`,
+    `${"TIER".padEnd(16)} ${"MODEL".padEnd(modelWidth)} ${"PRICE".padEnd(10)} ${"TASKS".padStart(5)}  ${"FIRST".padStart(5)}  ${"PER ACCEPT".padStart(9)}  ${"MEDIAN".padStart(7)}`,
     ...lines,
     `Above the tier the task's complexity requires, take the one with the lowest cost per accepted task for this kind of work (stats: "By agent, tier and task type"). Fewer than ${EVIDENCE_MIN_TASKS} tasks shows "-".`,
   ].join("\n");

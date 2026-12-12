@@ -23,7 +23,7 @@ export function cmdStats(args) {
   }));
   const columns = ["group", "tasks", "attempts", "first accepted", "accepted", "integrated", "failed", "limit hits", "transient", "first elapsed", "review wait", "tokens in", "tokens out", "tokens in per accepted", "cost", "cost per accepted"];
   const text = groups.byAgent.length ? [
-    "By agent and model", table(rows(groups.byAgent, (g) => `${g.agent} ${g.modelLabel}`), columns),
+    "By agent and model", table(rows(groups.byAgent, (g) => `${g.agent} ${g.modelLabel}${g.tier && g.tier !== "unknown" ? ` (${g.tier})` : ""}`), columns),
     "By task type", table(rows(groups.byType, (g) => g.type), columns),
     "By agent, tier and task type", table(rows(groups.byAgentTierType, (g) => `${g.agent} ${g.tier} ${g.type}`), columns),
   ].join("\n") : "no tasks in range";

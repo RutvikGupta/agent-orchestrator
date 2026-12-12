@@ -1,0 +1,360 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
+import { ceilingEnv, modelExceedsCeiling, resolveModel, resolveRetiredEnv } from '../scripts/lib/policy.mjs';
+
+const OLD_MODEL = 'gpt-6.2-astra';
+const NEW_MODEL = 'gpt-6.3-astra';
+const attemptDir = (run, id, n) => path.join(run.dir, 'tasks', id, `attempt-${n}`);
+const rowOf = async (f, run, id) => (await f.json(['status', run.id])).tasks.find((t) => t.id === id);
+const valueOf = (argv, flag) => argv[argv.indexOf(flag) + 1];
+
+// Rewrite a freshly started Codex task's record and attempt-1 artifacts to look like a task
+// started before the retirement of its old model.
+function stampOldModel(f, run, id, { model = OLD_MODEL, effort = null, subagentModel = false } = {}) {
+  const file = f.taskFile(run, id);
+  const task = readJson(file);
+  const argv = (task.argv || []).map((word, i, list) =>
+    word === NEW_MODEL ? model
+    : effort && list[i - 1] === '--effort' ? effort
+    : word);
+  if (subagentModel) argv.push('--subagent-model', model);
+  writeJson(file, { ...task, model, ...(effort ? { effort } : {}), argv });
+  const resFile = path.join(task.outDir, 'result.json');
+  if (fs.existsSync(resFile)) {
+    const res = readJson(resFile);
+    writeJson(resFile, { ...res, model, ...(effort ? { effort } : {}) });
+  }
+}
+
+test('a task whose record names gpt-6.2-astra runs its next attempt on gpt-6.3-astra after resume, rework and automatic retry', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  // 1. Plain resume (`start`).
+  const first = await f.start(run, 'resumed', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'resumed');
+  stampOldModel(f, run, 'resumed');
+  const resumed = await f.json(['start', run.id, 'resumed', '--agent', 'codex', '--brief', f.brief('resume-next'), '--', '--session', 'fixture-codex']);
+  await f.finished(run, 'resumed');
+  assert.equal(resumed.model, NEW_MODEL);
+  assert.deepEqual(resumed.attemptModels, { 1: OLD_MODEL, 2: NEW_MODEL });
+  assert.equal(valueOf(readJson(path.join(resumed.outDir, 'invocation.json')).argv, '--model'), NEW_MODEL);
+  const resumedRow = await rowOf(f, run, 'resumed');
+  assert.equal(resumedRow.model, NEW_MODEL);
+  assert.equal(resumedRow.modelLabel, '6.3-astra high');
+  assert.deepEqual(resumedRow.attempts.map((a) => [a.n, a.model]), [[2, NEW_MODEL], [1, OLD_MODEL]]);
+
+  // 2. `rework` after a review with VERDICT: changes.
+  const wt = await f.json(['worktree', run.id, 'reworked']);
+  const revFirst = await f.start(run, 'reworked', { agent: 'codex', flags: ['--tier', 'complex', '--cd', wt.path] });
+  await f.finished(run, 'reworked');
+  fs.writeFileSync(path.join(wt.path, 'change.txt'), 'draft\n');
+  stampOldModel(f, run, 'reworked');
+  await f.start(run, 'review-reworked', {
+    agent: 'claude',
+    flags: ['--tier', 'standard', '--read-only'],
+    config: {
+      finalMessage: 'Found one defect.\n\nVERDICT: changes\n```orch-result\n{"outcome":"done","changed":[],"checks":[],"decisions":[],"unresolved":["fix change.txt"]}\n```',
+    },
+  });
+  await f.finished(run, 'review-reworked');
+  writeJson(f.taskFile(run, 'review-reworked'), {
+    ...readJson(f.taskFile(run, 'review-reworked')),
+    reviews: { task: 'reworked', attempt: 1, round: 1 },
+  });
+  const reworked = await f.json(['rework', run.id, 'reworked', '--from', 'review-reworked']);
+  await f.finished(run, 'reworked');
+  assert.equal(reworked.started.model, NEW_MODEL);
+  assert.deepEqual(reworked.started.attemptModels, { 1: OLD_MODEL, 2: NEW_MODEL });
+  assert.equal(valueOf(readJson(path.join(reworked.started.outDir, 'invocation.json')).argv, '--model'), NEW_MODEL);
+  const reworkedRow = await rowOf(f, run, 'reworked');
+  assert.equal(reworkedRow.model, NEW_MODEL);
+  assert.deepEqual(reworkedRow.attempts.map((a) => [a.n, a.model]), [[2, NEW_MODEL], [1, OLD_MODEL]]);
+  assert.equal(reworkedRow.cd, revFirst.cd);
+
+  // 3. Automatic transient-error retry via `wait`.
+  await f.start(run, 'retried', {
+    agent: 'codex',
+    flags: ['--tier', 'complex', '--read-only'],
+    config: { status: 'failed', error: 'HTTP 503 provider unavailable' },
+  });
+  await f.finished(run, 'retried');
+  stampOldModel(f, run, 'retried');
+  const waited = await f.json(['wait', run.id, 'retried', '--timeout', '10s']);
+  const retriedRow = waited.tasks.find((row) => row.id === 'retried');
+  assert.equal(retriedRow.attempt, 2);
+  assert.equal(retriedRow.model, NEW_MODEL);
+  assert.deepEqual(retriedRow.attempts.map((a) => [a.n, a.model]), [[2, NEW_MODEL], [1, OLD_MODEL]]);
+  const retriedTask = readJson(f.taskFile(run, 'retried'));
+  assert.deepEqual(retriedTask.attemptModels, { 1: OLD_MODEL, 2: NEW_MODEL });
+  assert.equal(valueOf(readJson(path.join(retriedTask.outDir, 'invocation.json')).argv, '--model'), NEW_MODEL);
+});
+
+test('park wake and steer interrupt replace gpt-6.2-astra (and retired subagent-model) on resume', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  // 1. Park wake (`park.mjs` -> `startTask` with `relayFrom`).
+  const PARKED = 'PARKED: waits for wake\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+  const parked = await f.start(run, 'parked', { agent: 'codex', flags: ['--tier', 'complex'], config: { hold: true, finalMessage: PARKED } });
+  await f.ready(parked);
+  const flag = path.join(f.root, 'wake-now');
+  await f.command(['park-until', '--every', '30s', '--why', 'wake', '--', process.execPath, '-e', `process.exit(require("node:fs").existsSync(${JSON.stringify(flag)}) ? 0 : 1)`], {
+    env: { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'parked' },
+  });
+  const condFile = path.join(parked.outDir, 'park-until.json');
+  writeJson(condFile, { ...readJson(condFile), every: 500 });
+  f.release(parked);
+  await eventually(async () => {
+    const row = await rowOf(f, run, 'parked');
+    return row?.phase === 'parked' && row.parked.watcher === 'alive' ? row : null;
+  }, 'parked task did not park with a live watcher', 20_000);
+  // Stamp attempt 1 as gpt-6.2-astra (including in argv and --subagent-model) before waking.
+  stampOldModel(f, run, 'parked', { subagentModel: true });
+  fs.writeFileSync(flag, 'go');
+  await eventually(async () => {
+    const row = await rowOf(f, run, 'parked');
+    return row?.attempt === 2 && row.state === 'completed' ? row : null;
+  }, 'parked task did not resume and complete on attempt 2', 20_000);
+  const parkedTask = readJson(f.taskFile(run, 'parked'));
+  assert.equal(parkedTask.model, NEW_MODEL);
+  assert.deepEqual(parkedTask.attemptModels, { 1: OLD_MODEL, 2: NEW_MODEL });
+  const parkedArgv = readJson(path.join(attemptDir(run, 'parked', 2), 'invocation.json')).argv;
+  assert.equal(valueOf(parkedArgv, '--model'), NEW_MODEL);
+  assert.equal(valueOf(parkedArgv, '--subagent-model'), NEW_MODEL);
+  assert.equal(parkedArgv.includes(OLD_MODEL), false);
+
+  // 2. Steer / interrupt (`send --steer` -> `steer.mjs` -> `startTask` with `relayFrom`).
+  const steered = await f.start(run, 'steered', { agent: 'codex', flags: ['--tier', 'complex'], config: { hold: true } });
+  await f.ready(steered);
+  stampOldModel(f, run, 'steered');
+  await f.command(['send', run.id, 'steered', 'Continue on the current model.', '--steer'], {
+    env: { FAKE_RELAY_CONFIG: JSON.stringify({ hold: true }) },
+  });
+  await eventually(() => fs.existsSync(path.join(attemptDir(run, 'steered', 2), 'ready')), 'steered attempt 2 did not start');
+  // The fake relay's SIGTERM handler wrote attempt-1/result.json from its initial argv; keep attempt 1 stamped as 6.2.
+  const steeredRes1 = path.join(steered.outDir, 'result.json');
+  if (fs.existsSync(steeredRes1)) writeJson(steeredRes1, { ...readJson(steeredRes1), model: OLD_MODEL });
+  const steeredTask = readJson(f.taskFile(run, 'steered'));
+  assert.equal(steeredTask.model, NEW_MODEL);
+  assert.deepEqual(steeredTask.attemptModels, { 1: OLD_MODEL, 2: NEW_MODEL });
+  const steeredArgv = readJson(path.join(attemptDir(run, 'steered', 2), 'invocation.json')).argv;
+  assert.equal(valueOf(steeredArgv, '--model'), NEW_MODEL);
+  assert.equal(steeredArgv.includes(OLD_MODEL), false);
+  f.release({ outDir: attemptDir(run, 'steered', 2) });
+  const steeredDone = await f.finished(run, 'steered');
+  assert.deepEqual(steeredDone.attempts.map((a) => [a.n, a.model]), [[2, NEW_MODEL], [1, OLD_MODEL]]);
+});
+
+test('moving a running gpt-6.2-astra task with stop then start keeps the same session and worktree on gpt-6.3-astra', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const wt = await f.json(['worktree', run.id, 'moving']);
+  const first = await f.start(run, 'moving', { agent: 'codex', flags: ['--tier', 'complex', '--cd', wt.path], config: { hold: true } });
+  await f.ready(first);
+  // Simulate a task currently running on the retired model.
+  stampOldModel(f, run, 'moving');
+
+  await f.command(['stop', run.id, 'moving']);
+  // The fake relay's SIGTERM handler wrote result.json with its invocation model; keep attempt 1 stamped as 6.2.
+  const resFile = path.join(first.outDir, 'result.json');
+  if (fs.existsSync(resFile)) writeJson(resFile, { ...readJson(resFile), model: OLD_MODEL });
+  const stoppedRow = await rowOf(f, run, 'moving');
+  assert.equal(stoppedRow.state, 'stopped');
+  assert.equal(stoppedRow.session, 'fixture-codex');
+
+  const moved = await f.json(['start', run.id, 'moving', '--agent', 'codex', '--brief', f.brief('continue-on-6.3'), '--', '--session', stoppedRow.session]);
+  await f.finished(run, 'moving');
+  assert.equal(moved.attempt, 2);
+  assert.equal(moved.model, NEW_MODEL);
+  assert.equal(moved.cd, wt.path);
+  assert.deepEqual(moved.attemptModels, { 1: OLD_MODEL, 2: NEW_MODEL });
+  const argv = readJson(path.join(moved.outDir, 'invocation.json')).argv;
+  assert.equal(valueOf(argv, '--model'), NEW_MODEL);
+  assert.equal(valueOf(argv, '--session'), 'fixture-codex');
+  assert.equal(valueOf(argv, '--cd'), wt.path);
+  const row = await rowOf(f, run, 'moving');
+  assert.equal(row.session, 'fixture-codex');
+  assert.equal(row.cd, wt.path);
+  assert.equal(row.model, NEW_MODEL);
+  assert.deepEqual(row.attempts.map((a) => [a.n, a.model]), [[2, NEW_MODEL], [1, OLD_MODEL]]);
+});
+
+test('explicit retired relay flags are refused and inherited retired ceilings are replaced', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  const badModel = await f.command(['start', run.id, 'bad-model', '--agent', 'codex', '--tier', 'complex',
+    '--why', 'Retired model flag', '--brief', f.brief('bad-model'), '--', '--model', OLD_MODEL], { code: 2 });
+  assert.match(badModel.stderr, /choose the Codex model with --tier/);
+
+  const badSub = await f.command(['start', run.id, 'bad-sub', '--agent', 'codex', '--tier', 'complex',
+    '--why', 'Retired subagent model flag', '--brief', f.brief('bad-sub'), '--', '--subagent-model', OLD_MODEL], { code: 2 });
+  assert.match(badSub.stderr, /--subagent-model "gpt-6\.2-astra" is retired; use "gpt-6\.3-astra" instead/);
+
+  // Inherited AGENT_ORCH_MAX_MODEL_CODEX=gpt-6.2-astra from an older parent is replaced in children.
+  assert.equal(resolveModel(OLD_MODEL), NEW_MODEL);
+  assert.equal(resolveModel('gpt-6.2-sol'), NEW_MODEL);
+  assert.equal(resolveModel('gpt-6.1-terra'), NEW_MODEL);
+  assert.equal(resolveModel('gpt-6-luna'), NEW_MODEL);
+  assert.equal(resolveRetiredEnv({ AGENT_ORCH_MAX_MODEL_CODEX: OLD_MODEL }).AGENT_ORCH_MAX_MODEL_CODEX, NEW_MODEL);
+  assert.equal(ceilingEnv('complex', { AGENT_ORCH_MAX_MODEL_CODEX: OLD_MODEL }).AGENT_ORCH_MAX_MODEL_CODEX, NEW_MODEL);
+  assert.equal(modelExceedsCeiling('codex', OLD_MODEL, 'light', undefined, 'high'), true);
+  assert.equal(modelExceedsCeiling('codex', OLD_MODEL, 'standard', undefined, 'high'), true);
+  assert.equal(modelExceedsCeiling('codex', OLD_MODEL, 'complex', undefined, 'high'), false);
+
+  const probe = ['node', '-e', 'console.log(process.env.AGENT_ORCH_MAX_MODEL_CODEX || "")'];
+  await f.command(['start', run.id, 'cmd-inherited', '--agent', 'command', '--why', 'Check retired inherited ceiling',
+    '--', ...probe], { env: { AGENT_ORCH_MAX_MODEL_CODEX: OLD_MODEL } });
+  const cmdRow = await f.finished(run, 'cmd-inherited');
+  assert.equal(cmdRow.result.finalMessage.trim(), NEW_MODEL);
+});
+
+test('finished gpt-6.2-astra tasks keep their recorded model and price in stats and cost', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await f.start(run, 'historical', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'historical');
+  stampOldModel(f, run, 'historical');
+  jsonl(path.join(task.outDir, 'events.jsonl'), [
+    { type: 'thread.started', thread_id: 'fixture-codex' },
+    { type: 'turn.completed', usage: { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 100_000 } },
+  ]);
+  const row = await rowOf(f, run, 'historical');
+  assert.equal(row.model, OLD_MODEL);
+  assert.equal(row.modelLabel, '6.2-astra high');
+  // 1M input ($8) + 0.1M output ($4) = $12.
+  assert.ok(Math.abs(row.costUsd - 12) < 1e-9, `expected $12, got ${row.costUsd}`);
+  const cost = await f.json(['cost', run.id, 'historical']);
+  assert.ok(Math.abs(cost.ownUsd - 12) < 1e-9, `expected $12, got ${cost.ownUsd}`);
+  const stats = await f.json(['stats']);
+  const group = stats.byAgent.find((g) => g.agent === 'codex' && g.modelLabel === '6.2-astra high');
+  assert.ok(group, 'stats keeps historical gpt-6.2-astra group');
+  assert.ok(Math.abs(group.costUsd - 12) < 1e-9);
+});
+
+test('strong tasks on gpt-6.2-sol and standard tasks on gpt-6.1-terra continue on gpt-6.3-astra at their tier effort', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  // 1. strong task recorded on gpt-6.2-sol medium -> resume continues on gpt-6.3-astra medium.
+  await f.start(run, 'from-sol', { agent: 'codex', flags: ['--tier', 'strong'] });
+  await f.finished(run, 'from-sol');
+  stampOldModel(f, run, 'from-sol', { model: 'gpt-6.2-sol', effort: 'medium' });
+  const solResumed = await f.json(['start', run.id, 'from-sol', '--agent', 'codex',
+    '--brief', f.brief('sol-resume'), '--json']);
+  await f.finished(run, 'from-sol');
+  assert.equal(solResumed.tier, 'strong');
+  assert.equal(solResumed.model, NEW_MODEL);
+  assert.equal(solResumed.effort, 'medium');
+  assert.deepEqual(solResumed.attemptModels, { 1: 'gpt-6.2-sol', 2: NEW_MODEL });
+  const solArgv = readJson(path.join(solResumed.outDir, 'invocation.json')).argv;
+  assert.equal(valueOf(solArgv, '--model'), NEW_MODEL);
+  assert.equal(valueOf(solArgv, '--effort'), 'medium');
+
+  // 2. standard task recorded on gpt-6.1-terra medium -> resume AND park wake continue on gpt-6.3-astra low.
+  await f.start(run, 'from-terra', { agent: 'codex', flags: ['--tier', 'standard'] });
+  await f.finished(run, 'from-terra');
+  stampOldModel(f, run, 'from-terra', { model: 'gpt-6.1-terra', effort: 'medium' });
+  const terraResumed = await f.json(['start', run.id, 'from-terra', '--agent', 'codex',
+    '--brief', f.brief('terra-resume'), '--json']);
+  await f.finished(run, 'from-terra');
+  assert.equal(terraResumed.tier, 'standard');
+  assert.equal(terraResumed.model, NEW_MODEL);
+  assert.equal(terraResumed.effort, 'low');
+  assert.deepEqual(terraResumed.attemptModels, { 1: 'gpt-6.1-terra', 2: NEW_MODEL });
+  const terraArgv = readJson(path.join(terraResumed.outDir, 'invocation.json')).argv;
+  assert.equal(valueOf(terraArgv, '--model'), NEW_MODEL);
+  assert.equal(valueOf(terraArgv, '--effort'), 'low');
+
+  // 3. light task recorded on gpt-6-luna medium -> resume continues on gpt-6.3-astra low.
+  await f.start(run, 'from-luna', { agent: 'codex', flags: ['--tier', 'light'] });
+  await f.finished(run, 'from-luna');
+  stampOldModel(f, run, 'from-luna', { model: 'gpt-6-luna', effort: 'medium' });
+  const lunaResumed = await f.json(['start', run.id, 'from-luna', '--agent', 'codex',
+    '--brief', f.brief('luna-resume'), '--json']);
+  await f.finished(run, 'from-luna');
+  assert.equal(lunaResumed.tier, 'light');
+  assert.equal(lunaResumed.model, NEW_MODEL);
+  assert.equal(lunaResumed.effort, 'low');
+  assert.deepEqual(lunaResumed.attemptModels, { 1: 'gpt-6-luna', 2: NEW_MODEL });
+  const lunaArgv = readJson(path.join(lunaResumed.outDir, 'invocation.json')).argv;
+  assert.equal(valueOf(lunaArgv, '--model'), NEW_MODEL);
+  assert.equal(valueOf(lunaArgv, '--effort'), 'low');
+
+  // Park wake on a standard task whose relayFrom carried --model gpt-6.1-terra --effort medium
+  // must replace both model and effort with the tier's current gpt-6.3-astra low.
+  const PARKED = 'PARKED: waiting on terra wake flag\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+  const flag = path.join(f.root, 'terra-wake-flag');
+  const parked = await f.start(run, 'terra-parked', { agent: 'codex', flags: ['--tier', 'standard'], config: { hold: true, finalMessage: PARKED } });
+  await f.ready(parked);
+  await f.command(['park-until', '--every', '30s', '--why', 'wake', '--', process.execPath, '-e', `process.exit(require("node:fs").existsSync(${JSON.stringify(flag)}) ? 0 : 1)`], {
+    env: { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'terra-parked' },
+  });
+  const condFile = path.join(parked.outDir, 'park-until.json');
+  writeJson(condFile, { ...readJson(condFile), every: 500 });
+  f.release(parked);
+  await eventually(async () => {
+    const row = await rowOf(f, run, 'terra-parked');
+    return row?.phase === 'parked' && row.parked.watcher === 'alive' ? row : null;
+  }, 'terra-parked did not park with a live watcher', 20_000);
+  stampOldModel(f, run, 'terra-parked', { model: 'gpt-6.1-terra', effort: 'medium' });
+  fs.writeFileSync(flag, 'go');
+  await eventually(async () => {
+    const r = await rowOf(f, run, 'terra-parked');
+    return r && r.attempt === 2 && r.state === 'completed' ? r : null;
+  }, 'terra-parked did not resume and complete on attempt 2', 20_000);
+  const woken = readJson(f.taskFile(run, 'terra-parked'));
+  assert.equal(woken.model, NEW_MODEL);
+  assert.equal(woken.effort, 'low');
+  const wokenArgv = readJson(path.join(woken.outDir, 'invocation.json')).argv;
+  assert.equal(valueOf(wokenArgv, '--model'), NEW_MODEL);
+  assert.equal(valueOf(wokenArgv, '--effort'), 'low');
+});
+
+test('stats, status, cost and pick tell all four Codex tiers apart, including light and standard on gpt-6.3-astra low', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  for (const tier of ['light', 'standard', 'strong', 'complex']) {
+    await f.start(run, `astra-${tier}`, { agent: 'codex', flags: ['--tier', tier] });
+    await f.finished(run, `astra-${tier}`);
+  }
+
+  const statusText = (await f.command(['status', run.id])).stdout;
+  assert.match(statusText, /6\.3-astra low \(light\)/);
+  assert.match(statusText, /6\.3-astra low \(standard\)/);
+  assert.match(statusText, /6\.3-astra medium\b/);
+  assert.match(statusText, /6\.3-astra high\b/);
+
+  const statsJson = await f.json(['stats']);
+  for (const tier of ['light', 'standard', 'strong', 'complex']) {
+    const g = statsJson.byAgent.find((row) => row.agent === 'codex' && row.tier === tier);
+    assert.ok(g, `stats.byAgent has its own row for codex ${tier}`);
+    assert.equal(g.tasks, 1);
+  }
+  const statsText = (await f.command(['stats'])).stdout;
+  assert.match(statsText, /codex 6\.3-astra low \(light\)/);
+  assert.match(statsText, /codex 6\.3-astra low \(standard\)/);
+  assert.match(statsText, /codex 6\.3-astra medium \(strong\)/);
+  assert.match(statsText, /codex 6\.3-astra high \(complex\)/);
+
+  const costJson = await f.json(['cost']);
+  const costRow = (tier) => costJson.tiers.find((r) => r.agent === 'codex' && r.tier === tier);
+  assert.deepEqual([costRow('light').tasks, costRow('light').budget], [1, 1]);
+  assert.deepEqual([costRow('standard').tasks, costRow('standard').budget], [1, 2]);
+  assert.deepEqual([costRow('strong').tasks, costRow('strong').budget], [1, 5]);
+  assert.deepEqual([costRow('complex').tasks, costRow('complex').budget], [1, 15]);
+  const costText = (await f.command(['cost'])).stdout;
+  assert.match(costText, /codex light\s+gpt-6\.3-astra low/);
+  assert.match(costText, /codex standard\s+gpt-6\.3-astra low/);
+  assert.match(costText, /codex strong\s+gpt-6\.3-astra medium/);
+  assert.match(costText, /codex complex\s+gpt-6\.3-astra high/);
+
+  for (const [tier, effort] of [['light', 'low'], ['standard', 'low'], ['strong', 'medium'], ['complex', 'high']]) {
+    const pickText = (await f.command(['pick', '--type', 'implement', '--tier', tier])).stdout;
+    assert.match(pickText, new RegExp(`codex ${tier} \\(gpt-6\\.3-astra ${effort}\\)`));
+  }
+});

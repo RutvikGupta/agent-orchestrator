@@ -228,7 +228,7 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   close(cost.usd, HYDROGEN_CALL, 'cost');
   assert.deepEqual([cost.tasks, cost.budget, cost.over], [1, tiers.standard.budget, false]);
   const table = (await f.command(['cost'])).stdout;
-  for (const [tier, choice] of Object.entries(tiers)) assert.match(table, new RegExp(`^gemini ${tier}\\s+${choice.model}\\s+\\$`, 'm'));
+  for (const [tier, choice] of Object.entries(tiers)) assert.match(table, new RegExp(`^gemini ${tier}\\s+${choice.model} ${choice.effort}\\s+\\$`, 'm'));
   // stats: a group of its own, with its tokens.
   const stats = await f.json(['stats', run.id]);
   const group = stats.byAgent.find((g) => g.agent === 'gemini');
