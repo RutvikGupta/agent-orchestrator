@@ -219,7 +219,7 @@ export function persistentRefusal(key, name, policy = loadPolicy(), subject = nu
   const who = subject || (name ? `${key} ${name}` : key || "this task");
   if (!supported.length) return `--persistent is not enabled for any tier in ${POLICY_PATH}; ${who} cannot use it`;
   const list = supported.length === 1
-    ? `${supported[0]}, the only tier whose model has Persistent mode`
+    ? `${supported[0]}, the only tier that enables Persistent mode`
     : supported.join(" or ");
   return `--persistent needs ${list}; ${who} does not`;
 }

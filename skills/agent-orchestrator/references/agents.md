@@ -79,6 +79,24 @@ These are hard limits of the relays on this machine:
 - **Same-CLI delegation** is fine when you want parallel hands rather than a different
   perspective, for example Claude orchestrating three Claude implementers.
 
+## Codex Persistent mode
+
+- **Opt-in flag:** pass `--persistent` to `start` (or `"persistent": true` on a plan entry for
+  `plan` and `dispatch`). It is never a default.
+- **Where it is accepted:** only on the tier marked `"persistent"` in `../policy.json` (Codex
+  `complex`), and only when the installed `codex` CLI meets its `minCli` (`0.177.1` or newer).
+  `start` and `plan` refuse `--persistent` on every other agent, tier, command task, coordinator,
+  or older Codex CLI.
+- **What it passes to Codex:** `start` passes `--effort persistent` to `codex-delegate`'s relay,
+  which passes `-c model_reasoning_effort=persistent` to `codex exec`. Later attempts of the same
+  task (resume, `rework`, automatic retry, park wake) stay persistent automatically.
+- **How it shows:** `status`, `result`, `cost` and the dashboard mark the task `persistent` (its
+  model label ends in `persistent`, and its running `NOW` line reads `persistent · ...`, e.g.
+  `persistent · quiet 3h12m · <activity>`). While its process is alive, a persistent attempt is
+  never ended for silence, never marked `silent` or `held`, keeps health `ok`, and does not wake
+  `wait` with exit 5. An explicit `--timeout` still applies, and a dead process with no result
+  still flags `dead`. When to use it and what it costs: `references/tiers.md`, "Codex Persistent mode".
+
 ## Stopping a task
 
 `stop <run> <task>` ends a task on purpose, for example to free memory.

@@ -176,6 +176,10 @@ export const EVIDENCE_MIN_TASKS = 5;
 function tierRunning(policy, agent, model, effort) {
   const named = Object.entries(policy[agent]?.tiers || {}).filter(([, tier]) => tier.model === model);
   if (named.length === 1) return named[0][0];
+  if (effort === "persistent") {
+    const p = named.filter(([, tier]) => Boolean(tier.persistent));
+    if (p.length === 1) return p[0][0];
+  }
   const same = named.filter(([, tier]) => (tier.effort ?? null) === (effort ?? null));
   return same.length === 1 ? same[0][0] : null;
 }

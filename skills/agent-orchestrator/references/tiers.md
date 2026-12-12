@@ -136,6 +136,25 @@ handed back (`ask`, or `NEEDS DECISION:`), work going in circles changes approac
 done for a clear reason finishes with the reason in the report. A budget is a point to reassess, not
 a limit that stops the task.
 
+## Codex Persistent mode
+
+Persistent mode (`start --persistent`, or `"persistent": true` in a plan; Codex `complex` only)
+gives Codex much more time to work on one request, from hours to more than a day, with long silent
+stretches.
+
+- **When to use it:** one long, hard problem that cannot be split (a long development or a hard
+  root cause). Never use it for work that splits into parallel tasks, and never for waiting (use a
+  command task or `park-until`).
+- **Overnight or long runs:** if the task may outlast this machine's wake time, run it on the VM
+  (`references/vm.md`). What a persistent Codex request does when the machine sleeps or the
+  connection drops is not documented.
+- **Cost and bounds:** there is no separate fee. Reasoning tokens are billed as output ($40 per
+  million; $60 when the request is above 272k input tokens, where input is $16 per million). On a
+  ChatGPT plan it draws down the plan's allowance and can use it faster than `high`. The Responses
+  API beta states a 24-hour renewable turn deadline, and no fixed cutoff is documented for Codex.
+  There is no default task timeout: pass `--timeout` when you want a bound. The `complex` tier's
+  budget warning still applies unchanged.
+
 ## Each tier's measured results
 
 Each tier's results on this machine show in three places:

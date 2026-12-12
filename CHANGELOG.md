@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Codex Persistent mode is available as an opt-in per task (`start --persistent` and plan field
+  `"persistent": true`) on Codex `complex` (requires `codex` `0.177.1` or newer): passes `--effort
+  persistent` to the Codex relay, carries over on follow-up attempts (resume, `rework`, retry, park
+  wake), shows as persistent in `status`, `result`, `cost` and the dashboard, and is never flagged
+  `silent` or `held` while its process is alive (`--timeout` and tier budget warnings still apply).
 - `park-until` takes `--pid PID` (repeatable) for the processes its condition depends on: when
   they are gone and the condition is still false, the task is woken at once and told so, instead
   of staying parked until `--for` runs out. A reused PID counts as gone (identity by start time);

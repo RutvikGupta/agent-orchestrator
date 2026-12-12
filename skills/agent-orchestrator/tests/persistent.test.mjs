@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
-import { policyProblems } from '../scripts/lib/policy.mjs';
+import { policyProblems, persistentRefusal } from '../scripts/lib/policy.mjs';
+import { tierSummary } from '../scripts/lib/stats.mjs';
 import { attentionOf, heldAttention } from '../scripts/lib/dashboard-state.mjs';
 
 const policy = readJson(new URL('../policy.json', import.meta.url));
@@ -51,6 +52,27 @@ test('policy.json validates persistent spec on codex tiers only', () => {
     codex: { ...policy.codex, tiers: { ...policy.codex.tiers, complex: { ...policy.codex.tiers.complex, persistent: { minCli: 'bad' } } } },
   };
   assert.match(policyProblems(badVer).join('\n'), /codex\.tiers\.complex\.persistent must be \{ minCli: "X\.Y\.Z" \}/);
+
+  // Even when strong and complex share the same model id, persistent is allowed by policy marker only (complex), and stats count persistent under complex.
+  const sharedModelPolicy = {
+    ...policy,
+    codex: {
+      ...policy.codex,
+      tiers: {
+        ...policy.codex.tiers,
+        strong: { ...policy.codex.tiers.strong, model: 'gpt-6.3-astra', effort: 'low' },
+        complex: { ...policy.codex.tiers.complex, model: 'gpt-6.3-astra', effort: 'high', persistent: { minCli: '0.177.1' } },
+      },
+    },
+  };
+  assert.equal(persistentRefusal('codex', 'complex', sharedModelPolicy), null);
+  assert.match(persistentRefusal('codex', 'strong', sharedModelPolicy), /codex strong does not/);
+  const summary = tierSummary([{
+    first: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent', tier: 'complex' },
+    accepted: true, reviewed: true, firstAttemptAccepted: true, tokensIn: 1000, costUsd: 1, firstMs: 1000,
+  }], sharedModelPolicy);
+  assert.equal(summary.find((e) => e.agent === 'codex' && e.tier === 'complex').tasks, 1);
+  assert.equal(summary.find((e) => e.agent === 'codex' && e.tier === 'strong').tasks, 0);
 });
 
 test('start --persistent succeeds on Codex complex and shows persistent in status, result, cost, and dashboard', async (t) => {
