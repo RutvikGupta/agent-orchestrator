@@ -1,0 +1,489 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const relay = fileURLToPath(new URL("../scripts/relay.mjs", import.meta.url));
+const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
+
+const fake = `
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("2026.11.22-fake");
+} else {
+  const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
+  fs.writeFileSync(process.env.FAKE_INVOCATION, JSON.stringify({
+    args, brief: args[1], settings, cwd: process.cwd(), stdin: fs.readFileSync(0, "utf8"),
+  }));
+  const mode = process.env.FAKE_MODE;
+  if (mode === "hold") {
+    process.on("SIGTERM", () => {
+      console.error("fake got SIGTERM");
+      process.exit(143);
+    });
+    fs.writeFileSync(process.env.FAKE_INVOCATION + ".ready", "");
+    setInterval(() => {}, 1000);
+  } else if (mode === "fail") {
+    console.error("first diagnostic\\nHTTP 429: quota exhausted");
+    process.exitCode = 7;
+  } else {
+    if (mode === "edit") fs.writeFileSync(process.env.FAKE_EDIT_PATH || "changed.txt", "changed");
+    if (mode === "switch-branch") require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.FAKE_BRANCH]);
+    if (mode === "index-only") require("node:child_process").execFileSync("git", [
+      "update-index", "--cacheinfo", "100644," + process.env.FAKE_INDEX_BLOB + "," + process.env.FAKE_EDIT_PATH,
+    ]);
+    const name = process.env.FAKE_FIXTURE || "simple-text";
+    let raw = fs.readFileSync(path.join(process.env.FAKE_FIXTURES, name + ".jsonl"), "utf8");
+    if (mode === "shell-error") raw = raw.replace("code 0.", "code 3.");
+    const events = raw.trim().split("\\n");
+    const last = JSON.parse(events.pop());
+    if (mode === "turn-error") Object.assign(last.result, { status: "ERROR", error: process.env.FAKE_ERROR });
+    if (mode === "resume") Object.assign(last.result, { num_turns: 2, usage: { input_tokens: 200, output_tokens: 50, cache_read_tokens: 70 } });
+    if (mode !== "no-result") events.push(JSON.stringify(last));
+    raw = events.join("\\n");
+    process.stdout.write(raw);
+  }
+}
+`;
+
+function fixture(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-relay-test-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, "repo");
+  const bin = path.join(root, "bin");
+  const userConfig = path.join(root, ".gemini", "antigravity-cli");
+  const out = path.join(root, "out");
+  const invocation = path.join(root, "invocation.json");
+  const briefFile = path.join(root, "brief.txt");
+  for (const dir of [cwd, bin, userConfig]) fs.mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", cwd]);
+  const agent = path.join(bin, "agy");
+  fs.writeFileSync(agent, `#!${process.execPath}\n${fake}`, { mode: 0o700 });
+  fs.writeFileSync(briefFile, "file brief\n");
+  const env = {
+    ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    HOME: root, AGENT_ORCH_SKILLS_DIR: path.join(root, "unused-fake-skills"),
+    AGENT_ORCH_HOME: path.join(root, "state"), CLAUDE_CONFIG_DIR: path.join(root, "claude"), CODEX_HOME: path.join(root, "codex"),
+    FAKE_INVOCATION: invocation, FAKE_FIXTURES: fixtures,
+  };
+  const args = (...extra) => [relay, "--out-dir", out, "--cd", cwd, ...extra];
+  const run = (extra = [], options = {}) => spawnSync(process.execPath, args(...extra), {
+    env: { ...env, ...options.env }, input: options.input ?? "synthetic brief\n", encoding: "utf8", timeout: 10000,
+  });
+  const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+  const artifact = (file) => fs.readFileSync(path.join(out, file), "utf8");
+  return {
+    args, run, agent, bin, briefFile, cwd, env, out, userConfig, invocation, artifact, root,
+    result: () => readJson(path.join(out, "result.json")),
+    invocationData: () => readJson(invocation),
+    events: () => artifact("events.jsonl").trim().split("\n").map(JSON.parse),
+  };
+}
+
+test("help lists the flags and an unknown flag never launches agent or writes a result", (t) => {
+  const f = fixture(t);
+  for (const helpFlag of ["--help", "-h"]) {
+    const help = f.run([helpFlag]);
+    assert.equal(help.status, 0);
+    for (const flag of ["--brief", "--cd", "--out-dir", "--model", "--effort", "--read-only", "--no-edit", "--sandbox", "--allow", "--deny", "--session", "--timeout", "--help", "-h"]) {
+      assert.ok(help.stdout.includes(flag), flag);
+    }
+  }
+  for (const flags of [["--network-access"], ["--web-search", "live"], ["--subagent-model", "foo"], ["--help", "--unknown"], ["--model", "--sandbox"], ["--sandbox", "bad"], ["--timeout", "forever"]]) {
+    assert.equal(f.run(flags).status, 2, flags.join(" "));
+  }
+  assert.equal(f.run([], { input: "\n" }).status, 2);
+  assert.equal(fs.existsSync(f.out), false);
+  assert.equal(fs.existsSync(f.invocation), false);
+});
+
+test("rejects unknown permission types and empty rules before launching Antigravity", (t) => {
+  const f = fixture(t);
+  for (const [flag, rule] of [["--deny", "Bash(git push *)"], ["--allow", "Edit(file.txt)"], ["--deny", "Read( )"], ["--allow", "Shell"]]) {
+    const run = f.run([flag, rule]);
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /requires a permission rule/);
+  }
+  assert.equal(fs.existsSync(f.out), false);
+  const run = f.run(["--allow", "WebFetch(example.org)", "--deny", "Mcp(*:*)"]);
+  assert.equal(run.status, 0, run.stderr);
+});
+
+test("dispatches the selected model and writes the raw stream and success artifacts", (t) => {
+  const f = fixture(t);
+  const run = f.run(["--model", "gemini-4-hydrogen", "--effort", "low", "--sandbox", "disabled", "--brief", f.briefFile]);
+  assert.equal(run.status, 0, run.stderr);
+  const { args, brief, stdin, cwd, settings } = f.invocationData();
+  assert.equal(brief, "file brief\n");
+  assert.equal(stdin, "");
+  assert.equal(cwd, f.cwd);
+  assert.deepEqual(args, ["-p", brief, "--output-format", "stream-json", "--mode", "accept-edits",
+    "--settings", JSON.stringify(settings), "--model", "gemini-4-hydrogen-low"]);
+  const r = f.result();
+  assert.equal(r.status, "completed");
+  assert.equal(r.model, "gemini-4-hydrogen");
+  assert.equal(r.agyModel, "gemini-4-hydrogen-low");
+  assert.equal(r.sessionId, "session-one");
+  assert.equal(r.finalMessage, "pong");
+  assert.equal(f.artifact("final.txt"), "pong");
+  assert.equal(f.artifact("agy-events.jsonl"), fs.readFileSync(path.join(fixtures, "simple-text.jsonl"), "utf8").trim());
+  assert.equal(f.events()[1].message.content[0].text, "pong");
+  assert.equal(f.events().at(-1).duration_ms, 1250);
+});
+
+test("resume passes --conversation and counts this turn only, even with cumulative result usage", (t) => {
+  const f = fixture(t);
+  assert.equal(f.run(["--session", "session-one"], { env: { FAKE_MODE: "resume" } }).status, 0);
+  const { args } = f.invocationData();
+  assert.deepEqual(args.slice(-2), ["--conversation", "session-one"]);
+  assert.equal(f.result().resumed, true);
+  assert.deepEqual(f.result().usage, { inputTokens: 23, outputTokens: 8, cacheReadTokens: 12, cacheWriteTokens: 0 });
+  assert.deepEqual(f.events().at(-1).usage, f.events()[1].message.usage);
+});
+
+test("read-only tripwire sees worktree changes without counting relay artifacts", (t) => {
+  for (const mode of ["edit", ""]) {
+    const f = fixture(t);
+    const nestedOut = path.join(f.cwd, "nested", "relay-out");
+    const run = f.run(["--read-only", "--out-dir", nestedOut], { env: { FAKE_MODE: mode } });
+    assert.equal(run.status, mode === "edit" ? 1 : 0, run.stderr);
+    const result = JSON.parse(fs.readFileSync(path.join(nestedOut, "result.json"), "utf8"));
+    assert.equal(result.readOnlyViolation, mode === "edit");
+    assert.equal(result.status, mode === "edit" ? "failed" : "completed");
+    assert.deepEqual(result.touchedFiles, mode === "edit" ? ["?? changed.txt"] : []);
+  }
+});
+
+test("the read-only tripwire detects dirty, ignored and index-only edits with unchanged porcelain", (t) => {
+  for (const kind of ["dirty", "ignored", "index"]) {
+    const f = fixture(t);
+    const name = kind === "ignored" ? "cache/file.txt" : "tracked.txt";
+    const target = path.join(f.cwd, name);
+    fs.writeFileSync(path.join(f.cwd, ".gitignore"), "cache/\n");
+    fs.writeFileSync(path.join(f.cwd, "tracked.txt"), "original");
+    const git = (...args) => execFileSync("git", ["-C", f.cwd, ...args], { encoding: "utf8" });
+    git("add", ".");
+    git("-c", "user.name=Relay Test", "-c", "user.email=test@example.org", "commit", "-qm", "Set up fixture");
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, "dirty");
+    let FAKE_INDEX_BLOB = "";
+    if (kind === "index") {
+      git("add", name);
+      fs.writeFileSync(target, "second version");
+      FAKE_INDEX_BLOB = git("hash-object", "-w", name).trim();
+      fs.writeFileSync(target, "third version");
+    }
+    const originalStatus = git("status", "--porcelain", "--ignored=traditional", "-uall");
+    const mode = kind === "index" ? "index-only" : "edit";
+    const run = f.run(["--read-only"], { env: { FAKE_MODE: mode, FAKE_EDIT_PATH: name, FAKE_INDEX_BLOB } });
+    assert.equal(git("status", "--porcelain", "--ignored=traditional", "-uall"), originalStatus);
+    assert.equal(run.status, 1, kind);
+    assert.equal(f.result().readOnlyViolation, true, kind);
+    assert.equal(f.result().status, "failed");
+  }
+});
+
+test("the read-only tripwire reports unknown for an embedded untracked repository", (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.cwd, "nested"));
+  execFileSync("git", ["-C", path.join(f.cwd, "nested"), "init", "-q"]);
+  assert.equal(f.run(["--read-only"]).status, 0);
+  assert.equal(f.result().readOnlyViolation, null);
+});
+
+test("preserves failure exit codes and records usage-limit errors in both result formats", (t) => {
+  const f = fixture(t);
+  const run = f.run([], { env: { FAKE_MODE: "fail" } });
+  assert.equal(run.status, 7);
+  assert.equal(f.result().status, "failed");
+  assert.equal(f.result().exitCode, 7);
+  assert.match(f.result().error, /Antigravity usage limit/);
+  assert.match(f.events().at(-1).result, /Antigravity usage limit/);
+  assert.equal(f.events().at(-1).is_error, true);
+  assert.deepEqual(f.result().stderrTail, ["first diagnostic", "HTTP 429: quota exhausted"]);
+  assert.equal(f.artifact("stderr.txt"), "first diagnostic\nHTTP 429: quota exhausted\n");
+});
+
+test("an Antigravity error result marks the relay failed even when the CLI exits zero", (t) => {
+  const f = fixture(t);
+  for (const FAKE_ERROR of ["Resource exhausted", "rate limits exceeded", "rate limited", "quotas exhausted"]) {
+    assert.equal(f.run([], { env: { FAKE_MODE: "turn-error", FAKE_ERROR } }).status, 1);
+    assert.equal(f.result().status, "failed");
+    assert.equal(f.result().exitCode, 1);
+    assert.equal(f.result().finalMessage, FAKE_ERROR);
+    assert.match(f.result().error, /Antigravity usage limit/);
+    assert.equal(f.events().at(-1).is_error, true);
+  }
+});
+
+test("a zero exit without an Antigravity result fails with exit code 1", (t) => {
+  const f = fixture(t);
+  assert.equal(f.run([], { env: { FAKE_MODE: "no-result" } }).status, 1);
+  assert.equal(f.result().status, "failed");
+  assert.equal(f.result().exitCode, 1);
+  assert.match(f.result().error, /without a successful result/);
+});
+
+test("watchdog stops the agent and produces a timeout result", (t) => {
+  const f = fixture(t);
+  const run = f.run(["--timeout", "1s"], { env: { FAKE_MODE: "hold" } });
+  assert.equal(run.status, 143, run.stderr);
+  assert.equal(f.result().status, "timeout");
+  assert.equal(f.result().exitCode, 143);
+  assert.match(f.result().error, /timed out after 1s/);
+  assert.match(f.artifact("stderr.txt"), /fake got SIGTERM/);
+});
+
+test("SIGTERM to the relay reaches agent and produces an aborted result", async (t) => {
+  const f = fixture(t);
+  const child = spawn(process.execPath, f.args(), {
+    env: { ...f.env, FAKE_MODE: "hold" }, stdio: ["pipe", "ignore", "ignore"],
+  });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); });
+  const closed = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve(code));
+  });
+  child.stdin.end("synthetic brief");
+  for (let i = 0; i < 100 && !fs.existsSync(f.invocation + ".ready"); i++) await delay(20);
+  assert.ok(fs.existsSync(f.invocation + ".ready"), "agent never became ready");
+  child.kill("SIGTERM");
+  assert.equal(await closed, 143);
+  assert.equal(f.result().status, "aborted");
+  assert.equal(f.result().signal, "SIGTERM");
+  assert.match(f.artifact("stderr.txt"), /fake got SIGTERM/);
+});
+
+test("missing agent exits 127 and still publishes artifacts", (t) => {
+  const f = fixture(t);
+  fs.unlinkSync(f.agent);
+  const run = f.run([], { env: { PATH: f.bin } });
+  assert.equal(run.status, 127, run.stderr);
+  assert.equal(f.result().status, "agent_unavailable");
+  assert.equal(f.result().exitCode, 127);
+  assert.equal(f.result().touchedFiles, null);
+  assert.equal(f.events().at(-1).is_error, true);
+});
+
+test("no-edit trips on a clean revision switch and refuses launch on git lookup errors", (t) => {
+  // Clean branch switch leaves git status empty, but changes HEAD^{tree}.
+  const f = fixture(t);
+  execFileSync("git", ["-C", f.cwd, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", f.cwd, "config", "user.name", "Test"]);
+  fs.writeFileSync(path.join(f.cwd, "tracked.txt"), "base content\n");
+  execFileSync("git", ["-C", f.cwd, "add", "tracked.txt"]);
+  execFileSync("git", ["-C", f.cwd, "commit", "-q", "-m", "base"]);
+  const baseBranch = execFileSync("git", ["-C", f.cwd, "rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).trim();
+  execFileSync("git", ["-C", f.cwd, "checkout", "-q", "-b", "other"]);
+  fs.writeFileSync(path.join(f.cwd, "tracked.txt"), "different content\n");
+  execFileSync("git", ["-C", f.cwd, "add", "tracked.txt"]);
+  execFileSync("git", ["-C", f.cwd, "commit", "-q", "-m", "other"]);
+  execFileSync("git", ["-C", f.cwd, "checkout", "-q", baseBranch]);
+
+  const switched = f.run(["--no-edit", "--sandbox", "disabled"], {
+    env: { FAKE_MODE: "switch-branch", FAKE_BRANCH: "other" },
+  });
+  assert.equal(switched.status, 1);
+  assert.equal(f.result().status, "failed");
+  assert.equal(f.result().readOnlyViolation, true);
+  assert.equal(execFileSync("git", ["-C", f.cwd, "status", "--porcelain"], { encoding: "utf8" }), "");
+
+  // A git lookup error (e.g. dubious ownership) must refuse --no-edit before launching Antigravity.
+  const g = fixture(t);
+  const badBin = path.join(g.root, "bad-git-bin");
+  fs.mkdirSync(badBin);
+  fs.writeFileSync(
+    path.join(badBin, "git"),
+    "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /repo' >&2\nexit 128\n",
+    { mode: 0o755 },
+  );
+  const refused = g.run(["--no-edit", "--sandbox", "disabled"], {
+    env: { PATH: `${badBin}${path.delimiter}${process.env.PATH}` },
+  });
+  assert.notEqual(refused.status, 0);
+  assert.equal(fs.existsSync(g.invocation), false, "agent must not launch when checkout boundary is unknown");
+  assert.equal(g.result().status, "failed");
+  assert.match(g.result().error, /dubious ownership|checkout boundary/i);
+
+  // A worktree-style .git file pointing to a missing path also prints "not a git repository",
+  // and must still be refused because the .git marker exists.
+  const h = fixture(t);
+  const brokenWt = path.join(h.root, "broken-worktree");
+  const brokenSub = path.join(brokenWt, "sub");
+  fs.mkdirSync(brokenSub, { recursive: true });
+  fs.writeFileSync(path.join(brokenWt, ".git"), `gitdir: ${path.join(h.root, "missing-gitdir")}\n`);
+  const brokenRes = h.run(["--cd", brokenSub, "--no-edit", "--sandbox", "disabled"]);
+  assert.notEqual(brokenRes.status, 0);
+  assert.equal(fs.existsSync(h.invocation), false, "agent must not launch when .git points to a missing path");
+  assert.equal(h.result().status, "failed");
+  assert.match(h.result().error, /not a git repository|checkout boundary/i);
+});
+
+// agy parses backslashes as shell quoting and matches one whole token per
+// regex. A successful prefix match applies to any remaining arguments.
+function deniedBy(rules) {
+  const commands = rules.filter((r) => r.startsWith("command(")).map((r) => {
+    const pattern = r.slice(8, -1);
+    if (pattern === "*") return [];
+    if (!pattern.startsWith("regex:")) return pattern.split(" ");
+    return pattern.slice(6).split(" ").map((token) => new RegExp(`^(?:${token.replace(/\\(.)/g, "$1")})$`));
+  });
+  return (line) => {
+    const args = line.split(/\s+/);
+    return commands.some((parts) => parts.length <= args.length &&
+      parts.every((p, i) => typeof p === "string" ? p === args[i] : p.test(args[i])));
+  };
+}
+
+test("literal plus refspec and flags after multiple words are denied without blocking a normal push", (t) => {
+  const f = fixture(t);
+  const run = f.run(["--deny", "Shell(git push *+*)", "--deny", "Shell(git * push * --force*)",
+    "--deny", "Shell(gh api *--method=*)"]);
+  assert.equal(run.status, 0, run.stderr);
+  const denied = deniedBy(f.invocationData().settings.permissions.deny);
+  for (const cmd of ["git push --dry-run origin +main", "git push +main", "git -C repo push origin main --force-with-lease",
+    "gh api repos/example --method=POST", "gh api --method=PATCH", "git status" + " path".repeat(15)]) {
+    assert.equal(denied(cmd), true, cmd);
+  }
+  for (const cmd of ["git push origin main", "git -C repo push origin main", "git status" + " path".repeat(14),
+    "gh api repos/example", "gh api --methods=GET", "echo git push +main"]) {
+    assert.equal(denied(cmd), false, cmd);
+  }
+});
+
+test("the actual orchestrator policies translate in every mode", (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.env.CLAUDE_CONFIG_DIR);
+  fs.writeFileSync(path.join(f.env.CLAUDE_CONFIG_DIR, ".credentials-extra"), "fixture");
+  const lib = new URL("../../agent-orchestrator/scripts/lib/permissions.mjs", import.meta.url);
+  const policies = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { relaySafetyArgs } from ${JSON.stringify(lib.href)};
+    console.log(JSON.stringify([{}, {publish:false}, {noEdit:true}, {readOnly:true}, {sandbox:true},
+      {readOnly:true, sandbox:true}].map(mode => ({
+        mode, args: relaySafetyArgs({key:"gemini", cd:process.cwd(), ...mode}).args
+      }))));
+  `], { cwd: f.cwd, env: f.env, encoding: "utf8" }));
+  for (const { mode, args } of policies) {
+    const extra = mode.noEdit ? ["--no-edit"] : mode.readOnly ? ["--read-only"] : [];
+    const run = f.run([...extra, ...args]);
+    assert.equal(run.status, 0, run.stderr);
+    const inv = f.invocationData();
+    const { settings } = inv;
+    const { deny } = settings.permissions;
+    const denied = deniedBy(deny);
+    assert.equal(inv.args.includes("--sandbox"), Boolean(mode.sandbox));
+    assert.equal(settings.enableTerminalSandbox, Boolean(mode.sandbox));
+    assert.equal(settings.toolPermission, mode.sandbox ? "proceed-in-sandbox" : "always-proceed");
+    assert.equal(settings.agentMode, "accept-edits");
+    assert.equal(deny.includes("unsandboxed(*)"), Boolean(mode.sandbox));
+    assert.equal(deny.includes("write_file(*)"), Boolean(mode.readOnly));
+    assert.equal(deny.includes(`write_file(${f.cwd})`), Boolean(mode.noEdit));
+    assert.equal(f.result().sandbox, mode.sandbox ? "enabled" : "disabled");
+    if (mode.noEdit || mode.readOnly) assert.equal(f.result().readOnlyViolation, false);
+    assert.equal(denied("git status --short"), false);
+    assert.equal(denied("git push origin main"), Boolean(mode.sandbox || mode.readOnly || mode.noEdit || mode.publish === false));
+    assert.equal(denied("gh pr comment 1"), Boolean(mode.sandbox || mode.readOnly || mode.publish === false));
+    for (const rule of args.filter((_, i) => args[i - 1] === "--deny")) {
+      const [, action, target] = /^(\w+)\((.*)\)$/.exec(rule);
+      if (action === "Shell") {
+        for (const expansion of ["one", "one two three", "many ".repeat(18).trim()]) {
+          const line = target.replaceAll("*", expansion);
+          assert.ok(denied(line), `${rule} should deny ${line}`);
+        }
+      } else {
+        const name = action === "Read" ? "read_file" : "write_file";
+        const file = target.replace(/\/\*\*$/, "").replace(/\.credentials\*$/, ".credentials.json");
+        assert.ok(deny.includes(`${name}(${file})`), rule);
+      }
+    }
+    for (const name of ["read_file", "write_file"]) {
+      assert.ok(deny.includes(`${name}(${f.env.CLAUDE_CONFIG_DIR}/.credentials-extra)`));
+      assert.ok(!deny.includes(`${name}(${f.env.CLAUDE_CONFIG_DIR})`));
+    }
+  }
+});
+
+test("no-edit protects the checkout and caller paths and reports a shell edit", (t) => {
+  const f = fixture(t);
+  assert.equal(f.run(["--read-only", "--no-edit"]).status, 2);
+  const run = f.run(["--no-edit", "--deny", "Write(other/**)"], { env: { FAKE_MODE: "edit" } });
+  assert.equal(run.status, 1);
+  const { settings } = f.invocationData();
+  assert.ok(settings.permissions.deny.includes(`write_file(${f.cwd})`));
+  assert.ok(settings.permissions.deny.includes(`write_file(${f.cwd}/other)`));
+  assert.equal(settings.toolPermission, "always-proceed");
+  assert.equal(f.result().noEdit, true);
+  assert.equal(f.result().readOnlyViolation, true);
+  assert.match(f.result().error, /no-edit violation/);
+});
+
+test("settings preserve user restrictions, deny browsers by default and never change the saved file", (t) => {
+  const f = fixture(t);
+  const file = path.join(f.userConfig, "settings.json");
+  const original = JSON.stringify({ model: "default", permissions: {
+    ask: ["mcp(example/*)"], deny: ["command(saved)"], allow: ["execute_url(*)", "unsandboxed(*)", "read_url(*)"],
+  } });
+  fs.writeFileSync(file, original);
+  const run = f.run(["--sandbox", "enabled", "--allow", "WebFetch(example.org)", "--allow", "Shell(git status)",
+    "--deny", "Mcp(example/tool)", "--deny", "Read(file.txt)", "--allow", "Write(out/**)"]);
+  assert.equal(run.status, 0, run.stderr);
+  const { allow, ask, deny } = f.invocationData().settings.permissions;
+  assert.deepEqual(ask, ["mcp(example/*)"]);
+  assert.ok(deny.includes("command(saved)"));
+  assert.ok(deny.includes("execute_url(*)"));
+  assert.ok(deny.includes("mcp(example/tool)"));
+  assert.ok(deny.includes(`read_file(${f.cwd}/file.txt)`));
+  assert.ok(allow.includes(`write_file(${f.cwd}/out)`));
+  assert.ok(allow.includes("read_url(example.org)"));
+  assert.ok(!allow.includes("read_url(*)") && !allow.includes("unsandboxed(*)"));
+  assert.ok(allow.includes("command(git status)"));
+  assert.equal(f.run(["--allow", "execute_url(*)"]).status, 0);
+  assert.ok(!f.invocationData().settings.permissions.deny.includes("execute_url(*)"));
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+});
+
+test("untranslatable rules and invalid settings stop dispatch before agy", (t) => {
+  const f = fixture(t);
+  for (const rule of ["Write(dir/*.txt)", "Read(*/foo)", "Shell(regex:foo)", "Shell(abc*xyz)", "Mcp(*/tool)", "WebFetch(a/b)"]) {
+    assert.equal(f.run(["--deny", rule]).status, 2, rule);
+  }
+  const file = path.join(f.userConfig, "settings.json");
+  for (const data of ["bad private value", '{"permissions":{"deny":[false]}}', '{"permissions":null}']) {
+    fs.writeFileSync(file, data);
+    assert.equal(f.run().status, 1);
+    assert.doesNotMatch(f.result().error, /private value/);
+    assert.equal(f.result().agentVersion, null);
+  }
+  assert.equal(fs.existsSync(f.invocation), false);
+});
+
+test("tool steps, shell errors, refusals and usage normalize to stream-json", (t) => {
+  const f = fixture(t);
+  for (const mode of ["", "shell-error"]) {
+    const run = f.run([], { env: { FAKE_FIXTURE: "read-edit-shell", FAKE_MODE: mode } });
+    assert.equal(run.status, 0);
+    const events = f.events();
+    const calls = events.flatMap((e) => e.message?.content || []).filter((b) => b.type === "tool_use");
+    const results = events.flatMap((e) => e.message?.content || []).filter((b) => b.type === "tool_result");
+    assert.deepEqual(calls.map((b) => b.name), ["Read", "Edit", "Bash"]);
+    assert.deepEqual(results.map((b) => b.tool_use_id), calls.map((b) => b.id));
+    assert.equal(calls[0].input.file_path, "/repo/a.txt");
+    assert.equal(calls[1].input.file_path, "/repo/a.txt");
+    assert.equal(calls[2].input.command, "echo done");
+    assert.equal(results[2].is_error, Boolean(mode));
+    if (mode) assert.match(results[2].content, /Exit code 3/);
+    assert.equal(events[1].message.usage.input_tokens, 12);
+    assert.equal(events.at(-1).usage.cache_read_input_tokens, 11);
+  }
+  assert.equal(f.run([], { env: { FAKE_FIXTURE: "permission-denied" } }).status, 0);
+  const denied = f.events()[2].message.content[0];
+  assert.equal(denied.is_error, true);
+  assert.match(denied.content, /Permission to use Write has been denied/);
+  assert.equal(f.events().at(-2).message.content[0].text, "blocked");
+});

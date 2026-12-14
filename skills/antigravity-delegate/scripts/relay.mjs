@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { constants, homedir, tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { readOnlyVerdict, snapshotReadOnly } from "./tripwire.mjs";
+import { settings, translateRule } from "./permissions.mjs";
+
 const HELP = `Usage: node relay.mjs [options]
 
   --brief FILE                   Read the brief from FILE (default: stdin).
   --cd DIR                       Set the workspace (default: current directory).
   --out-dir DIR                  Write artifacts here (default: fresh temp directory).
-  --model ID                     Select a Antigravity model.
+  --model ID                     Select an Antigravity model.
   --effort LEVEL                 Append -LEVEL to the model ID when both are supplied.
-  --session ID                   Resume a Antigravity session with the new brief.
+  --session ID                   Resume an Antigravity session with the new brief.
   --read-only                    Deny file writes and check git status.
   --no-edit                      Keep shell access, deny repo file writes and check git status.
   --sandbox enabled|disabled     Set Antigravity's terminal sandbox mode.
@@ -61,14 +63,8 @@ function parseArgs(argv) {
   if (opts.model && !/^[\w][\w.:/@,=\[\]-]*$/.test(opts.model)) throw new Error("invalid --model");
   if (opts.effort && !/^[\w][\w-]*$/.test(opts.effort)) throw new Error("invalid --effort");
   if (opts.session && !/^[\w][\w.:-]*$/.test(opts.session)) throw new Error("invalid --session");
-  for (const [flag, rules] of [["--allow", opts.allow], ["--deny", opts.deny]]) {
-    for (const rule of rules) {
-      const match = /^(?:Shell|Read|Write|WebFetch|Mcp)\(([^\r\n\0]*)\)$/.exec(rule);
-      if (match?.[0] !== rule || !match[1].trim()) {
-        throw new Error(`${flag} requires a permission rule: Shell(...), Read(...), Write(...), WebFetch(...) or Mcp(...)`);
-      }
-    }
-  }
+  opts.allow = opts.allow.flatMap((rule) => translateRule(rule, opts.cd, false));
+  opts.deny = opts.deny.flatMap((rule) => translateRule(rule, opts.cd, true));
   if (opts.timeout) {
     const match = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?$/.exec(opts.timeout);
     const [, hours, minutes, seconds, millis] = match || [];
@@ -79,22 +75,6 @@ function parseArgs(argv) {
     }
   }
   return opts;
-}
-
-function readConfig(file, label) {
-  try {
-    if (!fs.statSync(file).isFile()) throw new Error("expected a regular file");
-    const config = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (config === null || typeof config !== "object" || Array.isArray(config)) throw new Error("expected an object");
-    return config;
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      // Treat a dangling config symlink as an unreadable file, not a missing config.
-      if (!fs.lstatSync(file, { throwIfNoEntry: false })) return null;
-    }
-    // A JSON syntax error can include private config values.
-    throw new Error(`could not read or parse ${label} Antigravity config at ${file}`);
-  }
 }
 
 function hasGitMarkerInTree(startDir) {
@@ -144,22 +124,6 @@ function inspectGitRoot(cwd) {
   return { ok: false, root: null, error: `cannot determine whether ${cwd} is a git checkout (${detail || `git exited ${root.status}`}); refusing --no-edit without a known checkout boundary` };
 }
 
-function settings(opts, root) {
-  const file = path.join(homedir(), ".gemini", "antigravity-cli", "settings.json");
-  const saved = readConfig(file, "user")?.permissions ?? {};
-  const sandbox = opts.sandbox === "enabled";
-  const deny = [...(saved.deny || []), "execute_url(*)"];
-  if (opts.readOnly) deny.push("write_file(*)");
-  if (opts.noEdit && root) deny.push(`write_file(${root})`);
-  if (sandbox) deny.push("unsandboxed(*)");
-  if (opts.allow.length || opts.deny.length) throw new Error("permission translation unavailable");
-  return {
-    agentMode: "accept-edits", enableTerminalSandbox: sandbox,
-    toolPermission: sandbox ? "proceed-in-sandbox" : "always-proceed",
-    permissions: { ...saved, deny },
-  };
-}
-
 function gitOptions(cwd) {
   return { cwd, encoding: "utf8", timeout: 5000, windowsHide: true };
 }
@@ -197,13 +161,24 @@ function usageFields(usage) {
 function stepWriter(result, append) {
   const text = new Map();
   const tools = new Set();
+  const usageByStep = new Map();
   return (step) => {
     const { step_index: index, state, step_type: type, tool_info: tool } = step;
+    // Resume results include every earlier turn. Only step updates are local to this run.
+    if (step.usage) {
+      const current = usageFields(step.usage);
+      const prior = usageByStep.get(index);
+      usageByStep.set(index, current);
+      result.usage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+      result.usage.inputTokens += current.input_tokens - (prior?.input_tokens ?? 0);
+      result.usage.outputTokens += current.output_tokens - (prior?.output_tokens ?? 0);
+      result.usage.cacheReadTokens += current.cache_read_input_tokens - (prior?.cache_read_input_tokens ?? 0);
+    }
     const session_id = result.sessionId;
     const id = `agy-${index}`;
     const assistant = (content) => append({
       type: "assistant", session_id, message: {
-        id, role: "assistant", model: result.cursorModel, content,
+        id, role: "assistant", model: result.agyModel, content,
         ...(step.usage && { usage: usageFields(step.usage) }),
       },
     });
@@ -226,17 +201,20 @@ function stepWriter(result, append) {
         if (name === "Bash") input.command = input.CommandLine;
         if (["Read", "Edit", "Write"].includes(name)) input.file_path = input.Path || input.TargetFile || input.AbsolutePath;
         assistant([{ type: "tool_use", id, name, input }]);
-      }
+      } else if (step.usage) assistant([]);
       if (state === "ACTIVE") return;
       let output = tool?.error?.message || tool?.output || "";
       const exit = name === "Bash" && /^Command exited with code (-?\d+)\./.exec(output);
       const failed = exit && Number(exit[1]) !== 0;
       if (failed) output = `Exit code ${exit[1]}\n${output}`;
-      if (/permission denied|permission check failed/i.test(output)) output = `Permission to use ${name} has been denied\n${output}`;
+      if (tool?.error && /permission denied|permission check failed/i.test(output)) output = `Permission to use ${name} has been denied\n${output}`;
       const content = [{ type: "tool_result", tool_use_id: id, content: output,
         is_error: Boolean(state === "ERROR" || tool?.error || failed) }];
       append({ type: "user", session_id, message: { role: "user", content } });
-    }
+    } else if (type === "checkpoint") {
+      append({ type: "system", subtype: "compact_boundary", session_id });
+      if (step.usage) assistant([]);
+    } else if (step.usage) assistant([]);
   };
 }
 
@@ -328,7 +306,7 @@ async function relay(opts, brief) {
   fs.mkdirSync(dir, { recursive: true });
   const files = {
     eventsPath: path.join(dir, "events.jsonl"),
-    cursorEventsPath: path.join(dir, "cursor-events.jsonl"),
+    agyEventsPath: path.join(dir, "agy-events.jsonl"),
     finalPath: path.join(dir, "final.txt"),
     stderrPath: path.join(dir, "stderr.txt"),
   };
@@ -340,10 +318,10 @@ async function relay(opts, brief) {
 
   const startedAt = new Date().toISOString();
   const started = Date.now();
-  const cursorModel = opts.model && opts.effort ? `${opts.model}-${opts.effort}` : opts.model;
+  const agyModel = opts.model && opts.effort ? `${opts.model}-${opts.effort}` : opts.model;
   const result = {
     schema: "delegate-relay.result.v1",
-    tool: "antigravity", workdir: opts.cd, startedAt, model: opts.model ?? null, cursorModel: cursorModel ?? null, effort: opts.effort ?? null,
+    tool: "antigravity", workdir: opts.cd, startedAt, model: opts.model ?? null, agyModel: agyModel ?? null, effort: opts.effort ?? null,
     noEdit: Boolean(opts.noEdit), readOnly: Boolean(opts.readOnly), sandbox: opts.sandbox || "disabled",
     session: opts.session ?? null, resumed: Boolean(opts.session), sessionId: opts.session ?? null,
     agentVersion: null, finalMessage: "", usage: null, usageEstimate: null, projectConfigPaths: [], ...files,
@@ -382,8 +360,8 @@ async function relay(opts, brief) {
     if (event.event === "init") {
       sawInit = true;
       result.sessionId = event.conversation_id || result.sessionId;
-      result.cursorModel ??= event.init?.model ?? null;
-      appendEvent({ type: "system", subtype: "init", session_id: result.sessionId, model: result.cursorModel });
+      result.agyModel ??= event.init?.model ?? null;
+      appendEvent({ type: "system", subtype: "init", session_id: result.sessionId, model: result.agyModel });
     } else if (event.event === "step_update" && event.step_update) {
       writeStep(event.step_update);
     } else if (event.event === "result") {
@@ -400,7 +378,7 @@ async function relay(opts, brief) {
     const env = process.env;
     const args = ["-p", brief, "--output-format", "stream-json", "--mode", "accept-edits",
       "--settings", JSON.stringify(settings(opts, root))];
-    if (cursorModel) args.push("--model", cursorModel);
+    if (agyModel) args.push("--model", agyModel);
     if (opts.session) args.push("--conversation", opts.session);
     if (opts.sandbox === "enabled") args.push("--sandbox");
 
@@ -424,7 +402,7 @@ async function relay(opts, brief) {
         cwd: opts.cd, env, stderr: recordStderr, setStop, timeout: opts.timeoutMs,
         onTimeout: () => timeout(`agy timed out after ${opts.timeout}`),
         stdout(chunk) {
-          fs.appendFileSync(files.cursorEventsPath, chunk);
+          fs.appendFileSync(files.agyEventsPath, chunk);
           scanner.push(chunk);
         },
       });
@@ -450,8 +428,14 @@ async function relay(opts, brief) {
 
   if (vendorResult) {
     result.sessionId = vendorResult.conversation_id || result.sessionId;
-    result.finalMessage = vendorResult.error || vendorResult.response || result.finalMessage;
-    if (vendorResult.usage) {
+    const { response } = vendorResult;
+    if (response && response !== result.finalMessage) {
+      appendEvent({ type: "assistant", session_id: result.sessionId, message: {
+        role: "assistant", model: result.agyModel, content: [{ type: "text", text: response }],
+      } });
+    }
+    result.finalMessage = vendorResult.error || response || result.finalMessage;
+    if (vendorResult.usage && !opts.session) {
       const usage = usageFields(vendorResult.usage);
       result.usage = { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens,
         cacheReadTokens: usage.cache_read_input_tokens, cacheWriteTokens: usage.cache_creation_input_tokens };
@@ -482,7 +466,7 @@ async function relay(opts, brief) {
     result.error = failureText(String(error || "agy failed"));
     result.stderrTail = stderrTail.toString().trimEnd().split(/\r?\n/).filter(Boolean).slice(-20);
   }
-  if (!sawInit && result.sessionId) appendEvent({ type: "system", subtype: "init", session_id: result.sessionId, model: result.cursorModel });
+  if (!sawInit && result.sessionId) appendEvent({ type: "system", subtype: "init", session_id: result.sessionId, model: result.agyModel });
   const usage = result.usage;
   appendEvent({
     type: "result", subtype: status === "completed" ? "success" : "error_during_execution",
