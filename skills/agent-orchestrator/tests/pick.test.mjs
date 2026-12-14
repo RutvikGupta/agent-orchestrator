@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { chooseAgent } from '../scripts/lib/commands/pick.mjs';
 import { loadPolicy } from '../scripts/lib/policy.mjs';
@@ -251,7 +252,7 @@ test('pick follows the policy by default, and --prefer cost goes back to the cos
   const byDefault = await f.json(['pick', '--type', 'implement', '--tier', 'strong']);
   assert.equal(byDefault.rule, 'capability');
   assert.equal(byDefault.agent, 'gemini');
-  assert.match(byDefault.why, /ranked for implement work by benchmark and record \(gemini first for coding, by the user's choice\): gemini 60% \(score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 25%/);
+  assert.match(byDefault.why, /over the last 20 tasks among the agents ranked for implement work by benchmark and record \(gemini first for coding, by the user's choice\): gemini 60% \(0 of last 20; score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 25%/);
   assert.equal((await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'strong'])).rule, 'alternate');
   const bad = await f.command(['pick', '--prefer', 'speed', '--type', 'implement', '--tier', 'strong'], { code: 2 });
   assert.match(bad.stderr, /--prefer must be "capability" or "cost"/);
@@ -420,4 +421,230 @@ test('pick rotates the complex share while a Codex task is still running', async
     f.release(task);
     await f.finished(run, 'running');
   }
+});
+
+function seedTask(run, id, { agent, tier, type, startedAt, accepted = true, policy = loadPolicy() }) {
+  const spec = policy[agent].tiers[tier];
+  const dir = path.join(run.dir, 'tasks', id);
+  const outDir = path.join(dir, 'attempt-1');
+  writeJson(path.join(outDir, 'result.json'), {
+    status: 'completed',
+    model: spec.model,
+    effort: spec.effort || null,
+    startedAt,
+    finishedAt: startedAt,
+    finalMessage: '',
+  });
+  writeJson(path.join(dir, 'task.json'), {
+    id,
+    agent,
+    tier,
+    model: spec.model,
+    effort: spec.effort || null,
+    attempt: 1,
+    attemptAgents: { 1: agent },
+    attemptTiers: { 1: tier },
+    attemptModels: { 1: spec.model },
+    attemptEfforts: { 1: spec.effort || null },
+    startedAt,
+    outDir,
+    plan: { type },
+    ...(accepted ? { acceptedAt: startedAt, acceptedAttempt: 1 } : {}),
+  });
+}
+
+test('pick rotation counts only the latest window so an uneven 30-day history settles into the current shares', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('catch-up');
+  const policy = loadPolicy();
+  const baseMs = Date.now() - 10 * 86400000;
+  let step = 0;
+  const nextTime = () => new Date(baseMs + (++step) * 3600000).toISOString();
+
+  // 30-day history: 14 claude, 3 codex, 36 gemini at complex implement (53 tasks total).
+  for (let i = 1; i <= 14; i++) seedTask(run, `hist-claude-${i}`, { agent: 'claude', tier: 'complex', type: 'implement', startedAt: nextTime(), policy });
+  for (let i = 1; i <= 3; i++) seedTask(run, `hist-codex-${i}`, { agent: 'codex', tier: 'complex', type: 'implement', startedAt: nextTime(), policy });
+  for (let i = 1; i <= 36; i++) seedTask(run, `hist-gemini-${i}`, { agent: 'gemini', tier: 'complex', type: 'implement', startedAt: nextTime(), policy });
+
+  // Over the next 20 picks (each recorded as a new task), shares settle near 45/40/15
+  // instead of naming codex 20 times in a row.
+  const firstOut = (await f.command(['pick', '--type', 'implement', '--tier', 'complex'])).stdout;
+  assert.match(firstOut, /share 45% \(0 of last 20\)/);
+  assert.match(firstOut, /share 40% \(20 of last 20\)/);
+  assert.match(firstOut, /share 15% \(0 of last 20\)/);
+  assert.match(firstOut, /--why "codex complex: its turn over the last 20 tasks/);
+
+  const counts = { codex: 0, gemini: 0, claude: 0 };
+  for (let i = 1; i <= 20; i++) {
+    const picked = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+    counts[picked.agent] += 1;
+    seedTask(run, `new-${i}`, { agent: picked.agent, tier: 'complex', type: 'implement', startedAt: nextTime(), policy });
+  }
+  assert.ok(counts.codex >= 8 && counts.codex <= 10, `expected codex near 9 (45% of 20), got ${JSON.stringify(counts)}`);
+  assert.ok(counts.gemini >= 7 && counts.gemini <= 9, `expected gemini near 8 (40% of 20), got ${JSON.stringify(counts)}`);
+  assert.ok(counts.claude >= 2 && counts.claude <= 4, `expected claude near 3 (15% of 20), got ${JSON.stringify(counts)}`);
+
+  // The ranking score still uses the full 30-day record (not just the 20-task rotation window).
+  const after = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(after.rotationWindow, 20);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').finished, 36 + counts.gemini);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').recent, counts.gemini);
+});
+
+test('with fewer tasks than rotationWindow, pick matches full-history rotation', () => {
+  const policy = loadPolicy();
+  const tasks = [
+    { agent: 'codex', tier: 'complex', type: 'implement', startedMs: 1000 },
+    { agent: 'codex', tier: 'complex', type: 'implement', startedMs: 2000 },
+    { agent: 'gemini', tier: 'complex', type: 'implement', startedMs: 3000 },
+    { agent: 'claude', tier: 'complex', type: 'implement', startedMs: 4000 },
+    // Other tier and other type do not affect the window.
+    { agent: 'codex', tier: 'strong', type: 'implement', startedMs: 5000 },
+    { agent: 'codex', tier: 'complex', type: 'review', startedMs: 6000 },
+  ];
+  const byAgentTierType = [
+    { agent: 'codex', tier: 'complex', type: 'implement', tasks: 2, accepted: 2, firstAttemptAcceptance: 1, costPerAccepted: 2 },
+    { agent: 'gemini', tier: 'complex', type: 'implement', tasks: 1, accepted: 1, firstAttemptAcceptance: 1, costPerAccepted: 2 },
+    { agent: 'claude', tier: 'complex', type: 'implement', tasks: 1, accepted: 1, firstAttemptAcceptance: 1, costPerAccepted: 2 },
+  ];
+  const windowed = chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType, tasks }).result;
+  const full = chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType }).result;
+  assert.equal(windowed.agent, full.agent);
+  assert.deepEqual(windowed.candidates.map((c) => [c.agent, c.recent]), [['codex', 2], ['gemini', 1], ['claude', 1]]);
+});
+
+test('a share change in policy takes effect within one rotationWindow', () => {
+  const policy = structuredClone(loadPolicy());
+  policy.rotationWindow = 20;
+  let ts = 1000;
+  const tasks = [];
+  const totals = { codex: 0, gemini: 0, claude: 0 };
+  const record = (agent) => {
+    tasks.push({ agent, tier: 'complex', type: 'implement', startedMs: (ts += 1000) });
+    totals[agent] += 1;
+  };
+  const rows = () => Object.entries(totals).map(([agent, count]) => ({
+    agent, tier: 'complex', type: 'implement', tasks: count, accepted: count, firstAttemptAcceptance: 0.8, costPerAccepted: 2,
+  }));
+
+  // Build 30 tasks under an old policy that gave claude 70%, gemini 20%, codex 10%.
+  policy.codingFirst = [
+    { agent: 'claude', share: 70, tiers: ['complex'] },
+    { agent: 'gemini', share: 20, tiers: ['complex'] },
+  ];
+  for (let i = 0; i < 30; i++) {
+    const picked = chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType: rows(), tasks }).result;
+    record(picked.agent);
+  }
+  assert.ok(totals.claude >= 20, `expected claude to dominate under old share, got ${JSON.stringify(totals)}`);
+
+  // Change policy shares to codex 60%, gemini 25%, claude 15%.
+  policy.codingFirst = [
+    { agent: 'codex', share: 60, tiers: ['complex'] },
+    { agent: 'gemini', share: 25, tiers: ['complex'] },
+  ];
+  const nextWindow = { codex: 0, gemini: 0, claude: 0 };
+  for (let i = 0; i < policy.rotationWindow; i++) {
+    const picked = chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType: rows(), tasks }).result;
+    nextWindow[picked.agent] += 1;
+    record(picked.agent);
+  }
+  // Within one window of 20 picks, the new 60/25/15 shares (12/5/3) hold.
+  assert.ok(nextWindow.codex >= 11 && nextWindow.codex <= 13, `expected codex near 12 (60%), got ${JSON.stringify(nextWindow)}`);
+  assert.ok(nextWindow.gemini >= 4 && nextWindow.gemini <= 6, `expected gemini near 5 (25%), got ${JSON.stringify(nextWindow)}`);
+  assert.ok(nextWindow.claude >= 2 && nextWindow.claude <= 4, `expected claude near 3 (15%), got ${JSON.stringify(nextWindow)}`);
+});
+
+test('retrying an older task does not move it back into the rotation window', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('retry-window');
+  const policy = loadPolicy();
+  const baseMs = Date.now() - 2 * 86400000;
+  const iso = (offsetHours) => new Date(baseMs + offsetHours * 3600000).toISOString();
+
+  // Start one Codex complex implement task, then place its attempt 1 before 20 Gemini tasks.
+  const first = await f.start(run, 'codex-old', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'codex-old');
+  const firstResultFile = path.join(first.outDir, 'result.json');
+  writeJson(firstResultFile, { ...readJson(firstResultFile), startedAt: iso(0), finishedAt: iso(0) });
+  const taskFile = f.taskFile(run, 'codex-old');
+  writeJson(taskFile, { ...readJson(taskFile), startedAt: iso(0), plan: { type: 'implement' } });
+
+  for (let i = 1; i <= 20; i++) {
+    seedTask(run, `gemini-${i}`, { agent: 'gemini', tier: 'complex', type: 'implement', startedAt: iso(i), policy });
+  }
+
+  // Before retry: window is 20 gemini, 0 codex, 0 claude -> codex wins.
+  const before = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(before.agent, 'codex');
+  assert.equal(before.candidates.find((c) => c.agent === 'codex').recent, 0);
+
+  // Resume/retry the old Codex task: start.mjs overwrites task.startedAt with now (after all 20 Gemini tasks).
+  await f.start(run, 'codex-old', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'codex-old');
+
+  // After retry: attempt 1's start time still places codex-old outside the latest 20 tasks.
+  const after = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(after.agent, 'codex');
+  assert.equal(after.candidates.find((c) => c.agent === 'codex').recent, 0);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').recent, 20);
+});
+
+test('chooseAgent omits window fields and wording when called with aggregate counts alone', () => {
+  const policy = loadPolicy();
+  const res = chooseAgent({
+    type: 'implement',
+    tier: 'complex',
+    policy,
+    byAgentTierType: [
+      { agent: 'gemini', tier: 'complex', type: 'implement', tasks: 36, accepted: 36, firstAttemptAcceptance: 0.8, costPerAccepted: 2 },
+      { agent: 'codex', tier: 'complex', type: 'implement', tasks: 3, accepted: 3, firstAttemptAcceptance: 0.8, costPerAccepted: 2 },
+      { agent: 'claude', tier: 'complex', type: 'implement', tasks: 14, accepted: 14, firstAttemptAcceptance: 0.8, costPerAccepted: 2 },
+    ],
+  }).result;
+  assert.equal(res.agent, 'codex');
+  assert.equal(res.rotationWindow, undefined);
+  for (const c of res.candidates) assert.equal(c.recent, undefined);
+  assert.doesNotMatch(res.why, /over the last \d+ tasks/);
+  assert.doesNotMatch(res.why, /\d+ of last \d+/);
+  assert.match(res.why, /gemini 40% \(score .*; 36 finished\)/);
+});
+
+test('retrying a prepared task whose attempt 1 left no result keeps its attempt-1 start time', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('crash-retry-window');
+  const policy = loadPolicy();
+  const baseMs = Date.now() - 2 * 86400000;
+  const iso = (offsetHours) => new Date(baseMs + offsetHours * 3600000).toISOString();
+
+  // Prepare a Codex worktree before the 20 Gemini tasks (so task.createdAt is older than all 20).
+  await f.command(['worktree', run.id, 'codex-prepared']);
+  const taskFile = f.taskFile(run, 'codex-prepared');
+  writeJson(taskFile, { ...readJson(taskFile), createdAt: iso(0) });
+
+  for (let i = 1; i <= 20; i++) {
+    seedTask(run, `gemini-${i}`, { agent: 'gemini', tier: 'complex', type: 'implement', startedAt: iso(i), policy });
+  }
+
+  // Start the prepared Codex task after all 20 Gemini tasks, then simulate attempt 1 crashing without result.json.
+  const first = await f.start(run, 'codex-prepared', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'codex-prepared');
+  fs.unlinkSync(path.join(first.outDir, 'result.json'));
+  writeJson(taskFile, { ...readJson(taskFile), plan: { type: 'implement' } });
+
+  // Before retry: codex-prepared is the newest task (1 codex, 19 gemini in window) -> claude wins.
+  const before = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(before.agent, 'claude');
+  assert.equal(before.candidates.find((c) => c.agent === 'codex').recent, 1);
+  assert.equal(before.candidates.find((c) => c.agent === 'gemini').recent, 19);
+
+  // Retry the crashed Codex task: attempt 1 still has no result.json, but attempt-1/orch-brief.md marks its start.
+  await f.start(run, 'codex-prepared', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'codex-prepared');
+
+  // After retry: codex-prepared stays in the window instead of falling back to worktree createdAt.
+  const after = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(after.agent, 'claude');
+  assert.equal(after.candidates.find((c) => c.agent === 'codex').recent, 1);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').recent, 19);
 });

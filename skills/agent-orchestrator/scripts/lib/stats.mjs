@@ -145,7 +145,15 @@ function taskItems(runs, policy = null) {
     const firstSummary = !task.coordinator && !results[1]?.model && !task.attemptModels?.[1]
       ? summarizeEvents(attemptAgent(task, 1), path.join(dir, "attempt-1", "events.jsonl"), task.cd)
       : null;
+    const firstStartedAt = results[1]?.startedAt || (task.attempt === 1 ? task.startedAt : null) || null;
+    let startedMs = firstStartedAt ? Date.parse(firstStartedAt) : NaN;
+    if (!Number.isFinite(startedMs)) {
+      startedMs = fileTime(path.join(dir, "attempt-1", "orch-brief.md"))
+        ?? newestFileTime(path.join(dir, "attempt-1"))
+        ?? Date.parse(task.createdAt || task.startedAt || run.createdAt || "");
+    }
     items.push({ ...baseItem(task, Object.values(results)), finished: !["running", "prepared"].includes(row.state),
+      startedMs: Number.isFinite(startedMs) ? startedMs : 0,
       modelLabel: modelLabel(task),
       currentTier: task.coordinator ? "coordinator" : task.tier || "unknown",
       tier: task.coordinator ? "coordinator" : task.attemptTiers?.[1] || task.tier || "unknown",
@@ -180,8 +188,14 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     ({ agent, tier, type, ...(historical ? { modelLabel: historical } : {}) }));
   byAgentTierType.sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
     || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
+  const tasks = currentTierOnly
+    ? tierItems
+      .map(({ agent, tier, type, startedMs }) => ({ agent, tier, type, startedMs }))
+      .sort((a, b) => a.startedMs - b.startedMs)
+    : undefined;
   return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
-    byType: group(items, ({ type }) => ({ type })), byAgentTierType };
+    byType: group(items, ({ type }) => ({ type })), byAgentTierType,
+    ...(currentTierOnly ? { tasks } : {}) };
 }
 
 // How each tier has done on this machine, which is what an orchestrator weighs when it picks one.
@@ -316,6 +330,14 @@ function attemptState(dir, task, n) {
   if (!task.pid || relayAlive(task.pid, task.startedAt, task.outDir)) return { result: null, ended: false };
   // The relay may have published its result and exited between the two checks.
   return { result: readJson(file), ended: true };
+}
+
+function fileTime(file) {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
 }
 
 // When an attempt that left no result ended: the newest file time in its folder (its event log, its
