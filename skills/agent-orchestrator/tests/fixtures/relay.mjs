@@ -1,7 +1,7 @@
 // Copied to each relay folder by the test harness: claude-delegate, codex-delegate, and
-// cursor-delegate (gemini). The folder decides the vendor it plays. The gemini relay writes Claude's
+// antigravity-delegate (gemini). The folder decides the vendor it plays. The gemini relay writes Claude's
 // stream-json shape with no cost, puts the session id and usage in result.json, and, like the real
-// cursor-delegate relay, exits 2 on a flag outside its contract (after writing invocation.json).
+// antigravity-delegate relay, exits 2 on a flag outside its contract (after writing invocation.json).
 // These literal capability markers match the real Claude relay's source checks:
 // "--allow-domain" "--allow-publish" "--no-sandbox"
 import fs from 'node:fs';
@@ -14,17 +14,17 @@ const brief = fs.readFileSync(value('--brief'), 'utf8');
 // A brief without a fake-relay comment, such as one a parked task's watcher writes, uses
 // FAKE_RELAY_CONFIG from the environment.
 const config = JSON.parse(/<!-- fake-relay (.*?) -->/.exec(brief)?.[1] || process.env.FAKE_RELAY_CONFIG || '{}');
-const vendor = process.argv[1].includes('claude-delegate') ? 'claude' : process.argv[1].includes('cursor-delegate') ? 'gemini' : 'codex';
+const vendor = process.argv[1].includes('claude-delegate') ? 'claude' : process.argv[1].includes('antigravity-delegate') ? 'gemini' : 'codex';
 const gemini = vendor === 'gemini';
-const claude = vendor !== 'codex'; // Claude's event shape: Claude, and Gemini through the cursor relay
+const claude = vendor !== 'codex'; // Claude's event shape: Claude, and Gemini through the antigravity relay
 const session = argv.includes('--session') ? value('--session') : `fixture-${vendor}`;
 const startedAt = new Date().toISOString();
 const model = value('--model');
 const effort = value('--effort');
-// As the real gemini relay does: its events name the id Cursor ran, which carries the effort
+// As the real gemini relay does: its events name the id Antigravity ran, which carries the effort
 // (gemini-4-neon-high), and result.json's `model` is the base id given with --model.
-const cursorModel = effort ? `${model}-${effort}` : model;
-const eventModel = gemini ? cursorModel : model;
+const agyModel = effort ? `${model}-${effort}` : model;
+const eventModel = gemini ? agyModel : model;
 const event = (entry) => fs.appendFileSync(path.join(out, 'events.jsonl'), `${JSON.stringify(entry)}\n`);
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, 'invocation.json'), JSON.stringify({
@@ -41,7 +41,7 @@ if (gemini) {
   for (let i = 0; i < argv.length; i++) {
     if (VALUE_FLAGS.has(argv[i])) { i++; continue; }
     if (argv[i] === '--read-only' || argv[i] === '--no-edit') continue;
-    process.stderr.write(`cursor-delegate: unknown argument ${argv[i]}\n`);
+    process.stderr.write(`antigravity-delegate: unknown argument ${argv[i]}\n`);
     process.exit(2);
   }
   if (argv.includes('--sandbox') && !['enabled', 'disabled'].includes(value('--sandbox'))) process.exit(2);
@@ -89,7 +89,7 @@ function finish(status = config.status || 'completed', signal = null) {
     schema: 'delegate-relay.result.v1', status, exitCode, signal,
     finalMessage: config.reportWhileHeld && !exitCode ? fs.readFileSync(path.join(out, 'final.txt'), 'utf8') : finalMessage,
     ...(claude ? { sessionId: session } : { threadId: session }),
-    ...(gemini ? { agentVersion: 'fixture-cursor 1.0', cursorModel,
+    ...(gemini ? { agentVersion: 'fixture-antigravity 1.0', agyModel,
       usage: resultUsage && { inputTokens: 100, outputTokens: 30, cacheReadTokens: 20, cacheWriteTokens: 0 }, stderrTail: '' } : {}),
     model, effort, touchedFiles: config.touchedFiles || [], finishedAt: new Date().toISOString(),
     startedAt, readOnlyViolation: config.readOnlyViolation ?? false, error: config.error || null,

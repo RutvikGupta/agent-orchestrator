@@ -11,7 +11,7 @@ import { after } from 'node:test';
 const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
 const relay = fileURLToPath(new URL('./fixtures/relay.mjs', import.meta.url));
 // Each agent's relay folder, where the harness puts a copy of the fake relay.
-export const RELAY_FOLDERS = { claude: 'claude-delegate', codex: 'codex-delegate', gemini: 'cursor-delegate' };
+export const RELAY_FOLDERS = { claude: 'claude-delegate', codex: 'codex-delegate', gemini: 'antigravity-delegate' };
 // The tier `f.start` names unless its flags name another.
 const DEFAULT_TIERS = { claude: 'complex', codex: 'standard', gemini: 'standard' };
 // Make the test worker the nearest fake host. CLI children stop here instead of
@@ -68,7 +68,7 @@ export async function fixture(t) {
   for (const dir of [repo, state, home, path.join(root, 'tmp'), path.join(claude, 'projects'), path.join(codex, 'sessions')]) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  // One fake per relay folder; gemini runs the cursor-delegate relay.
+  // One fake per relay folder; gemini runs the antigravity-delegate relay.
   for (const folder of Object.values(RELAY_FOLDERS)) {
     const target = path.join(skills, folder, 'scripts', 'relay.mjs');
     fs.mkdirSync(path.dirname(target), { recursive: true });

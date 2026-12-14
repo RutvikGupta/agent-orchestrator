@@ -60,7 +60,7 @@ export function cmdAgents(args) {
     codex: installed.has("codex") ? codexLimits() : null,
     gemini: null,
   };
-  const hints = { claude: "run: agents --refresh", codex: "no recent Codex session logs", gemini: "Cursor reports no usage limits" };
+  const hints = { claude: "run: agents --refresh", codex: "no recent Codex session logs", gemini: "agy usage gives no quota summary for this account type" };
   const usageLines = [...installed].map((key) => {
     const text = limitsText(usage[key] ?? null);
     const hint = hints[key] || "no usage source";
