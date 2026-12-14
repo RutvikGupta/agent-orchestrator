@@ -843,3 +843,291 @@ if (slice.length) process.stdout.write(slice.join('\\n') + '\\n');
   const byteBatch2 = (await f.command(['log', run.id, 'src-cap', '--events-after', String(count1)])).stdout.trim().split('\n');
   assert.equal(byteBatch2.length, 2);
 });
+
+test('remote-follow skips a mirrored event that throws RangeError during serialization and still runs the final command', async (t) => {
+  const f = await fixture(t);
+  const dir = path.join(f.root, 'deep-event');
+  fs.mkdirSync(dir);
+  const statusScript = path.join(dir, 'status.mjs');
+  const eventsScript = path.join(dir, 'events.mjs');
+  const finalScript = path.join(dir, 'final.mjs');
+  const finalRan = path.join(dir, 'final-ran.txt');
+
+  fs.writeFileSync(statusScript, `
+console.log(JSON.stringify({
+  run: 'vm-deep',
+  tasks: [{ id: 'main', attempt: 1, agent: 'claude', model: 'claude-sonnet-4-6', state: 'completed', steps: 3, tokensIn: 100, tokensOut: 10, elapsed: '5s', now: 'done' }],
+}));
+`);
+  fs.writeFileSync(eventsScript, `
+const offset = Number(process.argv[2]);
+const evs = [
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'before deep' }] } }),
+  '{"type":"assistant","deep":' + '['.repeat(12000) + ']'.repeat(12000) + '}',
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'after deep' }] } }),
+];
+const slice = evs.slice(offset);
+if (slice.length) process.stdout.write(slice.join('\\n') + '\\n');
+`);
+  fs.writeFileSync(finalScript, `
+import fs from 'node:fs';
+fs.writeFileSync(${JSON.stringify(finalRan)}, 'yes');
+process.exit(42);
+`);
+
+  const r = await f.command([
+    'remote-follow', '--where', 'VM', '--every', '0ms', '--state', path.join(dir, 'cursor.json'), '--',
+    process.execPath, statusScript,
+    '--events', process.execPath, eventsScript, '{offset}',
+    '--then', process.execPath, finalScript,
+  ], { code: 42 });
+
+  assert.equal(fs.readFileSync(finalRan, 'utf8'), 'yes');
+  assert.match(r.stderr, /skipped.*event/i);
+  const emitted = r.stdout.split('\n').filter((l) => l.startsWith('orch-remote-event: ')).map((l) => JSON.parse(l.slice('orch-remote-event: '.length)));
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[0].event.message.content[0].text, 'before deep');
+  assert.equal(emitted[1].event.message.content[0].text, 'after deep');
+});
+
+test('dashboard /api/events skips malformed mirrored and local events without returning 500', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('malformed-events');
+
+  const cmdTask = await startCommand(f, run, 'bad-mirror', ['sh', '-c', 'echo ok']);
+  await f.finished(run, 'bad-mirror');
+  const cmdEvents = path.join(cmdTask.outDir, 'events.jsonl');
+  fs.appendFileSync(cmdEvents, [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'good mirrored 1' }] }, orch_remote: { where: 'VM', agent: 'claude', seq: 0 } }),
+    JSON.stringify({ type: 'assistant', message: { content: {} }, orch_remote: { where: 'VM', agent: 'claude', seq: 1 } }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'good mirrored 2' }] }, orch_remote: { where: 'VM', agent: 'claude', seq: 2 } }),
+  ].join('\n') + '\n');
+
+  const localTask = await f.start(run, 'bad-local', { flags: ['--read-only'] });
+  await f.finished(run, 'bad-local');
+  const localEvents = path.join(localTask.outDir, 'events.jsonl');
+  fs.writeFileSync(localEvents, [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'good local 1' }] } }),
+    JSON.stringify({ type: 'assistant', message: { content: {} } }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'good local 2' }] } }),
+  ].join('\n') + '\n');
+
+  const board = await f.dashboard();
+  const mirrored = await board.json(`/api/events?run=${run.id}&task=bad-mirror`);
+  assert.deepEqual(mirrored.events.filter((e) => e.remote === 'VM'), [
+    { kind: 'says', text: 'good mirrored 1', remote: 'VM' },
+    { kind: 'says', text: 'good mirrored 2', remote: 'VM' },
+  ]);
+
+  const local = await board.json(`/api/events?run=${run.id}&task=bad-local`);
+  assert.deepEqual(local.events, [
+    { kind: 'says', text: 'good local 1' },
+    { kind: 'says', text: 'good local 2' },
+  ]);
+});
+
+test('terminal control characters in remote markers and mirrored events are stripped from status, wait, and log output', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('ctrl-strip');
+  const marker = {
+    where: 'VM',
+    agent: 'gemini',
+    model: 'gemini-4-neon\u001b[31m',
+    effort: 'xhigh\u0007',
+    tier: 'complex\u001b[1m',
+    state: 'completed',
+    steps: 2,
+    tokensIn: 1000,
+    tokensOut: 100,
+    elapsedMs: 5000,
+    activity: 'clear \u001b[2J screen \u001b]0;evil\u0007 done',
+    run: 'r1\u001b[2J',
+    task: 't1\u0007',
+  };
+  const ev = {
+    where: 'VM',
+    agent: 'claude',
+    seq: 0,
+    stream: 'VM:r1:t1:1',
+    event: {
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'hello \u001b[2J world \u001b]0;title\u0007!' }] },
+    },
+  };
+  const script = [
+    `console.log("orch-remote: " + ${JSON.stringify(JSON.stringify(marker))});`,
+    `console.log("orch-remote-event: " + ${JSON.stringify(JSON.stringify(ev))});`,
+  ].join('\n');
+
+  await startCommand(f, run, 'ctrl-job', [process.execPath, '-e', script]);
+  const waitOut = (await f.command(['wait', run.id])).stdout;
+  const statusOut = (await f.command(['status', run.id])).stdout;
+  const logOut = (await f.command(['log', run.id, 'ctrl-job'])).stdout;
+  const row = await rowOf(f, run, 'ctrl-job');
+
+  assert.equal(row.remote.activity, 'clear screen done');
+  assert.equal(row.remote.model, 'gemini-4-neon');
+  assert.equal(row.remote.effort, 'xhigh');
+  assert.equal(row.remote.tier, 'complex');
+  assert.equal(row.remote.run, 'r1');
+  assert.equal(row.remote.task, 't1');
+  assert.equal(row.now, 'VM · clear screen done');
+
+  const remoteLogSection = logOut.split('== remote events (VM)')[1] || '';
+  for (const [label, out] of [['status', statusOut], ['wait', waitOut], ['log', remoteLogSection]]) {
+    assert.equal(/\x1b|\x07/.test(out), false, `${label} output must not contain ESC or BEL`);
+    assert.equal(out.includes('[2J'), false, `${label} output must not contain CSI sequence`);
+  }
+  assert.equal(/\x1b|\x07/.test(logOut), false, 'full log output must not contain ESC or BEL');
+  assert.match(remoteLogSection, /\[VM · says\] hello\s+world\s+!/);
+});
+
+test('remote-follow drains remaining event pages on an already-finished remote task before the final command', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('drain-finished');
+  const dir = path.join(f.root, 'drain');
+  fs.mkdirSync(dir);
+  const offsetsFile = path.join(dir, 'offsets.json');
+  const statusScript = path.join(dir, 'status.mjs');
+  const eventsScript = path.join(dir, 'events.mjs');
+  const finalScript = path.join(dir, 'final.mjs');
+  const bigEventsFile = path.join(dir, 'many.jsonl');
+
+  const many = Array.from({ length: 505 }, (_, i) =>
+    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `drain-${i}` }] } }),
+  );
+  fs.writeFileSync(bigEventsFile, `${many.join('\n')}\n`);
+
+  fs.writeFileSync(statusScript, `
+console.log(JSON.stringify({
+  run: 'vm-drain',
+  tasks: [{ id: 'main', attempt: 1, agent: 'claude', model: 'claude-sonnet-4-6', state: 'completed', steps: 505, tokensIn: 1000, tokensOut: 100, elapsed: '10s', now: 'done' }],
+}));
+`);
+  fs.writeFileSync(eventsScript, `
+import fs from 'node:fs';
+const offset = Number(process.argv[2]);
+const logFile = ${JSON.stringify(offsetsFile)};
+const seen = fs.existsSync(logFile) ? JSON.parse(fs.readFileSync(logFile, 'utf8')) : [];
+seen.push(offset);
+fs.writeFileSync(logFile, JSON.stringify(seen));
+const all = fs.readFileSync(${JSON.stringify(bigEventsFile)}, 'utf8').trim().split('\\n');
+const slice = all.slice(offset, offset + 500);
+if (slice.length) process.stdout.write(slice.join('\\n') + '\\n');
+`);
+  fs.writeFileSync(finalScript, 'process.exit(0);');
+
+  const task = await startCommand(f, run, 'drain-job', [
+    process.execPath, CLI, 'remote-follow', '--where', 'VM', '--every', '0ms', '--',
+    process.execPath, statusScript,
+    '--events', process.execPath, eventsScript, '{offset}',
+    '--then', process.execPath, finalScript,
+  ]);
+  await f.finished(run, 'drain-job');
+
+  assert.deepEqual(readJson(offsetsFile), [0, 500]);
+  const mirrored = lines(path.join(task.outDir, 'events.jsonl')).filter((e) => e.orch_remote);
+  assert.equal(mirrored.length, 505);
+  assert.equal(mirrored[0].orch_remote.seq, 0);
+  assert.equal(mirrored[504].orch_remote.seq, 504);
+});
+
+test('remote-follow treats missing or unknown state as a failed poll through the three-failures path', async (t) => {
+  const f = await fixture(t);
+  const dir = path.join(f.root, 'bad-state');
+  fs.mkdirSync(dir);
+
+  // Case 1: missing state twice, then valid completed state on poll 3 -> recovers without exiting early.
+  const poll1 = path.join(dir, 'poll1.txt');
+  const status1 = path.join(dir, 'status1.mjs');
+  const finalScript = path.join(dir, 'final.mjs');
+  fs.writeFileSync(status1, `
+import fs from 'node:fs';
+const f = ${JSON.stringify(poll1)};
+const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1;
+fs.writeFileSync(f, String(n));
+const row = { id: 'main', agent: 'claude', model: 'claude-sonnet-4-6', steps: n };
+if (n >= 3) row.state = 'completed';
+console.log(JSON.stringify({ run: 'vm-state', tasks: [row] }));
+`);
+  fs.writeFileSync(finalScript, 'process.exit(0);');
+
+  const r1 = await f.command([
+    'remote-follow', '--where', 'VM', '--every', '0ms', '--',
+    process.execPath, status1, '--then', process.execPath, finalScript,
+  ]);
+  assert.equal(Number(fs.readFileSync(poll1, 'utf8')), 3);
+  assert.equal((r1.stderr.match(/poll failed/g) || []).length, 2);
+  assert.match(r1.stdout, /orch-remote:.*"state":"completed"/);
+
+  // Case 2: unknown state 3 times in a row -> 3 failed polls, then falls through to final command.
+  const poll2 = path.join(dir, 'poll2.txt');
+  const status2 = path.join(dir, 'status2.mjs');
+  fs.writeFileSync(status2, `
+import fs from 'node:fs';
+const f = ${JSON.stringify(poll2)};
+const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1;
+fs.writeFileSync(f, String(n));
+console.log(JSON.stringify({ run: 'vm-state', tasks: [{ id: 'main', agent: 'claude', state: 'bogus-state' }] }));
+`);
+  const r2 = await f.command([
+    'remote-follow', '--where', 'VM', '--every', '0ms', '--',
+    process.execPath, status2, '--then', process.execPath, finalScript,
+  ]);
+  assert.equal(Number(fs.readFileSync(poll2, 'utf8')), 3);
+  assert.equal((r2.stderr.match(/poll failed/g) || []).length, 3);
+  assert.match(r2.stderr, /3 polls failed in a row/);
+});
+
+test('remote-follow skips an over-long 5 MB events-command line with a stderr note and advances the cursor', async (t) => {
+  const f = await fixture(t);
+  const dir = path.join(f.root, 'huge-line');
+  fs.mkdirSync(dir);
+  const statusScript = path.join(dir, 'status.mjs');
+  const eventsScript = path.join(dir, 'events.mjs');
+  const finalScript = path.join(dir, 'final.mjs');
+  const pollFile = path.join(dir, 'poll.txt');
+
+  fs.writeFileSync(statusScript, `
+import fs from 'node:fs';
+const f = ${JSON.stringify(pollFile)};
+const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1;
+fs.writeFileSync(f, String(n));
+console.log(JSON.stringify({
+  run: 'vm-huge',
+  tasks: [{ id: 'main', attempt: 1, agent: 'claude', model: 'claude-sonnet-4-6', state: n < 3 ? 'running' : 'completed', steps: 3, tokensIn: 100, tokensOut: 10, elapsed: '5s', now: 'poll ' + n }],
+}));
+`);
+  fs.writeFileSync(eventsScript, `
+const offset = Number(process.argv[2]);
+const lines = [
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'line-0' }] } }),
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(5 * 1024 * 1024) }] } }),
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'line-2' }] } }),
+];
+const slice = lines.slice(offset);
+if (slice.length) process.stdout.write(slice.join('\\n') + '\\n');
+`);
+  fs.writeFileSync(finalScript, 'process.exit(0);');
+
+  const cursorFile = path.join(dir, 'cursor.json');
+  const r = await f.command([
+    'remote-follow', '--where', 'VM', '--every', '0ms', '--state', cursorFile, '--',
+    process.execPath, statusScript,
+    '--events', process.execPath, eventsScript, '{offset}',
+    '--then', process.execPath, finalScript,
+  ]);
+
+  assert.match(r.stderr, /over-long|too long|skipped/i);
+  const emitted = r.stdout.split('\n').filter((l) => l.startsWith('orch-remote-event: ')).map((l) => JSON.parse(l.slice('orch-remote-event: '.length)));
+  assert.deepEqual(emitted.map((e) => e.event.message.content[0].text), ['line-0', 'line-2']);
+  assert.equal(readJson(cursorFile).offset, 3);
+});
+
+test('remoteModelLabel uses the shared policy modelLabel without duplicating its formatter', async () => {
+  const { remoteModelLabel } = await import('../scripts/lib/remote.mjs');
+  const { modelLabel } = await import('../scripts/lib/policy.mjs');
+  const src = fs.readFileSync(new URL('../scripts/lib/remote.mjs', import.meta.url), 'utf8');
+  assert.equal(src.includes('defaultModelLabel'), false);
+  assert.equal(remoteModelLabel({ where: 'VM', model: 'gemini-4-neon', effort: 'xhigh' }), `${modelLabel({ model: 'gemini-4-neon', effort: 'xhigh' })} (VM)`);
+});

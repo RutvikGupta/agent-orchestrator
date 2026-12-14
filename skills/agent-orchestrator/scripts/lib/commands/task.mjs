@@ -13,7 +13,7 @@ import { guard, ownershipOf, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
 import { eventLog } from "../event-log.mjs";
-import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter } from "../remote.mjs";
+import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter, stripControlChars } from "../remote.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
 import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, tail } from "../util.mjs";
@@ -179,7 +179,7 @@ export function cmdLog(args) {
     const remoteEvents = eventLog(run, task, task.attempt, n).filter((e) => e.remote);
     if (remoteEvents.length) {
       const where = remoteEvents[remoteEvents.length - 1].remote;
-      parts.push(`== remote events (${where})`, remoteEvents.map((e) => `[${e.remote} · ${e.kind}] ${e.text}`).join("\n"));
+      parts.push(`== remote events (${where})`, remoteEvents.map((e) => `[${e.remote} · ${e.kind}] ${stripControlChars(e.text, { keepNewlines: true })}`).join("\n"));
     }
   }
   process.stdout.write(`${parts.join("\n")}\n`);

@@ -7,6 +7,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { attemptCost, priceOf, prices } from "./cost.mjs";
 import { shortText } from "./format.mjs";
+import { modelLabel } from "./policy.mjs";
 
 export const REMOTE_FILE = "remote.json";
 export const REMOTE_WHERE = /^[A-Za-z0-9-]{1,12}$/;
@@ -20,7 +21,21 @@ export const SOFT_REMOTE_EVENT_BYTES = 64 * 1024;
 
 const MARKER_RE = /^orch-remote:[ \t]+(.+)$/;
 const EVENT_RE = /^orch-remote-event:[ \t]+(.+)$/;
-const oneLine = (value) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
+const ANSI_SEQ = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[@-_]|\x9b[0-?]*[ -/]*[@-~]/g;
+const CTRL_ALL = /[\x00-\x1f\x7f-\x9f]/g;
+const CTRL_KEEP_NL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+
+// Strip ANSI/VT escape sequences and C0/C1/DEL control characters after JSON decoding.
+export function stripControlChars(value, { keepNewlines = false } = {}) {
+  if (typeof value !== "string") return "";
+  return value.replace(ANSI_SEQ, "").replace(keepNewlines ? CTRL_KEEP_NL : CTRL_ALL, "");
+}
+
+const oneLine = (value) => (
+  typeof value === "string"
+    ? stripControlChars(value.replace(/\s+/g, " ")).replace(/\s+/g, " ").trim()
+    : ""
+);
 const nonNeg = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 const nonNegInt = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
 
@@ -99,10 +114,8 @@ export function readRemote(dir) {
   return value;
 }
 
-const defaultModelLabel = (task) => (task.model ? `${task.model.replace(/^(claude|gpt|gemini)-/, "")} ${task.effort || ""}`.trim() : "-");
-
 // The row's model column for a remote marker: "<usual model label> (<where>)".
-export function remoteModelLabel(remote, labelOf = defaultModelLabel) {
+export function remoteModelLabel(remote, labelOf = modelLabel) {
   if (!remote?.where) return "-";
   if (!remote.model) return `${remote.agent || "-"} (${remote.where})`;
   const effort = remote.effort && !remote.model.endsWith(`-${remote.effort}`) ? remote.effort : null;
