@@ -163,7 +163,12 @@ test('test entry point bounds file workers and permits an explicit override', as
   const f = await fixture(t);
   const bin = path.join(f.root, 'node-bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'node'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  // A version-manager shim must resolve Node before the runner changes argv[0].
+  fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh
+[ "$1" = -p ] && [ "$2" = process.execPath ] || exit 1
+echo "$0-real"
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'node-real'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
   const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
   for (const [extra, workers] of [[{}, 4], [{ AGENT_ORCH_TASK: 'child' }, 2],
     [{ AGENT_ORCH_TASK: 'child', AGENT_ORCH_TEST_CONCURRENCY: '1' }, 1]]) {

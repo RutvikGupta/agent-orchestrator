@@ -52,6 +52,8 @@ fi
 
 unset AGENT_ORCH_DEPTH AGENT_ORCH_RUN AGENT_ORCH_TASK \
   CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID ANTIGRAVITY_CONVERSATION_ID
+# Resolve version-manager shims under their own name before changing argv[0].
+node_bin=$(node -p 'process.execPath')
 # Match the helpers' fake host even when ps cannot see a worker's process.title.
 # A nearer host started by a test still wins.
-exec -a codex node --test "--test-concurrency=$workers" --test-reporter=spec --test-reporter-destination=stdout "${files[@]}"
+exec -a codex "$node_bin" --test "--test-concurrency=$workers" --test-reporter=spec --test-reporter-destination=stdout "${files[@]}"
