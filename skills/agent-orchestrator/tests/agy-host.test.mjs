@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
 import { agentOfCommand } from '../scripts/lib/runs.mjs';
+import { agentOfCommand as originalAgentOfCommand } from './fixtures/pre-agy-matcher.mjs';
 
 const skillRoot = fileURLToPath(new URL('..', import.meta.url));
 const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
@@ -347,14 +348,7 @@ test('dashboard userEnv clears ANTIGRAVITY_CONVERSATION_ID and CODEX_SESSION_ID 
   f.release(task);
 });
 
-test('Claude and Codex command matching agrees with main, including launcher arguments', async (t) => {
-  const f = await fixture(t);
-  // main can import modules that do not exist on this branch.
-  const input = execFileSync('git', ['archive', 'main', 'scripts/lib', 'policy.json'], { cwd: skillRoot, maxBuffer: 8 * 1024 * 1024 });
-  execFileSync('tar', ['-xf', '-'], { cwd: f.root, input });
-  const file = path.join(f.root, 'scripts/lib/runs.mjs');
-  fs.writeFileSync(file, execFileSync('git', ['show', 'main:skills/agent-orchestrator/scripts/lib/runs.mjs'], { cwd: skillRoot }));
-  const main = await import(file);
+test('Claude and Codex command matching preserves the pre-agy rules, including launcher arguments', () => {
   const commands = [
     'claude', 'codex', 'codex.js', '/usr/bin/claude -p hi', '/bin/codex exec',
     'node /opt/bin/claude', 'node claude -p hi', 'node codex exec', 'node codex.js', 'nodejs claude',
@@ -366,7 +360,7 @@ test('Claude and Codex command matching agrees with main, including launcher arg
     'claude codex', 'codex claude', 'claude ./codex.js', 'echo --name=claude', 'node -e "codex"',
     '  node\tclaude  ', 'node --inspect claude', 'echo "claude"', 'claude.js', '', '   ',
   ];
-  for (const command of commands) assert.equal(agentOfCommand(command), main.agentOfCommand(command), command);
+  for (const command of commands) assert.equal(agentOfCommand(command), originalAgentOfCommand(command), command);
 });
 
 test('node claude inside Codex cannot close the outer session’s task', async (t) => {
