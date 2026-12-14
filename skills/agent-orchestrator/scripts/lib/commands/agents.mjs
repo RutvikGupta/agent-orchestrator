@@ -2,40 +2,33 @@
 
 import { admissionSettingsError, machineStatus } from "../admission.mjs";
 import path from "node:path";
-import { AGENTS, HOME, POLICY_PATH, SKILL_ROOTS, STATE_ROOT, USAGE_CACHE, relayFolder } from "../config.mjs";
+import { AGENTS, HOME, POLICY_PATH, SKILL_ROOTS, STATE_ROOT, USAGE_CACHE } from "../config.mjs";
 import { outsideTerminal } from "../detach.mjs";
 import { table } from "../format.mjs";
 import { codexLimits, limitsText, probeClaudeLimits } from "../limits.mjs";
 import { relayHasNetworkPatch } from "../permissions.mjs";
 import { POLICY_AGENTS, loadPolicy } from "../policy.mjs";
+import { agentReadiness } from "../readiness.mjs";
 import { evidenceNote, tierEvidence } from "../stats.mjs";
-import { agentLogin, cliVersion, die, emit, findRelay, readJson, which } from "../util.mjs";
+import { cliVersion, die, emit, findRelay, readJson } from "../util.mjs";
 
 export function cmdAgents(args) {
   const badSetting = admissionSettingsError();
   if (badSetting) die(badSetting, 2);
+  const readiness = agentReadiness(Object.keys(AGENTS), { refresh: true });
   const rows = [];
-  for (const [key, meta] of Object.entries(AGENTS)) {
-    const binPath = which(meta.bin);
-    const relay = findRelay(key);
-    if (!binPath && !relay) continue;
-    let version = null;
-    let auth = binPath ? "unknown" : "-";
-    if (binPath) {
-      version = cliVersion(binPath);
-      auth = agentLogin(key, binPath);
-    }
-    const missing = [!binPath && `install ${meta.bin}`, !relay && `install ${relayFolder(key)}`, auth === "logged-out" && "log in"]
-      .filter(Boolean)
-      .join(", ");
+  for (const key of Object.keys(AGENTS)) {
+    const r = readiness[key];
+    if (!r.bin && !r.relay) continue;
+    const version = r.bin ? cliVersion(r.bin) : null;
     rows.push({
       key,
-      vendor: meta.vendor || "-",
-      bin: binPath || "-",
+      vendor: r.vendor,
+      bin: r.bin || "-",
       version: version || "-",
-      relay: relay || "-",
-      auth,
-      ready: binPath && relay && auth !== "logged-out" ? "yes" : `no (${missing})`,
+      relay: r.relay || "-",
+      auth: r.auth,
+      ready: r.ready,
     });
   }
   const policy = loadPolicy();
@@ -50,8 +43,9 @@ export function cmdAgents(args) {
     `${agent} --tier ${t.padEnd(8)} → ${v.model}, ${effortText(v)}${evidenceNote(evidence, agent, t)}: ${v.use || ""}${agent === "codex" ? flag(v.model) : ""}`));
 
   const installed = new Set(rows.filter((r) => r.bin !== "-").map((r) => r.key));
+  const claudeBin = rows.find((r) => r.key === "claude" && r.bin !== "-")?.bin || null;
   let refreshNote = "";
-  if (args.refresh && installed.has("claude") && !probeClaudeLimits(which("claude"))) {
+  if (args.refresh && claudeBin && !probeClaudeLimits(claudeBin)) {
     refreshNote = " (refresh failed: Claude reported no limits)";
   }
   // Gemini has no source of usage readings, so it always reads unknown.

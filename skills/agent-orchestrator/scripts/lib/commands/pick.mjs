@@ -3,6 +3,7 @@
 import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
 import { codingFirstFor, loadPolicy, tierText } from "../policy.mjs";
+import { agentReadiness } from "../readiness.mjs";
 import { listRuns } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
 import { die, emit } from "../util.mjs";
@@ -59,9 +60,9 @@ function byCostAndTime(a, b) {
   return left * (a.timePerAcceptedMs / 60000) - right * (b.timePerAcceptedMs / 60000);
 }
 
-// Pure decision rule: given { type, tier, needs, policy, byAgentTierType, tasks }, returns either
-// { ok: true, result } or { ok: false, error }.
-export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = [], tasks = null }) {
+// Pure decision rule: given { type, tier, needs, policy, byAgentTierType, tasks, readiness },
+// returns either { ok: true, result } or { ok: false, error }.
+export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = [], tasks = null, readiness = null }) {
   const allTiers = availableTiers(policy);
   if (!tier) return { ok: false, error: `--tier is required (choose: ${allTiers.join(", ")})` };
   const unknownNeed = needs.find((n) => !Object.hasOwn(NEEDS, n));
@@ -79,18 +80,35 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     return { ok: false, error: `unknown --tier "${tier}" (available tiers: ${allTiers.join(", ")})` };
   }
 
-  const remaining = [];
+  const eligible = [];
   for (const agent of withTier) {
     const failed = uniqueNeeds.filter((n) => !NEEDS[n].allows(agent));
     if (failed.length) {
       excluded.push({ agent, reason: failed.map((n) => NEEDS[n].reason).join("; ") });
     } else {
+      eligible.push(agent);
+    }
+  }
+  if (!eligible.length) {
+    const reasons = excluded.map((e) => `${e.agent}: ${e.reason}`).join("; ");
+    return { ok: false, error: `no candidate left for tier "${tier}" with --needs ${uniqueNeeds.join(", ")} (${reasons})` };
+  }
+
+  const notReady = [];
+  const remaining = [];
+  for (const agent of eligible) {
+    const status = readiness?.[agent];
+    if (status && !status.ok) {
+      const reason = status.reason || "not ready";
+      excluded.push({ agent, reason: `not ready: ${reason}` });
+      notReady.push({ agent, reason, hint: status.ready || `no (${reason})` });
+    } else {
       remaining.push(agent);
     }
   }
   if (!remaining.length) {
-    const reasons = excluded.map((e) => `${e.agent}: ${e.reason}`).join("; ");
-    return { ok: false, error: `no candidate left for tier "${tier}" with --needs ${uniqueNeeds.join(", ")} (${reasons})` };
+    const reasons = notReady.map((e) => `${e.agent}: ${e.hint}`).join("; ");
+    return { ok: false, error: `no agent is ready for tier "${tier}"${uniqueNeeds.length ? ` with --needs ${uniqueNeeds.join(", ")}` : ""} (${reasons})` };
   }
 
   // One kind of score per comparison, so models are ranked like for like: the coding score for
@@ -218,7 +236,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     });
     winner = sorted[0];
     if (records.length === 1) {
-      const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : `only agent with ${tier} tier`;
+      const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : notReady.length ? "only ready candidate" : `only agent with ${tier} tier`;
       why = `${winner.agent} ${tier}: only candidate (${note})`;
     } else if (preferGemini && winner.agent === "gemini") {
       why = `${winner.agent} ${tier}: Gemini's first coding tasks of this kind (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
@@ -239,13 +257,16 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     winner = sorted[0];
     const others = records.filter((c) => c.agent !== winner.agent);
     if (!others.length) {
-      const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : `only agent with ${tier} tier`;
+      const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : notReady.length ? "only ready candidate" : `only agent with ${tier} tier`;
       why = `${winner.agent} ${tier}: only candidate (${note}; ${pctText(winner.firstTryPct)} first try, ${usdText(winner.costPerAccepted)} per accepted)`;
     } else {
       const duration = (c) => c.timePerAcceptedMs == null ? "" : ` × ${(c.timePerAcceptedMs / 60000).toFixed(2)} min`;
       const vs = others.map((o) => `${o.agent} ${usdText(o.costPerAccepted)}${duration(o)} (${pctText(o.firstTryPct)})`).join(", ");
       why = `${winner.agent} ${tier}: ${usdText(winner.costPerAccepted)}${duration(winner)} per accepted, ${pctText(winner.firstTryPct)} first try vs ${vs}`;
     }
+  }
+  if (notReady.length) {
+    why += `; ${notReady.map((e) => `${e.agent} left out: ${e.reason}`).join("; ")}`;
   }
 
   const ordered = shared || records;
@@ -281,13 +302,19 @@ export function cmdPick(args) {
   const cutoff = Date.now() - since;
   const runs = listRuns().filter((run) => Date.parse(run.createdAt) >= cutoff);
   const { byAgentTierType, tasks } = taskStats(runs, { policy, currentTierOnly: true });
+  const needs = args.needs || [];
+  const eligible = args.tier && needs.every((n) => Object.hasOwn(NEEDS, n))
+    ? Object.keys(AGENTS).filter((a) => policy[a]?.tiers && Object.hasOwn(policy[a].tiers, args.tier) && needs.every((n) => NEEDS[n].allows(a)))
+    : [];
+  const readiness = eligible.length ? agentReadiness(eligible) : null;
   const choice = chooseAgent({
     type: args.type,
     tier: args.tier,
-    needs: args.needs || [],
+    needs,
     policy,
     byAgentTierType,
     tasks,
+    readiness,
   });
   if (!choice.ok) die(choice.error, 2);
   const res = choice.result;

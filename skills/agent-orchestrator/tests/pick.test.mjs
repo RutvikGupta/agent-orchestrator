@@ -648,3 +648,113 @@ test('retrying a prepared task whose attempt 1 left no result keeps its attempt-
   assert.equal(after.candidates.find((c) => c.agent === 'codex').recent, 1);
   assert.equal(after.candidates.find((c) => c.agent === 'gemini').recent, 19);
 });
+
+function fakeCliEnv(f, name, { claudeExit = 0, codexExit = 0, agyMode = 'env', logFile = null } = {}) {
+  const dir = path.join(f.root, `bin-${name}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const sh = ['/bin/sh', '/usr/bin/sh'].find((p) => fs.existsSync(p));
+  const ps = ['/bin/ps', '/usr/bin/ps'].find((p) => fs.existsSync(p));
+  fs.symlinkSync(sh, path.join(dir, 'sh'));
+  if (ps) fs.symlinkSync(ps, path.join(dir, 'ps'));
+  const logLine = (agent) => (logFile
+    ? `require('node:fs').appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ agent: ${JSON.stringify(agent)}, args: process.argv.slice(2) }) + '\\n');`
+    : '');
+  const writeCli = (cmd, body) => fs.writeFileSync(path.join(dir, cmd), `#!${process.execPath}\n${logLine(cmd)}\n${body}\n`, { mode: 0o755 });
+  if (claudeExit !== null) {
+    writeCli('claude', `const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('2.1.347-fixture'); process.exit(0); }
+if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: ${claudeExit === 0} })); process.exit(${claudeExit}); }
+process.exit(1);`);
+  }
+  if (codexExit !== null) {
+    writeCli('codex', `const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('codex-cli 0.177.1'); process.exit(0); }
+if (args[0] === 'login') process.exit(${codexExit});
+process.exit(1);`);
+  }
+  if (agyMode !== null) {
+    const check = agyMode === 'env' ? 'process.env.AGY_ADC_AUTH ? 0 : 1' : String(agyMode);
+    writeCli('agy', `const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('1.5.30-fixture'); process.exit(0); }
+if (args.join(' ') === 'login --status') process.exit(${check});
+process.exit(1);`);
+  }
+  return { PATH: dir };
+}
+
+test('pick leaves out not-ready agents, re-splits shares, explains why, and exits 2 with agents hint when none is ready', async (t) => {
+  const f = await fixture(t);
+  const env = fakeCliEnv(f, 'agy-env', { agyMode: 'env' });
+
+  // Without AGY_ADC_AUTH, gemini is logged out: strong implement re-splits 63% / 38% between claude and codex.
+  const out = (await f.command(['pick', '--type', 'implement', '--tier', 'strong'], { env })).stdout;
+  const res = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env });
+  assert.equal(res.agent, 'claude');
+  assert.deepEqual(res.candidates.map((c) => [c.agent, c.sharePct]), [['claude', 63], ['codex', 38]]);
+  assert.ok(res.excluded.some((e) => e.agent === 'gemini' && /logged out/.test(e.reason)));
+  assert.match(out, /^\s+excluded: gemini \(not ready: logged out\)$/m);
+  assert.match(res.why, /gemini left out: logged out$/);
+  assert.match(out, /--why ".*; gemini left out: logged out"$/m);
+
+  // When no agent is ready, pick exits 2 with the same hint `agents` gives.
+  const noneReady = fakeCliEnv(f, 'none-ready', { claudeExit: 1, codexExit: null, agyMode: 1 });
+  const fail = await f.command(['pick', '--type', 'implement', '--tier', 'standard'], { code: 2, env: noneReady });
+  assert.match(fail.stderr, /no agent is ready/);
+  assert.match(fail.stderr, /claude: no \(log in\)/);
+  assert.match(fail.stderr, /codex: no \(install codex\)/);
+  assert.match(fail.stderr, /gemini: no \(log in\)/);
+});
+
+test('a turn skipped because an agent is not ready does not count against its share later', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('skipped-turn');
+  const policy = loadPolicy();
+  const baseMs = Date.now() - 3600_000;
+  seedTask(run, 'c1', { agent: 'claude', tier: 'strong', type: 'implement', startedAt: new Date(baseMs).toISOString(), policy });
+  seedTask(run, 'x1', { agent: 'codex', tier: 'strong', type: 'implement', startedAt: new Date(baseMs + 60_000).toISOString(), policy });
+
+  const env = fakeCliEnv(f, 'skip-share', { agyMode: 'env' });
+  // Sanity: when gemini is ready, it is gemini's turn (0 of last 20 vs 60% target).
+  assert.equal((await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: { ...env, AGY_ADC_AUTH: '1' } })).agent, 'gemini');
+
+  // When gemini is logged out, pick gives the turn to claude (1 of 2 vs 63% share; codex has 1 vs 38%).
+  const skipped = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env });
+  assert.equal(skipped.agent, 'claude');
+  // Nothing was recorded for gemini.
+  assert.deepEqual(fs.readdirSync(path.join(run.dir, 'tasks')).sort(), ['c1', 'x1']);
+
+  // Record the task claude ran, then gemini logs back in: gemini still gets its turn at 0 recent tasks.
+  seedTask(run, 'c2', { agent: 'claude', tier: 'strong', type: 'implement', startedAt: new Date(baseMs + 120_000).toISOString(), policy });
+  const after = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: { ...env, AGY_ADC_AUTH: '1' } });
+  assert.equal(after.agent, 'gemini');
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').recent, 0);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').finished, 0);
+});
+
+test('pick reuses the fresh readiness cache without running agent CLIs and refreshes on agents or env change', async (t) => {
+  const f = await fixture(t);
+  const calls = path.join(f.root, 'cli-calls.jsonl');
+  const readCalls = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const env = fakeCliEnv(f, 'cached', { agyMode: 'env', logFile: calls });
+
+  // Cold pick probes each candidate CLI once for login status.
+  await f.json(['pick', '--type', 'implement', '--tier', 'standard'], { env });
+  assert.deepEqual(readCalls().map((c) => c.agent).sort(), ['agy', 'claude', 'codex']);
+
+  // Second pick with fresh cache runs zero agent CLIs.
+  fs.writeFileSync(calls, '');
+  await f.json(['pick', '--type', 'implement', '--tier', 'standard'], { env });
+  assert.deepEqual(readCalls(), []);
+
+  // `agents` probes again and refreshes the cache; subsequent `pick` runs zero agent CLIs.
+  await f.json(['agents'], { env });
+  assert.ok(readCalls().length > 0);
+  fs.writeFileSync(calls, '');
+  await f.json(['pick', '--type', 'implement', '--tier', 'standard'], { env });
+  assert.deepEqual(readCalls(), []);
+
+  // Changing AGY_ADC_AUTH misses the old env cache and picks gemini again when logged in.
+  const loggedIn = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: { ...env, AGY_ADC_AUTH: '1' } });
+  assert.equal(loggedIn.agent, 'gemini');
+  assert.deepEqual(readCalls().map((c) => c.agent).sort(), ['agy', 'claude', 'codex']);
+});
