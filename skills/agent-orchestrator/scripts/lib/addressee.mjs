@@ -41,11 +41,11 @@ export function agentGraceMs() {
 }
 export const reviewRemindMs = () => parseDuration(process.env.AGENT_ORCH_REVIEW_REMIND || "10m");
 
-// The Claude Code or Codex session that launched a top-level run, or null: a run started from a
-// terminal has the user as its orchestrator, and a nested run has an orch task.
+// The Claude Code, Codex or Antigravity session that launched a top-level run, or null: a run
+// started from a terminal has the user as its orchestrator, and a nested run has an orch task.
 export function mainSession(run) {
   const o = run?.orchestrator;
-  return o && (o.agent === "claude" || o.agent === "codex") && !o.parentRun ? o : null;
+  return o && (o.agent === "claude" || o.agent === "codex" || o.agent === "agy") && !o.parentRun ? o : null;
 }
 
 // How the dashboard and notices name that session: "orchestrator session 425c2bc2".

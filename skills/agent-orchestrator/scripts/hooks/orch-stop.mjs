@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-// Claude Code and Codex Stop hook: keeps a main session from ending its turn while items wait on it,
-// or while nothing will wake it. Registered in the user's settings as `node <skill>/scripts/hooks/orch-stop.mjs`
-// for every session. Inside an orch task (AGENT_ORCH_TASK) it checks only a coordinator
-// (AGENT_ORCH_COORDINATOR=1), for case 1 below with the items that address it in its run
-// (session-work.mjs, coordinatorWork); it does nothing inside any other task, and nothing when
-// AGENT_ORCH_STOP_HOOK=off. The input on stdin is Claude Code's Stop event: {session_id,
-// stop_hook_active, transcript_path, cwd}.
+// Claude Code, Codex and Antigravity (agy) Stop hook: keeps a main session from ending its turn
+// while items wait on it, or while nothing will wake it. Registered in the user's settings as
+// `node <skill>/scripts/hooks/orch-stop.mjs` for every session. Inside an orch task (AGENT_ORCH_TASK)
+// it checks only a coordinator (AGENT_ORCH_COORDINATOR=1), for case 1 below with the items that
+// address it in its run (session-work.mjs, coordinatorWork); it does nothing inside any other task,
+// and nothing when AGENT_ORCH_STOP_HOOK=off. The input on stdin is Claude Code's or Codex's Stop
+// event ({session_id, stop_hook_active, transcript_path, cwd}) or Antigravity's camelCase Stop
+// event ({hookEventName: "Stop", conversationId, terminationReason, continuationActive, ...}).
 //
 // It finds the runs this session launched (run.json's orchestrator.sessionId is the session's id) and
-// blocks the stop, with {"decision":"block","reason":"..."} on stdout, in two cases (both read by
+// blocks the stop — with {"decision":"block","reason":"..."} for Claude Code and Codex, or
+// {"decision":"continue","reason":"..."} for Antigravity — in two cases (both read by
 // lib/session-work.mjs, which the question-dialog hook, orch-ask.mjs, shares):
 //
 // 1. Items address the session. Only tasks that report to it count (session-work.mjs): those it
@@ -40,7 +42,7 @@ async function readInput() {
   });
   try {
     const input = JSON.parse(text);
-    return input && typeof input === "object" ? input : {};
+    return input && typeof input === "object" && !Array.isArray(input) ? input : {};
   } catch {
     return {};
   }
@@ -50,8 +52,17 @@ async function stop() {
   process.on("uncaughtException", () => process.exit(0));
   process.stdout.on("error", () => {});
   const input = await readInput();
-  // Claude and Codex both send session_id; the environment names the session when the input does not.
-  const sessionId = String(input.session_id || process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID || "");
+  // Claude and Codex send session_id; Antigravity sends conversationId; the environment names the
+  // session when the input does not.
+  const agyId = typeof input.conversationId === "string" ? input.conversationId : "";
+  const isAgy = Boolean(agyId)
+    || (input.hookEventName === "Stop" && !input.session_id)
+    || (!input.session_id && !process.env.CLAUDE_CODE_SESSION_ID && !process.env.CODEX_THREAD_ID && Boolean(process.env.ANTIGRAVITY_CONVERSATION_ID));
+  // On Antigravity, only continue after a normal turn end; let errors, cancellations and caps stop.
+  if (isAgy && input.terminationReason && input.terminationReason !== "NO_TOOL_CALL") return;
+  const sessionId = isAgy
+    ? String(agyId || process.env.ANTIGRAVITY_CONVERSATION_ID || "")
+    : String(input.session_id || process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID || "");
   if (!NAME.test(sessionId)) return;
 
   const { default: fs } = await import("node:fs");
@@ -61,14 +72,15 @@ async function stop() {
   const { coordinatorWork, sessionWork } = await import("../lib/session-work.mjs");
   const { readJson } = await import("../lib/util.mjs");
 
-  const recordFile = path.join(STATE_ROOT, "stop-hook", `${sessionId}.json`);
+  const recordFile = path.join(STATE_ROOT, "stop-hook", isAgy ? "agy" : "", `${sessionId}.json`);
   const allow = () => { fs.rmSync(recordFile, { force: true }); };
 
   // The items that address this session, and its runs with a running task and no wait.
   const env = process.env;
+  const hostAgent = isAgy ? "agy" : (env.CODEX_THREAD_ID && !env.CLAUDE_CODE_SESSION_ID ? "codex" : "claude");
   const work = env.AGENT_ORCH_TASK
     ? coordinatorWork({ run: env.AGENT_ORCH_RUN, task: env.AGENT_ORCH_TASK, attempt: env.AGENT_ORCH_COORDINATOR_ATTEMPT }, { deadline: started + BUDGET_MS })
-    : sessionWork(sessionId, { deadline: started + BUDGET_MS });
+    : sessionWork(sessionId, { deadline: started + BUDGET_MS, agent: hostAgent });
   if (!work) return;
   const cli = (words) => `node ${CLI_PATH} ${words}`;
   const items = work.items;
@@ -87,13 +99,16 @@ async function stop() {
     for (const item of items) lines.push(`- ${item.text}`);
   }
   for (const { run, running } of idle) {
-    lines.push(`${items.length ? "\n" : ""}Nothing will wake this session: run ${run.id} has ${running.join(", ")} running, and no \`wait\` is live on it. Before ending the turn, start \`${cli(`wait ${run.id} --timeout 0`)}\` with the Bash tool's \`run_in_background: true\`.`);
+    const how = isAgy
+      ? "in the background with `run_command` (a short `WaitMsBeforeAsync`)"
+      : "with the Bash tool's `run_in_background: true`";
+    lines.push(`${items.length ? "\n" : ""}Nothing will wake this session: run ${run.id} has ${running.join(", ")} running, and no \`wait\` is live on it. Before ending the turn, start \`${cli(`wait ${run.id} --timeout 0`)}\` ${how}.`);
   }
   lines.push("\nThis hook blocks once for each set of items. If you end the turn again without a change, it lets you.");
   const reason = lines.join("\n");
   fs.mkdirSync(path.dirname(recordFile), { recursive: true });
   fs.writeFileSync(recordFile, `${JSON.stringify({ hash, at: new Date().toISOString(), keys })}\n`);
-  process.stdout.write(`${JSON.stringify({ decision: "block", reason })}\n`);
+  process.stdout.write(`${JSON.stringify({ decision: isAgy ? "continue" : "block", reason })}\n`);
 }
 
 if ((!process.env.AGENT_ORCH_TASK || process.env.AGENT_ORCH_COORDINATOR === "1") && process.env.AGENT_ORCH_STOP_HOOK !== "off") {

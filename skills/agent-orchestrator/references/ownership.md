@@ -23,7 +23,7 @@ A refusal (exit 4) changes nothing. Reading stays open: `status`, `wait`, `resul
 
 - A Claude session: with `SendMessage` (`ListAgents` finds it).
 - An orch task: with `$ORCH send <run> <task> "<request>"`.
-- Otherwise, the user.
+- A Codex or Antigravity (`agy`) session, or a terminal user: ask the user (neither takes messages from other sessions).
 
 Pass `--adopt` only when the refusal says the run is orphaned: every owner gone, and the run unused
 for 30 minutes.

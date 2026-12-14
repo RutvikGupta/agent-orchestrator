@@ -106,8 +106,9 @@ $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
 ```
 
 - A Claude agent gets the message as context after its next tool call, through the user's
-  `PostToolUse` hook. A Codex or Gemini agent reads it with `$ORCH inbox <run> <task-id> --ack` at each gate,
-  as its brief tells it.
+  `PostToolUse` hook. A Gemini agent gets it before its next model call when the workspace registers
+  `orch-inbox.mjs PreInvocation` (`integrations/agy/hooks.example.json`). Otherwise a Codex or
+  Gemini agent reads it with `$ORCH inbox <run> <task-id> --ack` at each gate, as its brief tells it.
 - Every brief tells agents to wait with `$ORCH nap <duration>` or `wait` for a few
   minutes at most. They return as soon as a message arrives. A longer wait parks
   (`references/monitor.md`, "Parked tasks"), and every brief ends its messages section with a
@@ -227,13 +228,16 @@ Codex agent that is not in a shell command resumes its thread the same way.
 prints one line above the unread
 messages that says when the agent will read them: after its next tool call; when its current shell
 command ends; not until its background work ends (idle); when its watcher wakes it (parked);
-or at its next `inbox` (Codex). Where an interrupt would deliver them now, a second line gives the
+or at its next `inbox` (Codex and Gemini without the `PreInvocation` hook). Where an interrupt would deliver them now, a second line gives the
 command. The dashboard shows the same line above its message box. In `status --json`, a task row's
 `inbox.delivery` holds it as `{ how, text, steer }`.
 
 ## Reaching another session
 
-A session's name, the one `SendMessage` and `ListAgents` use, changes when it restarts (`/restart`), so
+Claude Code sessions can message each other with `SendMessage`; Codex and Antigravity (`agy`)
+sessions take no messages from other sessions, so ask the user to pass a request on.
+
+A Claude session's name, the one `SendMessage` and `ListAgents` use, changes when it restarts (`/restart`), so
 a name that was reachable a minute ago may not be. When a name is unreachable, find the session by its
 id in `ListAgents` or `claude agents --json`: a session that is still listed with a live `pid` is
 running under its new name. Never resume a session that is still running: a second process on it

@@ -103,7 +103,11 @@ function namedCallers(env = process.env) {
     const { AGENT_ORCH_RUN: run, AGENT_ORCH_TASK: task } = env;
     return run && task ? [{ key: `task:${run}/${task}`, label: `task ${task} of run ${run}` }] : [];
   }
-  const sessions = [["claude", env.CLAUDE_CODE_SESSION_ID], ["codex", env.CODEX_THREAD_ID || env.CODEX_SESSION_ID]];
+  const sessions = [
+    ["claude", env.CLAUDE_CODE_SESSION_ID],
+    ["codex", env.CODEX_THREAD_ID || env.CODEX_SESSION_ID],
+    ["agy", env.ANTIGRAVITY_CONVERSATION_ID],
+  ];
   return sessions.filter(([, id]) => id).map(([agent, id]) => ({ key: `${agent}:${id}`, label: `${agent} session ${id}` }));
 }
 

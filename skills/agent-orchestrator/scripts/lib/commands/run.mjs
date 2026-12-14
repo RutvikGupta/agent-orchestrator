@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { RUNS_DIR } from "../config.mjs";
 import { compact, firstLine, slug, stamp, table } from "../format.mjs";
-import { guard, recordChange, withHostRoot } from "../ownership.mjs";
+import { REFUSED, guard, recordChange, withHostRoot } from "../ownership.mjs";
 import { detectOrchestrator, listRuns, listTasks, loadRun, loadTask, saveTask, validTask } from "../runs.mjs";
 import { die, emit, git, writeJson } from "../util.mjs";
 import { totals } from "../views.mjs";
@@ -14,6 +14,13 @@ import { prepareWorktree, prepSummary } from "../worktree-prep.mjs";
 export function cmdNew(args) {
   const repo = path.resolve(args.repo || process.cwd());
   if (!fs.existsSync(repo)) die(`--repo does not exist: ${repo}`);
+  const launcher = detectOrchestrator({ started: true });
+  if (launcher.ambiguous) {
+    die("cannot create run: conflicting host session variables are set and process inspection failed; unset inherited session variables or run outside the sandbox", REFUSED);
+  }
+  if (launcher.agent === "agy" && !launcher.sessionId) {
+    die("cannot create run: agy requires ANTIGRAVITY_CONVERSATION_ID to identify the owning conversation", REFUSED);
+  }
   const top = git(repo, ["rev-parse", "--show-toplevel"], { allowFail: true });
   const root = top || repo;
   // Two runs started in the same second with the same name would share an id: the folder is created
@@ -42,7 +49,7 @@ export function cmdNew(args) {
     goal: args.goal || null,
     // lastSeenAt: when its owner last used the run (ownership.mjs, touchOwner). hostRoot: where the
     // launching session's host keeps its sessions, which tells later whether that session still runs.
-    orchestrator: { ...withHostRoot(detectOrchestrator({ started: true })), lastSeenAt: createdAt },
+    orchestrator: { ...withHostRoot(launcher), lastSeenAt: createdAt },
     createdAt,
   };
   writeJson(path.join(dir, "run.json"), run);

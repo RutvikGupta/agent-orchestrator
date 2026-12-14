@@ -329,7 +329,7 @@ export async function collectRuns({ dryRun = false, olderThan, expireAfter = dur
     if (Date.now() >= deadline) { timedOut = true; unchecked = runs.length - index; break; }
     const own = ownershipOf(run);
     const report = { run: run.id, removed: [], kept: [], expired: [], bytesFreed: 0 };
-    const known = own.caller.kind !== 'unknown';
+    const known = ['session', 'task', 'user'].includes(own.caller.kind);
     const allowed = (known && own.mine) || (!auto && own.caller.kind === 'user');
     const ended = !allowed && known && sessionsEnded(own).ended && (!auto || sinceLastUse(own) >= ENDED_QUIET_MS);
     // A refused run needs only its task ids, to list its kept worktrees: the automatic collection

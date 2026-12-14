@@ -88,15 +88,46 @@ test('test entry point clears session variables and accepts a named file', async
   fs.writeFileSync(file, `import assert from 'node:assert/strict';
 import test from 'node:test';
 test('clean session', () => {
-  for (const key of ['AGENT_ORCH_DEPTH', 'AGENT_ORCH_RUN', 'AGENT_ORCH_TASK', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID']) assert.equal(process.env[key], undefined, key);
+  for (const key of ['AGENT_ORCH_DEPTH', 'AGENT_ORCH_RUN', 'AGENT_ORCH_TASK', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID']) assert.equal(process.env[key], undefined, key);
 });\n`);
   const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
   const result = spawnSync('bash', [script, file], { encoding: 'utf8', timeout: 10_000, env: {
     ...f.env, AGENT_ORCH_DEPTH: '3', AGENT_ORCH_RUN: 'parent', AGENT_ORCH_TASK: 'child',
-    CLAUDE_CODE_SESSION_ID: 'session', CODEX_THREAD_ID: 'thread',
+    CLAUDE_CODE_SESSION_ID: 'session', CODEX_THREAD_ID: 'thread', CODEX_SESSION_ID: 'codex-session',
+    ANTIGRAVITY_CONVERSATION_ID: 'agy-conv',
   } });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /clean session/);
+});
+
+test('the test runner shields fixtures from an agy ancestor even without a worker title', async (t) => {
+  const f = await fixture(t);
+  const file = path.join(f.root, 'ancestor.test.mjs');
+  fs.writeFileSync(file, `
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    import { fixture } from ${JSON.stringify(new URL('./helpers.mjs', import.meta.url).href)};
+    process.title = 'node';
+    test('isolated caller', async (t) => {
+      const f = await fixture(t);
+      const run = await f.newRun();
+      assert.equal(run.orchestrator.agent, 'codex');
+      assert.equal(run.orchestrator.sessionId, null);
+      f.launchingSession(run, 'fixture-conversation', 'agy');
+      await f.start(run, 'done', { flags: ['--read-only'] });
+      await f.finished(run, 'done');
+    });
+  `);
+  const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
+  const result = spawnSync(process.execPath, ['-e', `
+    const { spawnSync } = require('node:child_process');
+    process.exit(spawnSync('bash', process.argv.slice(1), { stdio: 'inherit' }).status ?? 1);
+  `, script, file], {
+    argv0: 'agy', encoding: 'utf8', timeout: 15_000,
+    env: { ...f.env, ANTIGRAVITY_CONVERSATION_ID: 'outer' },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /isolated caller/);
 });
 
 test('repository test instructions describe the current entry points and fixture behavior', () => {
@@ -132,7 +163,12 @@ test('test entry point bounds file workers and permits an explicit override', as
   const f = await fixture(t);
   const bin = path.join(f.root, 'node-bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'node'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  // A version-manager shim must resolve Node before the runner changes argv[0].
+  fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh
+[ "$1" = -p ] && [ "$2" = process.execPath ] || exit 1
+echo "$0-real"
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'node-real'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
   const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
   for (const [extra, workers] of [[{}, 4], [{ AGENT_ORCH_TASK: 'child' }, 2],
     [{ AGENT_ORCH_TASK: 'child', AGENT_ORCH_TEST_CONCURRENCY: '1' }, 1]]) {

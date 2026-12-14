@@ -181,7 +181,7 @@ export async function fixture(t) {
     launchingSession(run, sessionId, agent = 'claude') {
       const file = path.join(run.dir, 'run.json');
       writeJson(file, { ...readJson(file), orchestrator: { agent, sessionId } });
-      return { CLAUDE_CODE_SESSION_ID: sessionId, CODEX_THREAD_ID: sessionId };
+      return agent === 'agy' ? { ANTIGRAVITY_CONVERSATION_ID: sessionId } : { CLAUDE_CODE_SESSION_ID: sessionId, CODEX_THREAD_ID: sessionId };
     },
     async dashboard() {
       const probe = net.createServer();

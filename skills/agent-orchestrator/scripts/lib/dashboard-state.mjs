@@ -469,11 +469,14 @@ function listedExternal(x, onBoard) {
 function placeExternal(externals, sections, sectionOf, sessionSection, subAgents) {
   const placedAgents = new Map();
   if (!externals.length) return placedAgents;
-  const hosts = new Map(); // session id -> [section, row], for every task and sub-agent on the board
+  // Gemini tasks use agy conversation IDs. Keep the shared Claude/Codex lookup unchanged.
+  const hosts = new Map(), agyHosts = new Map();
+  const hostsFor = (agent) => agent === "agy" || agent === "gemini" ? agyHosts : hosts;
   const tasks = new Map(); // "run/task" -> [section, row]
   for (const sec of sections.values()) {
     for (const t of sec.rows) {
-      if (t.session && !hosts.has(t.session)) hosts.set(t.session, [sec, t]);
+      const index = hostsFor(t.agent);
+      if (t.session && !index.has(t.session)) index.set(t.session, [sec, t]);
       if (!t.native) tasks.set(`${t.run}/${t.id}`, [sec, t]);
     }
   }
@@ -481,23 +484,31 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
   for (const x of externals) {
     const p = x.parent || {};
     const { row } = x;
-    const sessions = (p.nearest === "claude" ? [["claude", p.claude], ["codex", p.codex]] : [["codex", p.codex], ["claude", p.claude]]).filter(([, id]) => id);
+    // When the process tree named `agy` as the nearest host, never fall through to an outer host's
+    // inherited session variable; for Claude and Codex keep the base fallback order.
+    const sessions = (p.nearest === "agy"
+      ? [["agy", p.agy]]
+      : p.nearest === "claude"
+        ? [["claude", p.claude], ["codex", p.codex], ["agy", p.agy]]
+        : [["codex", p.codex], ["claude", p.claude], ["agy", p.agy]]
+    ).filter(([, id]) => id);
     // The variable of the nearest session is set by the shell that ran the command, so it names the
     // launcher more closely than the inherited AGENT_ORCH_* variables.
     const ofTask = p.run && p.task ? tasks.get(`${p.run}/${p.task}`) : null;
-    const host = ofTask
-      || (p.nearest && sessions[0]?.[0] === p.nearest && hosts.get(sessions[0][1]))
-      || sessions.map(([, id]) => hosts.get(id)).find(Boolean);
+    const host = ofTask || sessions.map(([agent, id]) => hostsFor(agent).get(id)).find(Boolean);
     let section, run, parent;
     if (host) [section, run, parent] = [host[0], host[1].run, host[1].id];
     else {
       for (const [agent, id] of sessions) {
-        section = sections.get(`${agent}-${id}`) || sessionSection(agent, id, x.startedMs);
+        // Antigravity sessions have no transcript reader here; create an agy section without a
+        // main row so its external agents stay attributed to it instead of falling through.
+        section = sections.get(`${agent}-${id}`) || sessionSection(agent, id, x.startedMs, agent === "agy");
         if (section) break;
       }
       if (section) {
         // The session's latest run created before the agent started (runs are newest first).
-        const own = section.runs.filter((r) => sessions.some(([, id]) => r.orchestrator?.sessionId === id));
+        const own = section.runs.filter((r) => sessions.some(([agent, id]) => r.orchestrator?.sessionId === id
+          && (!(agent === "agy" || r.orchestrator?.agent === "agy") || r.orchestrator?.agent === agent)));
         run = (own.find((r) => Date.parse(r.createdAt) <= x.startedMs) || own[own.length - 1] || section.runs[0]).id;
         parent = "orchestrator";
       } else {
@@ -519,7 +530,7 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
       if (x.agent === "claude") section.rows.push(...subAgents(x.sessionId, id, run));
     }
     // An agent that this one's shell starts goes under it (they come oldest first).
-    hosts.set(x.sessionId, [section, placed]);
+    hostsFor(x.agent).set(x.sessionId, [section, placed]);
   }
   return placedAgents;
 }
@@ -730,8 +741,8 @@ export function buildDashboardState() {
   for (const x of externals) known.add(x.sessionId);
   // A section for a session that launched no run, headed by the session's own row. Without its
   // transcript there is no such row: then null, unless `always`.
-  // Only Claude Code and Codex sessions launch runs (runs.mjs, detectOrchestrator).
-  const HOST_NAMES = { claude: "Claude Code", codex: "Codex" };
+  // Claude Code, Codex and Antigravity sessions launch runs (runs.mjs, detectOrchestrator).
+  const HOST_NAMES = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
   const sessionSection = (agent, sessionId, firstMs, always = false) => {
     const run = { id: `${agent}-${sessionId}`, createdAt: new Date(firstMs).toISOString(), orchestrator: { agent, sessionId }, sessionOnly: true };
     const main = mainRow(run);
