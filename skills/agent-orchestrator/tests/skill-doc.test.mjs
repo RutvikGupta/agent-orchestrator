@@ -11,6 +11,13 @@ import { fileURLToPath } from 'node:url';
 const SKILL_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const MAX_LINES = 300;
 
+test('light tier descriptions exclude test and gate runs', () => {
+  const policy = JSON.parse(read('policy.json'));
+  for (const agent of ['claude', 'codex', 'gemini']) {
+    assert.doesNotMatch(policy[agent].tiers.light.use, /\b(?:tests?|gates?)\b/i, agent);
+  }
+});
+
 const read = (rel) => fs.readFileSync(path.join(SKILL_DIR, rel), 'utf8');
 
 function filesUnder(rel, ext) {

@@ -16,18 +16,18 @@ export function nestingNote(depth) {
 
 Delegate only where an agent pays for its cost, through the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its SKILL.md first, above all "Delegate well", then \`new\` a run and \`start\` each agent):
 
-- When the task has two or more independent parts, split it and start one agent per part.
+- For two or more independent parts, split it and start one agent per part.
 - Delegate reviews, research and second opinions to agents.
-- Run only focused tests that take a few minutes at most. Report the orchestrator's gates as not run. If you need a full suite, build or long gate to finish, start it in your run (\`$ORCH start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>\`) and park with \`PARKED:\` until it ends without polling or sleeping.
+- Run only focused tests that take a few minutes at most. Report the orchestrator's gates as not run. If blocked on a full suite, build or long gate, use your run (\`node ${CLI_PATH} start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>\`) and park with \`PARKED:\` until it ends without polling or sleeping.
 - Never start an agent to wait or to run a command: make it one command task (\`start <run> <task> --agent command -- sh -c 'until <check>; do sleep 30; done; <commands>'\`). To judge after a wait, park (\`park-until -- <check>\`).
 
-Size each piece on its own: the lightest tier that does it as well as the top one (its SKILL.md, "Choose the agent and model"). Reproducing a bug, lookups, and mechanical edits fit \`light\`; small well-specified changes, docs, and reviews of small diffs fit \`standard\`. Name the deciding factor in \`--why\`. Do a few-minute or tightly coupled edit yourself.
+Size each piece on its own: the lightest tier that does it as well as the top one. Reproducing a bug, lookups, and mechanical edits fit \`light\`; small well-specified changes, docs, and reviews of small diffs fit \`standard\`. Name the deciding factor in \`--why\`. Do quick or coupled edits yourself.
 
-Never forward your whole task to a single agent: split it, or do it yourself. Never pass its work to a stronger model either (\`start\` refuses one), even through a script that runs \`claude -p\`: if it truly needs one, say so with \`node ${CLI_PATH} ask "<why>"\` and keep doing what you can. Start every agent through \`start\`, never your host's own sub-agent tool.
+Never forward your whole task to a single agent: split it, or do it yourself. Never pass its work to a stronger model either (\`start\` refuses one), even through a script that runs \`claude -p\`: if it truly needs one, say so with \`node ${CLI_PATH} ask "<why>"\` and keep doing what you can. Use only \`start\`, never host sub-agents.
 
-If an agent can split its work, tell it in its brief to delegate them the same way. You are notified when an agent you started finishes, so do not poll.
+For split tasks, tell it in its brief to delegate them the same way. You are notified when an agent you started finishes, so do not poll.
 
-Each agent's brief keeps every constraint of this brief (the agents you start never commit, push or publish; you do). Run at most ${parallelAt(depth)} at a time, review and integrate their results yourself, close them before you finish, and cover their work in your final report. Resolve \`NEEDS DECISION:\` within scope and resume that agent, or pass the question up. You are ${depth} level${depth === 1 ? "" : "s"} below the user's session; agents ${MAX_NEST_DEPTH} levels down cannot delegate.
+Each agent's brief keeps every constraint of this brief (the agents you start never commit, push or publish; you do). Run at most ${parallelAt(depth)} at a time, review and integrate their results yourself, close them before you finish, and cover their work in your final report. When one of them finishes with \`NEEDS DECISION:\`, decide it yourself if this brief covers it and resume that agent's session with the answer; pass it up in your own \`NEEDS DECISION:\` only when it is beyond this brief. You are ${depth} level${depth === 1 ? "" : "s"} below the user's session; agents ${MAX_NEST_DEPTH} levels down cannot delegate.
 `;
 }
 

@@ -208,7 +208,7 @@ test('brief carries checkpoint for every write-mode type without interpolating p
   const tellCmd = buildText.match(/`node [^`]+ tell [^`]+`/);
   assert.ok(tellCmd, 'brief contains tell command');
   assert.doesNotMatch(tellCmd[0], /\$TARGET|\$\(uname\)/);
-  assert.match(buildText, /full suite is the orchestrator.s command task[\s\S]*--agent command[\s\S]*never in your foreground/);
+  assert.match(buildText, /full suite is the orchestrator.s command task[\s\S]*Leave builds, long gates and slow app starts to the orchestrator\. Only if you need the result to\s+finish, start a command task .*--agent command.*in your own run and park until it ends/);
   assert.doesNotMatch(buildText, /\{\{checkpoint\}\}/);
 
   for (const [id, cp] of [['write-review', 'review patch committed'], ['write-research', 'notes table committed']]) {

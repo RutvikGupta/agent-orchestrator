@@ -115,7 +115,7 @@ test('a delegated write brief ends with the delegation note: split, lightest tie
   assert.match(note, /Never forward your whole task to a single agent.*split it, or do it yourself.*say so with `node .*orch\.mjs ask/);
   assert.match(note, /two or more independent parts, split it and start one agent per part/);
   assert.match(note, /Delegate reviews, research and second opinions to agents/);
-  assert.match(note, /full suite, build or long gate.*\$ORCH start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>.*park.*PARKED:.*without polling or sleeping/);
+  assert.match(note, /full suite, build or long gate.*node .*orch\.mjs start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>.*park.*PARKED:.*without polling or sleeping/);
   // The lightest tier for each piece, with the deciding factor in --why.
   assert.match(note, /Size each piece on its own: the lightest tier that does it as well as the top one/);
   assert.match(note, /Reproducing a bug, lookups, and mechanical edits fit `light`; small well-specified changes, docs, and reviews of small diffs fit `standard`/);

@@ -34,7 +34,8 @@ Run these in this directory before you finish, and fix what fails:
 
 - <fill in: the project's real short test and lint commands, scoped to this task>
 
-Use a command task (`--agent command`) for builds, long gates and slow app starts, never in your foreground.
+Leave builds, long gates and slow app starts to the orchestrator. Only if you need the result to
+finish, start a command task (`--agent command`) in your own run and park until it ends.
 
 If this brief has a "Testing skills" section, the skill from it that applies to your change is a
 gate too: use it as that section says, and report it as a check.
