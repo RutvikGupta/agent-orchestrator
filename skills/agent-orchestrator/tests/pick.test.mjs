@@ -230,7 +230,7 @@ test('under a capability preference, work is shared by capability rank: 50%, 30%
   const first = pick();
   assert.equal(first.rule, 'capability');
   assert.equal(first.agent, 'gemini');
-  assert.match(first.why, /gemini strong: its turn among the agents ranked for implement work by benchmark and record: gemini 50% \(score 75: coding benchmark 58\.6, 70% first try over 0; 0 finished\), claude 30%/);
+  assert.match(first.why, /gemini strong: its turn over the last 20 tasks among the agents ranked for implement work by benchmark and record: gemini 50% \(0 of last 20; score 75: coding benchmark 58\.6, 70% first try over 0; 0 finished\), claude 30%/);
   // Over 100 tasks every agent gets its share.
   for (let i = 0; i < 100; i++) counts[pick().agent] += 1;
   assert.deepEqual(counts, { claude: 30, codex: 20, gemini: 50 });
@@ -251,7 +251,7 @@ test('pick follows the policy by default, and --prefer cost goes back to the cos
   const byDefault = await f.json(['pick', '--type', 'implement', '--tier', 'strong']);
   assert.equal(byDefault.rule, 'capability');
   assert.equal(byDefault.agent, 'gemini');
-  assert.match(byDefault.why, /ranked for implement work by benchmark and record \(gemini first for coding, by the user's choice\): gemini 60% \(score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 25%/);
+  assert.match(byDefault.why, /over the last 20 tasks among the agents ranked for implement work by benchmark and record \(gemini first for coding, by the user's choice\): gemini 60% \(0 of last 20; score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 25%/);
   assert.equal((await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'strong'])).rule, 'alternate');
   const bad = await f.command(['pick', '--prefer', 'speed', '--type', 'implement', '--tier', 'strong'], { code: 2 });
   assert.match(bad.stderr, /--prefer must be "capability" or "cost"/);
@@ -466,6 +466,12 @@ test('pick rotation counts only the latest window so an uneven 30-day history se
 
   // Over the next 20 picks (each recorded as a new task), shares settle near 45/40/15
   // instead of naming codex 20 times in a row.
+  const firstOut = (await f.command(['pick', '--type', 'implement', '--tier', 'complex'])).stdout;
+  assert.match(firstOut, /share 45% \(0 of last 20\)/);
+  assert.match(firstOut, /share 40% \(20 of last 20\)/);
+  assert.match(firstOut, /share 15% \(0 of last 20\)/);
+  assert.match(firstOut, /--why "codex complex: its turn over the last 20 tasks/);
+
   const counts = { codex: 0, gemini: 0, claude: 0 };
   for (let i = 1; i <= 20; i++) {
     const picked = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
@@ -475,4 +481,74 @@ test('pick rotation counts only the latest window so an uneven 30-day history se
   assert.ok(counts.codex >= 8 && counts.codex <= 10, `expected codex near 9 (45% of 20), got ${JSON.stringify(counts)}`);
   assert.ok(counts.gemini >= 7 && counts.gemini <= 9, `expected gemini near 8 (40% of 20), got ${JSON.stringify(counts)}`);
   assert.ok(counts.claude >= 2 && counts.claude <= 4, `expected claude near 3 (15% of 20), got ${JSON.stringify(counts)}`);
+
+  // The ranking score still uses the full 30-day record (not just the 20-task rotation window).
+  const after = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(after.rotationWindow, 20);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').finished, 36 + counts.gemini);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').recent, counts.gemini);
+});
+
+test('with fewer tasks than rotationWindow, pick matches full-history rotation', () => {
+  const policy = loadPolicy();
+  const tasks = [
+    { agent: 'codex', tier: 'complex', type: 'implement', startedMs: 1000 },
+    { agent: 'codex', tier: 'complex', type: 'implement', startedMs: 2000 },
+    { agent: 'gemini', tier: 'complex', type: 'implement', startedMs: 3000 },
+    { agent: 'claude', tier: 'complex', type: 'implement', startedMs: 4000 },
+    // Other tier and other type do not affect the window.
+    { agent: 'codex', tier: 'strong', type: 'implement', startedMs: 5000 },
+    { agent: 'codex', tier: 'complex', type: 'review', startedMs: 6000 },
+  ];
+  const byAgentTierType = [
+    { agent: 'codex', tier: 'complex', type: 'implement', tasks: 2, accepted: 2, firstAttemptAcceptance: 1, costPerAccepted: 2 },
+    { agent: 'gemini', tier: 'complex', type: 'implement', tasks: 1, accepted: 1, firstAttemptAcceptance: 1, costPerAccepted: 2 },
+    { agent: 'claude', tier: 'complex', type: 'implement', tasks: 1, accepted: 1, firstAttemptAcceptance: 1, costPerAccepted: 2 },
+  ];
+  const windowed = chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType, tasks }).result;
+  const full = chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType }).result;
+  assert.equal(windowed.agent, full.agent);
+  assert.deepEqual(windowed.candidates.map((c) => [c.agent, c.recent]), [['codex', 2], ['gemini', 1], ['claude', 1]]);
+});
+
+test('a share change in policy takes effect within one rotationWindow', () => {
+  const policy = structuredClone(loadPolicy());
+  policy.rotationWindow = 20;
+  let ts = 1000;
+  const tasks = [];
+  const totals = { codex: 0, gemini: 0, claude: 0 };
+  const record = (agent) => {
+    tasks.push({ agent, tier: 'complex', type: 'implement', startedMs: (ts += 1000) });
+    totals[agent] += 1;
+  };
+  const rows = () => Object.entries(totals).map(([agent, count]) => ({
+    agent, tier: 'complex', type: 'implement', tasks: count, accepted: count, firstAttemptAcceptance: 0.8, costPerAccepted: 2,
+  }));
+
+  // Build 30 tasks under an old policy that gave claude 70%, gemini 20%, codex 10%.
+  policy.codingFirst = [
+    { agent: 'claude', share: 70, tiers: ['complex'] },
+    { agent: 'gemini', share: 20, tiers: ['complex'] },
+  ];
+  for (let i = 0; i < 30; i++) {
+    const picked = chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType: rows(), tasks }).result;
+    record(picked.agent);
+  }
+  assert.ok(totals.claude >= 20, `expected claude to dominate under old share, got ${JSON.stringify(totals)}`);
+
+  // Change policy shares to codex 60%, gemini 25%, claude 15%.
+  policy.codingFirst = [
+    { agent: 'codex', share: 60, tiers: ['complex'] },
+    { agent: 'gemini', share: 25, tiers: ['complex'] },
+  ];
+  const nextWindow = { codex: 0, gemini: 0, claude: 0 };
+  for (let i = 0; i < policy.rotationWindow; i++) {
+    const picked = chooseAgent({ type: 'implement', tier: 'complex', policy, byAgentTierType: rows(), tasks }).result;
+    nextWindow[picked.agent] += 1;
+    record(picked.agent);
+  }
+  // Within one window of 20 picks, the new 60/25/15 shares (12/5/3) hold.
+  assert.ok(nextWindow.codex >= 11 && nextWindow.codex <= 13, `expected codex near 12 (60%), got ${JSON.stringify(nextWindow)}`);
+  assert.ok(nextWindow.gemini >= 4 && nextWindow.gemini <= 6, `expected gemini near 5 (25%), got ${JSON.stringify(nextWindow)}`);
+  assert.ok(nextWindow.claude >= 2 && nextWindow.claude <= 4, `expected claude near 3 (15%), got ${JSON.stringify(nextWindow)}`);
 });

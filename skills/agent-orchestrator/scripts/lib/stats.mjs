@@ -145,7 +145,10 @@ function taskItems(runs, policy = null) {
     const firstSummary = !task.coordinator && !results[1]?.model && !task.attemptModels?.[1]
       ? summarizeEvents(attemptAgent(task, 1), path.join(dir, "attempt-1", "events.jsonl"), task.cd)
       : null;
+    const startedAt = task.startedAt || results[1]?.startedAt || task.createdAt || run.createdAt || null;
+    const startedMs = startedAt ? Date.parse(startedAt) : NaN;
     items.push({ ...baseItem(task, Object.values(results)), finished: !["running", "prepared"].includes(row.state),
+      startedMs: Number.isFinite(startedMs) ? startedMs : 0,
       modelLabel: modelLabel(task),
       currentTier: task.coordinator ? "coordinator" : task.tier || "unknown",
       tier: task.coordinator ? "coordinator" : task.attemptTiers?.[1] || task.tier || "unknown",
@@ -180,8 +183,14 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     ({ agent, tier, type, ...(historical ? { modelLabel: historical } : {}) }));
   byAgentTierType.sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
     || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
+  const tasks = currentTierOnly
+    ? tierItems
+      .map(({ agent, tier, type, startedMs }) => ({ agent, tier, type, startedMs }))
+      .sort((a, b) => a.startedMs - b.startedMs)
+    : undefined;
   return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
-    byType: group(items, ({ type }) => ({ type })), byAgentTierType };
+    byType: group(items, ({ type }) => ({ type })), byAgentTierType,
+    ...(currentTierOnly ? { tasks } : {}) };
 }
 
 // How each tier has done on this machine, which is what an orchestrator weighs when it picks one.

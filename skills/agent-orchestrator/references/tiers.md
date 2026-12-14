@@ -273,8 +273,10 @@ task type":
    history decides once there is enough of it, and the benchmark decides until then.
 2. Share the work by that score: the best takes 50% of the tasks, the next 30% and the last 20%
    (62% and 38% between two). The next
-   task goes to the agent furthest behind its share of the finished tasks of that kind, so no agent
-   takes everything and each keeps building a record. `policy.json` holds each
+   task goes to the agent furthest behind its share over the last `rotationWindow` tasks (default 20,
+   in `policy.json`) of that tier and task type across the candidate agents, counting running and
+   parked tasks; the ranking score still uses the full 30-day record. Limiting the rotation to recent
+   tasks keeps each agent's share holding going forward instead of paying off older imbalances. `policy.json` holds each
    tier's public scores under `capability`: `coding` (Artificial Analysis Coding Agent Index) ranks
    implement, debug and review tasks when every candidate has one, and `general` (its Intelligence
    Index, at the tier's effort) ranks the rest. The default `prefer` is `"capability"`.

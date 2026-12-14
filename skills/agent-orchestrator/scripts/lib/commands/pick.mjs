@@ -16,6 +16,8 @@ const SHARES = [5, 3, 2];
 const HISTORY_HALF = 5;
 // The first-try rate the best candidate is taken to start from when no candidate has a record.
 const TYPICAL_RATE = 75;
+// Default number of recent tasks of a tier and task type used to decide whose turn it is.
+const DEFAULT_ROTATION_WINDOW = 20;
 
 // Abilities each --needs value requires, and why an agent that lacks it is excluded.
 const NEEDS = {
@@ -57,9 +59,9 @@ function byCostAndTime(a, b) {
   return left * (a.timePerAcceptedMs / 60000) - right * (b.timePerAcceptedMs / 60000);
 }
 
-// Pure decision rule: given { type, tier, needs, policy, byAgentTierType }, returns either
+// Pure decision rule: given { type, tier, needs, policy, byAgentTierType, tasks }, returns either
 // { ok: true, result } or { ok: false, error }.
-export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = [] }) {
+export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = [], tasks = null }) {
   const allTiers = availableTiers(policy);
   if (!tier) return { ok: false, error: `--tier is required (choose: ${allTiers.join(", ")})` };
   const unknownNeed = needs.find((n) => !Object.hasOwn(NEEDS, n));
@@ -125,6 +127,23 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
   // goes to the candidate furthest behind its share of the finished tasks of that kind, so every
   // agent keeps building the history the score rests on. Needs a public score for every candidate.
   const pool = records;
+  const rotationWindow = Number.isInteger(policy.rotationWindow) && policy.rotationWindow > 0
+    ? policy.rotationWindow
+    : DEFAULT_ROTATION_WINDOW;
+  let recentCounts = null;
+  if (Array.isArray(tasks)) {
+    const candidateSet = new Set(remaining);
+    const matching = tasks
+      .filter((t) => t.tier === tier && t.type === type && candidateSet.has(t.agent))
+      .map((t, index) => {
+        const ms = typeof t.startedMs === "number" ? t.startedMs : Date.parse(t.startedAt || "");
+        return { agent: t.agent, startedMs: Number.isFinite(ms) ? ms : 0, index };
+      })
+      .sort((a, b) => a.startedMs - b.startedMs || a.index - b.index)
+      .slice(-rotationWindow);
+    recentCounts = new Map();
+    for (const item of matching) recentCounts.set(item.agent, (recentCounts.get(item.agent) || 0) + 1);
+  }
   let shared = null;
   let pinned = null;
   if (policy.prefer === "capability" && records.length > 1 && records.every((c) => c.capability !== null)) {
@@ -166,7 +185,10 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       ...(restTotal > 0 ? rest.map((w) => (w / restTotal) * restShare) : []),
     ];
     const total = weights.reduce((a, b) => a + b, 0);
-    shared = ranked.map((c, i) => ({ ...c, sharePct: Math.round((weights[i] / total) * 100), behind: c.finished / weights[i], order: i }));
+    shared = ranked.map((c, i) => {
+      const recent = recentCounts ? (recentCounts.get(c.agent) || 0) : c.finished;
+      return { ...c, recent, sharePct: Math.round((weights[i] / total) * 100), behind: recent / weights[i], order: i };
+    });
   }
   const byCapability = shared !== null;
   const alternate = !byCapability && pool.some((c) => c.finished < EVIDENCE_MIN_TASKS);
@@ -178,8 +200,8 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
   if (byCapability) {
     const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
     winner = records.find((c) => c.agent === next.agent);
-    const list = shared.map((c) => `${c.agent} ${c.sharePct}% (score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
-    why = `${winner.agent} ${tier}: its turn among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first for coding, by the user's choice)` : ""}: ${list}`;
+    const list = shared.map((c) => `${c.agent} ${c.sharePct}% (${c.recent} of last ${rotationWindow}; score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
+    why = `${winner.agent} ${tier}: its turn over the last ${rotationWindow} tasks among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first for coding, by the user's choice)` : ""}: ${list}`;
   } else if (alternate) {
     const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;
@@ -224,11 +246,11 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
   }
 
   const ordered = shared || records;
-  const candidates = ordered.map(({ agent, tier: t, model, finished, firstTryPct, costPerAccepted,
+  const candidates = ordered.map(({ agent, tier: t, model, finished, recent, firstTryPct, costPerAccepted,
     timePerAcceptedMs, publicTimePerTaskMinutes, capability, score, sharePct }) => ({
     agent, tier: t, model, finished, firstTryPct, costPerAccepted, ...(capability !== null ? { capability } : {}),
     ...(publicTimePerTaskMinutes !== undefined ? { publicTimePerTaskMinutes } : { timePerAcceptedMs }),
-    ...(score !== undefined ? { score, sharePct } : {}),
+    ...(score !== undefined ? { score, sharePct, recent } : {}),
   }));
   return {
     ok: true,
@@ -239,6 +261,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       effort: winner.effort,
       why,
       rule,
+      ...(byCapability ? { rotationWindow } : {}),
       candidates,
       excluded,
     },
@@ -254,13 +277,14 @@ export function cmdPick(args) {
   const since = sinceDuration(args.since);
   const cutoff = Date.now() - since;
   const runs = listRuns().filter((run) => Date.parse(run.createdAt) >= cutoff);
-  const { byAgentTierType } = taskStats(runs, { policy, currentTierOnly: true });
+  const { byAgentTierType, tasks } = taskStats(runs, { policy, currentTierOnly: true });
   const choice = chooseAgent({
     type: args.type,
     tier: args.tier,
     needs: args.needs || [],
     policy,
     byAgentTierType,
+    tasks,
   });
   if (!choice.ok) die(choice.error, 2);
   const res = choice.result;
@@ -268,7 +292,7 @@ export function cmdPick(args) {
   const width = Math.max(...labels.map((s) => s.length));
   const lines = [
     `pick: ${tierText(res.agent, res.tier)}`,
-    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted, ${timeText(c)}${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}%` : ""}`),
+    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted, ${timeText(c)}${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}% (${c.recent} of last ${res.rotationWindow})` : ""}`),
     ...(res.excluded.length ? [`  excluded: ${res.excluded.map((e) => `${e.agent} (${e.reason})`).join("; ")}`] : []),
     `--why "${res.why}"`,
   ];
