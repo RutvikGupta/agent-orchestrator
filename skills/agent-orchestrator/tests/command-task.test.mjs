@@ -765,3 +765,61 @@ test('a failure to record the command\'s agent still leaves the task with its re
   assert.deepEqual([result.status, result.exitCode], ['completed', 0]);
   assert.match(fs.readFileSync(path.join(started.outDir, 'relay.log'), 'utf8'), /command-relay: could not record/);
 });
+
+test('the relay ignores a codex or claude process whose session files belong to another home', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const otherCodex = path.join(f.root, 'other-codex');
+  const otherClaude = path.join(f.root, 'other-claude');
+  const timestamp = new Date().toISOString();
+  const date = timestamp.slice(0, 10).split('-');
+  const otherRollout = path.join(otherCodex, 'sessions', ...date, 'rollout-other-home-codex.jsonl');
+  fs.mkdirSync(path.dirname(otherRollout), { recursive: true });
+  fs.writeFileSync(otherRollout, [
+    JSON.stringify({ type: 'session_meta', timestamp, payload: { id: 'other-home-codex', cwd: f.repo, timestamp, originator: 'codex_exec', source: 'exec' } }),
+    JSON.stringify({ type: 'turn_context', timestamp, payload: { turn_id: 'other-home-codex', cwd: f.repo, model: 'test-model', effort: 'medium' } }),
+  ].join('\n') + '\n');
+  fs.mkdirSync(path.join(otherClaude, 'sessions'), { recursive: true });
+  const fakeDir = path.join(f.root, 'other-bin');
+  fs.mkdirSync(fakeDir, { recursive: true });
+  const fakeCodex = path.join(fakeDir, 'codex');
+  const fakeClaude = path.join(fakeDir, 'claude');
+  // Hold the other-home session files open until command-relay's endGroup stops the process group,
+  // so onExit's captureAgents(child.pid) deterministically observes both processes live.
+  fs.writeFileSync(fakeCodex, `const fs = require('node:fs');
+    fs.openSync(${JSON.stringify(otherRollout)}, 'a');
+    fs.writeFileSync(process.env.READY_FILE, String(process.pid));
+    setTimeout(() => {}, 30000);\n`);
+  fs.writeFileSync(fakeClaude, `const fs = require('node:fs');
+    const path = require('node:path');
+    fs.writeFileSync(path.join(${JSON.stringify(otherClaude)}, 'sessions', process.pid + '.json'),
+      JSON.stringify({ sessionId: 'other-home-claude', cwd: ${JSON.stringify(f.repo)}, startedAt: Date.now(), pid: process.pid, entrypoint: 'sdk-cli' }));
+    fs.writeFileSync(process.env.READY_FILE, String(process.pid));
+    setTimeout(() => {}, 30000);\n`);
+  const codexReady = path.join(f.root, 'other-codex-ready');
+  const claudeReady = path.join(f.root, 'other-claude-ready');
+  const wrapper = path.join(f.root, 'run-other-homes.cjs');
+  fs.writeFileSync(wrapper, `
+    const { spawn } = require('node:child_process');
+    const fs = require('node:fs');
+    const common = { cwd: ${JSON.stringify(f.repo)}, stdio: 'ignore' };
+    spawn(process.execPath, ${JSON.stringify([fakeCodex, 'exec', 'review'])}, { ...common, env: { ...process.env, CODEX_HOME: ${JSON.stringify(otherCodex)}, READY_FILE: ${JSON.stringify(codexReady)} } });
+    spawn(process.execPath, ${JSON.stringify([fakeClaude, '-p', 'review'])}, { ...common, env: { ...process.env, CLAUDE_CONFIG_DIR: ${JSON.stringify(otherClaude)}, READY_FILE: ${JSON.stringify(claudeReady)} } });
+    const wait = setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(codexReady)}) && fs.existsSync(${JSON.stringify(claudeReady)})) {
+        clearInterval(wait);
+        process.exit(0);
+      }
+    }, 10);
+  `);
+  await startCommand(f, run, 'suite', [process.execPath, wrapper]);
+  await f.finished(run, 'suite');
+  const externalFile = path.join(f.state, 'external.jsonl');
+  const records = fs.existsSync(externalFile) ? lines(externalFile) : [];
+  assert.deepEqual(records, [], 'sessions from another CODEX_HOME or CLAUDE_CONFIG_DIR must not be recorded');
+  const board = await f.dashboard();
+  const state = await board.json('/api/state');
+  const section = state.find((s) => s.id === run.id);
+  const rows = section.tasks.filter((r) => !r.main);
+  assert.deepEqual(rows.map((r) => [r.id, r.model, r.modelLabel]), [['suite', null, '-']]);
+});
