@@ -1,0 +1,3 @@
+{"event":"init","conversation_id":"session-one","init":{"model":"gemini-4-hydrogen-low"}}
+{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_info":{"name":"write_file","parameters":{"Path":"/repo/blocked"},"error":{"type":"TOOL_ERROR","message":"Permission denied for write_file(/repo/blocked). Matches user-configured deny rule."}}}}
+{"event":"result","result":{"conversation_id":"session-one","status":"SUCCESS","response":"blocked"}}
