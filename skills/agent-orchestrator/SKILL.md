@@ -53,7 +53,7 @@ These rules hold at every level:
   park-until -- <command>`, last line `PARKED: waits for <what>`; `references/messages.md`), never sleeps.
 - **Work outliving this machine's wake time goes to the user's VM** (`vm-work` skill): overnight or
   multi-hour jobs, waits for a time or event, or tasks with no room here (`start` exits 7). Never
-  leave them running locally. Ask for agent and tier first; **read `references/vm.md` before sending.**
+  leave them running locally. Ask for agent and tier first, follow them with `remote-follow`, and **read `references/vm.md` before sending.**
 - **Start every agent through `$ORCH start` or `dispatch`,** never your host's sub-agent tool
   (Codex `spawn_agent`, Claude `Agent`) or a script running `claude -p`, `codex exec` or `agy -p`:
   only then does it hit the board, use your tier and report back. Scripts starting agents run as command tasks (`references/agents.md`, "Model ceilings").

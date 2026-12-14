@@ -47,16 +47,21 @@ there starts from the brief and the files.
    It moves the worktree (its branch, commits and uncommitted work) and starts the task on the VM.
    The worktree here stays clean and must not be used until the task is back.
 5. **Give it a row on the board, and wait without a model.** Start a command task of your own run
-   that waits for it:
+   that follows the VM task and waits for it:
 
    ```bash
    $ORCH start <run> <task>-vm --agent command --unplanned --timeout <dur> \
-     --why "waits for the VM task" -- vmwork task wait <name>
+     --why "follows the VM task" -- $ORCH remote-follow --where VM -- \
+     vmwork task orch <name> -- status RUN --json --then vmwork task wait <name>
    ```
 
-   Also keep one `vmwork listen` running as a background command while anything of yours is on the
-   VM: it exits when an agent there reports "done" or "blocked", or asks a question. `vmwork task status <name>` shows the task now, and `vmwork task orch <name> <words>`
-   runs any orchestrator command for it on the VM, with `RUN` standing for its run id.
+   `remote-follow` polls the remote status every 30 seconds and prints `orch-remote:` markers, so
+   the row shows the remote model with `(VM)`, steps, tokens, cost and activity. Once the VM task
+   stops running (or three polls fail in a row), it runs `vmwork task wait <name>` and exits with
+   its code. Also keep one `vmwork listen` running as a background command while anything of yours
+   is on the VM: it exits when an agent there reports "done" or "blocked", or asks a question.
+   `vmwork task status <name>` shows the task now, and `vmwork task orch <name> <words>` runs any
+   orchestrator command for it on the VM, with `RUN` standing for its run id.
 6. **Take it back:** `vmwork back <name>`. It prints the VM task's result, closes it there, returns
    the worktree and stops the VM when nothing else is on it. The work is in the local worktree again:
    check its result and run `review` on a write task (`references/review.md`), then `accept` and

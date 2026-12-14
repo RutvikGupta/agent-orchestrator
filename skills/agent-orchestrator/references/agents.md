@@ -227,7 +227,22 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
   dashboard's event log shows. A line over 4 KB is cut there and marked truncated. `result.json`
   holds `status`, `exitCode`, `error`, the last 40 lines of output as `finalMessage`, and
   `leftover`. The activity column shows the latest output line, `steps` counts output lines, and
-  the model column shows `-`, until the board finds an agent that the command runs.
+  the model column shows `-`, until the board finds an agent that the command runs or the command
+  prints a remote marker.
+- **Remote agent markers.** A command that follows an agent on another machine can print lines of
+  the form `orch-remote: <JSON>` on stdout. Fields: `where` (required, 1–12 letters, digits or
+  dashes, such as `VM`), `agent` (`claude`, `codex` or `gemini`), `model`, `effort`, `tier`,
+  `state` (`running`, `completed`, `failed`, `stopped` or `timeout`), `steps`, `tokensIn`,
+  `tokensOut`, `cachedIn`, `elapsedMs`, `activity` (one line), `run` and `task`. Unknown fields
+  are ignored. A malformed line stays ordinary output and never fails the task. The relay saves
+  the newest marker atomically as `remote.json` in the attempt folder and keeps marker lines out
+  of output steps, events and `finalMessage`. The row (`status`, `wait`, `result`, `cost` and the
+  dashboard) shows the remote model label followed by ` (<where>)`, remote steps, tokens, elapsed
+  time, priced cost (counted once in totals) and `<where> · <activity>`. JSON views add a `remote`
+  object. The task keeps `agent: "command"` and its own exit-based state, and is not counted in
+  local `stats` or `pick`. `$ORCH remote-follow --where <label> [--task <id>] [--every 30s] --
+  <status cmd...> --then <final cmd...>` polls a remote `status --json` command and prints these
+  markers (`references/vm.md`).
 - **Its agents are recorded.** The relay records each headless Claude (`claude -p` or `--print`)
   and Codex (`codex exec`) agent that its command starts, with the task as its parent. It does so
   with or without a dashboard running, and a dashboard opened later shows them. It finds an agent

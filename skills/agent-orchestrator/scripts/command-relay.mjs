@@ -32,6 +32,7 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { appendExternalRecord, headlessKind, externalLauncher, externalAgentLabel, isOwnCodexRollout, GRACE_MS, endGroup, processStart, readGroup, writeGroup } from "./lib/command-group.mjs";
+import { parseRemoteMarker, writeRemote } from "./lib/remote.mjs";
 
 const SCHEMA = "orch-command.result.v1";
 const TAIL_LINES = 40; // lines of output kept as the final message
@@ -421,6 +422,7 @@ const output = {
   lines: 0, tail: [], doneSeen: false, carry: "",
   head: "", length: 0,
   batch: [], batchChars: 0, batchFirst: 1, batchTruncated: 0,
+  remote: null, remoteDirty: false,
 };
 
 function flushBatch() {
@@ -435,9 +437,18 @@ function flushBatch() {
 }
 
 // The line being read is complete: keep it in the tail and the next event, cut to MAX_LINE.
+// Valid `orch-remote:` lines update the attempt's remote marker instead of counting as output.
 function endLine() {
   const cleaned = clean(output.head);
   const cut = output.length > KEEP_RAW || cleaned.length > MAX_LINE;
+  const marker = !cut ? parseRemoteMarker(cleaned) : null;
+  if (marker) {
+    output.head = "";
+    output.length = 0;
+    output.remote = marker;
+    output.remoteDirty = true;
+    return;
+  }
   const line = cut ? `${cleaned.slice(0, MAX_LINE)} … [truncated: the line has ${output.length} characters; relay.log has it whole]` : cleaned;
   output.head = "";
   output.length = 0;
@@ -492,6 +503,14 @@ function readOutput(final = false) {
     if (output.length) endLine();
   }
   flushBatch();
+  if (output.remoteDirty) {
+    output.remoteDirty = false;
+    try {
+      writeRemote(outDir, output.remote);
+    } catch {
+      // Recording a remote marker never fails the command task.
+    }
+  }
 }
 
 let child = null;

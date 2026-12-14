@@ -135,7 +135,7 @@ export function cmdResult(args) {
     `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`,
     d.why ? `why: ${d.why}` : null,
     `cd: ${d.cd}${d.branch ? `  [branch ${d.branch}]` : ""}`,
-    `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.model ? ` · model ${d.model}${d.persistent ? " (persistent)" : ""}` : ""}`,
+    `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.remote ? ` · model ${d.modelLabel}` : d.model ? ` · model ${d.model}${d.persistent ? " (persistent)" : ""}` : ""}`,
     d.legacyGemini && session ? `session: ${session}  (older Gemini conversation, start a fresh Antigravity task)` :
       session ? `session: ${session}  (resume with: start ... -- --session ${session})` : null,
     d.modeHint ? `hint: ${d.modeHint.line}` : null,

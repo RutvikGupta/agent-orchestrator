@@ -23,7 +23,7 @@ function treeCost(run, task, seen = new Set()) {
     try {
       const childRun = loadRun(child.run);
       const childTask = loadTask(childRun, child.task);
-      if (!childTask || childTask.agent === "command") continue;
+      if (!childTask || (childTask.agent === "command" && !describe(childRun, childTask).remote)) continue;
       const sub = treeCost(childRun, childTask, seen);
       usd += sub.usd;
       exact &&= sub.exact;
@@ -75,17 +75,24 @@ export function cmdCost(args) {
   const run = loadRun(runRef);
   const task = loadTask(run, taskIdOf(run, taskRef));
   if (!task) die(`no task ${taskRef} in run ${run.id}`, 2);
-  if (task.agent === "command") return emit(args, { task: task.id, usd: 0 }, `${task.name || task.id}: a command task runs no model and costs nothing`);
+  const row = task.agent === "command" ? describe(run, task) : null;
+  if (task.agent === "command" && !row.remote) return emit(args, { task: task.id, usd: 0 }, `${task.name || task.id}: a command task runs no model and costs nothing`);
   const tree = treeCost(run, task);
-  const tier = task.coordinator ? null : (task.tier || task.attemptTiers?.[task.attempt] || null);
+  const remote = row?.remote || null;
+  const tier = task.coordinator ? null : remote ? (remote.tier || null) : (task.tier || task.attemptTiers?.[task.attempt] || null);
   const policy = loadPolicy();
-  const budget = tier ? budgetFor(task.agent, tier, tierEvidence(policy), EVIDENCE_MIN_TASKS, policy) : null;
+  const budgetAgent = remote ? remote.agent : task.agent;
+  const budget = tier && budgetAgent ? budgetFor(budgetAgent, tier, tierEvidence(policy), EVIDENCE_MIN_TASKS, policy) : null;
   const over = budget && tree.usd > budget.usd;
-  const exact = task.coordinator ? (tree.priced && tree.exact) : tree.exact;
+  const exact = task.coordinator || remote ? (tree.priced && tree.exact) : tree.exact;
   const est = exact ? "" : "~";
-  const role = task.coordinator ? `coordinator, ${task.model || "unknown model"}` : `${task.agent} ${tier || "no tier"}${task.persistent ? ", persistent" : ""}`;
-  const ownText = !task.coordinator || tree.ownPriced ? `${est}${usdText(tree.own)}` : "unknown";
-  const totalText = !task.coordinator || tree.priced ? `${est}${usdText(tree.usd)}` : "unknown";
+  const role = task.coordinator
+    ? `coordinator, ${task.model || "unknown model"}`
+    : remote
+      ? `${remote.agent || "remote"}${tier ? ` ${tier}` : ""} on ${remote.where}`
+      : `${task.agent} ${tier || "no tier"}${task.persistent ? ", persistent" : ""}`;
+  const ownText = (!task.coordinator && !remote) || tree.ownPriced ? `${est}${usdText(tree.own)}` : "unknown";
+  const totalText = (!task.coordinator && !remote) || tree.priced ? `${est}${usdText(tree.usd)}` : "unknown";
   const lines = [
     `${task.name || task.id} (${role}, attempt ${task.attempt}): ${ownText} itself${tree.tasks > 1 ? `, ${totalText} with the ${tree.tasks - 1} task${tree.tasks === 2 ? "" : "s"} it started` : ""}`,
     budget ? `budget: ${usdText(budget.usd)}, ${budget.from}; ${Math.round((tree.usd / budget.usd) * 100)}% used`
@@ -98,6 +105,6 @@ export function cmdCost(args) {
   }
   const json = task.coordinator
     ? { run: run.id, task: task.id, coordinator: true, model: task.model || null, tier, usd: tree.priced ? tree.usd : null, ownUsd: tree.ownPriced ? tree.own : null, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) }
-    : { run: run.id, task: task.id, tier, ...(task.persistent ? { persistent: true } : {}), usd: tree.usd, ownUsd: tree.own, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) };
+    : { run: run.id, task: task.id, ...(remote ? { remote } : {}), tier, ...(task.persistent ? { persistent: true } : {}), usd: remote && !tree.priced ? null : tree.usd, ownUsd: remote && !tree.ownPriced ? null : tree.own, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) };
   emit(args, json, `${lines.join("\n")}\n(API-equivalent dollars${exact ? "" : "; ~ marks an estimate from token counts"}.)`);
 }
