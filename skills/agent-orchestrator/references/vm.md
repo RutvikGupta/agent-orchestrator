@@ -52,16 +52,22 @@ there starts from the brief and the files.
    ```bash
    $ORCH start <run> <task>-vm --agent command --unplanned --timeout <dur> \
      --why "follows the VM task" -- $ORCH remote-follow --where VM -- \
-     vmwork task orch <name> -- status RUN --json --then vmwork task wait <name>
+     vmwork task orch <name> -- status RUN --json \
+     --events vmwork task orch <name> -- log RUN main --events-after {offset} \
+     --then vmwork task wait <name>
    ```
 
    `remote-follow` polls the remote status every 30 seconds and prints `orch-remote:` markers, so
-   the row shows the remote model with `(VM)`, steps, tokens, cost and activity. Once the VM task
-   stops running (or three polls fail in a row), it runs `vmwork task wait <name>` and exits with
-   its code. Also keep one `vmwork listen` running as a background command while anything of yours
-   is on the VM: it exits when an agent there reports "done" or "blocked", or asks a question.
-   `vmwork task status <name>` shows the task now, and `vmwork task orch <name> <words>` runs any
-   orchestrator command for it on the VM, with `RUN` standing for its run id.
+   the row shows the remote model with `(VM)`, steps, tokens, cost and activity. With `--events`,
+   each poll also reads new complete lines from the VM attempt's `events.jsonl` over the same
+   `vmwork task orch` transport (capped at 500 lines or 1 MB per poll, resumed by offset with no
+   duplicates on restart), so `log` and the dashboard's event log show the remote agent's thinking,
+   text and tool calls marked as `VM`. Once the VM task stops running (or three status polls fail
+   in a row), it runs `vmwork task wait <name>` and exits with its code. Also keep one
+   `vmwork listen` running as a background command while anything of yours is on the VM: it exits
+   when an agent there reports "done" or "blocked", or asks a question. `vmwork task status <name>`
+   shows the task now, and `vmwork task orch <name> <words>` runs any orchestrator command for it
+   on the VM, with `RUN` standing for its run id.
 6. **Take it back:** `vmwork back <name>`. It prints the VM task's result, closes it there, returns
    the worktree and stops the VM when nothing else is on it. The work is in the local worktree again:
    check its result and run `review` on a write task (`references/review.md`), then `accept` and

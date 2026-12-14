@@ -4,6 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { attemptCost, priceOf, prices } from "./cost.mjs";
 import { shortText } from "./format.mjs";
 
@@ -11,10 +12,17 @@ export const REMOTE_FILE = "remote.json";
 export const REMOTE_WHERE = /^[A-Za-z0-9-]{1,12}$/;
 export const REMOTE_AGENTS = new Set(["claude", "codex", "gemini"]);
 export const REMOTE_STATES = new Set(["running", "completed", "failed", "stopped", "timeout"]);
+export const REMOTE_EVENT_PREFIX = "orch-remote-event:";
+export const REMOTE_EVENTS_MAX_LINES = 500;
+export const REMOTE_EVENTS_MAX_BYTES = 1024 * 1024;
+export const MAX_REMOTE_EVENT_LINE = 256 * 1024;
+export const SOFT_REMOTE_EVENT_BYTES = 64 * 1024;
 
 const MARKER_RE = /^orch-remote:[ \t]+(.+)$/;
+const EVENT_RE = /^orch-remote-event:[ \t]+(.+)$/;
 const oneLine = (value) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
 const nonNeg = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+const nonNegInt = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
 
 // Keep only the documented marker fields; drop unknown fields and invalid optional values.
 // Returns null when the object is not a plain object or lacks a valid `where` label.
@@ -143,4 +151,109 @@ export function parseElapsed(text) {
   if ((m = /^(\d+)mo(\d+)d$/.exec(s))) return (Number(m[1]) * 30 + Number(m[2])) * 86400 * 1000;
   if ((m = /^(\d+)y(\d+)mo$/.exec(s))) return (Number(m[1]) * 365 + Number(m[2]) * 30) * 86400 * 1000;
   return null;
+}
+
+// Parse one `orch-remote-event: <JSON>` line into a normalized wrapper, or null if malformed.
+export function normalizeRemoteEvent(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (typeof raw.where !== "string" || !REMOTE_WHERE.test(raw.where)) return null;
+  if (!raw.event || typeof raw.event !== "object" || Array.isArray(raw.event)) return null;
+  const out = { where: raw.where, event: raw.event };
+  if (typeof raw.agent === "string" && REMOTE_AGENTS.has(raw.agent)) out.agent = raw.agent;
+  const seq = nonNegInt(raw.seq);
+  if (seq !== null) out.seq = seq;
+  const stream = oneLine(raw.stream);
+  if (stream) out.stream = stream.slice(0, 160);
+  return out;
+}
+
+export function parseRemoteEvent(line) {
+  const m = EVENT_RE.exec(String(line ?? ""));
+  if (!m) return null;
+  try {
+    return normalizeRemoteEvent(JSON.parse(m[1].trim()));
+  } catch {
+    return null;
+  }
+}
+
+// Shrink overly long string fields inside one JSON event object only when the whole line exceeds
+// `maxBytes`, so a huge tool output never stalls mirroring or breaks the relay's line limit.
+function trimStrings(value, limit) {
+  if (typeof value === "string") return value.length > limit ? `${value.slice(0, limit)} … [truncated]` : value;
+  if (Array.isArray(value)) return value.map((item) => trimStrings(item, limit));
+  if (value && typeof value === "object") {
+    const copy = {};
+    for (const [k, v] of Object.entries(value)) copy[k] = trimStrings(v, limit);
+    return copy;
+  }
+  return value;
+}
+
+export function fitRemoteEvent(event, maxBytes = SOFT_REMOTE_EVENT_BYTES) {
+  if (Buffer.byteLength(JSON.stringify(event), "utf8") <= maxBytes) return event;
+  for (const limit of [8192, 2048, 512, 128]) {
+    const shrunk = trimStrings(event, limit);
+    if (Buffer.byteLength(JSON.stringify(shrunk), "utf8") <= maxBytes) return shrunk;
+  }
+  return { type: typeof event.type === "string" ? event.type : "event", truncated: true };
+}
+
+// Read complete `\n`-terminated lines from an attempt's `events.jsonl` after 0-based line `after`,
+// capped at `maxLines` lines and `maxBytes` bytes. Never emits a trailing partial line without `\n`.
+export function readEventsAfter(file, after = 0, maxLines = REMOTE_EVENTS_MAX_LINES, maxBytes = REMOTE_EVENTS_MAX_BYTES) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+  } catch (error) {
+    if (error?.code === "ENOENT") return "";
+    throw error;
+  }
+  try {
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    const decoder = new StringDecoder("utf8");
+    let pending = "";
+    let lineIndex = 0;
+    const out = [];
+    let outBytes = 0;
+    let stop = false;
+    while (!stop) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      const parts = (pending + decoder.write(buf.subarray(0, n))).split("\n");
+      pending = parts.pop();
+      for (const raw of parts) {
+        const idx = lineIndex++;
+        if (idx < after) continue;
+        let line = raw;
+        let bytes = Buffer.byteLength(line, "utf8") + 1;
+        if (out.length >= maxLines || (out.length > 0 && outBytes + bytes > maxBytes)) {
+          stop = true;
+          break;
+        }
+        if (out.length === 0 && bytes > maxBytes) {
+          try {
+            const parsed = JSON.parse(line);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              line = JSON.stringify(fitRemoteEvent(parsed, Math.min(SOFT_REMOTE_EVENT_BYTES, maxBytes - 1)));
+              bytes = Buffer.byteLength(line, "utf8") + 1;
+            }
+          } catch {
+            // Keep non-JSON fallback bounded so a single bad line cannot exceed maxBytes.
+            line = line.slice(0, Math.max(0, maxBytes - 1));
+            bytes = Buffer.byteLength(line, "utf8") + 1;
+          }
+        }
+        out.push(line);
+        outBytes += bytes;
+        if (out.length >= maxLines || outBytes >= maxBytes) {
+          stop = true;
+          break;
+        }
+      }
+    }
+    return out.length ? `${out.join("\n")}\n` : "";
+  } finally {
+    fs.closeSync(fd);
+  }
 }

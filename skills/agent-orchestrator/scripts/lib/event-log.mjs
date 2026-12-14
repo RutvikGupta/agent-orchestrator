@@ -8,6 +8,7 @@ import { claudeTool, subagentEvent } from "./claude.mjs";
 import { eventShape } from "./events.mjs";
 import { REPLY_PREFIX, readInbox, readReplies } from "./inbox.mjs";
 import { compact, formatElapsed, relPath, shortText, unwrapShell } from "./format.mjs";
+import { REMOTE_WHERE, readRemote } from "./remote.mjs";
 import { attemptAgent, taskDir } from "./runs.mjs";
 import { tailText } from "./util.mjs";
 
@@ -237,9 +238,14 @@ export function transcriptPrompts(file, codex) {
   return entry.prompts;
 }
 
+const CODEX_EVENT_TYPES = new Set(["thread.started", "turn.completed", "turn.failed", "item.started", "item.completed"]);
+
 export function eventLog(run, task, attempt, limit) {
-  const file = path.join(taskDir(run, task.id), `attempt-${attempt}`, "events.jsonl");
+  const attemptDir = path.join(taskDir(run, task.id), `attempt-${attempt}`);
+  const file = path.join(attemptDir, "events.jsonl");
   const text = tailText(file);
+  const baseAgent = attemptAgent(task, attempt);
+  const remoteMarker = baseAgent === "command" ? readRemote(attemptDir) : null;
   // Messages to the agent go in the log at the size it had when each was sent, and again where the
   // agent read it: the stream itself never records them.
   const marks = [];
@@ -279,13 +285,22 @@ export function eventLog(run, task, attempt, limit) {
     } catch {
       continue;
     }
-    const r = eventText(attemptAgent(task, attempt), e, task.cd);
+    const remoteMeta = e?.orch_remote && typeof e.orch_remote === "object" ? e.orch_remote : null;
+    const remoteWhere = typeof remoteMeta?.where === "string" && REMOTE_WHERE.test(remoteMeta.where) ? remoteMeta.where : null;
+    const lineAgent = remoteMeta?.agent
+      || (remoteWhere ? remoteMarker?.agent : null)
+      || (remoteWhere && CODEX_EVENT_TYPES.has(e?.type) ? "codex" : null)
+      || baseAgent;
+    const r = eventText(lineAgent, e, task.cd);
     if (!r) continue;
     for (const [kind, body] of Array.isArray(r[0]) ? r : [r]) {
       const said = String(body);
       // An agent without a shell answers the user in a message that starts with REPLY_PREFIX.
-      if (kind === "says" && said.trimStart().startsWith(REPLY_PREFIX)) out.push({ kind: "reply", text: said.trimStart().slice(REPLY_PREFIX.length).trim().slice(0, 4000) });
-      else out.push({ kind, text: said.slice(0, 4000) });
+      const entry = kind === "says" && said.trimStart().startsWith(REPLY_PREFIX)
+        ? { kind: "reply", text: said.trimStart().slice(REPLY_PREFIX.length).trim().slice(0, 4000) }
+        : { kind, text: said.slice(0, 4000) };
+      if (remoteWhere) entry.remote = remoteWhere;
+      out.push(entry);
     }
   }
   flush(Infinity);

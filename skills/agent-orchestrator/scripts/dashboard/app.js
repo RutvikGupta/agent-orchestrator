@@ -431,7 +431,7 @@ function shownMessage(t){const m=String(t.finalMessage||"");if(!t.report||t.repo
 const saysText=x=>{const m=String(x??"");return m.replace(REPORT_BLOCK,"[orch-result block: see the report above]")};
 // A tool event with no output text gets no OUTPUT row.
 const eventRows=ev=>(ev||[]).filter(e=>e.kind!=="output"||String(e.text??"").trim());
-const eventView=e=>$("div",{class:"ev "+e.kind},$("span",{class:"k"},e.kind),e.kind==="reply"?rich(e.text):$("pre",{},e.kind==="says"?saysText(e.text):e.text));
+const eventView=e=>$("div",{class:"ev "+e.kind+(e.remote?" remote":"")},$("span",{class:"k"},e.remote?e.remote+" · "+e.kind:e.kind),e.kind==="reply"?rich(e.text):$("pre",{},e.kind==="says"?saysText(e.text):e.text));
 // The agents that a task's own shell started, as one line in its details: each links to its row, which
 // the board lists under the task. After a resume, an agent says which attempt it started in.
 const agentList=(key,t)=>(state.find(r=>r.id===key.split("/")[0])?.tasks||[]).filter(x=>x.taskAgent&&x.parentKey===t.key);

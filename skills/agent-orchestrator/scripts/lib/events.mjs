@@ -157,6 +157,7 @@ export function summarizeEvents(agent, file, cwd) {
     if (agent === "claude" && claudeLineShortcut(s, line)) return;
     try {
       const event = JSON.parse(line);
+      if (agent === "command" && event?.orch_remote) return;
       apply(s, event, cwd);
       act(event, tracker);
     } catch {

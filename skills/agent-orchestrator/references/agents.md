@@ -241,8 +241,15 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
   time, priced cost (counted once in totals) and `<where> · <activity>`. JSON views add a `remote`
   object. The task keeps `agent: "command"` and its own exit-based state, and is not counted in
   local `stats` or `pick`. `$ORCH remote-follow --where <label> [--task <id>] [--every 30s] --
-  <status cmd...> --then <final cmd...>` polls a remote `status --json` command and prints these
-  markers (`references/vm.md`).
+  <status cmd...> [--events <events cmd...>] --then <final cmd...>` polls a remote `status --json`
+  command and prints these markers (`references/vm.md`). With `--events`, each poll also runs an
+  events command (replacing `{offset}` with 0-based copied lines or `{line}` with 1-based line
+  number, or appending the offset; on an orchestrator host, `$ORCH log RUN TASK --events-after
+  {offset}`) and prints `orch-remote-event:` lines, capped at 500 lines or 1 MB per poll. The relay
+  writes each mirrored event once into the local attempt's `events.jsonl` in relay format (never
+  counted twice in steps, tokens or cost), holding back any truncated last line until complete and
+  persisting the offset across restarts, so `log` and the dashboard's event log show the remote
+  agent's thinking, text and tool calls marked with `<where>`.
 - **Its agents are recorded.** The relay records each headless Claude (`claude -p` or `--print`)
   and Codex (`codex exec`) agent that its command starts, with the task as its parent. It does so
   with or without a dashboard running, and a dashboard opened later shows them. It finds an agent

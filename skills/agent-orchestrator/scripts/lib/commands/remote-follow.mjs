@@ -1,16 +1,29 @@
 // `remote-follow`: poll a remote orchestrator's `status --json` command on an interval, print one
-// `orch-remote:` marker line per poll so a local command task shows as the remote agent, stop when
-// the remote task is no longer running (or after 3 consecutive poll failures), then run the final
-// command and exit with its exit code.
+// `orch-remote:` marker line per poll so a local command task shows as the remote agent, optionally
+// mirror the remote attempt's `events.jsonl` lines through an events command (capped at 500 lines
+// or 1 MB per poll), stop when the remote task is no longer running (or after 3 consecutive status
+// poll failures), then run the final command and exit with its exit code.
 
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
+import { RUNS_DIR } from "../config.mjs";
 import { firstLine } from "../format.mjs";
-import { REMOTE_STATES, REMOTE_WHERE, normalizeRemoteMarker, parseElapsed } from "../remote.mjs";
+import {
+  REMOTE_EVENTS_MAX_BYTES,
+  REMOTE_EVENTS_MAX_LINES,
+  REMOTE_STATES,
+  REMOTE_WHERE,
+  fitRemoteEvent,
+  normalizeRemoteMarker,
+  parseElapsed,
+} from "../remote.mjs";
 import { die, parseDuration } from "../util.mjs";
 
-const USAGE = "usage: remote-follow --where LABEL [--task TASK] [--every DUR] -- STATUS_CMD... --then FINAL_CMD...";
+const USAGE = "usage: remote-follow --where LABEL [--task TASK] [--every DUR] [--state FILE] -- STATUS_CMD... [--events EVENTS_CMD...] --then FINAL_CMD...";
 const MAX_FAILURES = 3;
+const MAX_CAPTURE_BYTES = REMOTE_EVENTS_MAX_BYTES + 64 * 1024;
 
 const signalCode = (name) => 128 + (os.constants.signals[name] || 15);
 
@@ -54,22 +67,87 @@ function markerFromRow(where, parsed, row, taskId) {
   });
 }
 
-function runCaptured(argv, onChild) {
+function defaultStateFile(explicit) {
+  if (explicit) return path.resolve(explicit);
+  if (process.env.AGENT_ORCH_RUN && process.env.AGENT_ORCH_TASK) {
+    const dir = path.join(RUNS_DIR, process.env.AGENT_ORCH_RUN, "tasks", process.env.AGENT_ORCH_TASK);
+    if (fs.existsSync(dir)) return path.join(dir, "remote-cursor.json");
+  }
+  if (process.env.AGENT_ORCH_ATTEMPT_DIR && fs.existsSync(process.env.AGENT_ORCH_ATTEMPT_DIR)) {
+    return path.join(process.env.AGENT_ORCH_ATTEMPT_DIR, "remote-cursor.json");
+  }
+  return null;
+}
+
+function loadCursor(file) {
+  if (!file) return { stream: null, offset: 0 };
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (data && typeof data === "object" && typeof data.stream === "string" && Number.isInteger(data.offset) && data.offset >= 0) {
+      return { stream: data.stream, offset: data.offset };
+    }
+  } catch {}
+  return { stream: null, offset: 0 };
+}
+
+function saveCursor(file, cursor) {
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(cursor)}\n`);
+    fs.renameSync(tmp, file);
+  } catch {
+    // Cursor persistence errors must not fail the follow task.
+  }
+}
+
+function expandEventsCmd(template, offset) {
+  let replaced = false;
+  const argv = template.map((arg) => {
+    const next = arg
+      .replaceAll("{offset}", String(offset))
+      .replaceAll("{line}", String(offset + 1))
+      .replaceAll("{nextLine}", String(offset + 1));
+    if (next !== arg) replaced = true;
+    return next;
+  });
+  return replaced ? argv : [...argv, String(offset)];
+}
+
+function runCaptured(argv, onChild, { env = process.env, maxBytes = 0 } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(argv[0], argv.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(argv[0], argv.slice(1), { env, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       resolve({ error });
       return;
     }
     onChild(child);
     let stdout = "";
+    let stdoutBytes = 0;
+    let capped = false;
     let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
-    child.on("error", (error) => { onChild(null); resolve({ error, stdout, stderr }); });
-    child.on("close", (code, signal) => { onChild(null); resolve({ code, signal, stdout, stderr }); });
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      if (capped) return;
+      if (maxBytes > 0) {
+        const bytes = Buffer.byteLength(chunk, "utf8");
+        if (stdoutBytes + bytes > maxBytes) {
+          stdout += chunk;
+          capped = true;
+          try { child.kill("SIGTERM"); } catch {}
+          return;
+        }
+        stdoutBytes += bytes;
+      }
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += chunk;
+    });
+    child.on("error", (error) => { onChild(null); resolve({ error, stdout, stderr, capped }); });
+    child.on("close", (code, signal) => { onChild(null); resolve({ code, signal, stdout, stderr, capped }); });
   });
 }
 
@@ -88,6 +166,59 @@ function runFinal(argv, onChild) {
   });
 }
 
+function isJsonObject(line) {
+  try {
+    const parsed = JSON.parse(line);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// Parse `\n`-terminated complete event lines from `stdout`, skipping any trailing partial line
+// (either missing `\n` or incomplete JSON at the end), respecting the per-poll cap, emitting
+// `orch-remote-event:` lines, and returning how many lines to advance the cursor by.
+function consumeRemoteEvents(stdout, { where, agent, stream, offset, maxLines = REMOTE_EVENTS_MAX_LINES, maxBytes = REMOTE_EVENTS_MAX_BYTES }) {
+  if (!stdout) return 0;
+  const parts = stdout.split("\n");
+  parts.pop(); // discard any trailing incomplete line without '\n'
+  if (!parts.length) return 0;
+  const emitted = [];
+  let copiedBytes = 0;
+  let advance = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const raw = parts[i];
+    if (!raw.trim()) {
+      advance = i + 1;
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // Hold back a truncated last line until a later poll sees it complete. Only skip a corrupt
+      // line when a later complete JSON event already follows it in the file.
+      const hasLaterValid = parts.slice(i + 1).some((later) => later.trim() && isJsonObject(later));
+      if (!hasLaterValid) break;
+      advance = i + 1;
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      advance = i + 1;
+      continue;
+    }
+    const rawBytes = Buffer.byteLength(raw, "utf8") + 1;
+    if (emitted.length >= maxLines || (emitted.length > 0 && copiedBytes + rawBytes > maxBytes)) break;
+    const event = fitRemoteEvent(parsed);
+    const wrapper = { where, ...(agent ? { agent } : {}), seq: offset + i, stream, event };
+    emitted.push(`orch-remote-event: ${JSON.stringify(wrapper)}\n`);
+    copiedBytes += rawBytes;
+    advance = i + 1;
+  }
+  for (const line of emitted) process.stdout.write(line);
+  return advance;
+}
+
 export async function cmdRemoteFollow(args) {
   if (args._.length) die(USAGE, 2);
   const where = args.where;
@@ -95,11 +226,18 @@ export async function cmdRemoteFollow(args) {
   const taskId = args.task || "main";
   const everyMs = args.every === undefined ? 30_000 : parseDuration(args.every);
   if (!Number.isFinite(everyMs) || everyMs < 0) die(`--every must be a non-negative duration\n${USAGE}`, 2);
-  const split = args.passthrough.indexOf("--then");
-  if (split === -1) die(`missing --then FINAL_CMD...\n${USAGE}`, 2);
-  const statusCmd = args.passthrough.slice(0, split);
-  const finalCmd = args.passthrough.slice(split + 1);
+  const thenIdx = args.passthrough.indexOf("--then");
+  if (thenIdx === -1) die(`missing --then FINAL_CMD...\n${USAGE}`, 2);
+  const beforeThen = args.passthrough.slice(0, thenIdx);
+  const finalCmd = args.passthrough.slice(thenIdx + 1);
+  const eventsIdx = beforeThen.indexOf("--events");
+  const statusCmd = eventsIdx === -1 ? beforeThen : beforeThen.slice(0, eventsIdx);
+  const eventsCmd = eventsIdx === -1 ? null : beforeThen.slice(eventsIdx + 1);
   if (!statusCmd.length || !statusCmd[0] || !finalCmd.length || !finalCmd[0]) die(USAGE, 2);
+  if (eventsIdx !== -1 && (!eventsCmd.length || !eventsCmd[0])) die(USAGE, 2);
+
+  const stateFile = eventsCmd ? defaultStateFile(args.state) : null;
+  let cursor = loadCursor(stateFile);
 
   let active = null;
   let stopSignal = null;
@@ -129,6 +267,40 @@ export async function cmdRemoteFollow(args) {
     const suffix = failures >= MAX_FAILURES ? `; ${MAX_FAILURES} polls failed in a row, falling through to final command` : "";
     process.stderr.write(`remote-follow: poll failed (${reason})${suffix}\n`);
     return failures >= MAX_FAILURES;
+  };
+
+  const pollEvents = async (marker, row) => {
+    if (!eventsCmd || stopSignal) return;
+    const remoteAttempt = Number.isInteger(row.attempt) && row.attempt > 0 ? row.attempt : 1;
+    const stream = `${where}:${marker.run || ""}:${marker.task || taskId}:${remoteAttempt}`;
+    if (cursor.stream !== stream) {
+      cursor = { stream, offset: 0 };
+      saveCursor(stateFile, cursor);
+    }
+    const argv = expandEventsCmd(eventsCmd, cursor.offset);
+    const env = { ...process.env, ORCH_REMOTE_OFFSET: String(cursor.offset), ORCH_REMOTE_NEXT_LINE: String(cursor.offset + 1) };
+    const res = await runCaptured(argv, (c) => { active = c; }, { env, maxBytes: MAX_CAPTURE_BYTES });
+    if (stopSignal) return;
+    if (res.error) {
+      process.stderr.write(`remote-follow: events poll failed (could not run ${argv[0]}: ${res.error.message})\n`);
+      return;
+    }
+    if (res.code !== 0 && !res.capped) {
+      const detail = firstLine(res.stderr, 160);
+      const why = res.code === null && res.signal ? `killed by ${res.signal}` : `exit ${res.code}`;
+      process.stderr.write(`remote-follow: events poll failed (${argv[0]} ${why}${detail ? `: ${detail}` : ""})\n`);
+      return;
+    }
+    const advanced = consumeRemoteEvents(res.stdout, {
+      where,
+      agent: marker.agent,
+      stream,
+      offset: cursor.offset,
+    });
+    if (advanced > 0) {
+      cursor = { stream, offset: cursor.offset + advanced };
+      saveCursor(stateFile, cursor);
+    }
   };
 
   while (!stopSignal) {
@@ -173,6 +345,7 @@ export async function cmdRemoteFollow(args) {
     }
     failures = 0;
     process.stdout.write(`orch-remote: ${JSON.stringify(marker)}\n`);
+    await pollEvents(marker, row);
     if (row.state !== "running") break;
     await sleep(everyMs);
   }

@@ -251,6 +251,8 @@ test('malformed markers are treated as ordinary output and never fail the task',
     'orch-remote: {"agent":"claude","model":"claude-opus-5-5"}',
     'orch-remote: {"where":"too-long-label-13"}',
     'orch-remote: {"where":"bad space"}',
+    'orch-remote-event: {not json',
+    'orch-remote-event: {"where":"VM","event":"not-an-object"}',
   ];
   const task = await startCommand(f, run, 'bad', [process.execPath, '-e', `${JSON.stringify(bad)}.forEach((l) => console.log(l));`]);
   const done = await f.finished(run, 'bad');
@@ -447,4 +449,397 @@ console.log(JSON.stringify({ run: 'r', tasks: [{ id: 'other', state: 'running' }
   assert.match(fell.stdout, /final ran/);
   assert.doesNotMatch(fell.stdout, /orch-remote:/);
   assert.ok(fell.stderr.trim().split('\n').length >= 3);
+});
+
+test('remote-follow --events mirrors remote events in order across polls, survives a failed event poll, avoids double-counting, and renders in log and dashboard', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('remote-events');
+  const dir = path.join(f.root, 'rem-ev');
+  fs.mkdirSync(dir);
+  const pollFile = path.join(dir, 'poll.txt');
+  const offsetsFile = path.join(dir, 'offsets.json');
+  const statusScript = path.join(dir, 'status.mjs');
+  const eventsScript = path.join(dir, 'events.mjs');
+  const finalScript = path.join(dir, 'final.mjs');
+
+  const remoteEvents = [
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        usage: { input_tokens: 999_999, output_tokens: 888_888, cache_read_input_tokens: 111_111 },
+        content: [
+          { type: 'thinking', thinking: 'Checking the parser edge cases' },
+          { type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'npm test' } },
+        ],
+      },
+    },
+    {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok 1 - parser passes' }],
+      },
+    },
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        usage: { input_tokens: 555_555, output_tokens: 444_444 },
+        content: [
+          { type: 'thinking', thinking: 'Summarizing the final fix' },
+          { type: 'text', text: 'Updated the parser and verified all tests pass.' },
+        ],
+      },
+    },
+  ];
+
+  fs.writeFileSync(statusScript, `
+import fs from 'node:fs';
+const f = ${JSON.stringify(pollFile)};
+const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1;
+fs.writeFileSync(f, String(n));
+const polls = [
+  { state: 'running', steps: 2, tokensIn: 100000, tokensOut: 10000, tokensCached: 20000, elapsed: '20s', now: 'running tests' },
+  { state: 'running', steps: 4, tokensIn: 250000, tokensOut: 30000, tokensCached: 80000, elapsed: '45s', now: 'reviewing results' },
+  { state: 'completed', steps: 7, tokensIn: 500000, tokensOut: 60000, tokensCached: 200000, elapsed: '1m30s', now: 'done' },
+];
+const p = polls[Math.min(n - 1, polls.length - 1)];
+console.log(JSON.stringify({
+  run: 'vm-run-1',
+  tasks: [{ id: 'main', attempt: 1, agent: 'gemini', model: 'gemini-4-neon', effort: 'xhigh', tier: 'complex', ...p }],
+}));
+`);
+
+  fs.writeFileSync(eventsScript, `
+import fs from 'node:fs';
+const poll = Number(fs.readFileSync(${JSON.stringify(pollFile)}, 'utf8'));
+const offset = Number(process.argv[2]);
+const logFile = ${JSON.stringify(offsetsFile)};
+const seen = fs.existsSync(logFile) ? JSON.parse(fs.readFileSync(logFile, 'utf8')) : [];
+seen.push({ poll, offset });
+fs.writeFileSync(logFile, JSON.stringify(seen));
+if (poll === 2) {
+  console.error('transient ssh reset');
+  process.exit(255);
+}
+const all = ${JSON.stringify(remoteEvents)};
+const available = poll === 1 ? all.slice(0, 2) : all;
+const out = available.slice(offset).map((e) => JSON.stringify(e)).join('\\n');
+if (out) process.stdout.write(out + '\\n');
+`);
+
+  fs.writeFileSync(finalScript, `console.log('wait finished cleanly');`);
+
+  const task = await startCommand(f, run, 'vm-ev', [
+    process.execPath, CLI, 'remote-follow', '--where', 'VM', '--every', '0ms', '--',
+    process.execPath, statusScript,
+    '--events', process.execPath, eventsScript, '{offset}',
+    '--then', process.execPath, finalScript,
+  ]);
+  const done = await f.finished(run, 'vm-ev');
+
+  // Numbers come solely from the remote marker, never double-counted from mirrored events.
+  const expectedCost = (300_000 * 3 + 200_000 * 0.15 + 60_000 * 15) / 1e6;
+  assert.equal(done.state, 'completed');
+  assert.equal(done.modelLabel, '4-neon xhigh (VM)');
+  assert.equal(done.steps, 7);
+  assert.equal(done.tokensIn, 500_000);
+  assert.equal(done.tokensCached, 200_000);
+  assert.equal(done.tokensOut, 60_000);
+  close(done.costUsd, expectedCost, 'mirrored events must not inflate cost');
+  assert.equal(done.session, null, 'mirrored events must not set a local session');
+
+  // Offsets show poll 2 failed without advancing offset, then poll 3 resumed from offset 2.
+  assert.deepEqual(readJson(offsetsFile), [
+    { poll: 1, offset: 0 },
+    { poll: 2, offset: 2 },
+    { poll: 3, offset: 2 },
+  ]);
+
+  // Local events.jsonl contains mirrored events in relay format, in order, each once.
+  const rawEvents = lines(path.join(task.outDir, 'events.jsonl'));
+  const mirrored = rawEvents.filter((e) => e.orch_remote);
+  assert.equal(mirrored.length, 3);
+  assert.deepEqual(mirrored.map((e) => e.orch_remote.seq), [0, 1, 2]);
+  assert.deepEqual(mirrored.map((e) => e.type), ['assistant', 'user', 'assistant']);
+
+  // Dashboard /api/state and /api/events show the mirrored thinking, tool calls and assistant text marked as remote.
+  const board = await f.dashboard();
+  const state = await board.json('/api/state');
+  const section = state.find((s) => s.runs.some((r) => r.id === run.id));
+  const dashRow = section.tasks.find((x) => x.id === 'vm-ev');
+  assert.equal(dashRow.steps, 7);
+  assert.equal(dashRow.tokensIn, 500_000);
+  close(dashRow.costUsd, expectedCost, 'dashboard cost from marker only');
+
+  const evBody = await board.json(`/api/events?run=${run.id}&task=vm-ev`);
+  const remoteEntries = evBody.events.filter((e) => e.remote === 'VM');
+  assert.deepEqual(remoteEntries, [
+    { kind: 'thinking', text: 'Checking the parser edge cases', remote: 'VM' },
+    { kind: 'tool', text: '$ npm test', remote: 'VM' },
+    { kind: 'output', text: 'ok 1 - parser passes', remote: 'VM' },
+    { kind: 'thinking', text: 'Summarizing the final fix', remote: 'VM' },
+    { kind: 'says', text: 'Updated the parser and verified all tests pass.', remote: 'VM' },
+  ]);
+
+  // `orch.mjs log` also renders the mirrored remote events marked as remote.
+  const logOut = (await f.command(['log', run.id, 'vm-ev'])).stdout;
+  assert.match(logOut, /== remote events \(VM\)/);
+  assert.match(logOut, /\[VM · thinking\] Checking the parser edge cases/);
+  assert.match(logOut, /\[VM · tool\] \$ npm test/);
+  assert.match(logOut, /\[VM · says\] Updated the parser and verified all tests pass\./);
+
+  // Dashboard page eventView renders remote entries with their kind styling and "<where> · <kind>" label.
+  const start = APP_JS.indexOf('const saysText=');
+  const end = APP_JS.indexOf('// The agents that a task', start);
+  const $ = (tag, attrs, ...children) => ({ tag, attrs, children });
+  const ctx = vm.createContext({ $, REPORT_BLOCK: /^$/m, rich: (x) => x });
+  vm.runInContext(`${APP_JS.slice(start, end)};this.eventView=eventView;`, ctx);
+  const thinkingNode = ctx.eventView({ kind: 'thinking', text: 'Checking', remote: 'VM' });
+  assert.equal(thinkingNode.attrs.class, 'ev thinking remote');
+  assert.equal(thinkingNode.children[0].children[0], 'VM · thinking');
+  const localNode = ctx.eventView({ kind: 'says', text: 'Local' });
+  assert.equal(localNode.attrs.class, 'ev says');
+  assert.equal(localNode.children[0].children[0], 'says');
+});
+
+test('remote-follow --events holds back a truncated last line until complete, and log --events-after skips partial lines', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('truncated-events');
+  const dir = path.join(f.root, 'trunc');
+  fs.mkdirSync(dir);
+  const pollFile = path.join(dir, 'poll.txt');
+  const statusScript = path.join(dir, 'status.mjs');
+  const eventsScript = path.join(dir, 'events.mjs');
+  const finalScript = path.join(dir, 'final.mjs');
+
+  const e0 = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'First thought' }] } });
+  const e1 = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Completed answer' }] } });
+  const e2 = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Second thought' }] } });
+
+  fs.writeFileSync(statusScript, `
+import fs from 'node:fs';
+const f = ${JSON.stringify(pollFile)};
+const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1;
+fs.writeFileSync(f, String(n));
+const state = n < 3 ? 'running' : 'completed';
+console.log(JSON.stringify({
+  run: 'vm-trunc',
+  tasks: [{ id: 'main', attempt: 1, agent: 'claude', model: 'claude-opus-5-5', effort: 'xhigh', state, steps: n, tokensIn: 1000, tokensOut: 100, elapsed: '10s', now: 'poll ' + n }],
+}));
+`);
+  // Poll 1: line 0 complete + line 1 truncated with NO newline.
+  // Poll 2: line 1 truncated WITH newline (incomplete JSON).
+  // Poll 3: lines 1 and 2 complete.
+  fs.writeFileSync(eventsScript, `
+import fs from 'node:fs';
+const poll = Number(fs.readFileSync(${JSON.stringify(pollFile)}, 'utf8'));
+const offset = Number(process.argv[2]);
+const e0 = ${JSON.stringify(e0)};
+const e1 = ${JSON.stringify(e1)};
+const e2 = ${JSON.stringify(e2)};
+if (poll === 1) {
+  const lines = [e0];
+  process.stdout.write(lines.slice(offset).join('\\n') + '\\n' + e1.slice(0, 35));
+} else if (poll === 2) {
+  const lines = [e0, e1.slice(0, 40)];
+  process.stdout.write(lines.slice(offset).join('\\n') + '\\n');
+} else {
+  const lines = [e0, e1, e2];
+  process.stdout.write(lines.slice(offset).join('\\n') + '\\n');
+}
+`);
+  fs.writeFileSync(finalScript, `console.log('ok');`);
+
+  await startCommand(f, run, 'trunc-job', [
+    process.execPath, CLI, 'remote-follow', '--where', 'VM', '--every', '0ms', '--',
+    process.execPath, statusScript,
+    '--events', process.execPath, eventsScript, '{offset}',
+    '--then', process.execPath, finalScript,
+  ]);
+  await f.finished(run, 'trunc-job');
+
+  const board = await f.dashboard();
+  const evBody = await board.json(`/api/events?run=${run.id}&task=trunc-job`);
+  assert.deepEqual(evBody.events.filter((e) => e.remote === 'VM'), [
+    { kind: 'thinking', text: 'First thought', remote: 'VM' },
+    { kind: 'says', text: 'Completed answer', remote: 'VM' },
+    { kind: 'thinking', text: 'Second thought', remote: 'VM' },
+  ]);
+
+  // `orch.mjs log RUN TASK --events-after N` skips an incomplete trailing line without a newline.
+  const local = await f.start(run, 'src', { flags: ['--read-only'] });
+  await f.finished(run, 'src');
+  const srcEvents = path.join(local.outDir, 'events.jsonl');
+  fs.writeFileSync(srcEvents, `${e0}\n${e1.slice(0, 24)}`);
+  const firstRead = (await f.command(['log', run.id, 'src', '--events-after', '0'])).stdout;
+  assert.equal(firstRead, `${e0}\n`, 'partial line without newline is not emitted');
+  fs.writeFileSync(srcEvents, `${e0}\n${e1}\n${e2}\n`);
+  const secondRead = (await f.command(['log', run.id, 'src', '--events-after', '1'])).stdout;
+  assert.equal(secondRead, `${e1}\n${e2}\n`, 'resumes at offset 1 once complete');
+});
+
+test('remote-follow --events has no duplicates after a helper restart and mirrors Codex events', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('restart-events');
+  const dir = path.join(f.root, 'restart');
+  fs.mkdirSync(dir);
+  const phaseFile = path.join(dir, 'phase.txt');
+  const offsetsFile = path.join(dir, 'offsets.json');
+  const statusScript = path.join(dir, 'status.mjs');
+  const eventsScript = path.join(dir, 'events.mjs');
+  const finalScript = path.join(dir, 'final.mjs');
+  const wrapperScript = path.join(dir, 'wrapper.mjs');
+
+  const codexEvents = [
+    { type: 'item.completed', item: { id: 'i1', type: 'reasoning', text: 'Checking Codex rollout' } },
+    { type: 'item.completed', item: { id: 'i2', type: 'agent_message', text: 'First Codex reply' } },
+    { type: 'item.completed', item: { id: 'i3', type: 'file_change', changes: [{ kind: 'update', path: 'src/a.mjs' }] } },
+    { type: 'item.completed', item: { id: 'i4', type: 'agent_message', text: 'Final Codex reply' } },
+  ];
+
+  // Phase 1: poll 1 succeeds (running), then 3 failures cause helper #1 to fall through and exit.
+  // Phase 2: helper #2 restarts (resuming from task cursor), poll 1 completes.
+  // Phase 3: helper #3 restarts with a fresh --state file (re-emitting from 0), proving command-relay also deduplicates by seq.
+  fs.writeFileSync(statusScript, `
+import fs from 'node:fs';
+const p = JSON.parse(fs.readFileSync(${JSON.stringify(phaseFile)}, 'utf8'));
+p.poll += 1;
+fs.writeFileSync(${JSON.stringify(phaseFile)}, JSON.stringify(p));
+if (p.phase === 1 && p.poll > 1) { console.error('dropped'); process.exit(1); }
+const state = p.phase === 1 ? 'running' : 'completed';
+console.log(JSON.stringify({
+  run: 'vm-codex-1',
+  tasks: [{ id: 'main', attempt: 1, agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', tier: 'complex', state, steps: 4, tokensIn: 10000, tokensOut: 2000, tokensCached: 0, elapsed: '30s', now: 'codex step' }],
+}));
+`);
+  fs.writeFileSync(eventsScript, `
+import fs from 'node:fs';
+const p = JSON.parse(fs.readFileSync(${JSON.stringify(phaseFile)}, 'utf8'));
+const offset = Number(process.argv[2]);
+const logFile = ${JSON.stringify(offsetsFile)};
+const seen = fs.existsSync(logFile) ? JSON.parse(fs.readFileSync(logFile, 'utf8')) : [];
+seen.push({ phase: p.phase, offset });
+fs.writeFileSync(logFile, JSON.stringify(seen));
+const all = ${JSON.stringify(codexEvents)};
+const slice = (p.phase === 1 ? all.slice(0, 2) : all).slice(offset);
+if (slice.length) process.stdout.write(slice.map((e) => JSON.stringify(e)).join('\\n') + '\\n');
+`);
+  fs.writeFileSync(finalScript, `process.exit(0);`);
+  fs.writeFileSync(wrapperScript, `
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const runHelper = (extra = []) => {
+  const r = spawnSync(process.execPath, [
+    ${JSON.stringify(CLI)}, 'remote-follow', '--where', 'VM', '--every', '0ms', ...extra, '--',
+    process.execPath, ${JSON.stringify(statusScript)},
+    '--events', process.execPath, ${JSON.stringify(eventsScript)}, '{offset}',
+    '--then', process.execPath, ${JSON.stringify(finalScript)},
+  ], { stdio: 'inherit' });
+  if (r.status !== 0) process.exit(r.status ?? 1);
+};
+fs.writeFileSync(${JSON.stringify(phaseFile)}, JSON.stringify({ phase: 1, poll: 0 }));
+runHelper();
+fs.writeFileSync(${JSON.stringify(phaseFile)}, JSON.stringify({ phase: 2, poll: 0 }));
+runHelper();
+fs.writeFileSync(${JSON.stringify(phaseFile)}, JSON.stringify({ phase: 3, poll: 0 }));
+runHelper(['--state', ${JSON.stringify(path.join(dir, 'fresh-state.json'))}]);
+`);
+
+  await startCommand(f, run, 'restart-job', [process.execPath, wrapperScript]);
+  await f.finished(run, 'restart-job');
+
+  // Helper #2 automatically resumed at offset 2; helper #3 started at 0 with a fresh state file.
+  assert.deepEqual(readJson(offsetsFile), [
+    { phase: 1, offset: 0 },
+    { phase: 2, offset: 2 },
+    { phase: 3, offset: 0 },
+  ]);
+
+  // Dashboard /api/events has all 4 Codex events ONCE each, in order, with zero duplicates.
+  const board = await f.dashboard();
+  const evBody = await board.json(`/api/events?run=${run.id}&task=restart-job`);
+  assert.deepEqual(evBody.events.filter((e) => e.remote === 'VM'), [
+    { kind: 'thinking', text: 'Checking Codex rollout', remote: 'VM' },
+    { kind: 'says', text: 'First Codex reply', remote: 'VM' },
+    { kind: 'edit', text: 'update src/a.mjs', remote: 'VM' },
+    { kind: 'says', text: 'Final Codex reply', remote: 'VM' },
+  ]);
+});
+
+test('remote-follow --events and log --events-after cap each poll at 500 lines or 1 MB', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('cap-events');
+  const dir = path.join(f.root, 'cap');
+  fs.mkdirSync(dir);
+  const pollFile = path.join(dir, 'poll.txt');
+  const offsetsFile = path.join(dir, 'offsets.json');
+  const statusScript = path.join(dir, 'status.mjs');
+  const eventsScript = path.join(dir, 'events.mjs');
+  const finalScript = path.join(dir, 'final.mjs');
+  const bigEventsFile = path.join(dir, 'many.jsonl');
+
+  const many = Array.from({ length: 505 }, (_, i) =>
+    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `msg-${i}` }] } }),
+  );
+  fs.writeFileSync(bigEventsFile, `${many.join('\n')}\n`);
+
+  fs.writeFileSync(statusScript, `
+import fs from 'node:fs';
+const f = ${JSON.stringify(pollFile)};
+const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1;
+fs.writeFileSync(f, String(n));
+console.log(JSON.stringify({
+  run: 'vm-cap',
+  tasks: [{ id: 'main', attempt: 1, agent: 'claude', model: 'claude-sonnet-4-6', state: n === 1 ? 'running' : 'completed', steps: 505, tokensIn: 1000, tokensOut: 100, elapsed: '10s', now: 'poll ' + n }],
+}));
+`);
+  fs.writeFileSync(eventsScript, `
+import fs from 'node:fs';
+const offset = Number(process.argv[2]);
+const logFile = ${JSON.stringify(offsetsFile)};
+const seen = fs.existsSync(logFile) ? JSON.parse(fs.readFileSync(logFile, 'utf8')) : [];
+seen.push(offset);
+fs.writeFileSync(logFile, JSON.stringify(seen));
+const all = fs.readFileSync(${JSON.stringify(bigEventsFile)}, 'utf8').trim().split('\\n');
+const slice = all.slice(offset);
+if (slice.length) process.stdout.write(slice.join('\\n') + '\\n');
+`);
+  fs.writeFileSync(finalScript, `process.exit(0);`);
+
+  const task = await startCommand(f, run, 'cap-job', [
+    process.execPath, CLI, 'remote-follow', '--where', 'VM', '--every', '0ms', '--',
+    process.execPath, statusScript,
+    '--events', process.execPath, eventsScript, '{offset}',
+    '--then', process.execPath, finalScript,
+  ]);
+  await f.finished(run, 'cap-job');
+
+  // Poll 1 copied 500 lines (0..499); poll 2 resumed at 500 and copied the remaining 5.
+  assert.deepEqual(readJson(offsetsFile), [0, 500]);
+  const mirrored = lines(path.join(task.outDir, 'events.jsonl')).filter((e) => e.orch_remote);
+  assert.equal(mirrored.length, 505);
+  assert.equal(mirrored[0].orch_remote.seq, 0);
+  assert.equal(mirrored[504].orch_remote.seq, 504);
+
+  // `log --events-after` enforces both the 500-line cap and the 1 MB byte cap.
+  const src = await f.start(run, 'src-cap', { flags: ['--read-only'] });
+  await f.finished(run, 'src-cap');
+  const srcFile = path.join(src.outDir, 'events.jsonl');
+  fs.writeFileSync(srcFile, `${many.join('\n')}\n`);
+  const batch1 = (await f.command(['log', run.id, 'src-cap', '--events-after', '0'])).stdout.trim().split('\n');
+  const batch2 = (await f.command(['log', run.id, 'src-cap', '--events-after', '500'])).stdout.trim().split('\n');
+  assert.equal(batch1.length, 500);
+  assert.equal(batch2.length, 5);
+
+  // Byte cap: six 250 KB lines -> first call returns 4 lines (<= 1 MB), second returns 2 lines.
+  const bigLine = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(250_000) }] } });
+  fs.writeFileSync(srcFile, `${Array.from({ length: 6 }, () => bigLine).join('\n')}\n`);
+  const byteBatch1 = (await f.command(['log', run.id, 'src-cap', '--events-after', '0'])).stdout;
+  assert.ok(Buffer.byteLength(byteBatch1, 'utf8') <= 1024 * 1024, 'first batch fits within 1 MB');
+  const count1 = byteBatch1.trim().split('\n').length;
+  assert.equal(count1, 4);
+  const byteBatch2 = (await f.command(['log', run.id, 'src-cap', '--events-after', String(count1)])).stdout.trim().split('\n');
+  assert.equal(byteBatch2.length, 2);
 });

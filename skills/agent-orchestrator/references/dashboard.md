@@ -44,8 +44,10 @@ act on. `SKILL.md` step 5 says when to open it.
 - Any parked task shows as `parked`, with what it waits for (`references/monitor.md`, "Parked tasks").
 - A command task that prints `orch-remote:` markers (`references/agents.md`, "Command tasks")
   shows the remote model followed by ` (<where>)`, remote steps, tokens, elapsed time and
-  `<where> · <activity>` in its row. Its details list the remote agent as running on `<where>`.
-  `/api/state` includes its `remote` object and counts its tokens and cost once in section totals.
+  `<where> · <activity>` in its row. Its details list the remote agent as running on `<where>`, and
+  mirrored remote events (`orch-remote-event:` / `remote-follow --events`) appear in its event log
+  as thinking, text and tool calls marked with `<where>`. `/api/state` includes its `remote` object
+  and counts its tokens and cost once in section totals.
 - Clicking a session shows its final report and its live event log. The log opens at the newest
   events and follows new output while the reader is at the bottom.
 - A main session's details list up to 500 of your latest prompts, newest last.
