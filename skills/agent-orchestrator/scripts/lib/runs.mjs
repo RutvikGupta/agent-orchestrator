@@ -1308,9 +1308,13 @@ export function detectOrchestrator({ started = false } = {}) {
     }
     pid = row.ppid;
   }
-  const set = Object.entries(sessionIds).filter(([, id]) => id);
-  const distinct = new Set(set.map(([, id]) => id));
-  if (distinct.size === 1) return { agent: set[0][0], sessionId: set[0][1], pid: null };
-  if (distinct.size > 1) return { agent: "unknown", sessionId: null, pid: null, ambiguous: true };
+  // Without a host ancestor (e.g. `ps` failed): if ANTIGRAVITY_CONVERSATION_ID is present alongside
+  // another host's variable, fail closed as ambiguous; otherwise keep the base Claude/Codex order.
+  if (agyId) {
+    if (claudeId || codexId) return { agent: "unknown", sessionId: null, pid: null, ambiguous: true };
+    return { agent: "agy", sessionId: agyId, pid: null };
+  }
+  if (claudeId) return { agent: "claude", sessionId: claudeId, pid: null };
+  if (codexId) return { agent: "codex", sessionId: codexId, pid: null };
   return { agent: "terminal", sessionId: null };
 }

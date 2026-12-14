@@ -481,14 +481,20 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
   for (const x of externals) {
     const p = x.parent || {};
     const { row } = x;
-    const candidates = [["codex", p.codex], ["claude", p.claude], ["agy", p.agy]];
-    // When the process tree named the nearest host (such as `agy`), never fall through to an
-    // outer host's inherited session variable.
-    const sessions = (p.nearest ? candidates.filter(([a]) => a === p.nearest) : candidates).filter(([, id]) => id);
+    // When the process tree named `agy` as the nearest host, never fall through to an outer host's
+    // inherited session variable; for Claude and Codex keep the base fallback order.
+    const sessions = (p.nearest === "agy"
+      ? [["agy", p.agy]]
+      : p.nearest === "claude"
+        ? [["claude", p.claude], ["codex", p.codex], ["agy", p.agy]]
+        : [["codex", p.codex], ["claude", p.claude], ["agy", p.agy]]
+    ).filter(([, id]) => id);
     // The variable of the nearest session is set by the shell that ran the command, so it names the
     // launcher more closely than the inherited AGENT_ORCH_* variables.
     const ofTask = p.run && p.task ? tasks.get(`${p.run}/${p.task}`) : null;
-    const host = ofTask || sessions.map(([, id]) => hosts.get(id)).find(Boolean);
+    const host = ofTask
+      || (p.nearest && sessions[0]?.[0] === p.nearest && hosts.get(sessions[0][1]))
+      || sessions.map(([, id]) => hosts.get(id)).find(Boolean);
     let section, run, parent;
     if (host) [section, run, parent] = [host[0], host[1].run, host[1].id];
     else {

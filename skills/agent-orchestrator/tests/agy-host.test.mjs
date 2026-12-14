@@ -471,6 +471,14 @@ test('Finding 4: new refuses before allocating a run when host IDs conflict and 
   assert.match(refused.stderr, /conflicting host session variables/i);
   const after = fs.existsSync(runsDir) ? fs.readdirSync(runsDir) : [];
   assert.deepEqual(after, before, 'refused new must not allocate any run directory');
+
+  // Base Claude/Codex fallback without ANTIGRAVITY_CONVERSATION_ID is preserved when ps fails.
+  const baseRun = JSON.parse(hosts.run('claude', {
+    CLAUDE_CODE_SESSION_ID: 'claude-base-fallback',
+    CODEX_THREAD_ID: 'codex-base-fallback',
+    PATH: `${badPs}:${f.env.PATH}`,
+  }, ['new', '--repo', f.repo, '--name', 'base-fallback', '--json']).stdout);
+  assert.deepEqual([baseRun.orchestrator.agent, baseRun.orchestrator.sessionId], ['claude', 'claude-base-fallback']);
 });
 
 test('Finding 5: dashboard attributes an agy external agent to its own agy section (or unattributed), never inherited Codex', async (t) => {
