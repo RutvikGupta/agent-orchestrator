@@ -235,8 +235,8 @@ function credentialRelayArgs(env) {
     ["--deny", `${tool}(//${p.replaceAll("\\", "/").replace(/^\/+/, "")})`]));
 }
 
-// Every credential path, absolute, for the gemini relay's Cursor rules: Read(/abs/path/**) for a
-// folder, Read(/abs/file) for a file. Cursor's Write rules cover edits too. `env` is the relay's
+// Every credential path, absolute, for the gemini relay's Antigravity rules: Read(/abs/path/**) for a
+// folder, Read(/abs/file) for a file. Antigravity's Write rules cover edits too. `env` is the relay's
 // environment, as for configuredCredentials.
 export function credentialFiles(env = process.env) {
   const home = (p) => (p.startsWith("~/") ? path.join(HOME, p.slice(2)) : p);
@@ -260,28 +260,21 @@ function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishin
 }
 
 // What start refuses for an agent before it builds the relay's arguments, or null. `passthrough` is
-// the words after `--`: start sets Cursor's sandbox mode itself and records it, so a gemini task's
+// the words after `--`: start sets Antigravity's sandbox mode itself and records it, so a gemini task's
 // own --sandbox there would run a mode other than the recorded one.
 export function unsupportedMode({ key, offline, confine, passthrough = [] }) {
   if (key !== "gemini") return null;
-  if (offline) return "--offline is not supported for gemini: Cursor's sandbox has not been shown to block the network. Use --agent claude or codex for an offline task";
-  if (confine) return "--confine applies to Claude tasks only; a gemini task takes --sandbox or --read-only";
+  if (offline) return "--offline is not supported for gemini: Antigravity only sandboxes terminal commands. Use --agent claude or codex for an offline task";
+  if (confine) return "--confine applies to Claude tasks only; a gemini task on Antigravity takes --sandbox or --read-only";
   if (passthrough.some((a) => a === "--sandbox" || a.startsWith("--sandbox="))) {
     return "a gemini task's sandbox mode comes from start: pass --sandbox before --, not --sandbox <mode> after it";
   }
   return null;
 }
 
-// A gemini task (the cursor-delegate relay, which runs Cursor's `agent` CLI). Its file tools never
-// read or write the credential files, and its shell never runs the commands shellDenyRules lists;
-// without publishing (or in --no-edit) it never commits or pushes either. These are Cursor
-// permission rules, so Claude's Bash(x) becomes Shell(x). Write mode runs outside Cursor's sandbox,
-// like the other agents; --sandbox runs inside it and, as a sandboxed Claude task does, does not
-// publish. --read-only reaches the relay from start itself, and runs Cursor's plan mode, which can
-// still run shell commands: with --sandbox too, the relay gets both. --no-edit keeps shell and
-// network, denies Write on the repository checkout plus commits, pushes and code-changing gh
-// writes, and runs the tripwire. --offline and --confine are refused (unsupportedMode). `env` is
-// the relay's environment (credentialFiles).
+// The Antigravity relay translates Shell, Read and Write rules for agy. Read-only still
+// allows shell commands, so it can also request the terminal sandbox. Sandboxed tasks
+// cannot publish. --no-edit denies checkout writes through file tools and runs the tripwire.
 function geminiSafety({ cd, readOnly, noEdit = false, sandbox, publish = true, env = process.env }) {
   const publishing = !readOnly && !noEdit && !sandbox && publish;
   const fullNoPublish = readOnly || sandbox || !publish;
@@ -295,7 +288,7 @@ function geminiSafety({ cd, readOnly, noEdit = false, sandbox, publish = true, e
   ];
   const mode = sandbox ? ["--sandbox", "enabled"] : readOnly ? [] : ["--sandbox", "disabled"];
   return {
-    network: "on",
+    network: sandbox ? "off" : "on",
     args: [...mode, ...[...files, ...shell].flatMap((rule) => ["--deny", rule])],
     note: null,
     sandboxed: Boolean(sandbox),

@@ -415,7 +415,19 @@ function prepareStart(args, extra = {}) {
   if (!isCoordinator && !escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
   if (!isCoordinator) refuseStronger(key, tier);
   const callerHasSession = passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
-  const returned = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
+  const candidate = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
+  const freshGemini = key === "gemini" && candidate && candidate.attempt < (prev.firstAntigravityAttempt ?? Infinity);
+  const returned = freshGemini ? null : candidate;
+  // The last relay path is overwritten when a task switches agents. Remember where
+  // Antigravity history starts so even a return to Gemini cannot reuse an older id.
+  if (key === "gemini" && prev.attempt) {
+    const requested = sessionOf(passthrough) || (automatic?.tier && previousRow.session);
+    const legacy = previousAttempts.some((a) => a.agent === "gemini" && a.session === requested
+      && a.n < (prev.firstAntigravityAttempt ?? Infinity));
+    if ((requested && legacy) || (previousRow.legacyGemini && (callerHasSession || requested))) {
+      refuse("cannot resume an older Gemini session on Antigravity. Start a fresh task with a new id and no --session", 2);
+    }
+  }
   const ownRelayRuns = relayAlive(prev.pid, null, prev.outDir);
   if (!args.check && ownRelayRuns) refuse(`task ${id} is already running (pid ${prev.pid})`);
   if (!ownRelayRuns) {
@@ -538,7 +550,7 @@ function prepareStart(args, extra = {}) {
         fs.appendFileSync(brief, nestingNote(childDepth));
       }
       if (noEdit) {
-        fs.appendFileSync(brief, noEditNote({ key, noPublish, sandbox, offline }));
+        fs.appendFileSync(brief, noEditNote({ key, noPublish, sandbox, offline: offline || net.network === "off" }));
       } else if (noPublish && !readOnly && key !== "gemini") {
         // Gemini's relay enforces --no-publish with deny rules, so its brief needs no note about it.
         fs.appendFileSync(brief, publishHoldNote());
@@ -601,6 +613,7 @@ function prepareStart(args, extra = {}) {
       ...(recordAttemptModels ? { attemptModels: { ...priorAttemptModels, [attempt]: launchModel } } : {}),
       ...(recordAttemptEfforts ? { attemptEfforts: { ...priorAttemptEfforts, [attempt]: launchEffort ?? null } } : {}),
       agent: key,
+      ...(key === "gemini" ? { firstAntigravityAttempt: prev.firstAntigravityAttempt ?? attempt } : {}),
       tier,
       model: launchModel,
       effort: launchEffort,
@@ -714,10 +727,10 @@ function prepareStart(args, extra = {}) {
       (waitingWhy(args.why) ? `\n${waitingNote(run.id, id)}` : "");
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
-      : null;
+      : freshGemini ? "starting a fresh Antigravity session because the earlier Gemini conversation used a different relay" : null;
     const modeLabel = task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write";
     const pubLabel = task.readOnly ? "" : task.noEdit ? (noPublish || net.sandboxed ? ", does not edit or publish" : ", does not edit") : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push";
-    const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : ", sandboxed, offline") : ", no sandbox";
+    const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : key === "gemini" ? ", sandboxed, no terminal network" : ", sandboxed, offline") : ", no sandbox";
     const modeLine = task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "";
     const warningLines = warnings.map((w) => `\nwarning: ${w}`).join("");
     return {

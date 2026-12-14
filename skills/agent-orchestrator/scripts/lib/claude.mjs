@@ -194,7 +194,7 @@ export function applyClaudeEvent(s, e, cwd) {
     s.interrupted = false;
     s.busy = true;
   } else if (e.type === "result") {
-    // A result without usage (the gemini relay's when Cursor reported none, as after a stop) leaves
+    // A result without usage (the gemini relay's when Antigravity reported none, as after a stop) leaves
     // the count as the messages had it: an estimate, or unknown.
     const u = e.usage;
     if (u) {

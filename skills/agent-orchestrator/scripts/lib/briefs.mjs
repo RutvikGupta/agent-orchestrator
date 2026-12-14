@@ -107,7 +107,7 @@ export function noEditNote({ key, noPublish = false, sandbox = false, offline = 
     ? "Claude's file tools (`Edit`, `Write`, `NotebookEdit`) are denied on the repository checkout, and `git commit`, `git push`, `gh pr create` and `gh pr merge` are denied by permission rules. The shell can still write files, so a post-run git tripwire checks the checkout and reports `readOnlyViolation` if anything changed."
     : key === "codex"
       ? "Codex's permission profile enforces read-only access on the repository checkout and its `.git` directory (blocking file edits and `git commit` in both tools and shell) while keeping shell, network" + (offline ? " off (`--offline`)" : "") + ", and writes outside the checkout. Codex cannot block `git push` or `gh` writes with CLI deny rules, so do not run them; a post-run git tripwire also checks the checkout and reports `readOnlyViolation`."
-      : "Cursor permission rules deny `Write` on the repository checkout and deny `git commit`, `git push`, `gh pr create` and `gh pr merge`. A shell command can still write files in the checkout, so a post-run git tripwire checks the checkout and fails the run with `readOnlyViolation` if anything changed.";
+      : "Antigravity permission rules deny `Write` on the repository checkout and deny `git commit`, `git push`, `gh pr create` and `gh pr merge`. A shell command can still write files in the checkout, so a post-run git tripwire checks the checkout and fails the run with `readOnlyViolation` if anything changed.";
   return `
 
 ---
@@ -170,7 +170,7 @@ End your final message with this fenced JSON block (including when blocked or ha
 `;
 }
 
-// Cursor can join consecutive messages at the closing fence. A line starting with a fence
+// Older relays can join consecutive messages at the closing fence. A line starting with a fence
 // still closes the block even when more prose follows it. An unfinished block does not count.
 export function lastReportBlock(message) {
   let last;

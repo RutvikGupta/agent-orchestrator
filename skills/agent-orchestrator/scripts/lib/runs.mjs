@@ -1017,9 +1017,9 @@ export function describe(run, task, status = taskStatus(task)) {
     tokens.input += t.input;
     tokens.cached += t.cached;
     tokens.output += t.output;
-    // Gemini reports usage only when an attempt ends, and not always then (a stopped Cursor run): an
-    // attempt without that reading has unknown tokens and cost, never an exact zero.
-    if (agent === "gemini" && !s.exact) {
+    // Price partial step counts too. A missing final total with no step counts
+    // leaves usage and cost unknown (for example, after a stop).
+    if (agent === "gemini" && !s.exact && !t.input && !t.output) {
       exact = false;
       costExact = false;
       current = s;
@@ -1087,9 +1087,10 @@ export function describe(run, task, status = taskStatus(task)) {
     name: task.name || null,
     names: Array.isArray(task.names) ? task.names : [],
     agent: task.agent || "-",
+    ...(task.agent === "gemini" && /(?:^|[\\/])cursor-delegate[\\/]/.test(task.relay || "") ? { legacyGemini: true } : {}),
     mode: !task.pid
       ? "-"
-      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}`,
+      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && task.agent !== "gemini" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}`,
     state,
     attempt: task.attempt || 0,
     elapsed: task.pid ? formatElapsed(elapsedMs) : "-",

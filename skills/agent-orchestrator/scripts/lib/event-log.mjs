@@ -11,7 +11,7 @@ import { compact, formatElapsed, relPath, shortText, unwrapShell } from "./forma
 import { attemptAgent, taskDir } from "./runs.mjs";
 import { tailText } from "./util.mjs";
 
-// Codex's events have their own shape; Claude's, Gemini's (the cursor-delegate relay writes Claude's
+// Codex's events have their own shape; Claude's, Gemini's (the antigravity-delegate relay writes Claude's
 // shape) and a command task's take the stream-json branch below (eventShape).
 function eventText(agent, e, cwd) {
   if (eventShape(agent) === "codex") {

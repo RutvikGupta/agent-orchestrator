@@ -11,7 +11,7 @@ import { after } from 'node:test';
 const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
 const relay = fileURLToPath(new URL('./fixtures/relay.mjs', import.meta.url));
 // Each agent's relay folder, where the harness puts a copy of the fake relay.
-export const RELAY_FOLDERS = { claude: 'claude-delegate', codex: 'codex-delegate', gemini: 'cursor-delegate' };
+export const RELAY_FOLDERS = { claude: 'claude-delegate', codex: 'codex-delegate', gemini: 'antigravity-delegate' };
 // The tier `f.start` names unless its flags name another.
 const DEFAULT_TIERS = { claude: 'complex', codex: 'standard', gemini: 'standard' };
 // Make the test worker the nearest fake host. CLI children stop here instead of
@@ -68,18 +68,23 @@ export async function fixture(t) {
   for (const dir of [repo, state, home, path.join(root, 'tmp'), path.join(claude, 'projects'), path.join(codex, 'sessions')]) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  // One fake per relay folder; gemini runs the cursor-delegate relay.
+  // One fake per relay folder; gemini runs the antigravity-delegate relay.
   for (const folder of Object.values(RELAY_FOLDERS)) {
     const target = path.join(skills, folder, 'scripts', 'relay.mjs');
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(relay, target);
   }
+  // Both agents and usage-limit handovers probe agy even for non-Gemini tasks.
+  // Keep the installed CLI and its account out of fixtures. Login tests supply their own PATH.
+  const probeBin = path.join(root, 'probe-bin');
+  fs.mkdirSync(probeBin);
+  fs.writeFileSync(path.join(probeBin, 'agy'), '#!/bin/sh\nif [ "$1" = --version ]; then echo fixture; else exit 1; fi\n', { mode: 0o755 });
   // An allowlist prevents inherited nesting, git overrides, session IDs, Node preloads,
   // credentials, or user configuration from influencing any child process.
   // AGENT_ORCH_LAUNCHD=off keeps every start direct: no test loads a job into the real launchd
   // unless it overrides this (detach.test.mjs).
   const env = {
-    PATH: process.env.PATH, HOME: home, TMPDIR: path.join(root, 'tmp'),
+    PATH: probeBin + path.delimiter + process.env.PATH, HOME: home, TMPDIR: path.join(root, 'tmp'),
     LANG: 'C', LC_ALL: 'C', TZ: 'UTC',
     AGENT_ORCH_HOME: state, AGENT_ORCH_SKILLS_DIR: skills, AGENT_ORCH_LAUNCHD: 'off',
     AGENT_ORCH_WAIT_POLL_MS: '100', AGENT_ORCH_MAX_TOTAL: '0',

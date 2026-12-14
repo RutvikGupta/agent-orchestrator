@@ -1,7 +1,7 @@
 # Writing briefs (step 3)
 
 Read this before you write your first brief in a session. Also follow the agent's
-delegate skill’s `references/writing-the-brief.md` if present (`cursor-delegate` for Gemini).
+delegate skill’s `references/writing-the-brief.md` if present (`antigravity-delegate` for Gemini).
 
 ## What `brief` does
 

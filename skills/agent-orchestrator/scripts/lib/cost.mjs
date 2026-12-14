@@ -6,7 +6,7 @@
 // band; a Codex attempt from its token totals. Codex counts cached input inside its input; Claude
 // counts cache reads and writes beside ordinary input, and the estimate from Claude totals prices all
 // input that is not a cache read as cache writes, which is what a `claude -p` session's new input is.
-// A Gemini attempt (the cursor-delegate relay, whose events have Claude's shape) is estimated from its
+// A Gemini attempt (the antigravity-delegate relay, whose events have Claude's shape) is estimated from its
 // token totals too: Gemini caches implicitly and charges no cache writes, so its new input is ordinary
 // input. An agent this file does not know gets no estimate.
 //
@@ -57,7 +57,7 @@ export function prices(file = process.env.AGENT_ORCH_PRICES || PRICES_PATH) {
 }
 
 // The model attempt `n` of `task` ran, for an attempt whose events do not name a model with a price:
-// a Codex relay's name none, and Cursor's name its own id with the effort (gemini-4-neon-high). That
+// a Codex relay's name none, and Antigravity's name its own id with the effort (gemini-4-neon-high). That
 // is the model the attempt's result.json records, when `dir` (the attempt's folder) has one with a
 // price; else, with a policy, the model of the tier recorded for that attempt; else the task's own,
 // latest model.

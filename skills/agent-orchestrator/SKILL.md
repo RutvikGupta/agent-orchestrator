@@ -1,7 +1,7 @@
 ---
 name: agent-orchestrator
 description: >-
-  Orchestrate coding work across Claude Code (`claude`), OpenAI Codex (`codex`) and Gemini through Cursor (`agent`):
+  Orchestrate coding work across Claude Code (`claude`), OpenAI Codex (`codex`) and Gemini through Antigravity (`agy`):
   plan the work as data, run up to 8 tasks at once as background agent sessions, review and accept
   every result, integrate it in dependency order, and verify the whole request. Chooses Claude, Codex or
   Gemini and the lightest model tier per task by assessing it and comparing their measured records,
@@ -10,10 +10,10 @@ description: >-
   coordinate work across agents, run background agents, split a job among Claude, Codex and Gemini, get a
   second opinion or a cross-model review, or watch what launched sessions are doing. A main session
   delegates by default, and weighs each model's cost against the task's complexity. For one
-  task sent to one named agent, the claude-delegate, codex-delegate or cursor-delegate skill alone is enough.
+  task sent to one named agent, the claude-delegate, codex-delegate or antigravity-delegate skill alone is enough.
 license: MIT
 compatibility: >-
-  Node 18+, git, and the relevant claude-delegate, codex-delegate or cursor-delegate skill installed under
+  Node 18+, git, and the relevant claude-delegate, codex-delegate or antigravity-delegate skill installed under
   ~/.agents/skills, with their CLIs installed and logged in. The orchestrator must be able to run
   shell commands and read files.
 metadata:
@@ -55,7 +55,7 @@ These rules hold at every level:
   multi-hour jobs, waits for a time or event, or tasks with no room here (`start` exits 7). Never
   leave them running locally. Ask for agent and tier first; **read `references/vm.md` before sending.**
 - **Start every agent through `$ORCH start` or `dispatch`,** never your host's sub-agent tool
-  (Codex `spawn_agent`, Claude `Agent`) or a script running `claude -p`, `codex exec` or `agent -p`:
+  (Codex `spawn_agent`, Claude `Agent`) or a script running `claude -p`, `codex exec` or `agy -p`:
   only then does it hit the board, use your tier and report back. Scripts starting agents run as command tasks (`references/agents.md`, "Model ceilings").
 - **Size each piece on its own** ("Choose the agent and model"), never by its parent's tier; tell
   agents with independent parts or slow side work to delegate them (`start` appends how).
@@ -167,7 +167,7 @@ $ORCH start <run> <task-id> --agent claude|codex|gemini --tier <tier> --why "<as
 **Before your first `dispatch` or `start` in a session, read `references/dispatch.md`.** Once the
 first briefs are written, run `dispatch --follow` in Claude Code's background: it starts each task as
 its prerequisites are integrated, and returns when the plan is done or a task needs you. Otherwise
-run `dispatch` after every `integrate`. A task the plan omits needs `start --unplanned`. `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini Cursor plan mode with file writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
+run `dispatch` after every `integrate`. A task the plan omits needs `start --unplanned`. `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
 
 ## 5. Wait and monitor
 

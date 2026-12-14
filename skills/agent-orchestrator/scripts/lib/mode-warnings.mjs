@@ -1,13 +1,13 @@
 // Mode descriptions, brief-vs-mode start warnings, and blocked-on-mode resume hints.
 
 export const READ_ONLY_SUMMARY =
-  "--read-only means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini Cursor plan mode with file writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).";
+  "--read-only means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).";
 
 export function readOnlyDescription(agent, { sandboxed = false } = {}) {
   if (agent === "claude") return "read-only — Claude plan mode: Read, Glob, and Grep only (no shell)";
   if (agent === "codex") return "read-only — Codex: shell commands in an offline read-only sandbox";
   if (agent === "gemini") {
-    return `read-only — Gemini: Cursor plan mode with file writes denied and shell commands allowed (${sandboxed ? "Cursor sandbox on, " : ""}no commits, pushes, or gh writes; reports readOnlyViolation)`;
+    return `read-only — Gemini: Antigravity with file-tool writes denied and shell commands allowed (${sandboxed ? "Antigravity sandbox on, " : ""}no commits, pushes, or gh writes; reports readOnlyViolation)`;
   }
   return "read-only";
 }
@@ -127,7 +127,7 @@ const MISSING_TOOL_OR_PERM_RE =
   /\b(?:bash\b[^.\n]{0,30}\bdisabled|disabled\b[^.\n]{0,20}\bbash|plan\s+mode|no\s+shell|shell\b[^.\n]{0,30}\b(?:disabled|denied|blocked|unavailable)|sandbox(?:ed)?(?!\.[a-z])|network(?!\.[a-z])|permission\s+denied|read-only\s+(?:mode|filesystem|file\s+system|sandbox)|tools?\s+(?:is|are)?\s*(?:disabled|missing|unavailable|not\s+available))\b/i;
 
 export function modeBlockedHint(run, task, row, resumeFn) {
-  if (!task || (!task.readOnly && !task.offline && !task.noPublish && task.network !== "off")) return null;
+  if (!task || row.legacyGemini || (!task.readOnly && !task.offline && !task.noPublish && task.network !== "off")) return null;
   const isBlockedOutcome =
     row.report?.outcome === "blocked" ||
     row.state === "needs-decision" ||
@@ -143,6 +143,11 @@ export function modeBlockedHint(run, task, row, resumeFn) {
   const text = [row.result?.finalMessage, row.result?.error].filter(Boolean).join("\n");
   if (!MISSING_TOOL_OR_PERM_RE.test(text)) return null;
 
+  if (task.agent === "gemini" && task.sandboxed && task.network === "off" && (!task.readOnly || /\bnetwork\b/i.test(text))) {
+    // A follow-up on the same task inherits --sandbox.
+    const reason = "Antigravity's sandbox has no terminal network";
+    return { flag: "--sandbox", reason, resume: null, line: `${reason}; if network access is needed, start a new task without --sandbox` };
+  }
   let flag;
   let reason;
   if (task.readOnly) {

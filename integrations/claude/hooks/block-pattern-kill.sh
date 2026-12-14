@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# PreToolUse hook (Claude Code and Codex) / beforeShellExecution hook (Cursor) — refuses shell commands that kill processes by
+# PreToolUse hook (Claude Code and Codex) / beforeShellExecution hook (legacy) — refuses shell commands that kill processes by
 # pattern: `pkill`, `killall`, `kill $(pgrep ...)`, and `pgrep ... | xargs kill`. A pattern
 # reaches processes the agent did not start; on macOS `pkill -f "<pattern>" -n` also treats `-n`
 # as a second pattern, which once killed Docker Desktop, caffeinate and other sessions.
 # Agents must stop what they started the way they started it, or kill one confirmed PID.
 #
-# Claude Code and Codex use exit 2 and stderr. Cursor uses a JSON permission decision.
+# Claude Code and Codex use exit 2 and stderr. beforeShellExecution uses a JSON permission decision.
 # Anything unparsable is allowed.
 
 INPUT=$(cat)
-CURSOR=$(printf '%s' "$INPUT" | jq -r 'select(.hook_event_name == "beforeShellExecution") | "yes"' 2>/dev/null)
+BEFORE_SHELL_EXECUTION=$(printf '%s' "$INPUT" | jq -r 'select(.hook_event_name == "beforeShellExecution") | "yes"' 2>/dev/null)
 CMD=$(printf '%s' "$INPUT" | jq -r '
   if .hook_event_name == "beforeShellExecution" then .command
   else .tool_input.command // .tool_input.cmd end
@@ -17,7 +17,7 @@ CMD=$(printf '%s' "$INPUT" | jq -r '
 ' 2>/dev/null)
 
 allow() {
-  if [[ "$CURSOR" == yes ]]; then printf '{}\n'; fi
+  if [[ "$BEFORE_SHELL_EXECUTION" == yes ]]; then printf '{}\n'; fi
   exit 0
 }
 [[ -z "$CMD" ]] && allow
@@ -40,7 +40,7 @@ fi
 [[ -z "$reason" ]] && allow
 
 MSG="Blocked: $reason kills processes by pattern, which can reach processes you did not start. Stop what you started the way you started it (the host's task-stop tool for a background command, orch.mjs stop or close for an orchestrated task), or kill one PID after confirming it with: ps -p <pid> -o command="
-if [[ "$CURSOR" == yes ]]; then
+if [[ "$BEFORE_SHELL_EXECUTION" == yes ]]; then
   jq -cn --arg message "$MSG" '{permission: "deny", user_message: $message, agent_message: $message}'
 else
   printf '%s\n' "$MSG" >&2

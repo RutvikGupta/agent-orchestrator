@@ -5,9 +5,9 @@ you find a bug in the skill itself ("Report a bug in this skill", below).
 
 | Symptom | Action |
 | --- | --- |
-| `start` says that no relay was found | Install the delegate skill: `npx skills add amElnagdy/delegate-skills -g -s claude-delegate` (or `codex-delegate`); for Gemini install this repository's `cursor-delegate`; check that `AGENT_ORCH_SKILLS_DIR` is not set to another folder |
+| `start` says that no relay was found | Install the delegate skill: `npx skills add amElnagdy/delegate-skills -g -s claude-delegate` (or `codex-delegate`); for Gemini install this repository's `antigravity-delegate`; check that `AGENT_ORCH_SKILLS_DIR` is not set to another folder |
 | `<cli>_unavailable` | The CLI is not on `PATH`: install it, or fix `PATH` for non-interactive shells |
-| `failed`, with auth errors in the log | Ask the user to log in: `claude auth login`, `codex login` or `agent login` |
+| `failed`, with auth errors in the log | Ask the user to log in: `claude auth login`, `codex login` or `agy login` |
 | `USAGE LIMIT` in `wait` or `result` | The agent's usage window is used up: ping the user and resume on another ready agent (`SKILL.md`, "Usage limits") |
 | You lost track of what runs (restart, compaction) | `$ORCH recover`, then act on what it lists (`SKILL.md`, "Setup") |
 | Results sat unread while the session was alive (the notice says it "is not reading its results") | The session was stopped in a question dialog or a long turn: nothing reaches a Claude Code session while a dialog is open. Answer the dialog, then have the session run `$ORCH recover` and handle what it lists. Register `scripts/hooks/orch-ask.mjs` (`integrations/claude/settings.example.json`), which refuses the dialog while tasks run (`references/monitor.md`, "Question dialogs") |

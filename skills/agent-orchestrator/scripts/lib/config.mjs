@@ -83,17 +83,15 @@ export function napBudgetMs(value = process.env.AGENT_ORCH_NAP_BUDGET) {
 }
 
 // Supported implementers. `relay` names the delegate skill that runs the agent, `<relay>-delegate`
-// (relayFolder); it defaults to the key. Gemini models run through Cursor's `agent` CLI, so the
-// gemini key runs the cursor-delegate relay.
+// (relayFolder); it defaults to the key. Gemini models run through Antigravity's `agy` CLI, so the
+// gemini key runs the antigravity-delegate relay.
 export const AGENTS = {
   claude: { bin: "claude", vendor: "Anthropic", authCmd: ["auth", "status"] },
   codex: { bin: "codex", vendor: "OpenAI", authCmd: ["login", "status"] },
-  // Cursor's status in JSON says isAuthenticated, which is false for a partial login (a missing
-  // refresh token) although the command exits 0 (util.mjs, agentLogin).
-  gemini: { bin: "agent", relay: "cursor", vendor: "Google via Cursor", authCmd: ["status", "--format", "json"], authJson: true },
+  gemini: { bin: "agy", relay: "antigravity", vendor: "Google via Antigravity", authCmd: ["login", "--status"], authExitOnly: true },
 };
 
-// The delegate skill folder whose scripts/relay.mjs runs an agent: claude-delegate, cursor-delegate.
+// The delegate skill folder whose scripts/relay.mjs runs an agent: claude-delegate, antigravity-delegate.
 export const relayFolder = (key) => `${(Object.hasOwn(AGENTS, key) && AGENTS[key].relay) || key}-delegate`;
 // An agent's display name: "Claude", "Codex", "Gemini".
 export const agentName = (key) => String(key).charAt(0).toUpperCase() + String(key).slice(1);

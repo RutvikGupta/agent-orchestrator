@@ -244,7 +244,7 @@ export function markRead(dir, ids, { attempt = null } = {}) {
 }
 
 // The agents that read their inbox only by running `inbox`: Codex runs hooks only once the user
-// trusts them, and Gemini (Cursor's `agent` CLI) has no orch-inbox hook. Claude gets the hook.
+// trusts them, and Gemini (Antigravity's `agy` CLI) has no orch-inbox hook. Claude gets the hook.
 export const POLLING_AGENTS = new Set(["codex", "gemini"]);
 
 // Text appended to every brief after the decisions note, telling the agent how to read its inbox.

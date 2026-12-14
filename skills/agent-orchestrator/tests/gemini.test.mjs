@@ -1,4 +1,4 @@
-// Gemini, the third agent: Gemini 4 models run through Cursor's `agent` CLI by the cursor-delegate
+// Gemini, the third agent: Gemini 4 models run through Antigravity's `agy` CLI by the antigravity-delegate
 // relay. The fixture's fake for that relay (fixtures/relay.mjs) writes Claude's event shape with no
 // cost, reports its usage once in its result event and in result.json, and exits 2 on a flag outside
 // the relay's contract, so a task that completes passed only flags the relay takes.
@@ -27,18 +27,14 @@ const HYDROGEN_CALL = (100 * 1.5 + 20 * 0.075 + 30 * 7.5) / 1e6;
 const prices = readJson(new URL('../prices.json', import.meta.url));
 const callCost = (model) => (100 * prices[model].input + 20 * prices[model].cacheRead + 30 * prices[model].output) / 1e6;
 
-// Cursor's `agent status --format json`, logged out and partly logged in, as its CLI writes them.
-const UNAUTHENTICATED = { status: 'unauthenticated', isAuthenticated: false, hasAccessToken: false, hasRefreshToken: false, message: 'Not logged in' };
-const PARTIAL = { status: 'partially-authenticated', isAuthenticated: false, hasAccessToken: true, hasRefreshToken: false, message: 'Partially authenticated (missing refresh token)' };
-// A fake `agent` CLI: its version, and its login as FAKE_CURSOR_STATUS (that JSON) says, logged in
-// by default. As the real one does, `status` exits 0 whatever the login, and prints its message as
-// text, or the whole status with --format json.
-const FAKE_AGENT = `const args = process.argv.slice(2);
-const status = JSON.parse(process.env.FAKE_CURSOR_STATUS || '{"status":"authenticated","isAuthenticated":true,"hasAccessToken":true,"hasRefreshToken":true,"message":"Logged in as someone@example.invalid"}');
-if (args[0] === '--version') console.log('2026.11.20-fixture');
-else if (args[0] === 'status' && args.length === 1) console.log(status.message);
-else if (args[0] === 'status' && args[1] === '--format' && args[2] === 'json' && args.length === 3) console.log(JSON.stringify(status, null, 2));
-else process.exit(2);`;
+// The login probe must discard both output streams and trust only the exit code.
+const FAKE_AGY = `const args = process.argv.slice(2);
+if (args.join(' ') === '--version') console.log('1.5.30-fixture');
+else if (args.join(' ') === 'login --status') {
+  console.log('private-marker');
+  console.error('private-marker: not logged in');
+  process.exit(Number(process.env.FAKE_AGY_EXIT || 0));
+} else process.exit(2);`;
 
 // A PATH of its own: the shell, ps and git, which the CLI runs, and the fake CLIs named in `programs`,
 // so that what this machine has installed changes nothing.
@@ -56,42 +52,41 @@ function pathWith(f, name, programs = {}) {
   return { PATH: dir };
 }
 
-test('agents lists gemini: its CLI version and login, the cursor-delegate relay, its four tiers, and usage unknown', async (t) => {
+test('agents lists gemini: its CLI version and login, the antigravity-delegate relay, its four tiers, and usage unknown', async (t) => {
   const f = await fixture(t);
-  const env = pathWith(f, 'bin', { agent: FAKE_AGENT });
+  const env = pathWith(f, 'bin', { agy: FAKE_AGY });
   const report = await f.json(['agents'], { env });
   const row = report.agents.find((r) => r.key === 'gemini');
   assert.deepEqual([row.vendor, row.bin, row.version, row.auth, row.ready],
-    ['Google via Cursor', path.join(env.PATH, 'agent'), '2026.11.20-fixture', 'ok', 'yes']);
-  assert.equal(row.relay, fs.realpathSync(path.join(f.skills, 'cursor-delegate', 'scripts', 'relay.mjs')));
+    ['Google via Antigravity', path.join(env.PATH, 'agy'), '1.5.30-fixture', 'ok', 'yes']);
+  assert.equal(row.relay, fs.realpathSync(path.join(f.skills, 'antigravity-delegate', 'scripts', 'relay.mjs')));
   assert.equal(report.usage.gemini, null);
   assert.deepEqual(report.policy.gemini, policy.gemini);
   assert.deepEqual(report.tierEvidence.filter((e) => e.agent === 'gemini').map((e) => e.tier), Object.keys(tiers));
 
   const text = (await f.command(['agents'], { env })).stdout;
-  assert.match(text, /^gemini\s+Google via Cursor\s+2026\.11\.20-fixture\s+ok\s+yes$/m);
+  assert.match(text, /^gemini\s+Google via Antigravity\s+1\.5\.30-fixture\s+ok\s+yes$/m);
   const lines = text.split('\n').filter((line) => line.startsWith('  gemini --tier'));
   assert.equal(lines.length, 4);
   for (const [i, [tier, choice]] of Object.entries(tiers).entries()) {
     assert.ok(lines[i].startsWith(`  gemini --tier ${tier.padEnd(8)} → ${choice.model}, effort ${choice.effort} [last 30d: too few tasks`), lines[i]);
     assert.ok(lines[i].endsWith(`: ${choice.use}`), lines[i]);
   }
-  assert.match(text, /^ {2}gemini unknown \(Cursor reports no usage limits\)$/m);
+  assert.match(text, /^ {2}gemini unknown \(agy usage gives no quota summary for this account type\)$/m);
 
-  // Logged out, partly logged in (a missing refresh token, though `agent status` exits 0), and not
-  // installed: not ready, with what is missing.
-  for (const status of [UNAUTHENTICATED, PARTIAL]) {
-    const out = (await f.json(['agents'], { env: { ...env, FAKE_CURSOR_STATUS: JSON.stringify(status) } })).agents.find((r) => r.key === 'gemini');
-    assert.deepEqual([out.auth, out.ready], ['logged-out', 'no (log in)'], status.status);
+  assert.doesNotMatch(text + JSON.stringify(report), /private-marker/);
+  for (const status of [1, 2]) {
+    const out = (await f.json(['agents'], { env: { ...env, FAKE_AGY_EXIT: String(status) } })).agents.find((r) => r.key === 'gemini');
+    assert.deepEqual([out.auth, out.ready], ['logged-out', 'no (log in)']);
   }
   const bare = (await f.json(['agents'], { env: pathWith(f, 'bare') })).agents.find((r) => r.key === 'gemini');
-  assert.deepEqual([bare.bin, bare.version, bare.auth, bare.ready], ['-', '-', '-', 'no (install agent)']);
-  fs.rmSync(path.join(f.skills, 'cursor-delegate'), { recursive: true });
+  assert.deepEqual([bare.bin, bare.version, bare.auth, bare.ready], ['-', '-', '-', 'no (install agy)']);
+  fs.rmSync(path.join(f.skills, 'antigravity-delegate'), { recursive: true });
   const noRelay = (await f.json(['agents'], { env })).agents.find((r) => r.key === 'gemini');
-  assert.equal(noRelay.ready, 'no (install cursor-delegate)');
+  assert.equal(noRelay.ready, 'no (install antigravity-delegate)');
 });
 
-test('a gemini write task runs the cursor-delegate relay at its tier, outside the sandbox, with Cursor deny rules', async (t) => {
+test('a gemini write task runs the antigravity-delegate relay at its tier, outside the sandbox, with Antigravity deny rules', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   const started = await f.start(run, 'impl', { agent: 'gemini', config: { hold: true } });
@@ -109,7 +104,7 @@ test('a gemini write task runs the cursor-delegate relay at its tier, outside th
     assert.equal(argv.includes(flag), false, `${flag} is Claude's`);
   }
   const rules = denies(argv);
-  assert.ok(rules.length && rules.every((rule) => /^(Read|Write|Shell)\(.+\)$/.test(rule)), 'Cursor rules only');
+  assert.ok(rules.length && rules.every((rule) => /^(Read|Write|Shell)\(.+\)$/.test(rule)), 'Antigravity rules only');
   const home = path.join(f.root, 'home');
   for (const rule of [
     // Credential files, for Read and Write: folders as /**, files as themselves, and the configured ones.
@@ -154,8 +149,9 @@ test('--no-publish, --read-only and --sandbox reach the gemini relay as rules an
   assert.equal(valueOf(boxed, '--sandbox'), 'enabled');
   for (const rule of [...publishRules, credential]) assert.ok(denies(boxed).includes(rule), rule);
   assert.equal(sandboxed('boxed'), true);
+  assert.equal(readJson(f.taskFile(run, 'boxed')).network, 'off');
 
-  // Read-only and sandboxed: Cursor's plan mode can still run shell commands, so the relay gets both,
+  // Read-only and sandboxed: Antigravity can still run shell commands, so the relay gets both,
   // and the task records the sandbox.
   const both = await run1('both', ['--read-only', '--sandbox']);
   assert.ok(both.includes('--read-only'));
@@ -184,8 +180,8 @@ test('start refuses a gemini task what it cannot honor, and starts nothing', asy
   await refused(['--tier', 'standard', '--model', 'gemini-4-neon'], /choose the Gemini model with --tier/);
   await refused(['--tier', 'standard', '--', '--model=gemini-4-neon'], /choose the Gemini model with --tier/);
   await refused(['--tier', 'standard', '--effort', 'low'], /the gemini standard tier runs at high only/);
-  await refused(['--tier', 'standard', '--offline'], /--offline is not supported for gemini: Cursor's sandbox has not been shown to block the network/);
-  await refused(['--tier', 'standard', '--confine'], /--confine applies to Claude tasks only; a gemini task takes --sandbox or --read-only/);
+  await refused(['--tier', 'standard', '--offline'], /--offline is not supported for gemini: Antigravity only sandboxes terminal commands/);
+  await refused(['--tier', 'standard', '--confine'], /--confine applies to Claude tasks only; a gemini task on Antigravity takes --sandbox or --read-only/);
   // A sandbox mode after -- would run a mode other than the one start records.
   for (const passthrough of [['--sandbox', 'disabled'], ['--sandbox=enabled']]) {
     await refused(['--tier', 'standard', '--sandbox', '--', ...passthrough], /a gemini task's sandbox mode comes from start: pass --sandbox before --/);
@@ -193,7 +189,7 @@ test('start refuses a gemini task what it cannot honor, and starts nothing', asy
   assert.deepEqual(fs.readdirSync(path.join(run.dir, 'tasks')), []);
 });
 
-test('a gemini task shows steps, activity, tokens and cost, and a resume continues its Cursor session', async (t) => {
+test('a gemini task shows steps, activity, tokens and cost, and a resume continues its Antigravity session', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   const extraEvents = [{ type: 'assistant', message: { id: 'tool-message', content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: { file_path: path.join(f.repo, 'README.md') } }] } }];
@@ -202,9 +198,9 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   // While it runs: its step and activity, and no tokens yet, which status and result explain.
   const running = (await f.json(['status', run.id])).tasks[0];
   assert.deepEqual([running.state, running.agent, running.steps, running.now, running.tokensIn, running.session], ['running', 'gemini', 1, 'Read README.md', 0, 'fixture-gemini']);
-  assert.match((await f.command(['status', run.id])).stdout, /impl\s+gemini\s+.*\s1\s+at end\s+Read README\.md/);
+  assert.match((await f.command(['status', run.id])).stdout, /impl\s+gemini\s+.*\s1\s+pending\s+Read README\.md/);
   // No reading yet, so the count is not exact (~), and its cost is unknown.
-  assert.match((await f.command(['result', run.id, 'impl'])).stdout, /tokens ~0 in \(0 cached\) \/ 0 out \(Gemini reports tokens when the attempt ends\)/);
+  assert.match((await f.command(['result', run.id, 'impl'])).stdout, /tokens ~0 in \(0 cached\) \/ 0 out \(waiting for Gemini usage\)/);
   assert.deepEqual([running.tokensExact, running.costUsd], [false, null]);
   f.release(started);
 
@@ -215,13 +211,13 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   assert.equal(row.costExact, false, 'estimated from tokens: the relay reports no cost');
   const status = (await f.command(['status', run.id])).stdout;
   assert.match(status, /impl\s+gemini\s+4-hydrogen high\s+write\s+completed\s+.*\s1\s+120\/30\s/);
-  assert.doesNotMatch(status, /at end/);
+  assert.doesNotMatch(status, /pending/);
   const waited = await f.json(['wait', run.id, '--timeout', '1s']);
   assert.deepEqual([waited.finished, waited.tasks[0].tokensIn, waited.tasks[0].agent], [true, 120, 'gemini']);
   const result = (await f.command(['result', run.id, 'impl'])).stdout;
   assert.match(result, /Gemini finished ✓/);
   assert.match(result, /1 steps · tokens 120 in \(20 cached\) \/ 30 out · model gemini-4-hydrogen/);
-  assert.doesNotMatch(result, /reports tokens when/);
+  assert.doesNotMatch(result, /waiting for Gemini usage/);
 
   // cost: the task's estimate against its tier's default budget, and the tier table with Gemini's rows.
   const cost = await f.json(['cost', run.id, 'impl']);
@@ -235,7 +231,7 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   assert.deepEqual([group.tasks, group.tokensIn, group.tokensOut], [1, 120, 30]);
   assert.ok(stats.byAgentTierType.some((g) => g.agent === 'gemini' && g.tier === 'standard'));
 
-  // A follow-up resumes the same Cursor session, at the same tier, as the resume command reads. It
+  // A follow-up resumes the same Antigravity session, at the same tier, as the resume command reads. It
   // needs no --tier. The fixture's json helper puts --json before --, so the relay, which refuses a
   // flag it does not take, gets only the session.
   const { resumeCommand } = await import('../scripts/lib/report.mjs');
@@ -250,7 +246,7 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   assert.deepEqual([second.attempt, second.session, second.tokensIn], [2, 'fixture-gemini', 240]);
   close(second.costUsd, 2 * HYDROGEN_CALL, 'both attempts');
 
-  // At another tier, each attempt keeps its own model's price: Cursor's events name the model with
+  // At another tier, each attempt keeps its own model's price: Antigravity's events name the model with
   // its effort, which has no price, and the attempt's result.json names the model it ran.
   assert.notEqual(tiers.strong.model, tiers.standard.model);
   const third = await f.json(['start', run.id, 'impl', '--agent', 'gemini', '--tier', 'strong', '--why', 'A harder part', '--brief', f.brief('harder'), '--', '--session', row.session]);
@@ -258,6 +254,110 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   const last = await f.finished(run, 'impl');
   close(last.costUsd, 2 * HYDROGEN_CALL + callCost(tiers.strong.model), 'two attempts at hydrogen and one at the strong tier');
   close((await f.json(['cost', run.id, 'impl'])).usd, last.costUsd, 'cost agrees');
+});
+
+test('Gemini keeps step usage when the final event has no totals', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const extraEvents = [{ type: 'assistant', message: { id: 'step', content: [],
+    usage: { input_tokens: 100, cache_read_input_tokens: 20, output_tokens: 30 } } }];
+  const task = await f.start(run, 'live', { agent: 'gemini', config: { hold: true, extraEvents } });
+  await f.ready(task);
+  const checkUsage = (row) => {
+    assert.deepEqual([row.tokensIn, row.tokensCached, row.tokensOut, row.tokensExact, row.costExact], [120, 20, 30, false, false]);
+    close(row.costUsd, HYDROGEN_CALL, 'step estimate');
+  };
+  checkUsage((await f.json(['status', run.id])).tasks[0]);
+  assert.match((await f.command(['result', run.id, 'live'])).stdout, /tokens ~120 in \(20 cached\) \/ 30 out/);
+  await f.command(['stop', run.id, 'live']);
+  checkUsage(await f.finished(run, 'live'));
+});
+
+test('sandboxed Gemini no-edit briefs describe an offline shell', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await f.start(run, 'boxed', { agent: 'gemini', flags: ['--no-edit', '--sandbox'] });
+  await f.finished(run, 'boxed');
+  const brief = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
+  assert.match(brief, /shell commands \(offline\)/);
+  assert.doesNotMatch(brief, /shell commands with network access/);
+});
+
+test('sandboxed Gemini explains terminal network limits without suggesting --offline', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const brief = f.brief('network', { status: 'failed', error: 'Network disabled by sandbox' });
+  const start = await f.command(['start', run.id, 'network', '--agent', 'gemini', '--tier', 'light',
+    '--why', 'Network limits', '--brief', brief, '--sandbox', '--no-edit']);
+  const row = await f.finished(run, 'network');
+  const wait = await f.command(['wait', run.id, '--timeout', '1s']);
+  assert.equal(row.mode, 'no-edit+sandbox');
+  for (const output of [start.stdout, wait.stdout, (await f.command(['result', run.id, 'network'])).stdout]) {
+    assert.match(output, /no terminal network/);
+    assert.doesNotMatch(output, /--offline|\+offline/);
+  }
+});
+
+function markLegacy(f, run) {
+  const file = f.taskFile(run, 'legacy');
+  const saved = readJson(file);
+  saved.relay = path.join(f.skills, 'cursor-delegate', 'scripts', 'relay.mjs');
+  const legacyName = path.basename(path.dirname(path.dirname(saved.relay))).split('-')[0];
+  saved.vendor = 'Google via ' + legacyName[0].toUpperCase() + legacyName.slice(1);
+  delete saved.firstAntigravityAttempt;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  return legacyName;
+}
+
+test('automatic return to a legacy Gemini task starts a fresh conversation', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'legacy', { agent: 'gemini' });
+  await f.finished(run, 'legacy');
+  markLegacy(f, run);
+  await f.start(run, 'legacy', { agent: 'codex' });
+  await f.finished(run, 'legacy');
+  const back = await f.command(['start', run.id, 'legacy', '--agent', 'gemini', '--tier', 'standard',
+    '--why', 'Return to Gemini', '--brief', f.brief('back')]);
+  await f.finished(run, 'legacy');
+  assert.match(back.stdout, /fresh Antigravity session/);
+  const task = readJson(f.taskFile(run, 'legacy'));
+  assert.equal(task.resumedFrom, null);
+  assert.ok(!argvOf(task).includes('--session'));
+});
+
+test('legacy Gemini attempts remain readable but their sessions cannot resume on agy', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await f.start(run, 'legacy', { agent: 'gemini', config: { hold: true } });
+  await f.ready(task);
+  const file = f.taskFile(run, 'legacy');
+  const legacyName = markLegacy(f, run);
+  const board = await f.dashboard();
+  for (const state of ['running', 'completed']) {
+    assert.equal((await f.json(['status', run.id])).tasks[0].state, state);
+    const result = await f.command(['result', run.id, 'legacy']);
+    assert.match(result.stdout, new RegExp(state));
+    assert.doesNotMatch(result.stdout, /--session/);
+    await f.json(['stats', run.id]);
+    const cost = await f.json(['cost', run.id, 'legacy']);
+    if (state === 'completed') close(cost.usd, HYDROGEN_CALL, 'legacy cost');
+    await eventually(async () => {
+      const shown = (await board.json('/api/state')).flatMap((section) => section.tasks).find((row) => row.id === 'legacy');
+      return shown?.state === state;
+    }, `dashboard shows the ${state} legacy task`);
+    if (state === 'running') {
+      f.release(task);
+      await f.finished(run, 'legacy');
+      const resultFile = path.join(task.outDir, 'result.json');
+      const { agyModel, ...result } = readJson(resultFile);
+      fs.writeFileSync(resultFile, JSON.stringify({ ...result, [legacyName + 'Model']: agyModel }));
+    }
+  }
+  const refused = await f.command(['start', run.id, 'legacy', '--agent', 'gemini', '--brief', f.brief('again'),
+    '--', '--session', 'fixture-gemini'], { code: 2 });
+  assert.match(refused.stderr, /cannot resume.*Antigravity.*fresh/);
+  assert.equal(readJson(file).attempt, 1);
 });
 
 test('a stopped gemini attempt, whose relay reports no usage, has unknown tokens and cost, not an exact zero', async (t) => {
@@ -288,7 +388,7 @@ test('a gemini task that the relay ends with an error is a failed attempt, and i
     return task && !['running', 'prepared'].includes(task.state) ? task : null;
   }, 'the relay did not exit');
   assert.notEqual(row.state, 'completed');
-  assert.match((await f.command(['log', run.id, 'bad'])).stdout, /cursor-delegate: unknown argument --no-such-flag/);
+  assert.match((await f.command(['log', run.id, 'bad'])).stdout, /antigravity-delegate: unknown argument --no-such-flag/);
 });
 
 test('review gives gemini work to Codex; --agent gemini reviews with a brief written for it', async (t) => {
@@ -425,7 +525,7 @@ test('a policy without a gemini block still runs Claude, Codex and ceilings, and
   assert.equal((await f.finished(run, 'capped')).state, 'completed');
 });
 
-// Whether one of `rules` (Claude's Bash(...) or Cursor's Shell(...)) matches `command`, with `*`
+// Whether one of `rules` (Claude's Bash(...) or Antigravity's Shell(...)) matches `command`, with `*`
 // matching any text, as both CLIs match them.
 function denied(rules, command) {
   return rules.some((rule) => {
@@ -466,10 +566,10 @@ test('credential rules cover the folders agent-env.json gives the agent as well 
   fs.writeFileSync(path.join(config, 'agent-orchestrator', 'agent-env.json'), JSON.stringify(other));
   const env = { XDG_CONFIG_HOME: config };
   const files = [[f.claude, other.CLAUDE_CONFIG_DIR].map((dir) => `${dir}/.credentials*`), [f.codex, other.CODEX_HOME].map((dir) => `${dir}/auth.json`)].flat();
-  const gemini = await f.start(run, 'cursor', { agent: 'gemini', env });
-  await f.finished(run, 'cursor');
-  const cursorRules = denies(argvOf(gemini));
-  for (const file of files) for (const tool of ['Read', 'Write']) assert.ok(cursorRules.includes(`${tool}(${file})`), `gemini ${tool}(${file})`);
+  const gemini = await f.start(run, 'antigravity', { agent: 'gemini', env });
+  await f.finished(run, 'antigravity');
+  const antigravityRules = denies(argvOf(gemini));
+  for (const file of files) for (const tool of ['Read', 'Write']) assert.ok(antigravityRules.includes(`${tool}(${file})`), `gemini ${tool}(${file})`);
   // Claude's absolute form starts with two slashes.
   const claude = await f.start(run, 'anthropic', { env });
   await f.finished(run, 'anthropic');

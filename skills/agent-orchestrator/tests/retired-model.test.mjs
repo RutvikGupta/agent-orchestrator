@@ -586,7 +586,7 @@ test('moving a --read-only or --no-edit retired task via steer or stop+start pre
   assert.equal(valueOf(neArgv, '--session'), 'sess-ne-stop');
 });
 
-test('pick and cost agree on resultless first attempts (including Gemini cursor model-effort ids) and cross-agent continuations', async (t) => {
+test('pick and cost agree on resultless first attempts (including Gemini Antigravity model-effort ids) and cross-agent continuations', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
 
@@ -611,7 +611,7 @@ test('pick and cost agree on resultless first attempts (including Gemini cursor 
     await f.finished(run, crashId);
     fs.unlinkSync(path.join(first.outDir, 'result.json'));
     if (agent === 'gemini') {
-      // Cursor events record combined `<model>-<effort>` id (`gemini-4-neon-high`).
+      // Antigravity events record combined `<model>-<effort>` id (`gemini-4-neon-high`).
       jsonl(path.join(first.outDir, 'events.jsonl'), [
         { type: 'system', subtype: 'init', model: 'gemini-4-neon-high' },
         { type: 'result', subtype: 'success', usage: { input_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } },

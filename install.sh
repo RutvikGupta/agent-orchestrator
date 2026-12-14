@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Links this checkout into place, for Claude Code, Codex and Cursor:
+# Links this checkout into place, for Claude Code and Codex:
 #   ~/.agents/skills/<skill>  and  ~/.claude/skills/<skill>  -> skills/<skill>
 #   ~/.claude/hooks/<hook>.sh, ~/.claude/agents/browser.md, ~/.claude/mcp/chrome-devtools.json
 # An existing file or folder in the way is moved to ~/.agents/backups/<timestamp>/ first.
-# All three hosts share the scripts in ~/.claude/hooks/. Merge the example settings
+# Both hosts share the scripts in ~/.claude/hooks/. Merge the example settings
 # under integrations/ into the hook configuration for each host you use.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")" && pwd)
@@ -22,7 +22,7 @@ link() { # link <target in repo> <path to create>
   echo "linked $path -> $target"
 }
 
-for skill in agent-orchestrator claude-delegate codex-delegate cursor-delegate; do
+for skill in agent-orchestrator claude-delegate codex-delegate antigravity-delegate; do
   link "$repo/skills/$skill" "$HOME/.agents/skills/$skill"
   [[ -L "$HOME/.claude/skills/$skill" ]] || link "$HOME/.agents/skills/$skill" "$HOME/.claude/skills/$skill"
 done
@@ -31,4 +31,4 @@ for hook in "$repo"/integrations/claude/hooks/*.sh; do
 done
 link "$repo/integrations/claude/agents/browser.md" "$HOME/.claude/agents/browser.md"
 link "$repo/integrations/claude/mcp/chrome-devtools.json" "$HOME/.claude/mcp/chrome-devtools.json"
-echo "done; merge the example settings under integrations/ into your Claude Code, Codex and Cursor settings"
+echo "done; merge the example settings under integrations/ into your Claude Code and Codex settings"
