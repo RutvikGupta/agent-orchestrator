@@ -9,7 +9,7 @@ function rollout(f, id, events, extra = {}) {
   const timestamp = new Date().toISOString();
   return jsonl(path.join(f.codex, 'sessions', ...timestamp.slice(0, 10).split('-'), `rollout-${id}.jsonl`), [
     { timestamp, type: 'session_meta', payload: { id, timestamp, cwd: f.repo, ...extra } },
-    { timestamp, type: 'turn_context', payload: { turn_id: id, model: 'gpt-6.1-sol', effort: 'high' } },
+    { timestamp, type: 'turn_context', payload: { turn_id: id, model: 'test-model', effort: 'high' } },
     ...events.map((payload) => ({ timestamp, type: 'event_msg', payload })),
   ]);
 }
@@ -64,14 +64,14 @@ test('native Codex trees preserve running, finished, interrupted, decision and a
   const section = (await board.json('/api/state'))[0];
   const rows = new Map(section.tasks.map((row) => [row.id, row]));
   assert.equal(rows.get('main').state, 'running');
-  assert.match(rows.get('main').modelLabel, /6.1-sol high/);
+  assert.match(rows.get('main').modelLabel, /test-model high/);
   // The old CLI reports idle for both completed and interrupted Codex children.
   for (const [id, state] of [['running', 'running'], ['finished', 'idle'], ['interrupted', 'idle'], ['decision', 'needs-decision']]) {
     const row = rows.get(id);
     assert.equal(row.state, state);
     assert.equal(row.session, id);
     assert.deepEqual([row.tokensIn, row.tokensCached, row.tokensOut], [100, 20, 10]);
-    assert.match(row.modelLabel, /6.1-sol high/);
+    assert.match(row.modelLabel, /test-model high/);
     const log = await board.json(`/api/transcript?file=${encodeURIComponent(row.outDir)}`);
     assert.ok(log.events.length, `log for native ${id}`);
     if (id === 'interrupted') assert.ok(log.events.some((event) => event.text.includes('interrupted by the user')));

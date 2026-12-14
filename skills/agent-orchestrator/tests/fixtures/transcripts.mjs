@@ -37,7 +37,7 @@ export function codexTranscript(f) {
   const date = timestamp.slice(0, 10).replaceAll('-', '/');
   return jsonl(path.join(f.codex, 'sessions', date, `rollout-${id}.jsonl`), [
     { type: 'session_meta', timestamp, payload: { id, timestamp, cwd: f.repo } },
-    { type: 'turn_context', timestamp, payload: { turn_id: id, cwd: f.repo, model: 'gpt-6.1-sol', effort: 'medium' } },
+    { type: 'turn_context', timestamp, payload: { turn_id: id, cwd: f.repo, model: 'test-model', effort: 'medium' } },
     { type: 'event_msg', timestamp, payload: { type: 'item_completed', item: {
       type: 'UserMessage', content: [{ type: 'input_text', text: 'Read a fixture.' }],
     } } },

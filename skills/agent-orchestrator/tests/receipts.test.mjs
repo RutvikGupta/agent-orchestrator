@@ -613,7 +613,7 @@ const agentRow = (extra = {}) => ({ key: 'r~work~standards-review', id: 'standar
 const transcriptUrl = (file) => `api/transcript?file=${encodeURIComponent(file)}`;
 const CLAUDE_FILE = '/home/user/.claude/projects/p/one.jsonl';
 const CODEX_FILE = '/home/user/.codex/sessions/rollout-two.jsonl';
-const codexRow = (extra = {}) => agentRow({ key: 'r~work~codex-review', id: 'codex-review', agent: 'codex', kind: 'codex exec', model: 'gpt-6.1-sol', modelLabel: '6.1-sol', state: 'completed', outDir: CODEX_FILE,
+const codexRow = (extra = {}) => agentRow({ key: 'r~work~codex-review', id: 'codex-review', agent: 'codex', kind: 'codex exec', model: 'test-model', modelLabel: 'test-model', state: 'completed', outDir: CODEX_FILE,
   lastActiveMs: 500, session: 'two', tokensIn: 40, tokensCached: 0, tokensOut: 10, now: '$ git diff', ...extra });
 const choose = (context, row) => { context.sel = `s/${row.key}`; context.lastDetail = ''; return context.detail(); };
 
@@ -634,7 +634,7 @@ test('the task\'s details list its agents in one line that links to their rows, 
   const line = classed(panel.children, 'ctx').find((n) => textOf(n).startsWith('Agents it started'));
   assert.ok(line, 'one line lists the agents');
   const links = classed(line, 'agentlink');
-  assert.deepEqual(links.map(textOf), ['claude -p · claude-opus-5-5 · running', 'codex exec · gpt-6.1-sol · completed']);
+  assert.deepEqual(links.map(textOf), ['claude -p · claude-opus-5-5 · running', 'codex exec · test-model · completed']);
   assert.deepEqual(links.map((l) => l.attrs['data-key']), ['s/r~work~standards-review', 's/r~work~codex-review']);
   links[1].attrs.onclick();
   assert.deepEqual(revealed, ['s/r~work~codex-review'], 'a link goes to its row');
