@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Remote agent rows for command tasks: a command can print `orch-remote: <JSON>` marker lines on
+  stdout (`where`, `agent`, `model`, `effort`, `tier`, `state`, `steps`, `tokensIn`, `tokensOut`,
+  `cachedIn`, `elapsedMs`, `activity`, `run`, `task`). `command-relay.mjs` stores the newest valid
+  marker atomically as `remote.json` without counting marker lines as output steps, and `status`,
+  `wait`, `result`, `cost` and the dashboard show the remote model label with ` (<where>)`, steps,
+  tokens, cost (counted once in totals), `<where> · <activity>` and a `remote` JSON field while
+  keeping `agent: "command"` and the command's own exit state. Added `$ORCH remote-follow` to poll
+  a remote `status --json` command, optionally mirror its `events.jsonl` stream with `--events`
+  (and `$ORCH log RUN TASK --events-after N`, capped at 500 lines or 1 MB per poll, resumed by
+  offset with no duplicates and holding back truncated last lines) so `log` and the dashboard's
+  event view show remote thinking, text and tool calls marked with `<where>` without
+  double-counting steps or tokens, and fall through to a final wait command; updated
+  `references/vm.md` step 5 to use it.
+
 - Gemini tasks now run through Antigravity (`agy`). Rerun `install.sh` to link
   `antigravity-delegate`. Earlier runs remain readable. Start a fresh task for older sessions.
   Sandboxed terminal commands have no network by default. Step counts can appear before completion.

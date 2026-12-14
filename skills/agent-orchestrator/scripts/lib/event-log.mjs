@@ -8,12 +8,14 @@ import { claudeTool, subagentEvent } from "./claude.mjs";
 import { eventShape } from "./events.mjs";
 import { REPLY_PREFIX, readInbox, readReplies } from "./inbox.mjs";
 import { compact, formatElapsed, relPath, shortText, unwrapShell } from "./format.mjs";
+import { REMOTE_WHERE, readRemote } from "./remote.mjs";
 import { attemptAgent, taskDir } from "./runs.mjs";
 import { tailText } from "./util.mjs";
 
 // Codex's events have their own shape; Claude's, Gemini's (the antigravity-delegate relay writes Claude's
 // shape) and a command task's take the stream-json branch below (eventShape).
 function eventText(agent, e, cwd) {
+  if (!e || typeof e !== "object" || Array.isArray(e)) return null;
   if (eventShape(agent) === "codex") {
     if (e.type === "thread.started") return ["session", `started thread ${e.thread_id}`];
     if (e.type === "turn.completed") {
@@ -22,18 +24,18 @@ function eventText(agent, e, cwd) {
     }
     if (e.type === "turn.failed" || e.type === "error") return ["error", e.error?.message || e.message || "error"];
     if (e.type === "item.started" && e.item?.type === "command_execution") return ["tool", `$ ${unwrapShell(e.item.command)}`];
-    if (e.type !== "item.completed" || !e.item) return null;
+    if (e.type !== "item.completed" || !e.item || typeof e.item !== "object") return null;
     const it = e.item;
     if (it.type === "command_execution") {
       const out = String(it.aggregated_output ?? "").trim();
       return out || it.exit_code ? ["output", `${out}${it.exit_code ? `${out ? "\n" : ""}(exit ${it.exit_code})` : ""}`] : null;
     }
-    if (it.type === "file_change") return ["edit", (it.changes || []).map((c) => `${c.kind || "change"} ${relPath(c.path, cwd)}`).join(", ")];
+    if (it.type === "file_change") return ["edit", (Array.isArray(it.changes) ? it.changes : []).filter((c) => c && typeof c === "object").map((c) => `${c.kind || "change"} ${relPath(c.path, cwd)}`).join(", ")];
     if (it.type === "agent_message") return ["says", it.text || ""];
     if (it.type === "reasoning") return ["thinking", it.text || ""];
     if (it.type === "web_search") return ["tool", `search ${it.query || ""}`];
     if (it.type === "mcp_tool_call") return ["tool", `${it.server}.${it.tool}`];
-    if (it.type === "todo_list") return ["plan", (it.items || []).map((i) => `${i.completed ? "✓" : "·"} ${i.text}`).join("  ")];
+    if (it.type === "todo_list") return ["plan", (Array.isArray(it.items) ? it.items : []).filter((i) => i && typeof i === "object").map((i) => `${i.completed ? "✓" : "·"} ${i.text}`).join("  ")];
     if (it.type === "error") return ["error", it.message || ""];
     return null;
   }
@@ -41,23 +43,24 @@ function eventText(agent, e, cwd) {
   if (e.type === "result") {
     return ["usage", `done: ${e.subtype} · ${e.num_turns ?? "?"} turns`];
   }
-  if (e.type === "assistant" && e.message) {
+  if (e.type === "assistant" && Array.isArray(e.message?.content)) {
     const parts = [];
-    for (const b of e.message.content || []) {
-      if (b.type === "tool_use") parts.push(["tool", claudeTool(b.name, b.input || {}, cwd, 0)]);
-      else if (b.type === "text" && b.text?.trim()) parts.push(["says", b.text]);
-      else if (b.type === "thinking" && b.thinking?.trim()) parts.push(["thinking", b.thinking]);
+    for (const b of e.message.content) {
+      if (!b || typeof b !== "object") continue;
+      if (b.type === "tool_use") parts.push(["tool", claudeTool(b.name, b.input && typeof b.input === "object" ? b.input : {}, cwd, 0)]);
+      else if (b.type === "text" && typeof b.text === "string" && b.text.trim()) parts.push(["says", b.text]);
+      else if (b.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim()) parts.push(["thinking", b.thinking]);
     }
     return parts.length ? parts : null;
   }
   if (e.type === "user" && typeof e.message?.content === "string") return e.isMeta ? null : ["user", e.message.content];
   if (e.type === "user" && Array.isArray(e.message?.content)) {
-    const r = e.message.content.find((b) => b.type === "tool_result");
+    const r = e.message.content.find((b) => b?.type === "tool_result");
     if (!r) {
-      const text = e.isMeta ? "" : e.message.content.map((b) => (b.type === "text" ? b.text : "")).join("\n").trim();
+      const text = e.isMeta ? "" : e.message.content.map((b) => (b?.type === "text" && typeof b.text === "string" ? b.text : "")).join("\n").trim();
       return text ? ["user", text] : null;
     }
-    const body = Array.isArray(r.content) ? r.content.map((c) => c.text || "").join(" ") : String(r.content ?? "");
+    const body = Array.isArray(r.content) ? r.content.map((c) => c?.text || "").join(" ") : String(r.content ?? "");
     return [r.is_error ? "error" : "output", body];
   }
   return null;
@@ -135,15 +138,20 @@ export function transcriptLog(file, codex, limit) {
     } catch {
       continue;
     }
+    if (!e || typeof e !== "object" || Array.isArray(e)) continue;
     let r;
-    if (codex) {
-      const p = e.payload || {};
-      turn = p.turn_id || p.internal_chat_message_metadata_passthrough?.turn_id || turn;
-      if (e.type === "turn_context" && p.cwd) cwd = p.cwd;
-      if (!turn || (own && turn < own)) continue;
-      r = codexRolloutText(e, cwd);
-    } else {
-      r = eventText("claude", e, e.cwd || null);
+    try {
+      if (codex) {
+        const p = e.payload || {};
+        turn = p.turn_id || p.internal_chat_message_metadata_passthrough?.turn_id || turn;
+        if (e.type === "turn_context" && p.cwd) cwd = p.cwd;
+        if (!turn || (own && turn < own)) continue;
+        r = codexRolloutText(e, cwd);
+      } else {
+        r = eventText("claude", e, e.cwd || null);
+      }
+    } catch {
+      continue;
     }
     if (!r) continue;
     for (const [kind, body] of Array.isArray(r[0]) ? r : [r]) if (String(body).trim()) out.push({ kind, text: String(body).slice(0, 4000) });
@@ -237,9 +245,14 @@ export function transcriptPrompts(file, codex) {
   return entry.prompts;
 }
 
+const CODEX_EVENT_TYPES = new Set(["thread.started", "turn.completed", "turn.failed", "item.started", "item.completed"]);
+
 export function eventLog(run, task, attempt, limit) {
-  const file = path.join(taskDir(run, task.id), `attempt-${attempt}`, "events.jsonl");
+  const attemptDir = path.join(taskDir(run, task.id), `attempt-${attempt}`);
+  const file = path.join(attemptDir, "events.jsonl");
   const text = tailText(file);
+  const baseAgent = attemptAgent(task, attempt);
+  const remoteMarker = baseAgent === "command" ? readRemote(attemptDir) : null;
   // Messages to the agent go in the log at the size it had when each was sent, and again where the
   // agent read it: the stream itself never records them.
   const marks = [];
@@ -279,13 +292,28 @@ export function eventLog(run, task, attempt, limit) {
     } catch {
       continue;
     }
-    const r = eventText(attemptAgent(task, attempt), e, task.cd);
+    if (!e || typeof e !== "object" || Array.isArray(e)) continue;
+    const remoteMeta = e?.orch_remote && typeof e.orch_remote === "object" ? e.orch_remote : null;
+    const remoteWhere = typeof remoteMeta?.where === "string" && REMOTE_WHERE.test(remoteMeta.where) ? remoteMeta.where : null;
+    const lineAgent = remoteMeta?.agent
+      || (remoteWhere ? remoteMarker?.agent : null)
+      || (remoteWhere && CODEX_EVENT_TYPES.has(e?.type) ? "codex" : null)
+      || baseAgent;
+    let r;
+    try {
+      r = eventText(lineAgent, e, task.cd);
+    } catch {
+      continue;
+    }
     if (!r) continue;
     for (const [kind, body] of Array.isArray(r[0]) ? r : [r]) {
       const said = String(body);
       // An agent without a shell answers the user in a message that starts with REPLY_PREFIX.
-      if (kind === "says" && said.trimStart().startsWith(REPLY_PREFIX)) out.push({ kind: "reply", text: said.trimStart().slice(REPLY_PREFIX.length).trim().slice(0, 4000) });
-      else out.push({ kind, text: said.slice(0, 4000) });
+      const entry = kind === "says" && said.trimStart().startsWith(REPLY_PREFIX)
+        ? { kind: "reply", text: said.trimStart().slice(REPLY_PREFIX.length).trim().slice(0, 4000) }
+        : { kind, text: said.slice(0, 4000) };
+      if (remoteWhere) entry.remote = remoteWhere;
+      out.push(entry);
     }
   }
   flush(Infinity);

@@ -12,6 +12,8 @@ import { stopResume } from "../steer.mjs";
 import { guard, ownershipOf, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
+import { eventLog } from "../event-log.mjs";
+import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter, stripControlChars } from "../remote.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
 import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, tail } from "../util.mjs";
@@ -135,7 +137,7 @@ export function cmdResult(args) {
     `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`,
     d.why ? `why: ${d.why}` : null,
     `cd: ${d.cd}${d.branch ? `  [branch ${d.branch}]` : ""}`,
-    `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.model ? ` · model ${d.model}${d.persistent ? " (persistent)" : ""}` : ""}`,
+    `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.remote ? ` · model ${d.modelLabel}` : d.model ? ` · model ${d.model}${d.persistent ? " (persistent)" : ""}` : ""}`,
     d.legacyGemini && session ? `session: ${session}  (older Gemini conversation, start a fresh Antigravity task)` :
       session ? `session: ${session}  (resume with: start ... -- --session ${session})` : null,
     d.modeHint ? `hint: ${d.modeHint.line}` : null,
@@ -161,10 +163,25 @@ export function cmdLog(args) {
   const id = validTask(args._[1]);
   const task = loadTask(run, id) || die(`no task ${id} in run ${run.id}`);
   if (!task.outDir) die(`task ${id} has not started`);
+  if (args["events-after"] !== undefined) {
+    const after = Number(args["events-after"]);
+    if (!Number.isInteger(after) || after < 0) die("--events-after must be a non-negative integer", 2);
+    const maxLines = args.lines !== undefined ? Number(args.lines) : REMOTE_EVENTS_MAX_LINES;
+    if (!Number.isInteger(maxLines) || maxLines < 1) die("--lines must be a positive integer", 2);
+    process.stdout.write(readEventsAfter(path.join(task.outDir, "events.jsonl"), after, Math.min(maxLines, REMOTE_EVENTS_MAX_LINES), REMOTE_EVENTS_MAX_BYTES));
+    return;
+  }
   const n = Number(args.lines || 40);
   const parts = [`== relay.log`, tail(path.join(task.outDir, "relay.log"), n)];
   const stderr = path.join(task.outDir, "stderr.txt");
   if (fs.existsSync(stderr)) parts.push(`== stderr.txt`, tail(stderr, n));
+  if (attemptAgent(task, task.attempt) === COMMAND_AGENT) {
+    const remoteEvents = eventLog(run, task, task.attempt, n).filter((e) => e.remote);
+    if (remoteEvents.length) {
+      const where = remoteEvents[remoteEvents.length - 1].remote;
+      parts.push(`== remote events (${where})`, remoteEvents.map((e) => `[${e.remote} · ${e.kind}] ${stripControlChars(e.text, { keepNewlines: true })}`).join("\n"));
+    }
+  }
   process.stdout.write(`${parts.join("\n")}\n`);
 }
 

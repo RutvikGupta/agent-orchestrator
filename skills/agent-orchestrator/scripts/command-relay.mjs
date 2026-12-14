@@ -32,6 +32,7 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { appendExternalRecord, headlessKind, externalLauncher, externalAgentLabel, isOwnCodexRollout, GRACE_MS, endGroup, processStart, readGroup, writeGroup } from "./lib/command-group.mjs";
+import { MAX_REMOTE_EVENT_LINE, REMOTE_EVENT_PREFIX, parseRemoteEvent, parseRemoteMarker, writeRemote } from "./lib/remote.mjs";
 
 const SCHEMA = "orch-command.result.v1";
 const TAIL_LINES = 40; // lines of output kept as the final message
@@ -416,12 +417,52 @@ function writeResult(fields) {
 // its first KEEP_RAW characters (`head`) and its full `length`. `carry` holds the last characters
 // read, one fewer than the --done marker has, so a marker split between two reads is still found.
 // `batch` holds the lines not yet written as an event, the first of them line `batchFirst`.
+function loadRemoteSeq() {
+  const seen = new Map();
+  try {
+    for (const line of fs.readFileSync(eventsPath, "utf8").split("\n")) {
+      if (!line.includes('"orch_remote"')) continue;
+      try {
+        const meta = JSON.parse(line)?.orch_remote;
+        if (meta && Number.isInteger(meta.seq)) {
+          const key = meta.stream || meta.where;
+          if (key) seen.set(key, Math.max(seen.get(key) ?? -1, meta.seq));
+        }
+      } catch {}
+    }
+  } catch {}
+  return seen;
+}
+
 const output = {
   offset: 0, decoder: new StringDecoder("utf8"), buf: Buffer.alloc(READ_CHUNK),
   lines: 0, tail: [], doneSeen: false, carry: "",
   head: "", length: 0,
   batch: [], batchChars: 0, batchFirst: 1, batchTruncated: 0,
+  remote: null, remoteDirty: false, remoteSeq: loadRemoteSeq(),
 };
+
+function writeRemoteEvent(wrapper) {
+  if (wrapper.seq !== undefined) {
+    const key = wrapper.stream || wrapper.where;
+    const prev = output.remoteSeq.get(key) ?? -1;
+    if (wrapper.seq <= prev) return;
+    output.remoteSeq.set(key, wrapper.seq);
+  }
+  flushBatch();
+  const meta = {
+    where: wrapper.where,
+    ...(wrapper.agent ? { agent: wrapper.agent } : {}),
+    ...(wrapper.seq !== undefined ? { seq: wrapper.seq } : {}),
+    ...(wrapper.stream ? { stream: wrapper.stream } : {}),
+  };
+  const record = {
+    ...wrapper.event,
+    ...(wrapper.event.timestamp ? {} : { timestamp: new Date().toISOString() }),
+    orch_remote: meta,
+  };
+  fs.appendFileSync(eventsPath, `${JSON.stringify(record)}\n`);
+}
 
 function flushBatch() {
   if (!output.batch.length) return;
@@ -435,9 +476,31 @@ function flushBatch() {
 }
 
 // The line being read is complete: keep it in the tail and the next event, cut to MAX_LINE.
+// Valid `orch-remote:` lines update the attempt's remote marker, and valid `orch-remote-event:`
+// lines mirror remote agent events into events.jsonl; neither counts as ordinary command output.
 function endLine() {
   const cleaned = clean(output.head);
+  const eventCut = output.length > MAX_REMOTE_EVENT_LINE || cleaned.length > MAX_REMOTE_EVENT_LINE;
+  const remoteEvent = !eventCut ? parseRemoteEvent(cleaned) : null;
+  if (remoteEvent) {
+    output.head = "";
+    output.length = 0;
+    try {
+      writeRemoteEvent(remoteEvent);
+    } catch {
+      // Recording a remote event never fails the command task.
+    }
+    return;
+  }
   const cut = output.length > KEEP_RAW || cleaned.length > MAX_LINE;
+  const marker = !cut ? parseRemoteMarker(cleaned) : null;
+  if (marker) {
+    output.head = "";
+    output.length = 0;
+    output.remote = marker;
+    output.remoteDirty = true;
+    return;
+  }
   const line = cut ? `${cleaned.slice(0, MAX_LINE)} … [truncated: the line has ${output.length} characters; relay.log has it whole]` : cleaned;
   output.head = "";
   output.length = 0;
@@ -462,7 +525,10 @@ function feed(text) {
     const nl = text.indexOf("\n", at);
     const end = nl === -1 ? text.length : nl;
     output.length += end - at;
-    if (output.head.length < KEEP_RAW) output.head += text.slice(at, Math.min(end, at + KEEP_RAW - output.head.length));
+    const isRemoteEvent = output.head.startsWith(REMOTE_EVENT_PREFIX)
+      || (output.head.length < REMOTE_EVENT_PREFIX.length && (output.head + text.slice(at, Math.min(end, at + REMOTE_EVENT_PREFIX.length))).startsWith(REMOTE_EVENT_PREFIX));
+    const cap = isRemoteEvent ? MAX_REMOTE_EVENT_LINE : KEEP_RAW;
+    if (output.head.length < cap) output.head += text.slice(at, Math.min(end, at + cap - output.head.length));
     if (nl === -1) break;
     endLine();
     at = nl + 1;
@@ -492,6 +558,14 @@ function readOutput(final = false) {
     if (output.length) endLine();
   }
   flushBatch();
+  if (output.remoteDirty) {
+    output.remoteDirty = false;
+    try {
+      writeRemote(outDir, output.remote);
+    } catch {
+      // Recording a remote marker never fails the command task.
+    }
+  }
 }
 
 let child = null;
@@ -614,7 +688,7 @@ let log;
 try {
   log = fs.openSync(logPath, "a");
   output.offset = fs.fstatSync(log).size;
-  child = spawn(opts.command[0], opts.command.slice(1), { cwd, env: process.env, stdio: ["ignore", log, log], detached: true });
+  child = spawn(opts.command[0], opts.command.slice(1), { cwd, env: { ...process.env, AGENT_ORCH_ATTEMPT_DIR: outDir }, stdio: ["ignore", log, log], detached: true });
 } catch (error) {
   settle({ error });
 } finally {

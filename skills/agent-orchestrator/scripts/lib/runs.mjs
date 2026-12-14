@@ -15,6 +15,7 @@ import { attemptCost, attemptModel } from "./cost.mjs";
 import { commandRuns, newSummary, shellNow, summarizeEvents, summarizeRollout } from "./events.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
 import { COMMAND_AGENT, modelLabel } from "./policy.mjs";
+import { REMOTE_FILE, readRemote, remoteCost, remoteModelLabel, remoteNow } from "./remote.mjs";
 import { die, readJson, tailText, writeJson } from "./util.mjs";
 
 export function resolveRunDir(ref) {
@@ -873,7 +874,7 @@ function briefBytes(dir) {
 function attemptsOf(task, seen, row) {
   const current = task.attempt || 0;
   const sessions = [];
-  const list = seen.map(({ dir, agent, summary, tokens }, i) => {
+  const list = seen.map(({ dir, agent, summary, tokens, remote }, i) => {
     const n = i + 1;
     const now = n === current;
     const r = now ? null : attemptResult(dir);
@@ -911,7 +912,7 @@ function attemptsOf(task, seen, row) {
       failedCheck: now ? Boolean(row.report?.checks?.some((c) => c?.result === "fail")) : Boolean(r?.failedCheck),
       reason: attemptReasonOf(task, n),
       agent,
-      model: now ? row.model : r?.model || summary.model || task.attemptModels?.[n] || null,
+      model: now ? row.model : r?.model || remote?.model || summary.model || task.attemptModels?.[n] || null,
       startedAt,
       finishedAt,
       durationMs: Number.isFinite(durationMs) ? Math.max(0, durationMs) : null,
@@ -941,11 +942,14 @@ function taskStatus(task) {
 }
 
 function eventTime(task) {
-  try {
-    return fs.statSync(path.join(task.outDir, "events.jsonl")).mtimeMs;
-  } catch {
-    return task.startedAt ? Date.parse(task.startedAt) : null;
+  if (!task.outDir) return task.startedAt ? Date.parse(task.startedAt) : null;
+  let latest = 0;
+  for (const name of ["events.jsonl", REMOTE_FILE]) {
+    try {
+      latest = Math.max(latest, fs.statSync(path.join(task.outDir, name)).mtimeMs);
+    } catch {}
   }
+  return latest || (task.startedAt ? Date.parse(task.startedAt) : null);
 }
 
 function activityTime(task, result, running, lastEventMs) {
@@ -999,8 +1003,30 @@ export function describe(run, task, status = taskStatus(task)) {
   const attempts = attemptDirs(run, task);
   const seen = []; // each attempt's summary and tokens, for its line in `attempts`
   const byThread = new Map(); // Codex thread id -> tokens already counted for it
+  let remote = null;
   for (const [i, { dir, agent }] of attempts.entries()) {
     const s = summarizeEvents(agent, path.join(dir, "events.jsonl"), task.cd);
+    if (agent === COMMAND_AGENT) {
+      const attemptRemote = readRemote(dir);
+      const isCurrent = i === attempts.length - 1;
+      const t = attemptRemote
+        ? { input: attemptRemote.tokensIn || 0, cached: attemptRemote.cachedIn || 0, output: attemptRemote.tokensOut || 0 }
+        : s.tokens;
+      if (isCurrent && attemptRemote) {
+        remote = attemptRemote;
+        tokens.input += t.input;
+        tokens.cached += t.cached;
+        tokens.output += t.output;
+        const cost = remoteCost(attemptRemote);
+        if (cost) {
+          costUsd = (costUsd || 0) + cost.usd;
+          if (!cost.exact) costExact = false;
+        } else if (t.input || t.output) costExact = false;
+      }
+      current = s;
+      seen.push({ dir, agent, summary: s, tokens: t, remote: attemptRemote });
+      continue;
+    }
     let t = s.tokens;
     // `codex exec --json` reports usage only when a turn ends; while one runs, the thread's own
     // rollout has the live count (less what earlier attempts on the same thread already counted).
@@ -1066,15 +1092,19 @@ export function describe(run, task, status = taskStatus(task)) {
   } : null;
   const reportedTurn = liveTurn && receipt ? { ...receipt, message: liveTurn.message, path: reportedPath(task.outDir, liveTurn.message) } : null;
   if (reportedTurn) decisions = decisionsIn(reportedTurn.message);
+  const remoteActivity = command && remote ? remoteNow(remote) : null;
+  const shownElapsedMs = command && typeof remote?.elapsedMs === "number" ? remote.elapsedMs : elapsedMs;
   let now;
-  const activity = command ? progress?.line || `$ ${shortText(commandText(task.command), 200)}` : current.activity || "starting";
+  const activity = command ? remoteActivity || progress?.line || `$ ${shortText(commandText(task.command), 200)}` : current.activity || "starting";
   if (reportedTurn) now = `reported · ${idleText(idle)}`;
   else if (running) now = `${task.persistent ? "persistent · " : ""}${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${idle ? idleText(idle) : activity}`;
   else if (interrupting) now = "interrupted to deliver a message: resuming its session";
   else if (decisions) now = firstLine(`asks: ${decisions.join(" · ")}`);
   else if (parked) now = parkedNow(parked);
   else if (state === "stopped") now = `stopped${task.stoppedBy ? ` by ${stopperText(task.stoppedBy)}` : ""}`;
-  else if (result && command) now = commandOutcome(result) || "(no output)";
+  else if (result && command) now = remoteActivity
+    ? (result.status === "completed" || !result.error ? remoteActivity : shortText(`${result.error} · ${remoteActivity}`, 300))
+    : commandOutcome(result) || "(no output)";
   else if (result) now = firstLine(result.finalMessage) || current.error || "(empty final message)";
   else now = state === "closed" ? "closed before it started" : state === "prepared" ? "worktree ready" : "relay exited without a result; see log";
   // A coordinator whose launcher took its job back (`takeover`) has ended for good.
@@ -1093,23 +1123,24 @@ export function describe(run, task, status = taskStatus(task)) {
       : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && task.agent !== "gemini" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}`,
     state,
     attempt: task.attempt || 0,
-    elapsed: task.pid ? formatElapsed(elapsedMs) : "-",
-    steps: task.pid ? (command ? progress?.lines || result?.lines || 0 : current.steps) : "-",
+    elapsed: task.pid ? formatElapsed(shownElapsedMs) : "-",
+    steps: task.pid ? (command ? (typeof remote?.steps === "number" ? remote.steps : progress?.lines || result?.lines || 0) : current.steps) : "-",
     tokensIn: tokens.input,
     tokensCached: tokens.cached,
     tokensOut: tokens.output,
     tokensExact: exact,
     costUsd,
     costExact: costUsd === null ? null : costExact,
-    model: task.model || result?.model || current.model || null,
-    effort: task.effort || null,
+    model: task.model || remote?.model || result?.model || current.model || null,
+    effort: task.effort || remote?.effort || null,
     tier: task.tier || null,
     ...(task.persistent ? { persistent: true } : {}),
     ...(task.coordinator ? { coordinator: true } : {}),
     ...(task.takenOver ? { takenOver: task.takenOver } : {}),
     startedAt: task.startedAt || null,
     lastActiveMs,
-    modelLabel: modelLabel(task),
+    modelLabel: command && remote ? remoteModelLabel(remote, modelLabel) : modelLabel(task),
+    ...(command && remote ? { remote } : {}),
     why: task.why || null,
     session: result?.threadId || result?.sessionId || current.sessionId || null,
     // A command often prints nothing while an agent it started works, so it is never flagged

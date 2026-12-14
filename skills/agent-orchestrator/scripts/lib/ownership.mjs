@@ -39,7 +39,7 @@ export const DASHBOARD_CALLER = Object.freeze({ kind: "user", via: "dashboard", 
 export const OPEN_COMMANDS = new Set([
   "status", "wait", "result", "log", "recover", "agents", "stats", "cost", "pick", "lesson", "runs", "watch", "nap",
   "new", "ask", "tell", "heavy", "reclaim", "dashboard", "skill", "model", "questions",
-  "park-until",
+  "park-until", "remote-follow",
 ]);
 // The guarded commands. `self`: the command checks ownership itself, so its refusal names what it
 // would change; orch.mjs checks the others on their RUN argument before they run (gateCommand).

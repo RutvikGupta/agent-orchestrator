@@ -22,6 +22,7 @@ import { cmdAsk } from "./lib/commands/ask.mjs";
 import { cmdBrief } from "./lib/commands/brief.mjs";
 import { cmdInbox, cmdNap, cmdReply, cmdSend, cmdSteer } from "./lib/commands/inbox.mjs";
 import { cmdParkUntil } from "./lib/commands/park-until.mjs";
+import { cmdRemoteFollow } from "./lib/commands/remote-follow.mjs";
 import { cmdLesson } from "./lib/commands/lessons.mjs";
 import { cmdDashboard } from "./lib/commands/dashboard.mjs";
 import { cmdAccept, cmdDispatch, cmdIntegrate, cmdPlan, cmdRecover, cmdResolve } from "./lib/commands/lifecycle.mjs";
@@ -163,7 +164,19 @@ Usage: node orch.mjs <command> [args] [--json]
                                   latest line, and its result the last 40 lines. It has no session:
                                   "start" again runs the command again (the same one, unless a new
                                   one follows "--"). stop, close, wait and the finish notice work as
-                                  for an agent; accept takes it as a read-only task
+                                  for an agent; accept takes it as a read-only task. A command that
+                                  prints "orch-remote: <JSON>" lines shows as that remote agent
+  remote-follow --where LABEL [--task TASK] [--every DUR] [--state FILE] -- STATUS_CMD...
+        [--events EVENTS_CMD...] --then FINAL_CMD...
+                                  Poll a remote orchestrator's status --json command every --every
+                                  (default 30s), pick TASK (default main) and print an orch-remote:
+                                  marker line per poll. With --events, also poll EVENTS_CMD
+                                  ({offset} = 0-based line count, {line} = 1-based, or appended)
+                                  and emit orch-remote-event: lines (capped at 500 lines or 1 MB
+                                  per poll; offset persisted to avoid duplicates on restart). Stops
+                                  polling once the remote task is no longer running, or after 3
+                                  status poll failures in a row, then runs FINAL_CMD and exits with
+                                  its exit code. Run as a command task
   status RUN                     Every task: state, steps, current activity, tokens; also
                                   the sub-agents that the launching session started with its
                                   host's own tool (Claude Code's Agent tool, Codex's spawn_agent).
@@ -355,7 +368,11 @@ Usage: node orch.mjs <command> [args] [--json]
   lesson (RUN | --repo DIR) [TEXT] [--evidence TEXT] [--list]
                                   Record a verified lesson for the repository, which every later
                                   brief includes; --list prints them
-  log RUN TASK [--lines N]        Tail of the relay's combined output
+  log RUN TASK [--lines N] [--events-after N]
+                                  Tail of the relay's combined output (plus mirrored remote events
+                                  when present). With --events-after N, print complete lines of the
+                                  current attempt's events.jsonl after 0-based line N (capped at
+                                  500 lines or 1 MB)
   stop RUN TASK                   Terminate a running task, then every running task below it (the runs
                                   it created, and theirs); each reads "stopped"
   close RUN TASK... | close RUN --all
@@ -454,7 +471,7 @@ const specs = {
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
   wait: { value: ["timeout"], bool: ["any", "all", "notes"] },
   result: {},
-  log: { value: ["lines"] },
+  log: { value: ["lines", "events-after"] },
   stop: { bool: ["adopt"] },
   close: { bool: ["all", "adopt"] },
   takeover: {},
@@ -470,6 +487,7 @@ const specs = {
   send: { value: ["file"], bool: ["steer", "adopt"] },
   nap: {},
   "park-until": { value: ["every", "for", "why"], multi: ["pid"] },
+  "remote-follow": { value: ["where", "task", "every", "state"] },
   heavy: { value: ["label"] },
   reclaim: { bool: ["dry-run"] },
   steer: { bool: ["adopt"] },
@@ -522,6 +540,7 @@ const handlers = {
   tell: cmdTell,
   nap: cmdNap,
   "park-until": cmdParkUntil,
+  "remote-follow": cmdRemoteFollow,
   heavy: cmdHeavy,
   reclaim: cmdReclaim,
   steer: cmdSteer,

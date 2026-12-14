@@ -98,6 +98,7 @@ dt{color:var(--muted)}dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.45 var(--mono);margin:0}
 .final{border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--card);max-height:320px;overflow:auto}
 .ev{display:grid;grid-template-columns:72px 1fr;gap:8px;padding:3px 0;border-top:1px solid var(--line)}
+.ev.remote{grid-template-columns:minmax(72px,max-content) 1fr}
 .ev .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.03em;padding-top:1px}
 .ev.error .k,.ev.error pre{color:var(--bad)}.ev.output pre{color:var(--muted)}
 .ev.thinking pre{color:var(--muted);font-style:italic}

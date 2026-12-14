@@ -11,12 +11,13 @@ import { sharedModelEffort } from "./policy.mjs";
 import { listRuns, listTasks, shownName } from "./runs.mjs";
 
 export function totals(tasks) {
-  const t = { running: 0, finished: 0, tokensIn: 0, tokensOut: 0, exact: true };
+  const t = { running: 0, finished: 0, tokensIn: 0, tokensOut: 0, costUsd: null, exact: true };
   for (const task of tasks) {
     if (task.state === "running") t.running += 1;
     else if (!["prepared", "closed"].includes(task.state)) t.finished += 1;
     t.tokensIn += task.tokensIn;
     t.tokensOut += task.tokensOut;
+    if (typeof task.costUsd === "number" && Number.isFinite(task.costUsd)) t.costUsd = (t.costUsd || 0) + task.costUsd;
     if (!task.tokensExact) t.exact = false;
   }
   return t;
