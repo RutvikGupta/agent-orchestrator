@@ -215,7 +215,7 @@ test('nearest host wins over inherited CODEX_THREAD_ID, CODEX_SESSION_ID and CLA
   await f.ready(task);
   hosts.run('agy', { ...polluted, PATH: `${badPs}:${f.env.PATH}` }, ['close', nestedInCodex.id, 'work'], { code: 4 });
   assert.ok(alive(task.pid), 'conflicting session ids with failing ps must not stop the task');
-  f.release(task);
+  hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: agyConv }, ['close', nestedInCodex.id, 'work']);
 });
 
 test('delegated tasks (including delegated gemini tasks inside agy) keep AGENT_ORCH_* identity', async (t) => {
@@ -345,7 +345,7 @@ test('dashboard userEnv clears ANTIGRAVITY_CONVERSATION_ID and CODEX_SESSION_ID 
   assert.equal(sent.status, 200, sent.text);
   const notices = JSON.parse(hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: conv }, ['status', run.id, '--json']).stdout).changedByOthers;
   assert.equal(notices?.[0]?.by, 'user (dashboard)');
-  f.release(task);
+  hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: conv }, ['close', run.id, 'work']);
 });
 
 test('Claude and Codex command matching preserves the pre-agy rules, including launcher arguments', () => {
@@ -385,7 +385,7 @@ test('node claude inside Codex cannot close the outer session’s task', async (
   const close = inner('close', run.id, 'work');
   assert.equal(close.status, 4, close.stderr);
   assert.ok(alive(task.pid));
-  f.release(task);
+  hosts.run('codex', env, ['close', run.id, 'work']);
 });
 
 test('agy matches executables and interpreter paths, never unrelated arguments', async (t) => {
@@ -435,7 +435,7 @@ test('agy matches executables and interpreter paths, never unrelated arguments',
   assert.deepEqual([created.orchestrator.agent, created.orchestrator.sessionId], ['claude', claudeId]);
   runUnderClaudeMakeAgy(['close', agyRun.id, 'work'], 4);
   assert.ok(alive(task.pid), 'make agy inside Claude must not close agy run');
-  f.release(task);
+  hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: agyId }, ['close', agyRun.id, 'work']);
 });
 
 test('Finding 2: an identified agy host missing ANTIGRAVITY_CONVERSATION_ID fails closed on unrelated runs', async (t) => {
@@ -461,8 +461,8 @@ test('Finding 2: an identified agy host missing ANTIGRAVITY_CONVERSATION_ID fail
   hosts.run('agy', {}, ['close', termRun.id, 'work'], { code: 4 });
   assert.ok(alive(claudeTask.pid) && alive(termTask.pid));
 
-  f.release(claudeTask);
-  f.release(termTask);
+  hosts.run('claude', { CLAUDE_CODE_SESSION_ID: 'claude-owner-1' }, ['close', claudeRun.id, 'work']);
+  await f.command(['close', termRun.id, 'work']);
 });
 
 test('agy without a conversation ID cannot own an old run even if its PID was reused', async (t) => {
@@ -477,7 +477,7 @@ test('agy without a conversation ID cannot own an old run even if its PID was re
   await host.run(['close', run.id, 'work'], { code: 4 });
   assert.ok(alive(task.pid));
   assert.deepEqual(readJson(file).orchestrator, orchestrator);
-  f.release(task);
+  await f.command(['close', run.id, 'work']);
 });
 
 test('agy without a conversation ID refuses new before allocating a run', async (t) => {
