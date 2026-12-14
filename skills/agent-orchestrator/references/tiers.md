@@ -7,7 +7,7 @@ holds each tier's model, effort and one-line use.
 ## The models
 
 Artificial Analysis Intelligence Index v5.0.2 and estimated minutes per index task, read from
-each model's page on 2026-12-11 at the effort shown. `policy.json` stores these as
+each model's page on 2026-12-11 at the effort shown (2026-12-14 for Gemini `complex`). `policy.json` stores these as
 `capability.general` and `timePerTask`.
 
 | Agent | Tier | Model | Effort | Index | Minutes per index task |
@@ -24,7 +24,7 @@ each model's page on 2026-12-11 at the effort shown. `policy.json` stores these 
 | Gemini | light | `gemini-4-hydrogen` | low | 27 | 1.3 |
 | Gemini | standard | `gemini-4-hydrogen` | high | 51 | 7.8 |
 | Gemini | strong | `gemini-4-neon` | medium | 55 | 7.3 |
-| Gemini | complex | `gemini-4-neon` | high | 60 | 13.5 |
+| Gemini | complex | `gemini-4-neon` | xhigh | 62 | 20.8 |
 
 Fable defaults to `high` and never goes above it. At `medium` it scores 56 and takes an
 estimated 6.8 minutes per index task. Astra has no published time at `max` or `persistent`.
@@ -61,7 +61,7 @@ Finished tasks keep their recorded model for `stats` and `cost`.
 
 Gemini is Gemini 4 through Antigravity's `agy` CLI (`--agent gemini`). Its four tiers have ranks 1 to 4,
 on the same scale as the other agents' tiers in `../policy.json`, and default budgets of $1, $3, $6
-and $12. The tier fixes the model and the effort: Gemini takes no `--model` or `--effort`. Why Neon
+and $20. The tier fixes the model and the effort: Gemini takes no `--model` or `--effort`. Why Neon
 takes the stronger tiers is in "Why Gemini 4 Neon for coding", below.
 
 ## Where the cost goes
@@ -129,7 +129,7 @@ A failed review adds the cost and time of rework.
 
 Each model task has a budget: its tier's cost per accepted task on this machine (last 30 days) once
 the tier has 5 finished tasks, else the tier's `budget` in `policy.json`. Gemini's default budgets are
-$1 for `light`, $3 for `standard`, $6 for `strong` and $12 for `complex`. `start` writes it into the
+$1 for `light`, $3 for `standard`, $6 for `strong` and $20 for `complex`. `start` writes it into the
 task's brief, with the model's price, and the agent checks its spend with `$ORCH cost` at each gate
 run and before it starts agents.
 
@@ -326,6 +326,19 @@ Source facts:
 - **SmartScope's comparison**
   (`https://smartscope.blog/en/blog/gemini-4-carbon-claude-fable-5-2-gpt-2026/`, 2026-11-19).
   Artificial Analysis Intelligence Index: Neon 61, Opus 5.5 59, GPT-6.2 Sol 57.
+- **Artificial Analysis comparisons and model pages**, read 2026-12-14 (Intelligence Index v5.0.2,
+  `https://artificialanalysis.ai/models/comparisons/gemini-4-hydrogen-vs-gemini-4-neon` and the two
+  model pages; Coding Agent Index v2.1,
+  `https://artificialanalysis.ai/agents/coding-agents/comparisons/antigravity-cli-vs-codex`):
+  - Neon `xhigh`: intelligence index 62, 20.8 minutes per index task, 142k output tokens and $6.44
+    per index task; coding index 59 (with the Antigravity CLI), $6.86 and 30.5 minutes per coding
+    task. First answer token takes about 56 seconds (against about 25 at `high`). Artificial
+    Analysis calls it very verbose.
+  - Neon `high`: intelligence index 60, 11.6 minutes, 90.2k output tokens, $3.74 per index task.
+  - Neon `medium`: intelligence index 55, 6.4 minutes, $1.90 per index task.
+  - Hydrogen `xhigh`: intelligence index 54, 13.2 minutes, $3.16 per index task; coding index 52.
+  - List prices are unchanged (`prices.json` is current); `xhigh` has no separate price and uses
+    more output tokens.
 
 Inferences:
 
@@ -337,8 +350,13 @@ Inferences:
   Neither earns a tier.
 - Hydrogen costs less per coding task ($4.45) and runs faster than Neon, at a lower coding score
   (52.32 against 58.64). That fits `light` and `standard`, where a cheap, fast model can do the work.
-- The tiers use Neon at `medium` and `high`, never at `xhigh`, where it is verbose. A first token that
-  takes about 40 seconds matters little to a background task that runs for minutes.
+- `complex` takes Neon at `xhigh`, while `strong` keeps Neon at `medium`: `complex` is the tier for
+  costly or subtle mistakes, where two index points (62 against 60) outweigh the extra time (20.8
+  against 11.6 minutes) and output tokens ($6.44 against $3.74). A first token of about 56 seconds
+  matters little to a background task that runs for minutes.
+- Hydrogen `xhigh` takes no tier: Neon `medium` scores higher (55 against 54 on the intelligence
+  index, and higher on coding), runs faster (6.4 against 13.2 minutes per index task) and costs less
+  ($1.90 against $3.16).
 
 These comparisons cover public tasks. Use `$ORCH stats` and `$ORCH cost` for measured
 first-try acceptance, dollars and run time on the work you give each tier.
