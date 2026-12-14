@@ -63,6 +63,23 @@ export function externalAgentLabel(agent, command, via) {
   return { name: slug(via?.name || fallback).slice(0, 28), launcher: via ? shortText(via.command, 160) : null };
 }
 
+// A Codex rollout lives directly at <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl. Checking the
+// canonical relative path rejects both another Codex home nested under sessions/ (such as a test
+// fixture created when TMPDIR points inside CODEX_HOME/sessions) and a symlinked date directory
+// pointing into another Codex home.
+const CODEX_ROLLOUT_REL = /^\d{4}[/\\]\d{2}[/\\]\d{2}[/\\]rollout-[^/\\]*\.jsonl$/;
+export function isOwnCodexRollout(codexHome, file) {
+  if (!codexHome || !file) return false;
+  let root, target;
+  try {
+    root = fs.realpathSync(path.join(codexHome, "sessions"));
+    target = fs.realpathSync(file);
+  } catch {
+    return false;
+  }
+  return CODEX_ROLLOUT_REL.test(path.relative(root, target));
+}
+
 export const GROUP_FILE = "command-group.json";
 export const GRACE_MS = 5000;
 

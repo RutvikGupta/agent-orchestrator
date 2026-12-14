@@ -363,7 +363,7 @@ const tokenCount = (input, cached, output) => rolloutEvent({ type: 'token_count'
 const commandRun = (command) => rolloutEvent({ type: 'item_completed', item: { type: 'CommandExecution', command: ['bash', '-lc', command] } });
 // A Codex rollout whose first line is its session_meta (by default `codex exec`'s), with a
 // turn_context naming `model` unless it is null, then `events`.
-function rollout(f, id, meta = {}, { model = 'gpt-6.1-sol', events = [] } = {}) {
+function rollout(f, id, meta = {}, { model = 'test-model', events = [] } = {}) {
   const timestamp = new Date().toISOString();
   return jsonl(path.join(f.codex, 'sessions', ...timestamp.slice(0, 10).split('-'), `rollout-${timestamp.slice(0, 19).replaceAll(':', '-')}-${id}.jsonl`), [
     { type: 'session_meta', timestamp, payload: { id, timestamp, cwd: f.repo, originator: 'codex_exec', source: 'exec', ...meta } },
@@ -613,7 +613,7 @@ test('a Codex agent\'s row adds its sub-threads\' tokens and steps, and takes th
 
   const { row, rows } = await outside(board, id);
   assert.deepEqual({ in: row.tokensIn, cached: row.tokensCached, out: row.tokensOut, steps: row.steps }, { in: 1600, cached: 200, out: 450, steps: 4 });
-  assert.equal(row.model, 'gpt-6.1-sol');
+  assert.equal(row.model, 'test-model');
   assert.ok(!rows.some((r) => subs.includes(r.session)), 'sub-threads get no rows');
 });
 
@@ -900,7 +900,7 @@ test('a running Codex task shows the codex exec its shell runs as a row, with it
 
   const { state, row, agents: [child] } = await withAgents(board, run, 'standards-r4');
   assert.deepEqual({ parentKey: child.parentKey, kind: child.kind, model: child.model, state: child.state, session: child.session, in: child.tokensIn, cached: child.tokensCached, out: child.tokensOut, steps: child.steps },
-    { parentKey: row.key, kind: 'codex exec', model: 'gpt-6.1-sol', state: 'running', session: id, in: 100, cached: 20, out: 50, steps: 1 });
+    { parentKey: row.key, kind: 'codex exec', model: 'test-model', state: 'running', session: id, in: 100, cached: 20, out: 50, steps: 1 });
   assert.equal(child.outDir, file);
   assert.equal(child.now, '$ git diff origin/main');
   assert.doesNotMatch(row.now, /^inner:/);
@@ -1287,4 +1287,28 @@ test('stale ceilings and invalid policy do not fail the board', (t) => {
     assert.throws(() => readPolicy(file), /invalid/);
     assert.doesNotThrow(() => foldCommandAgents([{ ...task, maxTier: 'standard' }, agent], () => readPolicy(file)));
   }
+});
+
+test('the dashboard scanner ignores a codex rollout from a nested home under CODEX_HOME/sessions', async (t) => {
+  const { f, fakes } = await setup(t);
+  const run = await launchedRun(f);
+  const realId = codexId();
+  const nestedId = codexId();
+  const timestamp = new Date().toISOString();
+  const nestedCodex = path.join(f.codex, 'sessions', 'orch-test-nested', 'codex');
+  const nestedRollout = jsonl(path.join(nestedCodex, 'sessions', ...timestamp.slice(0, 10).split('-'), `rollout-${timestamp.slice(0, 19).replaceAll(':', '-')}-${nestedId}.jsonl`), [
+    { type: 'session_meta', timestamp, payload: { id: nestedId, timestamp, cwd: f.repo, originator: 'codex_exec', source: 'exec' } },
+    { type: 'turn_context', timestamp, payload: { turn_id: nestedId, cwd: f.repo, model: 'test-model', effort: 'medium' } },
+  ]);
+  const env = { CLAUDE_CODE_SESSION_ID: 'launching-session' };
+  fakes.start(fakes.session('main', 'claude', [
+    fakes.script(`${SKILL}/codex_review.sh`, fakes.codex('real-codex', rollout(f, realId), { env })),
+    fakes.script(`${SKILL}/standards_review.sh`, fakes.codex('nested-codex', nestedRollout, { env: { ...env, CODEX_HOME: nestedCodex } })),
+  ]));
+  await fakes.ready('real-codex', 'nested-codex');
+  const board = await f.dashboard();
+  await recorded(board, f, [`codex:${realId}`]);
+  const keys = records(f).map((r) => r.key);
+  assert.ok(!keys.includes(`codex:${nestedId}`), 'nested CODEX_HOME rollout must not be recorded by the dashboard scanner');
+  assert.ok(run.id);
 });
