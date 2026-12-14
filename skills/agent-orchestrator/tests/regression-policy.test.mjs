@@ -528,7 +528,7 @@ test('every shipped tier has its public index and minutes, and custom tiers may 
   for (const [agent, expected] of Object.entries({
     claude: [[35, 9.8], [50, 14.6], [52, 9.2], [58, 15.5], [62, 15.4]],
     codex: [[43, 0.9], [43, 0.9], [57, 2.3], [61, 4.2]],
-    gemini: [[27, 1.3], [51, 7.8], [55, 7.3], [60, 13.5]],
+    gemini: [[27, 1.3], [51, 7.8], [55, 7.3], [62, 20.8]],
   })) assert.deepEqual(tiersOf(agent).map(([, tier]) => [tier.capability.general, tier.timePerTask]), expected);
   const custom = structuredClone(policy);
   delete custom.codex.tiers.light.timePerTask;

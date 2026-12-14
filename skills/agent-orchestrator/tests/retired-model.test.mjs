@@ -599,7 +599,7 @@ test('pick and cost agree on resultless first attempts (including Gemini Antigra
       await f.finished(run, id);
       if (agent === 'gemini') {
         jsonl(path.join(started.outDir, 'events.jsonl'), [
-          { type: 'system', subtype: 'init', model: 'gemini-4-neon-high' },
+          { type: 'system', subtype: 'init', model: 'gemini-4-neon-xhigh' },
           { type: 'result', subtype: 'success', usage: { input_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } },
         ]);
       }
@@ -611,9 +611,9 @@ test('pick and cost agree on resultless first attempts (including Gemini Antigra
     await f.finished(run, crashId);
     fs.unlinkSync(path.join(first.outDir, 'result.json'));
     if (agent === 'gemini') {
-      // Antigravity events record combined `<model>-<effort>` id (`gemini-4-neon-high`).
+      // Antigravity events record combined `<model>-<effort>` id (`gemini-4-neon-xhigh`).
       jsonl(path.join(first.outDir, 'events.jsonl'), [
-        { type: 'system', subtype: 'init', model: 'gemini-4-neon-high' },
+        { type: 'system', subtype: 'init', model: 'gemini-4-neon-xhigh' },
         { type: 'result', subtype: 'success', usage: { input_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } },
       ]);
     }
@@ -621,7 +621,7 @@ test('pick and cost agree on resultless first attempts (including Gemini Antigra
     await f.finished(run, crashId);
     if (agent === 'gemini') {
       jsonl(path.join(second.outDir, 'events.jsonl'), [
-        { type: 'system', subtype: 'init', model: 'gemini-4-neon-high' },
+        { type: 'system', subtype: 'init', model: 'gemini-4-neon-xhigh' },
         { type: 'result', subtype: 'success', usage: { input_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } },
       ]);
     }
@@ -631,7 +631,7 @@ test('pick and cost agree on resultless first attempts (including Gemini Antigra
     assert.ok(crec.attemptModels?.[1] && crec.attemptModels?.[2], `${agent} records attemptModels`);
     assert.ok(crec.attemptEfforts?.[1] && crec.attemptEfforts?.[2], `${agent} records attemptEfforts`);
     // For Gemini, strip attemptModels/attemptEfforts to verify pre-fix tasks with only
-    // `gemini-4-neon-high` in attempt-1/events.jsonl still resolve to gemini-4-neon at high.
+    // `gemini-4-neon-xhigh` in attempt-1/events.jsonl still resolve to gemini-4-neon at xhigh.
     if (agent === 'gemini') {
       delete crec.attemptModels;
       delete crec.attemptEfforts;
@@ -647,8 +647,8 @@ test('pick and cost agree on resultless first attempts (including Gemini Antigra
   }
   const cost = await f.json(['cost']);
   const gemComplex = cost.tiers.find((r) => r.agent === 'gemini' && r.tier === 'complex');
-  assert.equal(gemComplex.tasks, 5, 'cost counts Gemini task with gemini-4-neon-high event log');
-  // 6M total input tokens across 5 accepted tasks = 6 * $3 / 5 = $3.60 (measured budget, not $12 default).
+  assert.equal(gemComplex.tasks, 5, 'cost counts Gemini task with gemini-4-neon-xhigh event log');
+  // 6M total input tokens across 5 accepted tasks = 6 * $3 / 5 = $3.60 (measured budget, not $20 default).
   assert.ok(Math.abs(gemComplex.budget - 3.6) < 0.01, `expected ~$3.60 measured budget, got ${gemComplex.budget}`);
 
   // Cross-agent continuation: start complex implement on Codex, finish & accept attempt 2 on Claude.
