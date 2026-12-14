@@ -72,7 +72,7 @@ async function stop() {
   const { coordinatorWork, sessionWork } = await import("../lib/session-work.mjs");
   const { readJson } = await import("../lib/util.mjs");
 
-  const recordFile = path.join(STATE_ROOT, "stop-hook", `${isAgy ? `agy-${sessionId}` : sessionId}.json`);
+  const recordFile = path.join(STATE_ROOT, "stop-hook", isAgy ? "agy" : "", `${sessionId}.json`);
   const allow = () => { fs.rmSync(recordFile, { force: true }); };
 
   // The items that address this session, and its runs with a running task and no wait.

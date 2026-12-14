@@ -554,12 +554,15 @@ test('Finding 5: dashboard attributes an agy external agent to its own agy secti
   const f = await fixture(t);
   const hosts = makeHosts(f);
   const codexId = 'codex-inherited-xxxx';
-  const agyId = 'conv-agy-external-1';
 
   // Codex session X has a visible run on the board; agy session A has NO run yet.
   const codexRun = JSON.parse(hosts.run('codex', { CODEX_THREAD_ID: codexId }, ['new', '--repo', f.repo, '--name', 'codex-visible', '--json']).stdout);
   const codexTask = await f.start(codexRun, 'work', { config: { result: 'ok' }, flags: ['--read-only'] });
   await f.finished(codexRun, 'work');
+  // An unrelated Codex task has the same session ID as the agy conversation.
+  await f.start(codexRun, 'collision', { agent: 'codex', flags: ['--read-only'] });
+  const { session: agyId } = await f.finished(codexRun, 'collision');
+  assert.ok(agyId);
 
   // Seed two recent headless Claude transcripts + external.jsonl records:
   // 1) agy session A inheriting CODEX_SESSION_ID=X (`nearest: "agy"`, `agy: agyId`, `codex: codexId`)

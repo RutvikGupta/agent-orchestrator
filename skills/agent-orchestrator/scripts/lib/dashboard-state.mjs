@@ -469,11 +469,14 @@ function listedExternal(x, onBoard) {
 function placeExternal(externals, sections, sectionOf, sessionSection, subAgents) {
   const placedAgents = new Map();
   if (!externals.length) return placedAgents;
-  const hosts = new Map(); // session id -> [section, row], for every task and sub-agent on the board
+  // Gemini tasks use agy conversation IDs. Keep the shared Claude/Codex lookup unchanged.
+  const hosts = new Map(), agyHosts = new Map();
+  const hostsFor = (agent) => agent === "agy" || agent === "gemini" ? agyHosts : hosts;
   const tasks = new Map(); // "run/task" -> [section, row]
   for (const sec of sections.values()) {
     for (const t of sec.rows) {
-      if (t.session && !hosts.has(t.session)) hosts.set(t.session, [sec, t]);
+      const index = hostsFor(t.agent);
+      if (t.session && !index.has(t.session)) index.set(t.session, [sec, t]);
       if (!t.native) tasks.set(`${t.run}/${t.id}`, [sec, t]);
     }
   }
@@ -492,9 +495,7 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
     // The variable of the nearest session is set by the shell that ran the command, so it names the
     // launcher more closely than the inherited AGENT_ORCH_* variables.
     const ofTask = p.run && p.task ? tasks.get(`${p.run}/${p.task}`) : null;
-    const host = ofTask
-      || (p.nearest && sessions[0]?.[0] === p.nearest && hosts.get(sessions[0][1]))
-      || sessions.map(([, id]) => hosts.get(id)).find(Boolean);
+    const host = ofTask || sessions.map(([agent, id]) => hostsFor(agent).get(id)).find(Boolean);
     let section, run, parent;
     if (host) [section, run, parent] = [host[0], host[1].run, host[1].id];
     else {
@@ -529,7 +530,7 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
       if (x.agent === "claude") section.rows.push(...subAgents(x.sessionId, id, run));
     }
     // An agent that this one's shell starts goes under it (they come oldest first).
-    hosts.set(x.sessionId, [section, placed]);
+    hostsFor(x.agent).set(x.sessionId, [section, placed]);
   }
   return placedAgents;
 }

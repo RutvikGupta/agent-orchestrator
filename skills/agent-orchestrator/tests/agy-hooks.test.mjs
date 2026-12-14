@@ -94,6 +94,11 @@ test('orch-stop handles Antigravity Stop payloads with strict continue shape, ha
   assert.equal(out.decision, 'continue');
   assert.match(out.reason, /nobody has read its result/);
 
+  // A Claude Stop with no work must not clear the agy suppression record.
+  const unrelated = await runHook(stopHook, { payload: { session_id: `agy-${convId}` }, env: f.env });
+  assert.equal(unrelated.code, 0);
+  assert.equal(unrelated.stdout, '');
+
   // Same item set on continuation -> allowed (empty stdout).
   const repeat = await runHook(stopHook, { payload: agyStopPayload(convId, { continuationActive: true }), env: pollutedEnv });
   assert.equal(repeat.code, 0);
