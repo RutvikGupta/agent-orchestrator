@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// Claude Code PreToolUse hook for the AskUserQuestion tool, the dialog that asks the user to choose
-// an option. Registered in the user's settings as `node <skill>/scripts/hooks/orch-ask.mjs`, with the
-// matcher AskUserQuestion; Codex has no such dialog. The input on stdin is Claude Code's event:
-// {session_id, tool_name, tool_input, cwd, ...}. For any other tool it prints nothing.
+// Claude Code and Antigravity (agy) PreToolUse hook for the question dialog (`AskUserQuestion` in
+// Claude Code, `ask_question` in Antigravity). Registered as `node <skill>/scripts/hooks/orch-ask.mjs`
+// with matcher `AskUserQuestion` or `ask_question`; Codex has no such dialog. The input on stdin is
+// Claude Code's event ({session_id, tool_name, tool_input, cwd, ...}) or Antigravity's camelCase
+// event ({hookEventName: "PreToolUse", conversationId, toolCall: {id, name, args}, ...}). For any
+// other tool it prints nothing.
 //
-// While the dialog is open, Claude Code delivers nothing to the session: a background `wait` that
+// While the dialog is open, the host delivers nothing to the session: a background `wait` that
 // exits stays queued, scheduled prompts do not fire, the Stop hook does not run (the turn never
 // ends), and messages wait. So the hook refuses the dialog:
 //
@@ -13,23 +15,25 @@
 //   runs or is parked, an unread result, or an open question or unresolved decision addressed to it.
 //   This is the set the Stop hook (orch-stop.mjs) reads, from lib/session-work.mjs.
 //
-// To refuse, it prints one JSON object on stdout, {"hookSpecificOutput": {"hookEventName":
-// "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}, which stops the
-// tool call and shows the reason to the model. To allow, it prints nothing. It always exits 0.
+// To refuse, it prints one JSON object on stdout — Claude Code's {"hookSpecificOutput":
+// {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}
+// or Antigravity's {"decision": "deny", "reason": "..."} — which stops the tool call and shows the
+// reason to the model. To allow, it prints nothing. It always exits 0.
 //
 // It never wedges a session: any error, a malformed or empty input, or more than about 1.8 seconds of
 // work allows the dialog. Its own timer cannot interrupt a read that stalls inside the file system;
-// the `timeout` of its entry in the settings (10 seconds in integrations/claude/settings.example.json)
-// bounds that case, since Claude Code ends a hook that overruns and lets the call through.
-// AGENT_ORCH_ASK_HOOK=off turns it off. It reads files and runs at most one `ps`: no network and no
-// board build.
+// the `timeout` of its entry in the settings (10 seconds in integrations/claude/settings.example.json
+// and integrations/agy/hooks.example.json) bounds that case, since the host ends a hook that overruns
+// and lets the call through. AGENT_ORCH_ASK_HOOK=off turns it off. It reads files and runs at most
+// one `ps`: no network and no board build.
 //
-// A main session is named only by the event's own session_id, a string that is a valid id: a missing,
-// empty, non-string or malformed id allows the dialog. The environment is never read for it, since a
-// session can inherit another session's variables.
+// A main session is named only by the event's own session id (`session_id` or `conversationId`), a
+// string that is a valid id: a missing, empty, non-string or malformed id allows the dialog. The
+// environment is never read for it, since a session can inherit another session's variables.
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a session id, never a path (as session-work.mjs checks)
 const TOOL = "AskUserQuestion";
+const AGY_TOOL = "ask_question";
 const BUDGET_MS = 1800; // Claude Code gives the hook a few seconds; stop early rather than risk it
 const MAX_NAMED = 3; // tasks named in each part of the reason, then "and N more"
 const started = Date.now();
@@ -87,23 +91,28 @@ function inFlightText(work) {
   return list(parts);
 }
 
-const deny = (reason) => {
-  process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } })}\n`);
+const deny = (reason, isAgy = false) => {
+  const payload = isAgy
+    ? { decision: "deny", reason }
+    : { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
+  process.stdout.write(`${JSON.stringify(payload)}\n`);
 };
 
 async function ask() {
   process.on("uncaughtException", () => process.exit(0));
   process.stdout.on("error", () => {});
   const input = await readInput();
-  if (input.tool_name !== TOOL) return;
-  if (process.env.AGENT_ORCH_TASK) return deny(TASK_REASON);
-  const sessionId = input.session_id;
+  const isClaude = input.tool_name === TOOL;
+  const isAgy = !isClaude && Boolean(input.toolCall && typeof input.toolCall === "object" && !Array.isArray(input.toolCall) && input.toolCall.name === AGY_TOOL);
+  if (!isClaude && !isAgy) return;
+  if (process.env.AGENT_ORCH_TASK) return deny(TASK_REASON, isAgy);
+  const sessionId = isAgy ? input.conversationId : input.session_id;
   if (typeof sessionId !== "string" || !NAME.test(sessionId)) return;
   const { sessionWork } = await import("../lib/session-work.mjs");
   const work = sessionWork(sessionId, { deadline: started + BUDGET_MS });
   if (!work || Date.now() - started > BUDGET_MS) return;
   const inFlight = inFlightText(work);
-  if (inFlight) deny(mainReason(inFlight));
+  if (inFlight) deny(mainReason(inFlight), isAgy);
 }
 
 if (process.env.AGENT_ORCH_ASK_HOOK !== "off") {
