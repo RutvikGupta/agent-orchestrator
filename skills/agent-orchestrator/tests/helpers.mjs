@@ -74,12 +74,17 @@ export async function fixture(t) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(relay, target);
   }
+  // Both agents and usage-limit handovers probe agy even for non-Gemini tasks.
+  // Keep the installed CLI and its account out of fixtures. Login tests supply their own PATH.
+  const probeBin = path.join(root, 'probe-bin');
+  fs.mkdirSync(probeBin);
+  fs.writeFileSync(path.join(probeBin, 'agy'), '#!/bin/sh\nif [ "$1" = --version ]; then echo fixture; else exit 1; fi\n', { mode: 0o755 });
   // An allowlist prevents inherited nesting, git overrides, session IDs, Node preloads,
   // credentials, or user configuration from influencing any child process.
   // AGENT_ORCH_LAUNCHD=off keeps every start direct: no test loads a job into the real launchd
   // unless it overrides this (detach.test.mjs).
   const env = {
-    PATH: process.env.PATH, HOME: home, TMPDIR: path.join(root, 'tmp'),
+    PATH: probeBin + path.delimiter + process.env.PATH, HOME: home, TMPDIR: path.join(root, 'tmp'),
     LANG: 'C', LC_ALL: 'C', TZ: 'UTC',
     AGENT_ORCH_HOME: state, AGENT_ORCH_SKILLS_DIR: skills, AGENT_ORCH_LAUNCHD: 'off',
     AGENT_ORCH_WAIT_POLL_MS: '100', AGENT_ORCH_MAX_TOTAL: '0',
