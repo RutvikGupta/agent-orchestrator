@@ -202,7 +202,7 @@ So review results as `wait` returns them, and handle attention as soon as `wait`
 
 - **Agents a task's shell starts.** A task whose shell starts headless agents (a script that runs
   `claude -p` or `codex exec`, such as a review script) shows those agents, whatever the script or model.
-  Headless `agent -p` processes started outside the orchestrator are not listed.
+  Headless `agy -p` processes started outside the orchestrator are not listed.
   A finished agent stays listed while its task shows. Which agents are seen with no dashboard
   running is in `references/agents.md`, "Agents started outside the orchestrator".
   - **A command task** has no model, so the agents its command runs are its work, and they get no

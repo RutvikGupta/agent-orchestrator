@@ -2,8 +2,8 @@
 
 Read this before you brief or start an agent whose abilities, modes, flags or model ceiling matter,
 and before your first command task. Facts come from each delegate skill's relay
-(`~/.agents/skills/<agent>-delegate/`; Gemini's relay is `cursor-delegate`, which runs Cursor's
-`agent` CLI). Its `SKILL.md` and `references/dispatch-and-poll.md` remain
+(`~/.agents/skills/<agent>-delegate/`; Gemini's relay is `antigravity-delegate`, which runs
+Antigravity's `agy` CLI). Its `SKILL.md` and `references/dispatch-and-poll.md` remain
 the authority on flags; check `relay.mjs --help` for the installed version. Which agent and tier to
 use is decided in `SKILL.md` ("Choose the agent and model"); the models live in `../policy.json`.
 
@@ -18,29 +18,29 @@ These are hard limits of the relays on this machine:
 - **Look things up on the live web:** only Codex, with `-- --web-search live`. The Claude relay
   removes Claude's web tools. Gemini is not used for live web research.
 - **Review a diff on its own:** Codex can run `git diff`; any agent can with `--no-edit` (including
-  `review --no-edit`). A read-only Claude or Gemini reviewer needs the diff pasted into its brief.
-- **Network access** (GitHub, package installs, APIs): every write and `--no-edit` task has it (a
-  Gemini write or `--no-edit` task runs without Cursor's sandbox); a read-only Codex task does not
-  (see "Unavailable in the child" below).
+  `review --no-edit`). A read-only Claude or Gemini reviewer gets the diff in its brief.
+- **Network access** (GitHub, package installs, APIs): write and `--no-edit` tasks have it by
+  default. A read-only Codex task does not. Gemini's `--sandbox` blocks terminal network access
+  by default.
 
 ## Modes and flags
 
-| | Claude Code (`claude`) | Codex (`codex`) | Gemini (Cursor `agent`) |
+| | Claude Code (`claude`) | Codex (`codex`) | Gemini (Antigravity `agy`) |
 | --- | --- | --- | --- |
 | Model and effort | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them, with no `--model` or `--effort` override |
-| Loads project instructions | `CLAUDE.md` (not `AGENTS.md`) | `AGENTS.md` (not `CLAUDE.md`) | Not documented |
-| Write mode (default) | `acceptEdits`; file tools can read and write home and the agent's `$TMPDIR`; only Read, Glob, Grep, Edit, Write, and shell tools; no shell sandbox, shell pre-approved; publishes as `SKILL.md` ("Guardrails") allows, and nested `claude` is denied; `--no-publish` denies `git commit`, `git push` and `gh` writes | `danger-full-access`: no sandbox, full network; nothing denied beyond the brief | Cursor's sandbox off (`--sandbox disabled --force`); Cursor permission rules deny Read and Write of credential files, and force pushes, admin merges, `gh secret`, repository create or delete and GitHub token reads; `--no-publish` also denies commits, pushes and `gh` writes; `--offline` is refused |
-| `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run | Cursor plan mode, with `Write(**)` denied, shell commands still allowed (commits, pushes, and `gh` writes denied; `--sandbox` enables Cursor's sandbox), and a tripwire that reports `readOnlyViolation` |
-| `--no-edit` (not supported on Windows yet) | Shell and network as in write mode, with writes allowed under the attempt output folder, `$TMPDIR`, and paths outside a git checkout; `Edit`, `Write`, `NotebookEdit` denied on the repository checkout; `git commit`, `git push`, `gh pr create`, and `gh pr merge` denied (`gh pr edit`, `gh pr comment`, and `gh` reads stay allowed unless `--no-publish` is also passed); shell commands can still write files, so a git tripwire reports `readOnlyViolation` | Codex permission profile (`default_permissions="noedit"`) with network on, writes allowed outside the checkout, and the repository checkout + `.git` read-only (enforced by Codex for tools and shell, blocking file edits and `git commit`); Codex has no CLI deny rules for `git push` or `gh` writes, so those rely on the brief note, and a git tripwire reports `readOnlyViolation` | Cursor sandbox off (`--sandbox disabled --force`) with network on; Cursor permission rules deny `Write` on the repository checkout and deny `git commit`, `git push`, `gh pr create`, and `gh pr merge` (`gh pr edit`/`comment` stay allowed unless `--no-publish` or `--sandbox` is passed); shell commands can still write files, so a git tripwire fails the run with `readOnlyViolation` |
-| Session id (for `-- --session`; a follow-up's tier: `references/review.md`, "Escalate a tier") | `sessionId` | `threadId` | `sessionId`; `-- --session ID` resumes the Cursor session |
+| Loads project instructions | `CLAUDE.md` (not `AGENTS.md`) | `AGENTS.md` (not `CLAUDE.md`) | Not checked |
+| Write mode (default) | `acceptEdits`; file tools can read and write home and the agent's `$TMPDIR`; only Read, Glob, Grep, Edit, Write, and shell tools; no shell sandbox, shell pre-approved; publishes as `SKILL.md` ("Guardrails") allows, and nested `claude` is denied; `--no-publish` denies `git commit`, `git push` and `gh` writes | `danger-full-access`: no sandbox, full network; nothing denied beyond the brief | Antigravity terminal sandbox off. Credential and shell rules apply (below). `--no-publish` also denies commits, pushes and GitHub writes |
+| `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run | Antigravity with file-tool writes denied and shell commands allowed. Commits, pushes and GitHub writes are denied. The relay reports checkout changes as `readOnlyViolation` |
+| `--no-edit` (not supported on Windows yet) | Shell and network as in write mode, with writes allowed under the attempt output folder, `$TMPDIR`, and paths outside a git checkout; `Edit`, `Write`, `NotebookEdit` denied on the repository checkout; `git commit`, `git push`, `gh pr create`, and `gh pr merge` denied (`gh pr edit`, `gh pr comment`, and `gh` reads stay allowed unless `--no-publish` is also passed); shell commands can still write files, so a git tripwire reports `readOnlyViolation` | Codex permission profile (`default_permissions="noedit"`) with network on, writes allowed outside the checkout, and the repository checkout + `.git` read-only (enforced by Codex for tools and shell, blocking file edits and `git commit`); Codex has no CLI deny rules for `git push` or `gh` writes, so those rely on the brief note, and a git tripwire reports `readOnlyViolation` | Shell and network as in write mode. File tools cannot write to the checkout. Rules deny commits, pushes, `gh pr create` and `gh pr merge`. PR comments and edits stay allowed unless held by `--no-publish` or `--sandbox` |
+| Session id (for `-- --session`; a follow-up's tier: `references/review.md`, "Escalate a tier") | `sessionId` | `threadId` | `sessionId`. Use `-- --session ID` for an Antigravity conversation. Start a fresh task for sessions from the previous relay |
 | Messages from the orchestrator | Context after its next tool call, through the user's `PostToolUse` hook | `$ORCH inbox <run> <task> --ack` at each gate | `$ORCH inbox <run> <task> --ack` at each gate |
-| Token usage | Per message while running; exact totals at the end (also an estimated cost, which the views do not show) | Totals per completed turn; no cost | Cursor reports totals only at the end of an attempt, so the relay estimates each model call while it runs (shown with `~`); the exact totals replace the estimate at the end. No cost from the CLI, so the orchestrator estimates it (`references/tiers.md`, "Prices") |
-| Useful relay flags | `--max-turns N`, `--max-budget-usd N`, `--autocompact 400k` (network flags are set by `start`) | `--network-access`, `--web-search live`, `--ignore-user-config` | `--deny RULE` and `--allow RULE` (Cursor permission rules, such as `Shell(git push *)` or `Read(/abs/path/**)`); no budget or turn limit flag is documented |
-| `--confine` | File tools stay in the working directory; shell access is unchanged | Unchanged | Not documented |
-| Credential file tools | Read, Edit and Write deny `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials`, `~/.claude/.credentials*`, `~/.codex/auth.json`, `~/.config/gh`, `~/.config/graphite`, `~/.config/github-copilot`, `~/.boto`, `~/.kube`, `~/.fly`, `~/.gnupg`, `~/.npmrc`, `~/.claude.json`, and the resolved orchestrator dashboard token; configured Claude/Codex paths are also denied. An unsandboxed shell can still read these files | Unchanged | Cursor permission rules deny Read and Write of the same credential files as Claude's file tools. A shell command can still read them |
-| `--sandbox` | Write-task file tools stay in the working directory. Shell sandbox: writes only in the working directory and tool caches; network to every host; GitHub over HTTPS | `workspace-write` sandbox with network access | Turns Cursor's sandbox on |
-| Unavailable in the child | MCP servers, skill invocation (it reads a skill's `SKILL.md` instead, as briefs ask for testing skills), slash commands, subagents, web tools | MCP servers it is not configured with; with `--sandbox` or `--read-only`, the network | Not documented |
-| Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login` | `agent status` / `agent login` |
+| Token usage | Per message while running; exact totals at the end (also an estimated cost, which the views do not show) | Totals per completed turn; no cost | Step counts when available. Final totals replace them. Cost is estimated from the counts |
+| Useful relay flags | `--max-turns N`, `--max-budget-usd N`, `--autocompact 400k` (network flags are set by `start`) | `--network-access`, `--web-search live`, `--ignore-user-config` | `--deny RULE` and `--allow RULE`, such as `Shell(git push *)` and `Read(/abs/path/**)` |
+| `--confine` | File tools stay in the working directory; shell access is unchanged | Unchanged | Refused |
+| Credential file tools | Read, Edit and Write deny `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials`, `~/.claude/.credentials*`, `~/.codex/auth.json`, `~/.config/gh`, `~/.config/graphite`, `~/.config/github-copilot`, `~/.boto`, `~/.kube`, `~/.fly`, `~/.gnupg`, `~/.npmrc`, `~/.claude.json`, and the resolved orchestrator dashboard token; configured Claude/Codex paths are also denied. An unsandboxed shell can still read these files | Unchanged | File tools cannot read or write the same credential paths as for Claude. These rules do not restrict shell access |
+| `--sandbox` | Write-task file tools stay in the working directory. Shell sandbox: writes only in the working directory and tool caches; network to every host; GitHub over HTTPS | `workspace-write` sandbox with network access | Antigravity terminal sandbox on. Network off by default. Publishing denied |
+| Unavailable in the child | MCP servers, skill invocation (it reads a skill's `SKILL.md` instead, as briefs ask for testing skills), slash commands, subagents, web tools | MCP servers it is not configured with; with `--sandbox` or `--read-only`, the network | Not checked |
+| Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login` | `agy login --status` (exit 0 means signed in, discard the output) / `agy login` |
 
 ## Practical notes
 
@@ -48,24 +48,23 @@ These are hard limits of the relays on this machine:
   (`danger-full-access`), so it builds, tests and pushes as a Claude task does. Like every implementer, it
   reports the pull request it opens and is done (`SKILL.md`, step 8). Which agent implements a task is chosen by the agents' records
   (`SKILL.md`, "Choose the agent and model").
-- **Gemini is a third implementer.** It is Gemini 4 through Cursor's `agent` CLI, started with
-  `--agent gemini` and run by the `cursor-delegate` relay. Its `light` and `standard` tiers run
-  Hydrogen, and `strong` and `complex` run Neon (`references/tiers.md`, "The models"). Cursor
-  permission rules enforce its limits, not only the brief: they deny the credential files and the
-  dangerous publish commands. They live in a per-run Cursor config folder, so the user's own Cursor
-  config is untouched, and Cursor still reads its login from the keychain. The relay sets
-  `CURSOR_CONFIG_DIR` per run and writes `result.json` (session and usage), Claude-shaped
-  `events.jsonl` and raw `cursor-events.jsonl`. Its flags include `--brief`, `--cd`, `--out-dir`,
-  `--model`, `--effort`, `--read-only`, `--sandbox`, `--deny`, `--allow`, `--session` and `--timeout`.
-  The relay combines model and effort as Cursor's `ID-LEVEL`. Like every implementer, it
-  reports the pull request it opens and is done (`SKILL.md`, step 8). When to choose
-  it: `references/tiers.md`, "Choosing between the agents".
+- **Gemini through Antigravity.** Start with `--agent gemini`. The `antigravity-delegate` relay
+  combines the tier's model and effort into one name for `agy`, such as `gemini-4-neon-high`.
+  It writes events in Claude's format and saves the conversation id in `result.json`.
+  The relay translates the rules for each run. Shell rules deny force pushes, admin merges,
+  GitHub secret commands, repository creation and deletion, and GitHub token reads.
+  A shell command can still write to a folder that file tools cannot change. For `--read-only`
+  and `--no-edit`, a git check after the run catches checkout changes. A denied action can
+  leave the process exit code at zero. Check the result and the work itself.
+  Antigravity supports lifecycle hooks such as `PreToolUse` in `hooks.json`. This skill installs
+  none yet. Read messages with `inbox`. Never open a visible browser.
+  `agy usage` gives no quota summary for this account type, so the board shows unknown.
 - **Who reviews.** `review` starts another agent as the read-only reviewer: Codex for Claude's work,
   Claude for Codex's, and Codex for Gemini's. `review --agent <agent>` picks a different one. A
   Gemini reviewer gets the diff in its brief, as a Claude reviewer does.
 - **Sandboxing a task:** outside the sandbox, a task reaches SSH, the keychain and tool state as the
   user does. `--sandbox` confines a task again; `--offline` confines it and blocks the network.
-  On Gemini, `--sandbox` turns Cursor's sandbox on and `--offline` is refused, so a task that needs
+  On Gemini, `--sandbox` confines terminal commands and `--offline` is refused, so a task that needs
   `--offline` does not go to Gemini.
   In Claude's sandbox the relay's own sandbox settings replace any in the user's or the project's
   Claude settings, and its proxy refuses SSH, so `start` rewrites GitHub SSH remotes to HTTPS
@@ -368,7 +367,7 @@ so that one stays listed after it exits. Two things record them:
 - **Usage limits.** The Claude and Codex subscriptions meter use in a 5-hour window and a weekly
   window. `$ORCH agents` shows the share of each window that is used, and the dashboard header shows
   the same. The reading is for information only, even a window at 100% or a limit status (`SKILL.md`,
-  "Usage limits"). No limit reading is documented for Gemini. A task that a limit stops resumes on
+  "Usage limits"). Gemini quota is unknown. A task that a limit stops resumes on
   another ready agent, any of the other two.
   - Claude reports its limits in every headless session's stream (`rate_limit_event`). `orch.mjs`
     caches the newest reading it sees, and `agents --refresh` takes a fresh one with a minimal turn.
@@ -387,8 +386,9 @@ so that one stays listed after it exits. Two things record them:
   never sleeps, naps or polls in its session for more than a few minutes: `nap` refuses once its
   naps in one attempt pass 10 minutes.
 - Claude's `--max-budget-usd` and `--max-turns` cap a runaway session. Codex has no budget flag, and
-  none is documented for Gemini; use `--timeout`, and the tier that the task's complexity calls for.
-  A Gemini task's cost is an estimate from its token totals: the relay's running estimate while it
-  runs, then the exact totals Cursor reports at the end (`references/tiers.md`, "Prices").
+  Gemini's CLI budget flag is not checked; use `--timeout`, and the tier that the task's complexity calls for.
+  Gemini can report tokens while a task runs. The orchestrator prices those step counts until
+  final totals arrive. Without final totals, the count stays approximate. Without any counts,
+  usage and cost are unknown (`references/tiers.md`, "Prices").
 - A resumed Codex thread re-reads its whole history on every turn, so long rework loops on Codex
   grow its input tokens quickly.

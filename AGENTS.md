@@ -1,7 +1,7 @@
 # Working on this repository
 
-This repository holds the Agent Orchestrator: a skill and CLI that runs Claude Code and Codex
-sessions as background agents, its live dashboard, the two delegate skills it launches agents
+This repository holds the Agent Orchestrator: a skill and CLI that runs Claude Code, Codex and Gemini
+sessions as background agents, its live dashboard, the three delegate skills it launches agents
 through, and the hooks and settings that wire it into Claude Code and Codex.
 
 It is installed live: `~/.agents/skills/<skill>` and the hook files under `~/.claude/` are
@@ -11,7 +11,7 @@ symlinks into this checkout (`~/agent-orchestrator`), so a change here reaches e
 
 - `skills/agent-orchestrator/`: the orchestrator skill and CLI. Its own `AGENTS.md` describes its
   layout and test rules; read it before changing anything there.
-- `skills/claude-delegate/` and `skills/codex-delegate/`: the relays that run one agent session
+- `skills/claude-delegate/`, `skills/codex-delegate/` and `skills/antigravity-delegate/`: the relays that run one agent session
   each (`scripts/relay.mjs`).
 - `integrations/`: hooks, a browser agent, an MCP server definition, and example settings for
   Claude Code and Codex.

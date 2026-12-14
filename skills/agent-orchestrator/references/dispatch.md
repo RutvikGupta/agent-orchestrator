@@ -71,7 +71,7 @@ and repeats the call while it exits 3, as it does with `wait`.
 `SKILL.md` step 4 says which tasks to start by hand; research with live web search is one that needs
 relay flags.
 
-- `start` runs the agent's delegate relay (`cursor-delegate/scripts/relay.mjs` for Gemini) as a detached background process
+- `start` runs the agent's delegate relay (`antigravity-delegate/scripts/relay.mjs` for Gemini) as a detached background process
   and returns at once.
 - It looks for the relay in the folder that holds this skill, then `~/.agents/skills`,
   `~/.claude/skills` and `~/.codex/skills`. `AGENT_ORCH_SKILLS_DIR` replaces that search path.
@@ -80,7 +80,7 @@ relay flags.
 - `--persistent` opts a Codex `complex` task into Persistent mode (`--effort persistent`, never
   flagged `silent` or `held` while alive; refused elsewhere and on older Codex CLIs; carried over
   to follow-up attempts). `dispatch` passes `"persistent": true` from the plan (`references/agents.md`, "Codex Persistent mode").
-- `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini Cursor plan mode with file writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
+- `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
 - `start` also checks the machine for an agent task (below, "Machine limit"). `--wait [DUR]` waits
   for room instead of failing.
 - Flags after `--` go to the relay unchanged; `relay.mjs --help` lists them. Common ones: Codex

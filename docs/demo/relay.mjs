@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Demo relay for docs/demo/seed.mjs. The seed copies this file to claude-delegate/scripts/relay.mjs,
-// codex-delegate/scripts/relay.mjs and cursor-delegate/scripts/relay.mjs in its temporary skills
+// codex-delegate/scripts/relay.mjs and antigravity-delegate/scripts/relay.mjs in its temporary skills
 // folder, where `orch.mjs start` finds it through AGENT_ORCH_SKILLS_DIR. Its folder names the agent it
-// plays: Claude, Codex, or Gemini (the cursor-delegate relay, which writes Claude's stream-json shape
+// plays: Claude, Codex, or Gemini (the antigravity-delegate relay, which writes Claude's stream-json shape
 // with no cost and no usage limits). It never runs a model: it plays back a scripted session
 // (`-- --demo-script FILE`) as the real relays' files, events.jsonl in the agent's own stream format,
 // then final.txt and result.json. A "running" session stays alive until it is stopped (SIGTERM) or
@@ -26,7 +26,7 @@ const cwd = flag("--cd") || process.cwd();
 const model = flag("--model");
 const effort = flag("--effort");
 const script = JSON.parse(fs.readFileSync(flag("--demo-script"), "utf8"));
-const playing = process.argv[1].includes("claude-delegate") ? "claude" : process.argv[1].includes("cursor-delegate") ? "gemini" : "codex";
+const playing = process.argv[1].includes("claude-delegate") ? "claude" : process.argv[1].includes("antigravity-delegate") ? "gemini" : "codex";
 const gemini = playing === "gemini";
 const claude = playing !== "codex"; // Claude's stream-json shape, which the gemini relay writes too
 const runId = process.env.AGENT_ORCH_RUN || "";
@@ -62,12 +62,8 @@ function nextUsage() {
   totals.calls += 1;
   return u;
 }
-// The usage field of an assistant message: Claude reports each call's. The gemini relay reports none
-// until its result event, so a gemini call only adds to the totals that event carries.
-const messageUsage = () => {
-  const u = nextUsage();
-  return gemini ? {} : { usage: u };
-};
+// Both relays can stream step counts before the final totals.
+const messageUsage = () => ({ usage: nextUsage() });
 
 // ---- Claude Code's stream-json events -------------------------------------------------------
 
@@ -205,8 +201,8 @@ function writeResult(result) {
   process.exit(result.exitCode);
 }
 
-// The gemini relay's own result fields: the id Cursor ran, which carries the effort, and the usage.
-const cursorFields = (usage) => (gemini ? { cursorModel: effort ? `${model}-${effort}` : model, ...(usage ? { usage } : {}) } : {});
+// The gemini relay's own result fields: the id Antigravity ran, which carries the effort, and the usage.
+const agyFields = (usage) => (gemini ? { agyModel: effort ? `${model}-${effort}` : model, ...(usage ? { usage } : {}) } : {});
 
 function finish(status) {
   const end = script.end;
@@ -217,7 +213,7 @@ function finish(status) {
     emit({ type: "result", subtype: status === "completed" ? "success" : "error_during_execution", is_error: status !== "completed", num_turns: totals.calls, result: end.error || finalMessage,
       session_id: script.session, duration_ms: Date.parse(end.finishedAt) - Date.parse(script.startedAt),
       usage: { input_tokens: totals.input, cache_creation_input_tokens: totals.cacheWrite, cache_read_input_tokens: totals.cacheRead, output_tokens: totals.output },
-      // Cursor reports no cost: the orchestrator prices a gemini attempt from prices.json.
+      // Antigravity reports no cost: the orchestrator prices a gemini attempt from prices.json.
       ...(gemini ? {} : { total_cost_usd: Number(((totals.input + totals.cacheWrite) * 6e-6 + totals.cacheRead * 6e-7 + totals.output * 3e-5).toFixed(2)) }) });
   } else {
     if (finalMessage) emit({ type: "item.completed", item: { id: `item_${item++}`, type: "agent_message", text: finalMessage } });
@@ -232,7 +228,7 @@ function finish(status) {
     ...(claude ? { sessionId: script.session } : { threadId: script.session }),
     model, effort, touchedFiles: end.touchedFiles || [], startedAt: script.startedAt,
     finishedAt: end.finishedAt, readOnlyViolation: false, error: end.error || null,
-    ...cursorFields({ inputTokens: totals.input, outputTokens: totals.output, cacheReadTokens: totals.cacheRead, cacheWriteTokens: totals.cacheWrite }),
+    ...agyFields({ inputTokens: totals.input, outputTokens: totals.output, cacheReadTokens: totals.cacheRead, cacheWriteTokens: totals.cacheWrite }),
   });
 }
 
@@ -249,7 +245,7 @@ process.on("SIGTERM", () => writeResult({
   schema: "delegate-relay.result.v1", status: "stopped", exitCode: 1, signal: "SIGTERM", finalMessage: "",
   ...(claude ? { sessionId: script.session } : { threadId: script.session }),
   model, effort, touchedFiles: [], startedAt: script.startedAt, finishedAt: new Date().toISOString(), readOnlyViolation: false, error: null,
-  ...cursorFields(null),
+  ...agyFields(null),
 }));
 fs.writeFileSync(path.join(out, "ready"), "");
 

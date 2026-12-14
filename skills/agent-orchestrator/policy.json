@@ -125,7 +125,7 @@
     }
   },
   "gemini": {
-    "note": "Gemini 4 only, through Cursor's agent CLI (the cursor-delegate relay). Tiers are listed lightest first. Hydrogen is the fast, cheap model; Neon is the coding model: first on public agentic-coding indexes. Cursor puts the effort in the model id (gemini-4-neon-high).",
+    "note": "Gemini 4 only, through Antigravity's agy CLI (the antigravity-delegate relay). Tiers are listed lightest first. Hydrogen is the fast, cheap model; Neon is the coding model: first on public agentic-coding indexes. Antigravity puts the effort in the model id (gemini-4-neon-high).",
     "tiers": {
       "light": {
         "model": "gemini-4-hydrogen",

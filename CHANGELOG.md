@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Gemini tasks now run through Antigravity (`agy`). Rerun `install.sh` to link
+  `antigravity-delegate`. Earlier runs remain readable. Start a fresh task for older sessions.
+  Sandboxed terminal commands have no network by default. Step counts can appear before completion.
+
 - `pick`, `stats` and `cost` show public index time until 5 tasks finish, then measured time per accepted task. Cost ranking minimizes dollars × minutes per accepted task.
 
 - Codex Persistent mode is available as an opt-in per task (`start --persistent` and plan field
