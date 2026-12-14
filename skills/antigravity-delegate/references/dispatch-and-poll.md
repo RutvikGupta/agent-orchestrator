@@ -23,6 +23,11 @@ object. The original stream is in `agy-events.jsonl`. Read `stderr.txt` for diag
 changed paths, session ID and usage. Check the tool results too. A denied action can leave
 the conversation successful.
 
+Antigravity can hold back later events until a background command finishes. After 15 minutes
+without an event, the relay checks for a live child of `agy`. If it finds one, it waits another
+15 minutes. Otherwise it stops `agy` and writes a `timeout` result. An explicit `--timeout`
+still bounds the whole turn, including time spent running commands.
+
 The result records the requested `model` and `effort`. The combined ID is `agyModel`.
 When no model is specified, the relay reads that ID from the first event.
 Each response step supplies actual token counts. `inputTokens` excludes `cacheReadTokens`.

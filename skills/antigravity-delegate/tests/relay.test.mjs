@@ -35,6 +35,19 @@ if (args[0] === "--version") {
       else worker.once("exit", finish);
     });
     setInterval(() => {}, 1000);
+  } else if (mode === "idle") {
+    const worker = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 900)"]);
+    console.log(JSON.stringify({ event: "step_update", step_update: {
+      step_type: "tool", step_index: 1, tool_name: "run_command", state: "ACTIVE",
+    } }));
+    worker.once("exit", (code) => {
+      if (code !== 0) process.exit(1);
+      console.log(JSON.stringify({ event: "step_update", step_update: {
+        step_type: "system_message", step_index: 2, state: "DONE",
+      } }));
+      // Stay alive without a result, even after the command finishes.
+      setTimeout(() => process.exit(1), 2500);
+    });
   } else if (mode === "fail") {
     console.error("first diagnostic\\nHTTP 429: quota exhausted");
     process.exitCode = 7;
@@ -269,6 +282,22 @@ test("a zero exit without an Antigravity result fails with exit code 1", (t) => 
   assert.equal(f.result().status, "failed");
   assert.equal(f.result().exitCode, 1);
   assert.match(f.result().error, /without a successful result/);
+});
+
+test("silence is allowed during a live command but bounded after it exits without a result", (t) => {
+  const f = fixture(t);
+  // Speed up only the relay's idle timer, leaving the fake command and kill grace alone.
+  const clock = path.join(f.root, "clock.cjs");
+  fs.writeFileSync(clock, `
+    const schedule = global.setTimeout;
+    global.setTimeout = (fn, ms, ...args) => schedule(fn, ms === 15 * 60_000 ? 400 : ms, ...args);
+  `);
+  const run = f.run([], { env: { FAKE_MODE: "idle", NODE_OPTIONS: `--require="${clock}"` } });
+  assert.match(f.artifact("agy-events.jsonl"), /system_message/);
+  assert.equal(f.result().status, "timeout");
+  assert.match(f.result().error, /no events.*15m/);
+  assert.equal(run.status, 143);
+  assert.equal(f.events().at(-1).is_error, true);
 });
 
 test("watchdog stops the agent and produces a timeout result", (t) => {
