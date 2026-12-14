@@ -218,9 +218,14 @@ function stepWriter(result, append) {
   };
 }
 
-function scanLines(onLine) {
+function scanEvents(onEvent) {
   const decoder = new StringDecoder("utf8");
   let pending = "";
+  const onLine = (line) => {
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    if (typeof event?.event === "string") onEvent(event);
+  };
   return {
     push(chunk) {
       pending += decoder.write(chunk);
@@ -247,7 +252,23 @@ function killGroup(child, signal) {
   }
 }
 
-async function runAgent(args, { cwd, env, brief, stdout, stderr, timeout, onTimeout, setStop }) {
+// agy can buffer all later steps behind a background run_command. Its shell
+// runs in a separate process group, so check parentage, not group membership.
+function hasLiveChild(pid) {
+  const options = { encoding: "utf8", timeout: 5000, windowsHide: true };
+  if (process.platform === "win32") {
+    const probe = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | Select-Object -ExpandProperty ProcessId`], options);
+    return probe.status === 0 && Boolean(probe.stdout.trim());
+  }
+  const probe = spawnSync("ps", ["-A", "-o", "ppid=,stat="], options);
+  return probe.status === 0 && probe.stdout.split("\n").some((line) => {
+    const [parent, state] = line.trim().split(/\s+/);
+    return Number(parent) === pid && state && !state.startsWith("Z");
+  });
+}
+
+async function runAgent(args, { cwd, env, brief, stdout, onEvent, stderr, timeout, onTimeout, setStop }) {
   const child = spawn("agy", args, {
     cwd, env, detached: process.platform !== "win32",
     stdio: [brief ? "pipe" : "ignore", "pipe", "pipe"], windowsHide: true,
@@ -272,8 +293,22 @@ async function runAgent(args, { cwd, env, brief, stdout, stderr, timeout, onTime
       onTimeout();
       stop("SIGTERM");
     }, timeout) : null;
+    // Allow a long model turn without output. A live command buys another
+    // interval, but never extends the caller's explicit wall-clock timeout.
+    const idle = onEvent ? setTimeout(() => {
+      if (hasLiveChild(child.pid)) return idle.refresh();
+      onTimeout("agy emitted no events for 15m and no live child command was found");
+      stop("SIGTERM");
+    }, 15 * 60_000) : null;
+    const scanner = onEvent && scanEvents((event) => {
+      idle.refresh();
+      onEvent(event);
+    });
     setStop(stop);
-    child.stdout.on("data", stdout);
+    child.stdout.on("data", (chunk) => {
+      stdout(chunk);
+      scanner?.push(chunk);
+    });
     child.stderr.on("data", stderr);
     child.on("error", (error) => { spawnError = error; });
     if (child.stdin) {
@@ -284,9 +319,12 @@ async function runAgent(args, { cwd, env, brief, stdout, stderr, timeout, onTime
     child.once("exit", () => {
       // An inherited pipe from a background command can otherwise keep 'close' from firing.
       clearTimeout(timer);
+      clearTimeout(idle);
       drain = setTimeout(closePipes, 250);
     });
     child.once("close", (code, signal) => {
+      scanner?.finish();
+      clearTimeout(idle);
       clearTimeout(timer);
       clearTimeout(drain);
       if (hardKill) {
@@ -358,10 +396,7 @@ async function relay(opts, brief) {
     process.stderr.write(chunk);
     stderrTail = Buffer.concat([stderrTail, chunk]).subarray(-16384);
   };
-  const scanner = scanLines((line) => {
-    let event;
-    try { event = JSON.parse(line); } catch { return; }
-    if (!event || typeof event !== "object") return;
+  const onEvent = (event) => {
     if (event.event === "init") {
       sawInit = true;
       result.sessionId = event.conversation_id || result.sessionId;
@@ -372,7 +407,7 @@ async function relay(opts, brief) {
     } else if (event.event === "result") {
       vendorResult = event.result;
     }
-  });
+  };
 
   let status = "failed";
   let exitCode = 1;
@@ -406,13 +441,9 @@ async function relay(opts, brief) {
       result.agentVersion = version.trim() || null;
       const child = await runAgent(args, {
         cwd: opts.cd, env, brief, stderr: recordStderr, setStop, timeout: opts.timeoutMs,
-        onTimeout: () => timeout(`agy timed out after ${opts.timeout}`),
-        stdout(chunk) {
-          fs.appendFileSync(files.agyEventsPath, chunk);
-          scanner.push(chunk);
-        },
+        onTimeout: (reason) => timeout(reason || `agy timed out after ${opts.timeout}`),
+        onEvent, stdout: (chunk) => fs.appendFileSync(files.agyEventsPath, chunk),
       });
-      scanner.finish();
       signal = child.signal;
       exitCode = child.code ?? (signal ? 128 + constants.signals[signal] : 1);
       if (child.spawnError?.code === "ENOENT") {

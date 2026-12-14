@@ -765,3 +765,119 @@ test('a failure to record the command\'s agent still leaves the task with its re
   assert.deepEqual([result.status, result.exitCode], ['completed', 0]);
   assert.match(fs.readFileSync(path.join(started.outDir, 'relay.log'), 'utf8'), /command-relay: could not record/);
 });
+
+test('the relay ignores a codex or claude process whose session files belong to another home', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const otherCodex = path.join(f.root, 'other-codex');
+  const otherClaude = path.join(f.root, 'other-claude');
+  const timestamp = new Date().toISOString();
+  const date = timestamp.slice(0, 10).split('-');
+  const otherRollout = path.join(otherCodex, 'sessions', ...date, 'rollout-other-home-codex.jsonl');
+  fs.mkdirSync(path.dirname(otherRollout), { recursive: true });
+  fs.writeFileSync(otherRollout, [
+    JSON.stringify({ type: 'session_meta', timestamp, payload: { id: 'other-home-codex', cwd: f.repo, timestamp, originator: 'codex_exec', source: 'exec' } }),
+    JSON.stringify({ type: 'turn_context', timestamp, payload: { turn_id: 'other-home-codex', cwd: f.repo, model: 'test-model', effort: 'medium' } }),
+  ].join('\n') + '\n');
+  fs.mkdirSync(path.join(otherClaude, 'sessions'), { recursive: true });
+  const fakeDir = path.join(f.root, 'other-bin');
+  fs.mkdirSync(fakeDir, { recursive: true });
+  const fakeCodex = path.join(fakeDir, 'codex');
+  const fakeClaude = path.join(fakeDir, 'claude');
+  // Hold the other-home session files open until command-relay's endGroup stops the process group,
+  // so onExit's captureAgents(child.pid) deterministically observes both processes live.
+  fs.writeFileSync(fakeCodex, `const fs = require('node:fs');
+    fs.openSync(${JSON.stringify(otherRollout)}, 'a');
+    fs.writeFileSync(process.env.READY_FILE, String(process.pid));
+    setTimeout(() => {}, 30000);\n`);
+  fs.writeFileSync(fakeClaude, `const fs = require('node:fs');
+    const path = require('node:path');
+    fs.writeFileSync(path.join(${JSON.stringify(otherClaude)}, 'sessions', process.pid + '.json'),
+      JSON.stringify({ sessionId: 'other-home-claude', cwd: ${JSON.stringify(f.repo)}, startedAt: Date.now(), pid: process.pid, entrypoint: 'sdk-cli' }));
+    fs.writeFileSync(process.env.READY_FILE, String(process.pid));
+    setTimeout(() => {}, 30000);\n`);
+  const codexReady = path.join(f.root, 'other-codex-ready');
+  const claudeReady = path.join(f.root, 'other-claude-ready');
+  const wrapper = path.join(f.root, 'run-other-homes.cjs');
+  fs.writeFileSync(wrapper, `
+    const { spawn } = require('node:child_process');
+    const fs = require('node:fs');
+    const common = { cwd: ${JSON.stringify(f.repo)}, stdio: 'ignore' };
+    spawn(process.execPath, ${JSON.stringify([fakeCodex, 'exec', 'review'])}, { ...common, env: { ...process.env, CODEX_HOME: ${JSON.stringify(otherCodex)}, READY_FILE: ${JSON.stringify(codexReady)} } });
+    spawn(process.execPath, ${JSON.stringify([fakeClaude, '-p', 'review'])}, { ...common, env: { ...process.env, CLAUDE_CONFIG_DIR: ${JSON.stringify(otherClaude)}, READY_FILE: ${JSON.stringify(claudeReady)} } });
+    const wait = setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(codexReady)}) && fs.existsSync(${JSON.stringify(claudeReady)})) {
+        clearInterval(wait);
+        process.exit(0);
+      }
+    }, 10);
+  `);
+  await startCommand(f, run, 'suite', [process.execPath, wrapper]);
+  await f.finished(run, 'suite');
+  const externalFile = path.join(f.state, 'external.jsonl');
+  const records = fs.existsSync(externalFile) ? lines(externalFile) : [];
+  assert.deepEqual(records, [], 'sessions from another CODEX_HOME or CLAUDE_CONFIG_DIR must not be recorded');
+  const board = await f.dashboard();
+  const state = await board.json('/api/state');
+  const section = state.find((s) => s.id === run.id);
+  const rows = section.tasks.filter((r) => !r.main);
+  assert.deepEqual(rows.map((r) => [r.id, r.model, r.modelLabel]), [['suite', null, '-']]);
+});
+
+test('the relay ignores a nested codex home under CODEX_HOME/sessions and symlinked date dirs in recovery', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const timestamp = new Date().toISOString();
+  const day = new Date();
+  const date = [String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0')];
+
+  // Case 1: a nested fixture Codex home created inside CODEX_HOME/sessions (e.g. TMPDIR=$CODEX_HOME/sessions).
+  const nestedCodex = path.join(f.codex, 'sessions', 'orch-test-nested', 'codex');
+  const nestedRollout = path.join(nestedCodex, 'sessions', ...date, 'rollout-nested-home-codex.jsonl');
+  fs.mkdirSync(path.dirname(nestedRollout), { recursive: true });
+  fs.writeFileSync(nestedRollout, [
+    JSON.stringify({ type: 'session_meta', timestamp, payload: { id: 'nested-home-codex', cwd: f.repo, timestamp, originator: 'codex_exec', source: 'exec' } }),
+    JSON.stringify({ type: 'turn_context', timestamp, payload: { turn_id: 'nested-home-codex', cwd: f.repo, model: 'test-model', effort: 'medium' } }),
+  ].join('\n') + '\n');
+  const fakeDir = path.join(f.root, 'nested-bin');
+  fs.mkdirSync(fakeDir, { recursive: true });
+  const fakeCodex = path.join(fakeDir, 'codex');
+  fs.writeFileSync(fakeCodex, `const fs = require('node:fs');
+    fs.openSync(${JSON.stringify(nestedRollout)}, 'a');
+    fs.writeFileSync(process.env.READY_FILE, String(process.pid));
+    setTimeout(() => {}, 30000);\n`);
+  const ready = path.join(f.root, 'nested-codex-ready');
+  const wrapper = path.join(f.root, 'run-nested-home.cjs');
+  fs.writeFileSync(wrapper, `
+    const { spawn } = require('node:child_process');
+    const fs = require('node:fs');
+    spawn(process.execPath, ${JSON.stringify([fakeCodex, 'exec', 'review'])}, {
+      cwd: ${JSON.stringify(f.repo)}, stdio: 'ignore',
+      env: { ...process.env, CODEX_HOME: ${JSON.stringify(nestedCodex)}, READY_FILE: ${JSON.stringify(ready)} },
+    });
+    const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(ready)})) { clearInterval(wait); process.exit(0); } }, 10);
+  `);
+  await startCommand(f, run, 'nested', [process.execPath, wrapper]);
+  await f.finished(run, 'nested');
+
+  // Case 2: durable recovery encounters a symlinked date directory pointing into another Codex home.
+  const otherDay = path.join(f.root, 'symlinked-other-codex', 'sessions', ...date);
+  fs.mkdirSync(otherDay, { recursive: true });
+  const linkParent = path.join(f.codex, 'sessions', date[0], date[1]);
+  fs.mkdirSync(linkParent, { recursive: true });
+  fs.symlinkSync(otherDay, path.join(linkParent, date[2]));
+  const quickBin = quickAgent(f, 'codex');
+  const quickWrapper = path.join(f.root, 'run-symlinked-codex.cjs');
+  fs.writeFileSync(quickWrapper, `require('node:child_process').spawnSync(process.execPath, ${JSON.stringify([quickBin, 'exec', 'review'])}, { cwd: ${JSON.stringify(f.repo)}, env: process.env, stdio: 'inherit' });\n`);
+  await startCommand(f, run, 'symlinked', [process.execPath, quickWrapper], { env: {
+    ...withoutLiveCapture(f),
+    QUICK_SESSION: 'symlinked-home-codex',
+    QUICK_ROLLOUT: path.join(otherDay, 'rollout-symlinked-home-codex.jsonl'),
+    QUICK_DONE: path.join(f.root, 'symlinked-done.json'),
+  } });
+  await f.finished(run, 'symlinked');
+
+  const externalFile = path.join(f.state, 'external.jsonl');
+  const records = fs.existsSync(externalFile) ? lines(externalFile) : [];
+  assert.deepEqual(records, [], 'nested CODEX_HOME and symlinked date dirs must not be recorded');
+});

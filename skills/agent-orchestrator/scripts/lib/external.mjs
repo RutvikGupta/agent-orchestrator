@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CLAUDE_PROJECTS, CLAUDE_SESSIONS, CODEX_HOME, EXTERNAL_FILE } from "./config.mjs";
 import { codexMeta } from "./codex.mjs";
-import { appendExternalRecord, compactExternalRecords, externalAgentLabel, externalLauncher, headlessKind } from "./command-group.mjs";
+import { appendExternalRecord, compactExternalRecords, externalAgentLabel, externalLauncher, headlessKind, isOwnCodexRollout } from "./command-group.mjs";
 export { headlessKind } from "./command-group.mjs";
 import { newSummary, summarizeEvents, summarizeRollout } from "./events.mjs";
 import { codexNativeAgents, nativeRow } from "./native.mjs";
@@ -63,21 +63,13 @@ function processEnv(pid) {
 // The Codex rollout file that one of `pids` holds open; Codex keeps it open while it runs. A
 // rollout outside this CODEX_HOME belongs to another Codex home (a test's, for one), so its agent
 // is not this dashboard's: "elsewhere".
-const realOrNull = (f) => {
-  try {
-    return fs.realpathSync(f);
-  } catch {
-    return null;
-  }
-};
 function openRollout(pids) {
   const r = spawnSync("lsof", ["-nP", "-Fn", "-p", pids.join(",")], { encoding: "utf8", maxBuffer: 8 << 20, timeout: 5000 });
   // A timed-out lsof may have printed part of its list; a rollout path from that part is not trusted.
   const out = r.error ? "" : r.stdout || "";
   const file = out.split("\n").find((l) => l.startsWith("n") && /[/\\]rollout-[^/\\]*\.jsonl$/.test(l))?.slice(1);
   if (!file) return null;
-  const root = realOrNull(path.join(CODEX_HOME, "sessions"));
-  return root && (realOrNull(file) || "").startsWith(root + path.sep) ? file : "elsewhere";
+  return isOwnCodexRollout(CODEX_HOME, file) ? file : "elsewhere";
 }
 
 // What one headless process is: a record, null when it is not an outside agent (an interactive
