@@ -23,11 +23,17 @@ if (args[0] === "--version") {
   }));
   const mode = process.env.FAKE_MODE;
   if (mode === "hold") {
-    process.on("SIGTERM", () => {
-      console.error("fake got SIGTERM");
-      process.exit(143);
+    const partial = fs.readFileSync(path.join(process.env.FAKE_FIXTURES, "read-edit-shell.jsonl"), "utf8").split("\\n").slice(0, 2);
+    console.log(partial.join("\\n"));
+    const worker = require("node:child_process").spawn(process.execPath, ["-e", process.env.FAKE_WORKER], {
+      stdio: "ignore",
     });
-    fs.writeFileSync(process.env.FAKE_INVOCATION + ".ready", "");
+    for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => {
+      console.error("fake got " + signal);
+      const finish = () => process.exit(signal === "SIGTERM" ? 143 : 130);
+      if (worker.exitCode !== null || worker.signalCode !== null) finish();
+      else worker.once("exit", finish);
+    });
     setInterval(() => {}, 1000);
   } else if (mode === "fail") {
     console.error("first diagnostic\\nHTTP 429: quota exhausted");
@@ -71,6 +77,15 @@ function fixture(t) {
     HOME: root, AGENT_ORCH_SKILLS_DIR: path.join(root, "unused-fake-skills"),
     AGENT_ORCH_HOME: path.join(root, "state"), CLAUDE_CONFIG_DIR: path.join(root, "claude"), CODEX_HOME: path.join(root, "codex"),
     FAKE_INVOCATION: invocation, FAKE_FIXTURES: fixtures,
+    FAKE_WORKER: `
+      const fs = require("node:fs");
+      for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => {
+        fs.writeFileSync(process.env.FAKE_INVOCATION + ".stopped", signal);
+        process.exit(0);
+      });
+      fs.writeFileSync(process.env.FAKE_INVOCATION + ".ready", "");
+      setTimeout(() => {}, 8000);
+    `,
   };
   const args = (...extra) => [relay, "--out-dir", out, "--cd", cwd, ...extra];
   const run = (extra = [], options = {}) => spawnSync(process.execPath, args(...extra), {
@@ -240,25 +255,31 @@ test("watchdog stops the agent and produces a timeout result", (t) => {
   assert.match(f.artifact("stderr.txt"), /fake got SIGTERM/);
 });
 
-test("SIGTERM to the relay reaches agent and produces an aborted result", async (t) => {
-  const f = fixture(t);
-  const child = spawn(process.execPath, f.args(), {
-    env: { ...f.env, FAKE_MODE: "hold" }, stdio: ["pipe", "ignore", "ignore"],
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  test(`${signal} stops agy and its child and preserves live usage`, async (t) => {
+    const f = fixture(t);
+    const child = spawn(process.execPath, f.args(), {
+      env: { ...f.env, FAKE_MODE: "hold" }, stdio: ["pipe", "ignore", "ignore"],
+    });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); });
+    const closed = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => resolve(code));
+    });
+    child.stdin.end("synthetic brief");
+    for (let i = 0; i < 100 && !fs.existsSync(f.invocation + ".ready"); i++) await delay(20);
+    assert.ok(fs.existsSync(f.invocation + ".ready"), "agent never became ready");
+    assert.equal(f.events()[1].message.usage.input_tokens, 12);
+    assert.ok(!fs.existsSync(path.join(f.out, "result.json")));
+    child.kill(signal);
+    assert.equal(await closed, signal === "SIGTERM" ? 143 : 130);
+    assert.equal(fs.readFileSync(f.invocation + ".stopped", "utf8"), signal);
+    assert.equal(f.result().usage.inputTokens, 12);
+    assert.equal(f.result().status, "aborted");
+    assert.equal(f.result().signal, signal);
+    assert.ok(f.artifact("stderr.txt").includes("fake got " + signal));
   });
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); });
-  const closed = new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code) => resolve(code));
-  });
-  child.stdin.end("synthetic brief");
-  for (let i = 0; i < 100 && !fs.existsSync(f.invocation + ".ready"); i++) await delay(20);
-  assert.ok(fs.existsSync(f.invocation + ".ready"), "agent never became ready");
-  child.kill("SIGTERM");
-  assert.equal(await closed, 143);
-  assert.equal(f.result().status, "aborted");
-  assert.equal(f.result().signal, "SIGTERM");
-  assert.match(f.artifact("stderr.txt"), /fake got SIGTERM/);
-});
+}
 
 test("missing agent exits 127 and still publishes artifacts", (t) => {
   const f = fixture(t);
