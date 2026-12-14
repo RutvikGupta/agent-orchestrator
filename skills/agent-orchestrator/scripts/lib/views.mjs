@@ -55,10 +55,9 @@ function statusRows(tasks) {
   }));
 }
 
-// The tokens cell of a task with none counted: Gemini's relay reports tokens once, when the
-// attempt ends, so a running gemini task's cell says when they come.
+// A running Gemini task can still be waiting for its first step count.
 function noTokens(t) {
-  return t.state === "running" && t.agent === "gemini" ? "at end" : "-";
+  return t.state === "running" && t.agent === "gemini" ? "pending" : "-";
 }
 
 // "stuck: `npm test` failed 3× · " before a stuck task's activity; empty otherwise.

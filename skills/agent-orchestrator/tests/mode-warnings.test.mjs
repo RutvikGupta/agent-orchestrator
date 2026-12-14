@@ -91,7 +91,7 @@ test('start prints warning: lines, warnings[] in --json, and per-agent read-only
     'start', run.id, 'g-ro', '--agent', 'gemini', '--tier', 'light', '--read-only',
     '--why', 'Test gemini read-only', '--brief', cleanBrief,
   ]);
-  assert.match(geminiOut.stdout, /mode: read-only — Gemini: Cursor plan mode with file writes denied and shell commands allowed/);
+  assert.match(geminiOut.stdout, /mode: read-only — Gemini: Antigravity with file-tool writes denied and shell commands allowed/);
   await f.finished(run, 'g-ro');
 
   const cleanJson = await f.json([

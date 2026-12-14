@@ -52,7 +52,7 @@ export function newSummary() {
 }
 
 // Which shape an agent's relay events have, so which parser reads them: Codex's `exec --json`
-// events, or Claude Code's stream-json, which the cursor-delegate relay writes for a gemini task (and
+// events, or Claude Code's stream-json, which the antigravity-delegate relay writes for a gemini task (and
 // the command relay for a command task). Transcripts of hosts' own sessions name their parser.
 const EVENT_SHAPES = { claude: "claude", codex: "codex", gemini: "claude", command: "claude" };
 export const eventShape = (agent) => (Object.hasOwn(EVENT_SHAPES, agent) ? EVENT_SHAPES[agent] : "claude");

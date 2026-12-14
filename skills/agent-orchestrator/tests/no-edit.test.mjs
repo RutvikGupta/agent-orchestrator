@@ -10,7 +10,7 @@ import { fixture, readJson } from "./helpers.mjs";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CLAUDE_RELAY = path.join(REPO_ROOT, "skills", "claude-delegate", "scripts", "relay.mjs");
 const CODEX_RELAY = path.join(REPO_ROOT, "skills", "codex-delegate", "scripts", "relay.mjs");
-const CURSOR_RELAY = path.join(REPO_ROOT, "skills", "cursor-delegate", "scripts", "relay.mjs");
+const ANTIGRAVITY_RELAY = path.join(REPO_ROOT, "skills", "antigravity-delegate", "scripts", "relay.mjs");
 
 const git = (cwd, args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 const relayArgs = (task) => readJson(path.join(task.outDir, "invocation.json")).argv;
@@ -540,7 +540,7 @@ test("--no-edit is refused with exit 2 on win32 in start and all three relays", 
   );
   assert.match(startRes.stderr, /--no-edit is not supported on Windows yet/);
 
-  for (const [name, relayPath] of [["claude", CLAUDE_RELAY], ["codex", CODEX_RELAY], ["cursor", CURSOR_RELAY]]) {
+  for (const [name, relayPath] of [["claude", CLAUDE_RELAY], ["codex", CODEX_RELAY], ["antigravity", ANTIGRAVITY_RELAY]]) {
     const res = spawnSync(process.execPath, [
       "-r", preload, relayPath, "--cd", f.repo, "--out-dir", path.join(f.root, `win-${name}`), "--brief", brief, "--no-edit",
     ], { encoding: "utf8" });

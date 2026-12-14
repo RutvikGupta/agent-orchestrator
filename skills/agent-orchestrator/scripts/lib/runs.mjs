@@ -1017,9 +1017,9 @@ export function describe(run, task, status = taskStatus(task)) {
     tokens.input += t.input;
     tokens.cached += t.cached;
     tokens.output += t.output;
-    // Gemini reports usage only when an attempt ends, and not always then (a stopped Cursor run): an
-    // attempt without that reading has unknown tokens and cost, never an exact zero.
-    if (agent === "gemini" && !s.exact) {
+    // Price partial step counts too. A missing final total with no step counts
+    // leaves usage and cost unknown (for example, after a stop).
+    if (agent === "gemini" && !s.exact && !t.input && !t.output) {
       exact = false;
       costExact = false;
       current = s;

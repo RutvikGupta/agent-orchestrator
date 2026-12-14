@@ -49,7 +49,7 @@ test('new records the repository and worktree prepares an isolated branch', asyn
   assert.ok(await f.git(['branch', '--list', wt.branch]));
 });
 
-// Gemini runs through the cursor-delegate relay, which writes Claude's event shape.
+// Gemini runs through the antigravity-delegate relay, which writes Claude's event shape.
 for (const agent of ['claude', 'codex', 'gemini']) {
   test(`${agent}: start, augmented brief, event accounting, wait, result, and close`, async (t) => {
     const f = await fixture(t);

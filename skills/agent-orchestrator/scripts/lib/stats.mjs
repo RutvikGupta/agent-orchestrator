@@ -218,7 +218,7 @@ export function timeText(record) {
 // When several tiers share both model and effort (such as Codex light and standard), `recordedTier`
 // disambiguates them; when a recorded tier disagrees with the tier running `(model, effort)`,
 // returns null so tasks from one tier cannot pollute another after an effort change.
-// Cursor's relay writes a combined `<model>-<effort>` id (e.g. `gemini-4-neon-high`) into
+// Antigravity's relay writes a combined `<model>-<effort>` id (e.g. `gemini-4-neon-high`) into
 // events.jsonl. Split a trailing `-<effort>` suffix so it compares cleanly against policy tiers.
 const EFFORT_SUFFIX = /-(minimal|low|medium|high|xhigh|max)$/;
 function normalizeModelEffort(agent, model, effort, policy = null) {
@@ -337,7 +337,7 @@ function newestFileTime(dir) {
 // Unified first-attempt resolver shared by `pick` and `tierEvidence`: returns
 // `{ agent, model, effort, tier }` for attempt 1 from result.json, recorded attempt metadata
 // (`attemptAgents`, `attemptModels`, `attemptEfforts`, `attemptTiers`, or task fields on a
-// one-attempt or same-tier task), and attempt 1's event log (including Cursor combined
+// one-attempt or same-tier task), and attempt 1's event log (including Antigravity combined
 // `<model>-<effort>` ids such as `gemini-4-neon-high`).
 function firstAttempt(task, firstResult, firstSummary, policy = null) {
   const agent = attemptAgent(task, 1);

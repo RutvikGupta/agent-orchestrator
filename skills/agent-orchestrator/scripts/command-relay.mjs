@@ -74,7 +74,7 @@ function durationMs(text) {
   return Number(m[1]) * { ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2] || "s"];
 }
 
-// Terminal control sequences (colors, cursor moves) say nothing in a log line; a carriage return
+// Terminal control sequences (colors, positioning) say nothing in a log line; a carriage return
 // redraws the line, so only the text after the last one is what a terminal would show.
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g;
 const clean = (line) => {

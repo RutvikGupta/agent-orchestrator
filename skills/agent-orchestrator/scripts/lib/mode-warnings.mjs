@@ -1,13 +1,13 @@
 // Mode descriptions, brief-vs-mode start warnings, and blocked-on-mode resume hints.
 
 export const READ_ONLY_SUMMARY =
-  "--read-only means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini Cursor plan mode with file writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).";
+  "--read-only means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).";
 
 export function readOnlyDescription(agent, { sandboxed = false } = {}) {
   if (agent === "claude") return "read-only — Claude plan mode: Read, Glob, and Grep only (no shell)";
   if (agent === "codex") return "read-only — Codex: shell commands in an offline read-only sandbox";
   if (agent === "gemini") {
-    return `read-only — Gemini: Cursor plan mode with file writes denied and shell commands allowed (${sandboxed ? "Cursor sandbox on, " : ""}no commits, pushes, or gh writes; reports readOnlyViolation)`;
+    return `read-only — Gemini: Antigravity with file-tool writes denied and shell commands allowed (${sandboxed ? "Antigravity sandbox on, " : ""}no commits, pushes, or gh writes; reports readOnlyViolation)`;
   }
   return "read-only";
 }

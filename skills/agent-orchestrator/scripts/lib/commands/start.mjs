@@ -416,6 +416,16 @@ function prepareStart(args, extra = {}) {
   if (!isCoordinator) refuseStronger(key, tier);
   const callerHasSession = passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
   const returned = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
+  // The last relay path is overwritten when a task switches agents. Remember where
+  // Antigravity history starts so even a return to Gemini cannot reuse an older id.
+  if (key === "gemini" && prev.attempt) {
+    const requested = sessionOf(passthrough) || returned?.session || (automatic?.tier && previousRow.session);
+    const legacy = previousAttempts.some((a) => a.agent === "gemini" && a.session === requested
+      && a.n < (prev.firstAntigravityAttempt ?? Infinity));
+    if ((requested && legacy) || (sameAgent && (callerHasSession || requested) && /(?:^|[\\/])cursor-delegate[\\/]/.test(prev.relay || ""))) {
+      refuse("cannot resume an older Gemini session on Antigravity. Start a fresh task with a new id and no --session", 2);
+    }
+  }
   const ownRelayRuns = relayAlive(prev.pid, null, prev.outDir);
   if (!args.check && ownRelayRuns) refuse(`task ${id} is already running (pid ${prev.pid})`);
   if (!ownRelayRuns) {
@@ -601,6 +611,7 @@ function prepareStart(args, extra = {}) {
       ...(recordAttemptModels ? { attemptModels: { ...priorAttemptModels, [attempt]: launchModel } } : {}),
       ...(recordAttemptEfforts ? { attemptEfforts: { ...priorAttemptEfforts, [attempt]: launchEffort ?? null } } : {}),
       agent: key,
+      ...(key === "gemini" ? { firstAntigravityAttempt: prev.firstAntigravityAttempt ?? attempt } : {}),
       tier,
       model: launchModel,
       effort: launchEffort,

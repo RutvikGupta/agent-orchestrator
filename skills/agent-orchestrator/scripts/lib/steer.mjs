@@ -26,7 +26,7 @@ import { describe, exists, loadTask, processStarted, relayAlive, resumeClaim, re
 import { readJson, writeJson } from "./util.mjs";
 
 // The agents whose relay resumes a session with --session, so an interrupt can stop the relay and
-// resume with the message: Claude, Codex, and Gemini (the cursor-delegate relay).
+// resume with the message: Claude, Codex, and Gemini (the antigravity-delegate relay).
 const RESUMABLE = new Set(["claude", "codex", "gemini"]);
 // The agents whose events have Claude's shape, with its tool calls and background commands.
 const CLAUDE_SHAPED = new Set(["claude", "gemini"]);

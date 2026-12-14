@@ -47,7 +47,7 @@ const codex = {
   piped: (command, output, code = 0) => codex.run(command, code, output),
   edit: (name, failed = false) => [{ type: 'item.completed', item: { id: `item_${++ids}`, type: 'file_change', status: failed ? 'failed' : 'completed', changes: [{ path: 'src/a.js', kind: 'update' }] } }],
 };
-// Gemini's relay (cursor-delegate) writes Claude's events, so its streams are built as Claude's.
+// Gemini's relay (antigravity-delegate) writes Claude's events, so its streams are built as Claude's.
 const agents = { claude, codex, gemini: claude };
 const times = (n, make) => Array.from({ length: n }, make).flat();
 const at = (events, iso) => events.map((e, i) => (i === events.length - 1 ? { ...e, timestamp: iso } : e));

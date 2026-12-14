@@ -662,7 +662,7 @@ export async function serveDashboard({ host, port, args }) {
             full: limitsText(l),
           };
         };
-        // Gemini (through Cursor) has no source of usage readings: always null, shown as unknown.
+        // agy usage has no quota summary for this account type. Show unknown.
         const usage = { claude: view(readJson(USAGE_CACHE)?.claude), codex: view(codexLimits()), gemini: null };
         return send(200, "application/json", JSON.stringify(usage));
       }

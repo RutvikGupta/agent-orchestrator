@@ -453,8 +453,7 @@ export function closeTask(run, task, extra = {}) {
   return `${note}${row.state === "needs-decision" ? "; its decision is marked resolved" : ""}`;
 }
 
-// A running gemini attempt has no token count until it ends: the cursor-delegate relay reports usage
-// once, in its result.
+// Antigravity can report usage before the attempt ends.
 function tokensLater(d) {
-  return d.state === "running" && d.agent === "gemini" && !d.tokensIn && !d.tokensOut ? " (Gemini reports tokens when the attempt ends)" : "";
+  return d.state === "running" && d.agent === "gemini" && !d.tokensIn && !d.tokensOut ? " (waiting for Gemini usage)" : "";
 }

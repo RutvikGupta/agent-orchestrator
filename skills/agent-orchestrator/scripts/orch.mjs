@@ -98,11 +98,11 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --read-only). --no-publish (when the user
                                   wants to review first) denies commits, pushes and gh writes.
                                   --sandbox confines a task; --offline confines it and blocks the
-                                  network (not for gemini, whose Cursor sandbox is not shown to
-                                  block it; --confine is Claude only).
+                                  network (not for gemini, which uses Antigravity's terminal
+                                  sandbox; --confine is Claude only).
                                   --read-only means: Claude plan mode (Read, Glob, and Grep only, no shell);
-                                  Codex shell commands in an offline read-only sandbox; Gemini Cursor plan
-                                  mode with file writes denied and shell commands allowed (no commits,
+                                  Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity
+                                  with file-tool writes denied and shell commands allowed (no commits,
                                   pushes, or gh writes; reports readOnlyViolation).
                                   Every Claude agent's session compacts at
                                   AGENT_ORCH_CLAUDE_COMPACT_WINDOW tokens (default 300k, 100k..1M;
@@ -114,7 +114,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --tier picks the model from policy.json and is
                                   required for a new task: Claude light|standard|strong|complex|frontier, Codex
                                   light|standard|strong|complex, Gemini light|standard|strong|complex
-                                  (Gemini 4 Hydrogen and Neon, run through Cursor's agent CLI).
+                                  (Gemini 4 Hydrogen and Neon, run through Antigravity's agy CLI).
                                   Only frontier takes --effort (medium or high).
                                   --persistent opts a Codex complex task into Persistent mode
                                   (passes --effort persistent to the relay; refused elsewhere and

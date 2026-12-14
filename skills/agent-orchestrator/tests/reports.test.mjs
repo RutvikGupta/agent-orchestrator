@@ -20,7 +20,7 @@ test('report parsing selects the last block, accepts EOF/whitespace/CRLF, and no
 });
 
 test('a closing fence glued to the next message still ends its block, so the last block is read', () => {
-  // Cursor joins a model's consecutive messages with no line break: the first report's closing fence
+  // A legacy relay joins a model's consecutive messages with no line break: the first report's closing fence
   // runs into the next message, which repeats the block.
   const first = { outcome: 'partial', changed: [], checks: [], decisions: [], unresolved: ['first'] };
   const last = { outcome: 'done', changed: ['a.js'], checks: [], decisions: [], unresolved: [] };
