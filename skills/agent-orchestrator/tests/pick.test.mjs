@@ -420,3 +420,59 @@ test('pick rotates the complex share while a Codex task is still running', async
     await f.finished(run, 'running');
   }
 });
+
+function seedTask(run, id, { agent, tier, type, startedAt, accepted = true, policy = loadPolicy() }) {
+  const spec = policy[agent].tiers[tier];
+  const dir = path.join(run.dir, 'tasks', id);
+  const outDir = path.join(dir, 'attempt-1');
+  writeJson(path.join(outDir, 'result.json'), {
+    status: 'completed',
+    model: spec.model,
+    effort: spec.effort || null,
+    startedAt,
+    finishedAt: startedAt,
+    finalMessage: '',
+  });
+  writeJson(path.join(dir, 'task.json'), {
+    id,
+    agent,
+    tier,
+    model: spec.model,
+    effort: spec.effort || null,
+    attempt: 1,
+    attemptAgents: { 1: agent },
+    attemptTiers: { 1: tier },
+    attemptModels: { 1: spec.model },
+    attemptEfforts: { 1: spec.effort || null },
+    startedAt,
+    outDir,
+    plan: { type },
+    ...(accepted ? { acceptedAt: startedAt, acceptedAttempt: 1 } : {}),
+  });
+}
+
+test('pick rotation counts only the latest window so an uneven 30-day history settles into the current shares', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('catch-up');
+  const policy = loadPolicy();
+  const baseMs = Date.now() - 10 * 86400000;
+  let step = 0;
+  const nextTime = () => new Date(baseMs + (++step) * 3600000).toISOString();
+
+  // 30-day history: 14 claude, 3 codex, 36 gemini at complex implement (53 tasks total).
+  for (let i = 1; i <= 14; i++) seedTask(run, `hist-claude-${i}`, { agent: 'claude', tier: 'complex', type: 'implement', startedAt: nextTime(), policy });
+  for (let i = 1; i <= 3; i++) seedTask(run, `hist-codex-${i}`, { agent: 'codex', tier: 'complex', type: 'implement', startedAt: nextTime(), policy });
+  for (let i = 1; i <= 36; i++) seedTask(run, `hist-gemini-${i}`, { agent: 'gemini', tier: 'complex', type: 'implement', startedAt: nextTime(), policy });
+
+  // Over the next 20 picks (each recorded as a new task), shares settle near 45/40/15
+  // instead of naming codex 20 times in a row.
+  const counts = { codex: 0, gemini: 0, claude: 0 };
+  for (let i = 1; i <= 20; i++) {
+    const picked = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+    counts[picked.agent] += 1;
+    seedTask(run, `new-${i}`, { agent: picked.agent, tier: 'complex', type: 'implement', startedAt: nextTime(), policy });
+  }
+  assert.ok(counts.codex >= 8 && counts.codex <= 10, `expected codex near 9 (45% of 20), got ${JSON.stringify(counts)}`);
+  assert.ok(counts.gemini >= 7 && counts.gemini <= 9, `expected gemini near 8 (40% of 20), got ${JSON.stringify(counts)}`);
+  assert.ok(counts.claude >= 2 && counts.claude <= 4, `expected claude near 3 (15% of 20), got ${JSON.stringify(counts)}`);
+});
