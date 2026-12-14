@@ -110,6 +110,7 @@ function commandAgents() {
   let live = new Map(), members = new Set(), blockedCodex = new Set();
   let safeCodex = true, lastFiles = 0, warned = false;
   function real(dir) { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } }
+  function inCodexHome(file) { return Boolean(file && real(file).startsWith(real(path.join(codex, "sessions")) + path.sep)); }
   function json(file) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } }
   function addDirectory(dir) {
     if (!dir) return;
@@ -256,7 +257,7 @@ function commandAgents() {
       row.rollout ||= [...live.values()].find((p) => p.ppid === row.pid && p.rollout)?.rollout;
       if (!members.has(row.pid) && (isCodex(row.command) || outside.some((p) => p.pid === row.ppid))) {
         // Other Codex homes cannot own a candidate in this relay's sessions folder.
-        if (row.rollout && !real(row.rollout).startsWith(real(path.join(codex, "sessions")) + path.sep)) continue;
+        if (row.rollout && !inCodexHome(row.rollout)) continue;
         const meta = row.rollout && header(row.rollout, "codex");
         if (meta?.id) excluded.add(`codex:${meta.id}`);
         else if (outside.some((p) => p.pid === row.pid) && row.cwd) blockedCodex.add(real(row.cwd));
@@ -266,6 +267,11 @@ function commandAgents() {
     for (const [pid, row] of group) {
       const agent = headlessKind(row.command);
       if (!agent) continue;
+      // A rollout outside this relay's CODEX_HOME belongs to another Codex home (such as a test fixture).
+      if (agent === "codex" && row.rollout && !inCodexHome(row.rollout)) {
+        known.delete(pid);
+        continue;
+      }
       addDirectory(row.cwd);
       if (headlessKind(live.get(row.ppid)?.command || "") === agent) continue;
       known.set(pid, { ...known.get(pid), ...row, agent, via: externalLauncher(pid, group) });
@@ -293,7 +299,7 @@ function commandAgents() {
           record("claude", s.sessionId, s, null, observed);
         }
       }
-      for (const row of known.values()) if (row.agent === "codex" && row.rollout) {
+      for (const row of known.values()) if (row.agent === "codex" && inCodexHome(row.rollout)) {
         const m = header(row.rollout, "codex");
         if (m?.id) { excluded.delete(`codex:${m.id}`); record("codex", m.id, m, row.rollout, row); }
       }
