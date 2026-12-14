@@ -46,7 +46,9 @@ requirements or the surrounding code. Leave out style preferences, and say when 
 
 ## Gates
 
-<fill in: commands you may run to confirm a finding, such as the test suite, or "none" for a read-only Claude reviewer, which has no shell>
+Run only permitted focused tests that take a few minutes at most. The full suite is the orchestrator's command task unless this brief assigns you that command task.
+
+<fill in: commands you may run to confirm a finding, such as a focused regression test, or "none" for a read-only Claude reviewer, which has no shell>
 
 ## Report contract
 

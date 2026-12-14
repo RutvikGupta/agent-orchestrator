@@ -41,6 +41,8 @@
 
 ## Gates
 
+Run only permitted focused tests that take a few minutes at most. The full suite is the orchestrator's command task unless this brief assigns you that command task.
+
 <fill in: the commands that reproduce the symptom and run the relevant tests>
 
 If you fix the bug, add a test that fails on the code before your fix and passes after it. Run it

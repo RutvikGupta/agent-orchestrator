@@ -28,12 +28,13 @@ Done when:
 
 ## Gates
 
+Run only permitted focused tests that take a few minutes at most. The full suite is the orchestrator's command task unless this brief assigns you that command task.
+
 Run these in this directory before you finish, and fix what fails:
 
-- <fill in: the project's real test, lint, and build commands, scoped to this task>
+- <fill in: the project's real short test and lint commands, scoped to this task>
 
-Run any gate, test suite, build or app start that takes more than about 5 minutes as a command task
-(`start ... --agent command`) or its own agent while you keep working, never in your foreground.
+Use a command task (`--agent command`) for builds, long gates and slow app starts, never in your foreground.
 
 If this brief has a "Testing skills" section, the skill from it that applies to your change is a
 gate too: use it as that section says, and report it as a check.

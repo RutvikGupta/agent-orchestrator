@@ -68,9 +68,8 @@ Split by independently checkable outcome, along stages and seams:
 - **Settle the contract before fanning out:** agree on the shared interface shape in both briefs, or
   write and commit the failing test first, before starting parallel builders.
 - **Build along seams:** one write task per independent module, layer, or interface side.
-- **Keep verification and slow side work out of builders:** tests or gates, a local-app run, a build
-  or app start that takes more than about 5 minutes, and the review are their own tasks (or command
-  tasks) that depend on the builds, never in a builder's foreground.
+- Builders run only short, focused tests. Schedule full suites, builds, long gates and slow app
+  starts as command tasks after commit. Use separate agents for reviews.
 - **Integrate yourself:** you read each result, start `review` on write tasks, `accept`, and merge
   the pieces in dependency order.
 - **One verifiable outcome per task:** every task — investigation, build, verification, or review —
