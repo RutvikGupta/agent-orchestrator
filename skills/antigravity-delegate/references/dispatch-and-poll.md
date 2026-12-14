@@ -10,8 +10,9 @@ node /path/to/antigravity-delegate/scripts/relay.mjs \
   --model gemini-4-hydrogen --effort low --sandbox disabled --timeout 20m
 ```
 
-Omit `--brief` to read standard input. The relay passes the brief as the argument to
-`agy -p` and closes standard input. Keep secrets out of the brief and permission rules.
+Omit `--brief` to read standard input. The relay sends the whole brief to `agy` as one JSON
+message on standard input. It disables slash commands so a leading slash reaches the model
+as text. Keep secrets out of the brief and permission rules.
 Add `--session ID` to resume with `--conversation`. The ID is `sessionId` in the previous result.
 
 ## Inspect a run
@@ -26,7 +27,8 @@ The result records the requested `model` and `effort`. The combined ID is `agyMo
 When no model is specified, the relay reads that ID from the first event.
 Each response step supplies actual token counts. `inputTokens` excludes `cacheReadTokens`.
 `outputTokens` already includes thinking. A resumed conversation's final totals include
-earlier turns, so the relay sums only the new steps for that attempt.
+earlier turns, so the relay sums only the new steps for that attempt. On resume,
+`duration_ms` measures elapsed time for the current attempt.
 
 ## Set permissions
 
@@ -48,11 +50,17 @@ Browser navigation has its own rule. Only an explicit `--allow 'execute_url(*)'`
 the relay's default deny. Saved denies still apply. See the
 [Antigravity permissions guide](https://antigravity.google/docs/permissions).
 
-The relay selects `accept-edits`. With the sandbox disabled, commands and workspace edits
-run without prompts unless a rule intervenes. With `--sandbox enabled`, it selects
-`proceed-in-sandbox` and denies `unsandboxed(*)`. It leaves inherited command, sandbox
-escape and network grants out of the sandbox profile. In a macOS test, a command could read
-a sibling directory under the system temporary folder. It could not read a separate folder
+The relay selects `accept-edits` and lets plans proceed without waiting for artifact review.
+With the sandbox disabled, commands, workspace edits and MCP calls run without prompts
+unless a rule intervenes. File restrictions alone do not limit MCP calls.
+
+With `--sandbox enabled`, the relay selects `proceed-in-sandbox` and denies
+`unsandboxed(*)`. It removes saved global command,
+sandbox escape and network grants from the sandbox profile. Antigravity also applies
+Project and Shared rules. Check those scopes for grants before relying on isolation.
+
+In a macOS test, a command could read a sibling directory under the system temporary
+folder. It could not read a separate folder
 under the home directory or resolve an external domain. Keep sensitive data out of shared
 temporary folders. See the [sandbox guide](https://antigravity.google/docs/sandbox).
 

@@ -112,7 +112,7 @@ export function settings(opts, root) {
     }
   }
   return {
-    agentMode: "accept-edits", enableTerminalSandbox: sandbox,
+    agentMode: "accept-edits", artifactReviewPolicy: "always-proceed", enableTerminalSandbox: sandbox,
     toolPermission: sandbox ? "proceed-in-sandbox" : "always-proceed",
     permissions: { allow: [...allow], ask: saved.ask || [], deny: [...deny] },
   };

@@ -19,7 +19,7 @@ if (args[0] === "--version") {
 } else {
   const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
   fs.writeFileSync(process.env.FAKE_INVOCATION, JSON.stringify({
-    args, brief: args[1], settings, cwd: process.cwd(), stdin: fs.readFileSync(0, "utf8"),
+    args, settings, cwd: process.cwd(), stdin: fs.readFileSync(0, "utf8"),
   }));
   const mode = process.env.FAKE_MODE;
   if (mode === "hold") {
@@ -50,7 +50,7 @@ if (args[0] === "--version") {
     const events = raw.trim().split("\\n");
     const last = JSON.parse(events.pop());
     if (mode === "turn-error") Object.assign(last.result, { status: "ERROR", error: process.env.FAKE_ERROR });
-    if (mode === "resume") Object.assign(last.result, { num_turns: 2, usage: { input_tokens: 200, output_tokens: 50, cache_read_tokens: 70 } });
+    if (mode === "resume") Object.assign(last.result, { num_turns: 2, duration_seconds: 1800, usage: { input_tokens: 200, output_tokens: 50, cache_read_tokens: 70 } });
     if (mode !== "no-result") events.push(JSON.stringify(last));
     raw = events.join("\\n");
     process.stdout.write(raw);
@@ -134,11 +134,10 @@ test("dispatches the selected model and writes the raw stream and success artifa
   const f = fixture(t);
   const run = f.run(["--model", "gemini-4-hydrogen", "--effort", "low", "--sandbox", "disabled", "--brief", f.briefFile]);
   assert.equal(run.status, 0, run.stderr);
-  const { args, brief, stdin, cwd, settings } = f.invocationData();
-  assert.equal(brief, "file brief\n");
-  assert.equal(stdin, "");
+  const { args, stdin, cwd, settings } = f.invocationData();
+  assert.deepEqual(JSON.parse(stdin), { event: "user", message: { content: "file brief\n" } });
   assert.equal(cwd, f.cwd);
-  assert.deepEqual(args, ["-p", brief, "--output-format", "stream-json", "--mode", "accept-edits",
+  assert.deepEqual(args, ["--input-format", "stream-json", "--disable-slash-commands", "--output-format", "stream-json", "--mode", "accept-edits",
     "--settings", JSON.stringify(settings), "--model", "gemini-4-hydrogen-low"]);
   const r = f.result();
   assert.equal(r.status, "completed");
@@ -152,12 +151,39 @@ test("dispatches the selected model and writes the raw stream and success artifa
   assert.equal(f.events().at(-1).duration_ms, 1250);
 });
 
+test("a large multiline brief travels as one stdin event and never appears in argv", (t) => {
+  const f = fixture(t);
+  const input = "a".repeat(1024 * 1024) + '\n{"event":"user"}\n';
+  const run = f.run([], { input });
+  assert.equal(run.status, 0, run.stderr);
+  const { args, stdin } = f.invocationData();
+  assert.ok(!args.includes(input));
+  assert.equal(stdin, JSON.stringify({ event: "user", message: { content: input } }) + "\n");
+});
+
+test("a slash-prefixed brief cannot run CLI commands or expand skills", (t) => {
+  const f = fixture(t);
+  const input = "/model\nWhat was the first line?";
+  assert.equal(f.run([], { input }).status, 0);
+  const { args, stdin } = f.invocationData();
+  assert.ok(args.includes("--disable-slash-commands"));
+  assert.equal(JSON.parse(stdin).message.content, input);
+});
+
+test("artifact reviews proceed without waiting for interactive approval", (t) => {
+  const f = fixture(t);
+  assert.equal(f.run().status, 0);
+  assert.equal(f.invocationData().settings.artifactReviewPolicy, "always-proceed");
+});
+
 test("resume passes --conversation and counts this turn only, even with cumulative result usage", (t) => {
   const f = fixture(t);
   assert.equal(f.run(["--session", "session-one"], { env: { FAKE_MODE: "resume" } }).status, 0);
   const { args } = f.invocationData();
   assert.deepEqual(args.slice(-2), ["--conversation", "session-one"]);
   assert.equal(f.result().resumed, true);
+  const { startedAt, finishedAt } = f.result();
+  assert.equal(f.events().at(-1).duration_ms, Date.parse(finishedAt) - Date.parse(startedAt));
   assert.deepEqual(f.result().usage, { inputTokens: 23, outputTokens: 8, cacheReadTokens: 12, cacheWriteTokens: 0 });
   assert.deepEqual(f.events().at(-1).usage, f.events()[1].message.usage);
 });
@@ -324,9 +350,10 @@ test("no-edit trips on a clean revision switch and refuses launch on git lookup 
     "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /repo' >&2\nexit 128\n",
     { mode: 0o755 },
   );
-  const refused = g.run(["--no-edit", "--sandbox", "disabled"], {
-    env: { PATH: `${badBin}${path.delimiter}${process.env.PATH}` },
-  });
+  const lookupPath = `${badBin}${path.delimiter}${g.bin}`;
+  const agyBin = lookupPath.split(path.delimiter).find((dir) => fs.existsSync(path.join(dir, "agy")));
+  assert.equal(agyBin, g.bin, "the git failure fixture must resolve the fake agy");
+  const refused = g.run(["--no-edit", "--sandbox", "disabled"], { env: { PATH: lookupPath } });
   assert.notEqual(refused.status, 0);
   assert.equal(fs.existsSync(g.invocation), false, "agent must not launch when checkout boundary is unknown");
   assert.equal(g.result().status, "failed");

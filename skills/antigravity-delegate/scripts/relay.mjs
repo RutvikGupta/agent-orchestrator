@@ -247,10 +247,10 @@ function killGroup(child, signal) {
   }
 }
 
-async function runAgent(args, { cwd, env, stdout, stderr, timeout, onTimeout, setStop }) {
+async function runAgent(args, { cwd, env, brief, stdout, stderr, timeout, onTimeout, setStop }) {
   const child = spawn("agy", args, {
     cwd, env, detached: process.platform !== "win32",
-    stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+    stdio: [brief ? "pipe" : "ignore", "pipe", "pipe"], windowsHide: true,
   });
   return new Promise((resolve) => {
     let hardKill;
@@ -276,6 +276,11 @@ async function runAgent(args, { cwd, env, stdout, stderr, timeout, onTimeout, se
     child.stdout.on("data", stdout);
     child.stderr.on("data", stderr);
     child.on("error", (error) => { spawnError = error; });
+    if (child.stdin) {
+      // agy can exit before reading the brief, for example on a bad model.
+      child.stdin.on("error", (error) => { spawnError ??= error; });
+      child.stdin.end(JSON.stringify({ event: "user", message: { content: brief } }) + "\n");
+    }
     child.once("exit", () => {
       // An inherited pipe from a background command can otherwise keep 'close' from firing.
       clearTimeout(timer);
@@ -316,8 +321,8 @@ async function relay(opts, brief) {
   fs.rmSync(resultPath, { force: true });
   for (const file of Object.values(files)) fs.writeFileSync(file, "", { mode: 0o600 });
 
-  const startedAt = new Date().toISOString();
   const started = Date.now();
+  const startedAt = new Date(started).toISOString();
   const agyModel = opts.model && opts.effort ? `${opts.model}-${opts.effort}` : opts.model;
   const result = {
     schema: "delegate-relay.result.v1",
@@ -376,7 +381,8 @@ async function relay(opts, brief) {
   try {
     if (opts.noEdit && !gitChecked.ok) throw new Error(gitChecked.error);
     const env = process.env;
-    const args = ["-p", brief, "--output-format", "stream-json", "--mode", "accept-edits",
+    const args = ["--input-format", "stream-json", "--disable-slash-commands",
+      "--output-format", "stream-json", "--mode", "accept-edits",
       "--settings", JSON.stringify(settings(opts, root))];
     if (agyModel) args.push("--model", agyModel);
     if (opts.session) args.push("--conversation", opts.session);
@@ -399,7 +405,7 @@ async function relay(opts, brief) {
     } else if (!interruption) {
       result.agentVersion = version.trim() || null;
       const child = await runAgent(args, {
-        cwd: opts.cd, env, stderr: recordStderr, setStop, timeout: opts.timeoutMs,
+        cwd: opts.cd, env, brief, stderr: recordStderr, setStop, timeout: opts.timeoutMs,
         onTimeout: () => timeout(`agy timed out after ${opts.timeout}`),
         stdout(chunk) {
           fs.appendFileSync(files.agyEventsPath, chunk);
@@ -459,8 +465,9 @@ async function relay(opts, brief) {
     }
   }
   if (status !== "completed" && exitCode === 0) exitCode = 1;
+  const finished = Date.now();
   Object.assign(result, {
-    status, exitCode, signal, touchedFiles: after, finishedAt: new Date().toISOString(),
+    status, exitCode, signal, touchedFiles: after, finishedAt: new Date(finished).toISOString(),
   });
   if (status !== "completed") {
     result.error = failureText(String(error || "agy failed"));
@@ -471,7 +478,10 @@ async function relay(opts, brief) {
   appendEvent({
     type: "result", subtype: status === "completed" ? "success" : "error_during_execution",
     session_id: result.sessionId, is_error: status !== "completed",
-    result: result.error ?? result.finalMessage, duration_ms: vendorResult?.duration_seconds != null ? Math.round(vendorResult.duration_seconds * 1000) : Date.now() - started,
+    result: result.error ?? result.finalMessage,
+    // Like usage, agy's reported duration includes earlier turns on resume.
+    duration_ms: opts.session || vendorResult?.duration_seconds == null
+      ? finished - started : Math.round(vendorResult.duration_seconds * 1000),
     ...(usage && { usage: {
       input_tokens: usage.inputTokens, output_tokens: usage.outputTokens,
       cache_read_input_tokens: usage.cacheReadTokens, cache_creation_input_tokens: usage.cacheWriteTokens,
