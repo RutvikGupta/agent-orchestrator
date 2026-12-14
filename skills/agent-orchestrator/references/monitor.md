@@ -1,7 +1,7 @@
 # Waiting and monitoring (step 5)
 
 Read this when `wait` reports attention, a failure or a retry, or shows a state you do not know, and,
-as a Codex orchestrator, before your first `$ORCH` command. Messages between you and your agents are
+as a Codex or Antigravity (`agy`) orchestrator, before your first `$ORCH` command. Messages between you and your agents are
 in `references/messages.md`; the dashboard is in `references/dashboard.md`.
 
 ## Waiting from Codex
@@ -12,6 +12,28 @@ in `references/messages.md`; the dashboard is in `references/dashboard.md`.
 - Block in `$ORCH wait <run> --timeout 9m`, with a shell timeout above that (such as
   `timeout_ms: 600000`). Call it again while it exits 3.
 - Ignore the delegate skills' advice to wait with `codex-background`: it does not run on macOS.
+
+## Waiting from Antigravity
+
+- **Run `$ORCH` outside the terminal sandbox.** Antigravity's terminal sandbox blocks process
+  inspection (`ps`) and cross-directory git operations that `orch.mjs` needs for session ownership,
+  worktrees and child relays. Run `$ORCH` commands with the terminal sandbox off (or explicit
+  outside-sandbox approval) and a scoped permission allow rule for the script path — for example
+  `command(node /abs/path/to/orch.mjs)` — never a blanket shell or `node` allow.
+- **Keep one background `wait` per run.** Start `$ORCH wait <run> --timeout 0` with the shell tool
+  (`run_command`), `IsDaemon: false` (default), and a short `WaitMsBeforeAsync` (such as `500`),
+  so it moves to the background at once. Keep its task id, continue working or stop calling tools
+  to wait for the completion notification, handle what it reports, and start `wait` again.
+- **Never sleep-poll.** Do not run `sleep` loops or background `&`/`nohup` shells to check on tasks.
+  When idle, stop calling tools so the background `wait`'s completion wakes the turn (or use a
+  message-interruptible `schedule` timer if you need a periodic check-in).
+- **Read and stop background commands through `manage_task`.** Read a background command's output
+  with `manage_task` (`Action: "status"`, `TaskId: "<id>"`), and end a `wait` you no longer need
+  with `manage_task` (`Action: "kill"`, `TaskId: "<id>"`).
+- **Scope of what is verified.** This flow is verified in headless `agy` runs with workspace hooks
+  (`.agents/hooks.json`). Longest shell command lifetime, global hook placement under `~/.gemini/`,
+  interactive (non-headless) sessions, cancelling a turn during a `Stop` hook, and waking an exited
+  `agy` CLI are not verified.
 
 ## Recover
 
@@ -25,7 +47,7 @@ marks a live report as still running in its review digest and shows the report i
 
 ## Skill changes
 
-The first `orch.mjs` command of a Claude Code or Codex session, or of a delegated task, records a
+The first `orch.mjs` command of a Claude Code, Codex or Antigravity (`agy`) session, or of a delegated task, records a
 fingerprint of this skill's `SKILL.md`, `references/` and `policy.json`. When they have changed on a
 later command, it prints a notice on stderr and still runs. Output on stdout and `--json` stay
 untouched.
@@ -185,8 +207,9 @@ Codex is unchanged.
 
 ## The `Stop` hook
 
-The `Stop` hook `scripts/hooks/orch-stop.mjs` (set up in `integrations/claude/settings.example.json`;
-Codex 0.166 and later run it too) blocks ending your turn, once per set of items, while any of these
+The `Stop` hook `scripts/hooks/orch-stop.mjs` (set up in `integrations/claude/settings.example.json`,
+`integrations/codex/hooks.example.json` for Codex 0.166 and later, and `integrations/agy/hooks.example.json`
+for Antigravity workspace `.agents/hooks.json`) blocks ending your turn, once per set of items, while any of these
 holds:
 
 - a question, an unread result or an open decision waits on you (a closed task never does, nor
@@ -195,8 +218,8 @@ holds:
 
 ## Question dialogs
 
-In Claude Code, a question dialog (the `AskUserQuestion` tool, which asks the user to pick an
-option) stops your session until the user answers it. While it is open, nothing reaches you: a
+In Claude Code (`AskUserQuestion`) and Antigravity (`ask_question`), a question dialog asks the user
+to pick an option and stops your session until the user answers it. While it is open, nothing reaches you: a
 `wait` that exits stays queued, scheduled prompts do not fire, the `Stop` hook does not run, and
 messages wait. If the user is away, your tasks' results sit unread for hours.
 
@@ -207,7 +230,8 @@ So while your tasks run, never stop to wait for the user:
 - Go on with your recommended option, or with work that does not depend on the answer.
 - Keep `wait` running.
 
-The hook `scripts/hooks/orch-ask.mjs` (set up in `integrations/claude/settings.example.json`)
+The hook `scripts/hooks/orch-ask.mjs` (set up in `integrations/claude/settings.example.json` and
+`integrations/agy/hooks.example.json`)
 refuses the dialog, and says what is in flight, while one of your tasks runs or is parked, a result
 is unread, or a question or decision waits on you. Inside an orch task it always refuses, since
 nobody answers a dialog there: decide what the brief covers, and hand back the rest with `ask` or

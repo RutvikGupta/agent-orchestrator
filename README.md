@@ -1,7 +1,7 @@
 # Agent Orchestrator
 
 Agent Orchestrator runs Claude Code, Codex CLI and Gemini through Antigravity (`agy`) as background agents on one machine.
-An orchestrating session, usually your own Claude Code or Codex session (the main session), plans the work, briefs and
+An orchestrating session, usually your own Claude Code, Codex or Antigravity (`agy`) session (the main session), plans the work, briefs and
 dispatches agents (each writer in its own git worktree), then reviews and integrates their results.
 Everything shows on a live local dashboard.
 
@@ -32,7 +32,7 @@ The attention lane: decisions, failures, results awaiting review and silent task
 - **Held tasks**: a running write task with no new commit for 45 minutes (`AGENT_ORCH_HOLD_AFTER`, `0` turns it off) is flagged. `wait` returns it once, so you can split it, steer it or leave it.
 - **Coordinator tasks**: `start --coordinator` runs a background Claude task at the main session's level, on the main session's model, read again at each attempt. It plans, dispatches, reviews and integrates a whole job with several tasks while the main session stays free to answer you.
 - **Dispatch**: `dispatch` starts every ready task, up to 8 per run and the machine's limits on live agents and free memory. Each writer gets its own worktree and branch.
-- **Three agents, tiers by complexity**: Claude `light`, `standard`, `strong`, `complex` and `frontier`; Codex and Gemini 4 `light`, `standard`, `strong` and `complex`. `pick` shares tasks between agents by public benchmark and measured first-try record, with pinned coding shares at `strong` and `complex`. Each start records why. On Codex `complex`, opt-in `--persistent` (or `"persistent": true` in a plan) runs Codex Persistent mode for long, unsplittable tasks without flagging them silent or held while alive.
+- **Three agents, tiers by complexity**: Claude `light` (Haiku `xhigh`), `standard` (Sonnet `xhigh`), `strong` (Opus `high`), `complex` (Opus `xhigh`) and `frontier` (Fable); Codex `light`/`standard` (astra `low`), `strong` (`medium`) and `complex` (`high`); Gemini 4 via Antigravity `light` (Hydrogen `low`), `standard` (Hydrogen `high`), `strong` (Neon `medium`) and `complex` (Neon `xhigh`). `pick` shares tasks between agents by public benchmark and measured first-try record, with pinned coding shares at `strong` and `complex`. Each start records why. On Codex `complex`, opt-in `--persistent` (or `"persistent": true` in a plan) runs Codex Persistent mode for long, unsplittable tasks without flagging them silent or held while alive.
 - **Cost and time**. Every task has a budget. `cost` and `stats` show dollars and time per accepted task. `stats` also breaks them down by task type.
 - **Command tasks and parking**: a command that only runs or waits needs no model (`start --agent command`). A task that must judge after a wait ends its turn with `park-until`, and a watcher with no model wakes it.
 - **Monitoring**: `wait` returns when a task finishes or needs you, `status` lists tasks, and `recover` summarizes a run after a restart.
@@ -54,7 +54,7 @@ The attention lane: decisions, failures, results awaiting review and silent task
 
 ```mermaid
 flowchart TB
-    U([You]) --> Orch["Main session<br/>Claude Code or Codex"]
+    U([You]) --> Orch["Main session<br/>Claude Code, Codex or Antigravity"]
     Orch -->|"shell commands"| CLI["orch.mjs CLI"]
     Orch -.->|"start --coordinator"| Coord["Coordinator<br/>a Claude task on the main session's model"]
     Coord -->|"the same commands"| CLI
@@ -83,6 +83,7 @@ flowchart TB
     Hooks["Hooks"] -.->|"guard"| Orch
     Hooks -.->|"deliver messages"| Claude
     Hooks -.->|"deliver messages"| Codex
+    Hooks -.->|"deliver messages"| Antigravity
 ```
 
 You talk to one session, the main session, which runs `orch.mjs` commands. For a job with several
@@ -307,7 +308,7 @@ flowchart TD
     N -->|"live web"| CX["Codex only"]
     N -->|"offline"| ND["Drop Gemini"]
     N -->|"neither"| Q{"Coding at strong or complex?"}
-    Q -->|"yes"| G["complex: Codex astra 45%, Gemini Neon 40%, Claude Opus 15%<br/>strong: Gemini Neon 60%, others 25% and 15% by score"]
+    Q -->|"yes"| G["complex: Codex astra 45%, Gemini Neon xhigh 40%, Claude Opus 15%<br/>strong: Gemini Neon medium 60%, others 25% and 15% by score"]
     Q -->|"no"| SC["Score each agent: benchmark blended with its first-try record"]
     ND --> SC
     SC --> SH["Shares: best 50%, next 30%, last 20%"]
@@ -327,10 +328,10 @@ also breaks ties on score and benchmark. Astra has no published time at `max` or
 
 By default, `pick --type <type> --tier <tier>` blends each model's public benchmark with its first-try
 acceptance on this kind of task, so the record takes over as it grows, and the agent furthest behind
-its share goes next. For coding at `complex`, Codex astra ranks first (45%) and Gemini Neon second
-(40%), with Claude Opus taking 15%; at `strong`, Gemini Neon stays first (60%) — all by the user's
-choice (`codingFirst` in `policy.json`). Live web research is Codex only, `frontier` is Claude only, and
-`--offline` rules out Gemini.
+its share goes next. For coding at `complex`, Codex astra (`high`) ranks first (45%) and Gemini Neon
+(`xhigh`) second (40%), with Claude Opus (`xhigh`) taking 15%; at `strong`, Gemini Neon (`medium`)
+stays first (60%) — all by the user's choice (`codingFirst` in `policy.json`). Live web research is
+Codex only, `frontier` is Claude only, and `--offline` rules out Gemini.
 
 ### Independent review of a bigger pull request
 
@@ -468,7 +469,7 @@ usage. `RUN` is a run id, a run directory, or `latest`.
 
 ## Install
 
-Requires Node.js 18 or newer (22 for the tests), git, `jq`, and at least one of Claude Code, Codex CLI or Antigravity’s `agy` logged in;
+Requires Node.js 18 or newer (22 for the tests and the `antigravity-delegate` relay), git, `jq`, and at least one of Claude Code, Codex CLI or Antigravity’s `agy` logged in;
 `gh` for pull-request features. Built on macOS.
 
 ```bash
@@ -477,15 +478,14 @@ cd ~/agent-orchestrator && ./install.sh
 ```
 
 `install.sh` links `agent-orchestrator`, `claude-delegate`, `codex-delegate` and `antigravity-delegate` into `~/.agents/skills/` and `~/.claude/skills/`, the shared shell hooks into
-`~/.claude/hooks/`, and a browser agent and a Chrome DevTools MCP definition into `~/.claude/`. It moves anything in the way to `~/.agents/backups/`. Because these are links, changes
+`~/.claude/hooks/`, and a browser agent and a Chrome DevTools MCP definition into `~/.claude/`. It moves anything in the way to `~/.agents/backups/` and never writes to `~/.gemini/`. Because these are links, changes
 to the checkout reach every session at once.
 
 Merge the example entries into your settings, keeping existing entries:
 
 - `integrations/claude/settings.example.json` into `~/.claude/settings.json`;
-- `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`.
-
-Antigravity supports `PreToolUse` in `hooks.json`. This installer sets up no Antigravity hooks.
+- `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`;
+- `integrations/agy/hooks.example.json` into `<workspace>/.agents/hooks.json` (each top-level key is a hook name).
 
 In the interactive Codex CLI, open `/hooks` and review and trust the process-kill and
 visible-browser entries after merging them. Codex skips new or changed hook definitions
@@ -497,19 +497,21 @@ The hooks:
 - block process kills by pattern (Claude Code and Codex);
 - refuse recognizable visible-browser commands and proposed browser code when
   `AGENT_ORCH_TASK` marks a delegated task. Use a headless browser in your own context
-  and close it in a `finally` block. Manual sessions remain free to open a browser;
-- hand running agents their queued messages after each tool call (Claude Code and Codex);
-- keep your session from ending its turn while a result, question or decision waits on you, or a task runs with no live `wait` (Claude Code and Codex);
-- refuse the question dialog while your tasks run, and refuse a second resume of a session that still runs (Claude Code);
-- start the dashboard when a session starts a sub-agent, and tell new sessions to load the skill (Claude Code).
-
-Claude Code checks Bash, Write and edit requests. Codex checks shell commands and additions
-to patches. For existing installations, the browser hook still checks shell commands on
-`beforeShellExecution` and `Write` requests on `preToolUse`.
-The hook checks literal commands and new text. Existing scripts and dynamically
-built commands are outside its checks.
+  and close it in a `finally` block. Manual sessions remain free to open a browser (Claude Code checks Bash, Write and edit requests; Codex checks shell commands and patch additions; existing scripts and dynamically built commands are outside its checks);
+- hand running agents their queued messages after each tool call (Claude Code and Codex) or before the next model call (`PreInvocation` in Antigravity);
+- keep your session from ending its turn while a result, question or decision waits on you, or a task runs with no live `wait` (Claude Code, Codex and Antigravity);
+- refuse the question dialog while your tasks run (Claude Code `AskUserQuestion` and Antigravity `ask_question`), and refuse a second resume of a session that still runs (Claude Code);
+- start the dashboard when a session starts a sub-agent (Claude Code), and tell new main sessions to load the skill (Claude Code and Antigravity `SessionStart`).
 
 Leave out any you do not want. The Claude example also sets `AGENT_ORCH_CODEX_APP_SERVER=1`, so the dashboard reads Codex sessions.
+
+### Antigravity (`agy`) as the main session
+
+Antigravity reads skills from `~/.agents/skills/`, so `install.sh` needs no extra link. Merge `integrations/agy/hooks.example.json` into `.agents/hooks.json` in your workspace (see `integrations/agy/README.md`). Run `orch.mjs` commands outside Antigravity's terminal sandbox with a scoped allow rule (`command(node /abs/path/to/orch.mjs)`), keep one background `wait <run> --timeout 0` per run through `run_command` (short `WaitMsBeforeAsync`), read its output with `manage_task`, and re-arm when it reports. What is not verified: maximum shell command lifetime, global hook placement under `~/.gemini/`, interactive (non-headless) sessions, cancelling during a `Stop` hook, and waking an exited `agy` CLI.
+
+### Known limits of Gemini tasks on Antigravity
+
+Antigravity matches command rules one word at a time, so `sh -c` strings can escape shell rules (as they did under Cursor). The `antigravity-delegate` relay expands wildcards through 16 words and refuses longer commands starting with `git`, `gh auth status` or `gh pr merge` (plus `gh api` when API writes are denied), even safe ones. A `--sandbox` task runs without network access and may not be able to use `git`. For `.credentials*`, existing matches plus `.credentials` and `.credentials.json` are denied to file tools; credential files created under a new name during a run are not covered.
 
 Check the agents and open the dashboard:
 

@@ -33,7 +33,7 @@ These are hard limits of the relays on this machine:
 | `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run | Antigravity with file-tool writes denied and shell commands allowed. Commits, pushes and GitHub writes are denied. The relay reports checkout changes as `readOnlyViolation` |
 | `--no-edit` (not supported on Windows yet) | Shell and network as in write mode, with writes allowed under the attempt output folder, `$TMPDIR`, and paths outside a git checkout; `Edit`, `Write`, `NotebookEdit` denied on the repository checkout; `git commit`, `git push`, `gh pr create`, and `gh pr merge` denied (`gh pr edit`, `gh pr comment`, and `gh` reads stay allowed unless `--no-publish` is also passed); shell commands can still write files, so a git tripwire reports `readOnlyViolation` | Codex permission profile (`default_permissions="noedit"`) with network on, writes allowed outside the checkout, and the repository checkout + `.git` read-only (enforced by Codex for tools and shell, blocking file edits and `git commit`); Codex has no CLI deny rules for `git push` or `gh` writes, so those rely on the brief note, and a git tripwire reports `readOnlyViolation` | Shell and network as in write mode. File tools cannot write to the checkout. Rules deny commits, pushes, `gh pr create` and `gh pr merge`. PR comments and edits stay allowed unless held by `--no-publish` or `--sandbox` |
 | Session id (for `-- --session`; a follow-up's tier: `references/review.md`, "Escalate a tier") | `sessionId` | `threadId` | `sessionId`. Use `-- --session ID` for an Antigravity conversation. Start a fresh task for sessions from the previous relay |
-| Messages from the orchestrator | Context after its next tool call, through the user's `PostToolUse` hook | `$ORCH inbox <run> <task> --ack` at each gate | `$ORCH inbox <run> <task> --ack` at each gate |
+| Messages from the orchestrator | Context after its next tool call, through the user's `PostToolUse` hook | `$ORCH inbox <run> <task> --ack` at each gate | Context before its next model call when the workspace registers `orch-inbox.mjs PreInvocation` (`integrations/agy/hooks.example.json`), otherwise `$ORCH inbox <run> <task> --ack` at each gate |
 | Token usage | Per message while running; exact totals at the end (also an estimated cost, which the views do not show) | Totals per completed turn; no cost | Step counts when available. Final totals replace them. Cost is estimated from the counts |
 | Useful relay flags | `--max-turns N`, `--max-budget-usd N`, `--autocompact 400k` (network flags are set by `start`) | `--network-access`, `--web-search live`, `--ignore-user-config` | `--deny RULE` and `--allow RULE`, such as `Shell(git push *)` and `Read(/abs/path/**)` |
 | `--confine` | File tools stay in the working directory; shell access is unchanged | Unchanged | Refused |
@@ -56,8 +56,9 @@ These are hard limits of the relays on this machine:
   A shell command can still write to a folder that file tools cannot change. For `--read-only`
   and `--no-edit`, a git check after the run catches checkout changes. A denied action can
   leave the process exit code at zero. Check the result and the work itself.
-  Antigravity supports lifecycle hooks such as `PreToolUse` in `hooks.json`. This skill installs
-  none yet. Read messages with `inbox`. Never open a visible browser.
+  Antigravity supports lifecycle hooks (`SessionStart`, `PreInvocation`, `PreToolUse`, `Stop`) in
+  workspace `.agents/hooks.json`; see `integrations/agy/hooks.example.json`. Without the
+  `PreInvocation` hook, read messages with `inbox`. Never open a visible browser.
   `agy usage` gives no quota summary for this account type, so the board shows unknown.
 - **Who reviews.** `review` starts another agent as the read-only reviewer: Codex for Claude's work,
   Claude for Codex's, and Codex for Gemini's. `review --agent <agent>` picks a different one. A
@@ -353,8 +354,9 @@ so that one stays listed after it exits. Two things record them:
   other agent that starts and ends while no dashboard runs is not seen, including one that a Claude
   or Codex task's shell starts.
 - **Who started it** comes from the variables the process inherited: `AGENT_ORCH_RUN` and
-  `AGENT_ORCH_TASK` (a task's shell), `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` (a session's
-  shell; the nearest Claude Code or Codex process above it decides between the two).
+  `AGENT_ORCH_TASK` (a task's shell), `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`/`CODEX_SESSION_ID`
+  or `ANTIGRAVITY_CONVERSATION_ID` (a session's shell; the nearest Claude Code, Codex or Antigravity
+  process above it decides among them).
 - **Its transcript** is Claude Code's `~/.claude/sessions/<pid>.json` session id, or the Codex
   rollout under `CODEX_HOME` that the process holds open. Interactive sessions are skipped.
 - **What the board shows** of them is in `references/dashboard.md`, "Agents it finds on its own".

@@ -1,10 +1,10 @@
 ---
 name: agent-orchestrator
 description: >-
-  Orchestrate coding work across Claude Code (`claude`), OpenAI Codex (`codex`) and Gemini through Antigravity (`agy`):
-  plan the work as data, run up to 8 tasks at once as background agent sessions, review and accept
-  every result, integrate it in dependency order, and verify the whole request. Chooses Claude, Codex or
-  Gemini and the lightest model tier per task by assessing it and comparing their measured records,
+  Orchestrate coding work across Claude Code (`claude`), OpenAI Codex (`codex`) and Gemini through Antigravity (`agy`),
+  running from Claude Code, Codex or Antigravity: plan the work as data, run up to 8 tasks at once as background agent
+  sessions, review and accept every result, integrate it in dependency order, and verify the whole request. Chooses
+  Claude, Codex or Gemini and the lightest model tier per task by assessing it and comparing their measured records,
   never by remaining usage, and records why. Opens a live dashboard, and reports each pull request
   it opens. Use when the user asks to orchestrate, fan out, parallelize, or
   coordinate work across agents, run background agents, split a job among Claude, Codex and Gemini, get a
@@ -55,7 +55,7 @@ These rules hold at every level:
   multi-hour jobs, waits for a time or event, or tasks with no room here (`start` exits 7). Never
   leave them running locally. Ask for agent and tier first; **read `references/vm.md` before sending.**
 - **Start every agent through `$ORCH start` or `dispatch`,** never your host's sub-agent tool
-  (Codex `spawn_agent`, Claude `Agent`) or a script running `claude -p`, `codex exec` or `agy -p`:
+  (Codex `spawn_agent`, Claude `Agent`, Antigravity `invoke_subagent` or `define_subagent`) or a script running `claude -p`, `codex exec` or `agy -p`:
   only then does it hit the board, use your tier and report back. Scripts starting agents run as command tasks (`references/agents.md`, "Model ceilings").
 - **Size each piece on its own** ("Choose the agent and model"), never by its parent's tier; tell
   agents with independent parts or slow side work to delegate them (`start` appends how).
@@ -87,6 +87,8 @@ $ORCH agents --refresh                        # which agents are ready (READY ye
   dialog or stop to wait for the user: ask in your reply and go on (`references/monitor.md`).
 - **Codex as orchestrator.** Before your first `$ORCH` command, read `references/monitor.md`,
   "Waiting from Codex": every command runs outside the sandbox, and you wait in 9-minute calls.
+- **Antigravity (agy) as orchestrator.** Before your first `$ORCH` command, read `references/monitor.md`,
+  "Waiting from Antigravity": run commands outside the terminal sandbox with a scoped allow rule, and keep one background `wait <run> --timeout 0`.
 - **Skill changes and bugs.** When a command prints that the skill changed, read again what it
   names, then run `$ORCH skill --loaded` (`references/monitor.md`). Report a bug in this skill to
   the session that maintains it; do not edit the skill (`references/troubleshooting.md`).
@@ -135,7 +137,6 @@ prefer an agent because it is the CLI you run in, and none is the default.
 | **Any** of: implementation across several modules or more than about 5 files, or an interface other code depends on; costly or subtle mistakes (concurrency, security or authentication, data migrations or schemas, billing, performance-critical paths, integration between systems); a large, unfamiliar subsystem; an independent review of a large or risky diff; a failed `standard` attempt | `complex` (Codex: astra `high`, Gemini: Neon) |
 | Design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed `complex` attempt. Never routine or mechanical work, small reviews or waiting. Read `references/tiers.md` before you choose it | Claude `frontier` (`--effort medium` for less hard work) |
 | A review, verification or second opinion of another agent's work | An agent other than the author: `standard` for a small diff, `strong` for a larger fast pass, `complex` for a shared module or `--full` risky diff, `frontier` when the review itself is difficult |
-
 
 ### Usage limits
 
@@ -259,8 +260,8 @@ reflect in at most three lines: **read `references/review.md`, "Reviewing a bigg
   run refuse with exit 4. Before you act on a run you did not launch, after an exit 4, or when you find
   you changed another session's task, read `references/ownership.md`.
 - **Stopping processes.** Stop a task with `$ORCH stop` or `close`, and a background `wait` or
-  host sub-agent by the host's means: the task-stop tool in Claude Code; in Codex, an
-  interrupt or `interrupt_agent` (then no `followup_task`). Never run `pkill`, `killall` or `kill
+  host sub-agent by the host's means: the task-stop tool in Claude Code; `manage_task` `kill` in
+  Antigravity; in Codex, an interrupt or `interrupt_agent` (then no `followup_task`). Never run `pkill`, `killall` or `kill
   $(pgrep ...)`: a pattern reaches processes you did not start, and macOS `pkill` reads every later
   word as another pattern. Otherwise kill one PID, confirmed first with `ps -p <pid> -o command=`.
 - **Sandbox and publishing.** By the user's choice, tasks run outside the sandbox, with the user's
@@ -286,7 +287,7 @@ reflect in at most three lines: **read `references/review.md`, "Reviewing a bigg
 | `references/briefing.md` | Before you write your first brief in a session (step 3) |
 | `references/dispatch.md` | Before your first `dispatch` or `start` in a session, and when `start` refuses a task the plan does not allow (step 4) |
 | `references/coordinator.md` | Before you start a coordinator task (`start --coordinator`) to hand a multi-task job off so the main session stays quiet |
-| `references/monitor.md` | When `wait` exits 5, or shows a state you do not know (step 5); after `recover`, to read its summary; in Codex, before your first command |
+| `references/monitor.md` | When `wait` exits 5, or shows a state you do not know (step 5); after `recover`, to read its summary; in Codex or Antigravity, before your first command |
 | `references/messages.md` | Before you steer or message a running agent, or answer one |
 | `references/dashboard.md` | When the user asks about the dashboard, or it escalates an item |
 | `references/review.md` | Before you review, accept, rework or escalate a result (step 6) |
