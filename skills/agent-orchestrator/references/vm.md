@@ -46,8 +46,12 @@ there starts from the brief and the files.
 
    It moves the worktree (its branch, commits and uncommitted work) and starts the task on the VM.
    The worktree here stays clean and must not be used until the task is back.
-5. **Give it a row on the board, and wait without a model.** Start a command task of your own run
-   that follows the VM task and waits for it:
+5. **Its row on the board, and waiting without a model.** `vmwork task start` (and `task run`)
+   gives the VM task a row `<name>-vm` here by itself: a command task in `--run <run>` when given,
+   else the caller's own run (`AGENT_ORCH_RUN`), else the run whose worktree the task uses, else a
+   new run `vm-<name>`. `--no-row` skips it, `vmwork back` closes it, and a row that cannot be
+   made only prints a warning with the command. With an older `vmwork` that does not make the row,
+   start that command task of your own run by hand:
 
    ```bash
    $ORCH start <run> <task>-vm --agent command --unplanned --timeout <dur> \
