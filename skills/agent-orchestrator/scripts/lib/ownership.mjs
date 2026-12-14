@@ -72,8 +72,9 @@ const adoptAfter = () => parseDuration(process.env.AGENT_ORCH_ADOPT_AFTER ?? "30
 // Who runs this command: { kind, record }. `record` is what `new` would record as the launcher
 // (detectOrchestrator). The kind is `task` inside an orch task, `user` with no session variables
 // (the user at a terminal), `session` for a Claude, Codex or Antigravity session with its id,
-// `ambiguous` when process inspection fails and multiple host ids conflict (fails closed), and
-// `unknown` when the host's own session variable is missing or the orch task named does not exist.
+// `ambiguous` when process inspection fails and multiple host ids conflict (fails closed),
+// `unidentified` for an identified `agy` host missing `ANTIGRAVITY_CONVERSATION_ID` (fails closed),
+// and `unknown` when another host's own session variable is missing or the orch task does not exist.
 let callerCache = null;
 export function callerIdentity() {
   if (callerCache) return callerCache;
@@ -83,9 +84,17 @@ export function callerIdentity() {
   if (record.agent === "delegated-agent") {
     const { parentRun: run, parentTask: task } = record;
     kind = run && task && NAME.test(run) && NAME.test(task) && fs.existsSync(path.join(RUNS_DIR, run, "tasks", task, "task.json")) ? "task" : "unknown";
-  } else if (!env.CLAUDE_CODE_SESSION_ID && !env.CODEX_THREAD_ID && !env.CODEX_SESSION_ID && !env.ANTIGRAVITY_CONVERSATION_ID) kind = "user";
-  else if (record.ambiguous) kind = "ambiguous";
-  else kind = record.sessionId ? "session" : "unknown";
+  } else if (record.ambiguous) {
+    kind = "ambiguous";
+  } else if (record.agent === "agy") {
+    // An identified agy host missing ANTIGRAVITY_CONVERSATION_ID never falls back to a terminal
+    // user or permissive "unknown"; it fails closed on unrelated runs.
+    kind = record.sessionId ? "session" : "unidentified";
+  } else if (!env.CLAUDE_CODE_SESSION_ID && !env.CODEX_THREAD_ID && !env.CODEX_SESSION_ID && !env.ANTIGRAVITY_CONVERSATION_ID) {
+    kind = "user";
+  } else {
+    kind = record.sessionId ? "session" : "unknown";
+  }
   callerCache = { kind, via: kind === "user" ? "terminal" : null, record };
   return callerCache;
 }
@@ -96,7 +105,7 @@ export function actorOf(caller) {
   if (caller.kind === "user") return caller.via === "dashboard" ? USER_DASHBOARD : USER_TERMINAL;
   const r = caller.record || {};
   if (r.agent === "delegated-agent") return { agent: r.agent, run: r.parentRun, task: r.parentTask };
-  return { agent: r.agent, sessionId: r.sessionId || null, pid: r.pid || null, ...(caller.kind === "unknown" || caller.kind === "ambiguous" ? { unidentified: true } : {}) };
+  return { agent: r.agent, sessionId: r.sessionId || null, pid: r.pid || null, ...(["unknown", "ambiguous", "unidentified"].includes(caller.kind) ? { unidentified: true } : {}) };
 }
 
 // The actor that automatic worktree collection records (`gc --auto`, and worktree creation on a
@@ -126,7 +135,10 @@ export function sameLauncher(o, me) {
   if (o.agent === "delegated-agent" || me.agent === "delegated-agent") {
     return o.agent === me.agent && Boolean(o.parentRun && o.parentTask) && o.parentRun === me.parentRun && o.parentTask === me.parentTask;
   }
-  if (o.sessionId || me.sessionId) return o.sessionId === me.sessionId;
+  if (o.sessionId || me.sessionId) {
+    if ((o.agent === "agy" || me.agent === "agy") && o.agent !== me.agent) return false;
+    return o.sessionId === me.sessionId;
+  }
   if (o.agent !== me.agent) return false;
   if (o.agent === "terminal") return true;
   return Boolean(o.pid) && o.pid === me.pid;

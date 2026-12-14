@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
+import { agentOfCommand } from '../scripts/lib/runs.mjs';
 
 const skillRoot = fileURLToPath(new URL('..', import.meta.url));
 const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
@@ -344,4 +345,184 @@ test('dashboard userEnv clears ANTIGRAVITY_CONVERSATION_ID and CODEX_SESSION_ID 
   const notices = JSON.parse(hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: conv }, ['status', run.id, '--json']).stdout).changedByOthers;
   assert.equal(notices?.[0]?.by, 'user (dashboard)');
   f.release(task);
+});
+
+test('Finding 1: agentOfCommand ignores non-interpreter command arguments such as make agy', async (t) => {
+  // Direct unit checks for executables vs non-host arguments.
+  assert.equal(agentOfCommand('make agy'), null);
+  assert.equal(agentOfCommand('/usr/bin/make agy'), null);
+  assert.equal(agentOfCommand('git checkout agy'), null);
+  assert.equal(agentOfCommand('make claude'), null);
+  assert.equal(agentOfCommand('make codex'), null);
+  assert.equal(agentOfCommand('sh -c "agy"'), null);
+  assert.equal(agentOfCommand('node -e "agy"'), null);
+  assert.equal(agentOfCommand('/opt/homebrew/Caskroom/antigravity-cli/1.5.30/antigravity -p hi'), 'agy');
+  assert.equal(agentOfCommand('/opt/homebrew/bin/agy --model test'), 'agy');
+  assert.equal(agentOfCommand('/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js'), 'codex');
+  assert.equal(agentOfCommand('/bin/sh /tmp/host/claude arg1'), 'claude');
+  assert.equal(agentOfCommand('/usr/bin/env node /opt/local/bin/claude'), 'claude');
+
+  // End-to-end: Claude session C inheriting agy ID A runs `make agy`, whose recipe invokes orch.mjs.
+  const f = await fixture(t);
+  const hosts = makeHosts(f);
+  const agyId = 'conv-agy-victim';
+  const claudeId = 'claude-real-caller';
+  const agyRun = JSON.parse(hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: agyId }, ['new', '--repo', f.repo, '--name', 'agy-victim', '--json']).stdout);
+  const task = await f.start(agyRun, 'work', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(task);
+
+  // Symlink node as `make` and run a script named `agy` so `ps` literally sees `.../make agy ...`.
+  const makeDir = path.join(f.root, 'make-bin');
+  fs.mkdirSync(makeDir, { recursive: true });
+  const makeProc = path.join(makeDir, 'make');
+  fs.symlinkSync(process.execPath, makeProc);
+  const agyScript = path.join(makeDir, 'agy');
+  fs.writeFileSync(agyScript, [
+    "import { spawnSync } from 'node:child_process';",
+    "const r = spawnSync(process.argv[2], process.argv.slice(3), { stdio: 'inherit' });",
+    'process.exit(r.status ?? 1);',
+  ].join('\n'));
+
+  const runUnderClaudeMakeAgy = (args, code = 0) => {
+    const claudeBin = hosts.bin('claude');
+    const runner = path.join(path.dirname(claudeBin), 'run.mjs');
+    const r = spawnSync(claudeBin, [runner, makeProc, 'agy', process.execPath, cli, ...args], {
+      cwd: makeDir,
+      env: { ...f.env, CLAUDE_CODE_SESSION_ID: claudeId, ANTIGRAVITY_CONVERSATION_ID: agyId },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(r.status, code, `claude>make agy orch.mjs ${args.join(' ')}\n${r.stdout}\n${r.stderr}`);
+    return r;
+  };
+
+  const created = JSON.parse(runUnderClaudeMakeAgy(['new', '--repo', f.repo, '--name', 'from-make', '--json']).stdout);
+  assert.deepEqual([created.orchestrator.agent, created.orchestrator.sessionId], ['claude', claudeId]);
+  runUnderClaudeMakeAgy(['close', agyRun.id, 'work'], 4);
+  assert.ok(alive(task.pid), 'make agy inside Claude must not close agy run');
+  f.release(task);
+});
+
+test('Finding 2: an identified agy host missing ANTIGRAVITY_CONVERSATION_ID fails closed on unrelated runs', async (t) => {
+  const f = await fixture(t);
+  const hosts = makeHosts(f);
+  const claudeRun = JSON.parse(hosts.run('claude', { CLAUDE_CODE_SESSION_ID: 'claude-owner-1' }, ['new', '--repo', f.repo, '--name', 'claude-owned', '--json']).stdout);
+  const claudeTask = await f.start(claudeRun, 'work', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(claudeTask);
+
+  const termRun = await f.newRun('term-owned');
+  writeJson(path.join(termRun.dir, 'run.json'), { ...readJson(path.join(termRun.dir, 'run.json')), orchestrator: { agent: 'terminal', sessionId: null } });
+  const termTask = await f.start(termRun, 'work', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(termTask);
+
+  // Case A: agy ancestor with NO ANTIGRAVITY_CONVERSATION_ID, carrying inherited Claude & Codex IDs.
+  const inheritedOnly = { CLAUDE_CODE_SESSION_ID: 'outer-claude', CODEX_THREAD_ID: 'outer-codex' };
+  hosts.run('agy', inheritedOnly, ['close', claudeRun.id, 'work'], { code: 4 });
+  hosts.run('agy', inheritedOnly, ['close', termRun.id, 'work'], { code: 4 });
+  assert.ok(alive(claudeTask.pid) && alive(termTask.pid));
+
+  // Case B: agy ancestor with NO session env vars at all must NOT act as a terminal user.
+  hosts.run('agy', {}, ['close', claudeRun.id, 'work'], { code: 4 });
+  hosts.run('agy', {}, ['close', termRun.id, 'work'], { code: 4 });
+  assert.ok(alive(claudeTask.pid) && alive(termTask.pid));
+
+  f.release(claudeTask);
+  f.release(termTask);
+});
+
+test('Finding 3: equal session IDs across agy and Claude/Codex do not conflate ownership', async (t) => {
+  const f = await fixture(t);
+  const hosts = makeHosts(f);
+  const sharedId = 'shared-session-9999';
+
+  const claudeRun = JSON.parse(hosts.run('claude', { CLAUDE_CODE_SESSION_ID: sharedId }, ['new', '--repo', f.repo, '--name', 'claude-shared', '--json']).stdout);
+  const claudeTask = await f.start(claudeRun, 'work', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(claudeTask);
+
+  const agyRun = JSON.parse(hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: sharedId }, ['new', '--repo', f.repo, '--name', 'agy-shared', '--json']).stdout);
+  const agyTask = await f.start(agyRun, 'work', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(agyTask);
+
+  // agy with sharedId cannot close Claude's run; Claude with sharedId cannot close agy's run.
+  hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: sharedId }, ['close', claudeRun.id, 'work'], { code: 4 });
+  hosts.run('claude', { CLAUDE_CODE_SESSION_ID: sharedId }, ['close', agyRun.id, 'work'], { code: 4 });
+  hosts.run('codex', { CODEX_THREAD_ID: sharedId }, ['close', agyRun.id, 'work'], { code: 4 });
+  assert.ok(alive(claudeTask.pid) && alive(agyTask.pid));
+
+  // Each host still owns its own run.
+  hosts.run('agy', { ANTIGRAVITY_CONVERSATION_ID: sharedId }, ['close', agyRun.id, 'work']);
+  hosts.run('claude', { CLAUDE_CODE_SESSION_ID: sharedId }, ['close', claudeRun.id, 'work']);
+});
+
+test('Finding 4: new refuses before allocating a run when host IDs conflict and ps fails', async (t) => {
+  const f = await fixture(t);
+  const hosts = makeHosts(f);
+  const badPs = path.join(f.root, 'bad-ps-new');
+  fs.mkdirSync(badPs);
+  fs.writeFileSync(path.join(badPs, 'ps'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+  const runsDir = path.join(f.state, 'runs');
+  const before = fs.existsSync(runsDir) ? fs.readdirSync(runsDir) : [];
+  const refused = hosts.run('agy', {
+    ANTIGRAVITY_CONVERSATION_ID: 'conv-agy-conflict',
+    CODEX_SESSION_ID: 'codex-conflict',
+    PATH: `${badPs}:${f.env.PATH}`,
+  }, ['new', '--repo', f.repo, '--name', 'should-not-exist', '--json'], { code: 4 });
+  assert.match(refused.stderr, /conflicting host session variables/i);
+  const after = fs.existsSync(runsDir) ? fs.readdirSync(runsDir) : [];
+  assert.deepEqual(after, before, 'refused new must not allocate any run directory');
+});
+
+test('Finding 5: dashboard attributes an agy external agent to its own agy section (or unattributed), never inherited Codex', async (t) => {
+  const f = await fixture(t);
+  const hosts = makeHosts(f);
+  const codexId = 'codex-inherited-xxxx';
+  const agyId = 'conv-agy-external-1';
+
+  // Codex session X has a visible run on the board; agy session A has NO run yet.
+  const codexRun = JSON.parse(hosts.run('codex', { CODEX_THREAD_ID: codexId }, ['new', '--repo', f.repo, '--name', 'codex-visible', '--json']).stdout);
+  const codexTask = await f.start(codexRun, 'work', { config: { result: 'ok' }, flags: ['--read-only'] });
+  await f.finished(codexRun, 'work');
+
+  // Seed two recent headless Claude transcripts + external.jsonl records:
+  // 1) agy session A inheriting CODEX_SESSION_ID=X (`nearest: "agy"`, `agy: agyId`, `codex: codexId`)
+  // 2) agy process missing its own ID, inheriting CODEX_SESSION_ID=X (`nearest: "agy"`, `agy: null`, `codex: codexId`)
+  const project = path.join(f.claude, 'projects', 'fixture-proj');
+  fs.mkdirSync(project, { recursive: true });
+  const now = Date.now();
+  for (const sid of ['ext-from-agy', 'ext-from-agy-noid']) {
+    const file = path.join(project, `${sid}.jsonl`);
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 10, output_tokens: 5 } } })}\n`);
+    fs.utimesSync(file, new Date(now - 5000), new Date(now - 5000));
+  }
+  const externalLines = [
+    {
+      key: 'claude:ext-from-agy', agent: 'claude', sessionId: 'ext-from-agy',
+      file: path.join(project, 'ext-from-agy.jsonl'), cwd: f.repo, pid: 2_147_000_001,
+      command: 'claude -p review', startedMs: now - 10_000, seenMs: now - 5000,
+      name: 'agy-script-review', launcher: 'bash /path/to/.agents/skills/code-review/review.sh',
+      parent: { run: null, task: null, claude: null, codex: codexId, agy: agyId, nearest: 'agy' },
+    },
+    {
+      key: 'claude:ext-from-agy-noid', agent: 'claude', sessionId: 'ext-from-agy-noid',
+      file: path.join(project, 'ext-from-agy-noid.jsonl'), cwd: f.repo, pid: 2_147_000_002,
+      command: 'claude -p review', startedMs: now - 9000, seenMs: now - 5000,
+      name: 'agy-noid-review', launcher: 'bash /path/to/.agents/skills/code-review/review.sh',
+      parent: { run: null, task: null, claude: null, codex: codexId, nearest: 'agy' },
+    },
+  ];
+  fs.writeFileSync(path.join(f.state, 'external.jsonl'), `${externalLines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+
+  const dash = await f.dashboard();
+  const state = await dash.json('/api/state');
+  const codexSec = state.find((r) => r.id === `codex-${codexId}`);
+  const agySec = state.find((r) => r.id === `agy-${agyId}`);
+  const sharedSec = state.find((r) => r.id === 'external');
+
+  assert.ok(codexSec, 'Codex section should be visible');
+  assert.ok(!codexSec.tasks.some((r) => r.session === 'ext-from-agy' || r.session === 'ext-from-agy-noid'),
+    'neither agy external agent may be attributed to inherited Codex section');
+  assert.ok(agySec, 'agy session with nearest=agy should get its own section without a transcript');
+  assert.ok(agySec.tasks.some((r) => r.session === 'ext-from-agy'), 'ext-from-agy should appear under agy section');
+  assert.ok(sharedSec?.tasks.some((r) => r.session === 'ext-from-agy-noid'), 'agy external agent missing agy id should stay unattributed');
 });

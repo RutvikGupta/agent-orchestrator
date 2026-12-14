@@ -109,7 +109,7 @@ async function ask() {
   const sessionId = isAgy ? input.conversationId : input.session_id;
   if (typeof sessionId !== "string" || !NAME.test(sessionId)) return;
   const { sessionWork } = await import("../lib/session-work.mjs");
-  const work = sessionWork(sessionId, { deadline: started + BUDGET_MS });
+  const work = sessionWork(sessionId, { deadline: started + BUDGET_MS, agent: isAgy ? "agy" : "claude" });
   if (!work || Date.now() - started > BUDGET_MS) return;
   const inFlight = inFlightText(work);
   if (inFlight) deny(mainReason(inFlight), isAgy);

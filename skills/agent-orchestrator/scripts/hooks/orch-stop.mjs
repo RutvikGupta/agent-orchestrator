@@ -72,14 +72,15 @@ async function stop() {
   const { coordinatorWork, sessionWork } = await import("../lib/session-work.mjs");
   const { readJson } = await import("../lib/util.mjs");
 
-  const recordFile = path.join(STATE_ROOT, "stop-hook", `${sessionId}.json`);
+  const recordFile = path.join(STATE_ROOT, "stop-hook", `${isAgy ? `agy-${sessionId}` : sessionId}.json`);
   const allow = () => { fs.rmSync(recordFile, { force: true }); };
 
   // The items that address this session, and its runs with a running task and no wait.
   const env = process.env;
+  const hostAgent = isAgy ? "agy" : (env.CODEX_THREAD_ID && !env.CLAUDE_CODE_SESSION_ID ? "codex" : "claude");
   const work = env.AGENT_ORCH_TASK
     ? coordinatorWork({ run: env.AGENT_ORCH_RUN, task: env.AGENT_ORCH_TASK, attempt: env.AGENT_ORCH_COORDINATOR_ATTEMPT }, { deadline: started + BUDGET_MS })
-    : sessionWork(sessionId, { deadline: started + BUDGET_MS });
+    : sessionWork(sessionId, { deadline: started + BUDGET_MS, agent: hostAgent });
   if (!work) return;
   const cli = (words) => `node ${CLI_PATH} ${words}`;
   const items = work.items;

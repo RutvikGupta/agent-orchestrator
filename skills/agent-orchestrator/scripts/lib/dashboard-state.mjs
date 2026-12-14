@@ -482,23 +482,26 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
     const p = x.parent || {};
     const { row } = x;
     const candidates = [["codex", p.codex], ["claude", p.claude], ["agy", p.agy]];
-    const sessions = (p.nearest ? [...candidates.filter(([a]) => a === p.nearest), ...candidates.filter(([a]) => a !== p.nearest)] : candidates).filter(([, id]) => id);
+    // When the process tree named the nearest host (such as `agy`), never fall through to an
+    // outer host's inherited session variable.
+    const sessions = (p.nearest ? candidates.filter(([a]) => a === p.nearest) : candidates).filter(([, id]) => id);
     // The variable of the nearest session is set by the shell that ran the command, so it names the
     // launcher more closely than the inherited AGENT_ORCH_* variables.
     const ofTask = p.run && p.task ? tasks.get(`${p.run}/${p.task}`) : null;
-    const host = ofTask
-      || (p.nearest && sessions[0]?.[0] === p.nearest && hosts.get(sessions[0][1]))
-      || sessions.map(([, id]) => hosts.get(id)).find(Boolean);
+    const host = ofTask || sessions.map(([, id]) => hosts.get(id)).find(Boolean);
     let section, run, parent;
     if (host) [section, run, parent] = [host[0], host[1].run, host[1].id];
     else {
       for (const [agent, id] of sessions) {
-        section = sections.get(`${agent}-${id}`) || sessionSection(agent, id, x.startedMs);
+        // Antigravity sessions have no transcript reader here; create an agy section without a
+        // main row so its external agents stay attributed to it instead of falling through.
+        section = sections.get(`${agent}-${id}`) || sessionSection(agent, id, x.startedMs, agent === "agy");
         if (section) break;
       }
       if (section) {
         // The session's latest run created before the agent started (runs are newest first).
-        const own = section.runs.filter((r) => sessions.some(([, id]) => r.orchestrator?.sessionId === id));
+        const own = section.runs.filter((r) => sessions.some(([agent, id]) => r.orchestrator?.sessionId === id
+          && (!(agent === "agy" || r.orchestrator?.agent === "agy") || r.orchestrator?.agent === agent)));
         run = (own.find((r) => Date.parse(r.createdAt) <= x.startedMs) || own[own.length - 1] || section.runs[0]).id;
         parent = "orchestrator";
       } else {

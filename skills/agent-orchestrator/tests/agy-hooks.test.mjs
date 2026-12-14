@@ -209,9 +209,21 @@ test('orch-ask handles Antigravity PreToolUse payloads for ask_question with str
   const off = await runHook(askHook, { payload: agyAskPayload(convId), env: { ...f.env, AGENT_ORCH_ASK_HOOK: 'off' } });
   assert.equal(off.stdout, '');
 
-  // Claude Code AskUserQuestion still returns Claude's hookSpecificOutput shape byte for byte.
-  const claudeDenied = await runHook(askHook, {
+  // Claude Code AskUserQuestion with the same sessionId must NOT deny for an agy run,
+  // and still denies in Claude's hookSpecificOutput shape for a Claude run.
+  const claudeCrossHost = await runHook(askHook, {
     payload: { session_id: convId, tool_name: 'AskUserQuestion', tool_input: { questions: [] }, cwd: '/path/to/workspace' },
+    env: f.env,
+  });
+  assert.equal(claudeCrossHost.code, 0);
+  assert.equal(claudeCrossHost.stdout, '', 'Claude AskUserQuestion must ignore agy run sharing the same id');
+
+  const claudeRun = await f.newRun('claude-ask');
+  f.launchingSession(claudeRun, 'claude-ask-own', 'claude');
+  const claudeTask = await f.start(claudeRun, 'cwork', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(claudeTask);
+  const claudeDenied = await runHook(askHook, {
+    payload: { session_id: 'claude-ask-own', tool_name: 'AskUserQuestion', tool_input: { questions: [] }, cwd: '/path/to/workspace' },
     env: f.env,
   });
   assert.equal(claudeDenied.code, 0);
@@ -221,6 +233,23 @@ test('orch-ask handles Antigravity PreToolUse payloads for ask_question with str
   assert.equal(claudeOut.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(claudeOut.hookSpecificOutput.permissionDecisionReason, /1 of your tasks is running/);
 
+  // Reverse: agy ask_question with claude-ask-own must NOT deny because of Claude's running task.
+  const agyCrossHost = await runHook(askHook, { payload: agyAskPayload('claude-ask-own'), env: f.env });
+  assert.equal(agyCrossHost.code, 0);
+  assert.equal(agyCrossHost.stdout, '', 'agy ask_question must ignore Claude run sharing the same id');
+
+  // Stop hook also isolates equal session IDs across agy and Claude.
+  const agyStopCross = await runHook(stopHook, { payload: agyStopPayload('claude-ask-own'), env: f.env });
+  assert.equal(agyStopCross.code, 0);
+  assert.equal(agyStopCross.stdout, '', 'agy Stop hook must ignore Claude run sharing the same id');
+  const claudeStopCross = await runHook(stopHook, {
+    payload: { session_id: convId, stop_hook_active: false, cwd: '/path/to/workspace' },
+    env: f.env,
+  });
+  assert.equal(claudeStopCross.code, 0);
+  assert.equal(claudeStopCross.stdout, '', 'Claude Stop hook must ignore agy run sharing the same id');
+
+  f.release(claudeTask);
   f.release(task);
 });
 

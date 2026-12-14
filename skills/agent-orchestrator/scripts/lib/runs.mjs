@@ -1179,14 +1179,40 @@ export function listTasks(run) {
   return listTaskRecords(run).map((task) => describe(run, task));
 }
 
-// "claude", "codex" or "agy" when a command line runs that host (its program, or the script a
-// `node` launcher runs), else null.
-export function agentOfCommand(command) {
-  const argv0 = String(command || "").trim().split(/\s+/).slice(0, 2).map((a) => path.basename(a));
-  if (argv0.includes("codex") || argv0.includes("codex.js")) return "codex";
-  if (argv0.includes("claude")) return "claude";
-  if (argv0.includes("agy") || argv0.includes("antigravity")) return "agy";
+const JS_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno"]);
+const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash"]);
+
+function hostExecutable(name) {
+  if (name === "codex" || name === "codex.js") return "codex";
+  if (name === "claude") return "claude";
+  if (name === "agy" || name === "antigravity") return "agy";
   return null;
+}
+
+function interpreterEntry(interp, arg) {
+  if (!arg || arg.startsWith("-")) return null;
+  const hasPath = arg.includes("/") || arg.includes("\\");
+  if (JS_INTERPRETERS.has(interp)) return hasPath || arg.endsWith(".js") ? hostExecutable(path.basename(arg)) : null;
+  if (SHELL_INTERPRETERS.has(interp)) return hasPath ? hostExecutable(path.basename(arg)) : null;
+  return null;
+}
+
+// "claude", "codex" or "agy" when a command line runs that host (its executable, or the script a
+// recognized interpreter runs), else null. Non-interpreter arguments (e.g. `make agy`) never match.
+export function agentOfCommand(command) {
+  const parts = String(command || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return null;
+  const first = path.basename(parts[0]);
+  const direct = hostExecutable(first);
+  if (direct) return direct;
+  if (first === "env") {
+    let i = 1;
+    while (i < parts.length && (parts[i].startsWith("-") || parts[i].includes("="))) i++;
+    if (i >= parts.length) return null;
+    const target = path.basename(parts[i]);
+    return hostExecutable(target) || interpreterEntry(target, parts[i + 1]);
+  }
+  return interpreterEntry(first, parts[1]);
 }
 
 // Whether the calling process holds main-level coordinator standing: its environment carries

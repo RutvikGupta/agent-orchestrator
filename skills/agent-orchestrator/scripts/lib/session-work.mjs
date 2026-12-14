@@ -28,8 +28,9 @@ import { readJson } from "./util.mjs";
 
 export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a run, task or session id, never a path
 
-// The runs that session `sessionId` launched, each with its folder.
-export function sessionRuns(sessionId) {
+// The runs that session `sessionId` launched, each with its folder. When `agent` is supplied and
+// `agy` is involved on either side, the host must match so equal session ids never cross hosts.
+export function sessionRuns(sessionId, { agent = null } = {}) {
   let ids = [];
   try {
     ids = fs.readdirSync(RUNS_DIR);
@@ -39,7 +40,9 @@ export function sessionRuns(sessionId) {
     if (!NAME.test(id)) continue;
     const dir = path.join(RUNS_DIR, id);
     const run = readJson(path.join(dir, "run.json"));
-    if (run?.orchestrator?.sessionId === sessionId) runs.push({ ...run, id: run.id || id, dir });
+    if (run?.orchestrator?.sessionId !== sessionId) continue;
+    if (agent && (agent === "agy" || run.orchestrator?.agent === "agy") && run.orchestrator?.agent !== agent) continue;
+    runs.push({ ...run, id: run.id || id, dir });
   }
   return runs;
 }
@@ -55,8 +58,8 @@ export function sessionRuns(sessionId) {
 //   the Stop hook's record; `text` says what to do, with the command.
 //
 // A named task (`rename`) is shown, and named in each command, by its name; the keys keep its id.
-export function sessionWork(sessionId, { deadline = Infinity } = {}) {
-  const runs = sessionRuns(sessionId);
+export function sessionWork(sessionId, { deadline = Infinity, agent = null } = {}) {
+  const runs = sessionRuns(sessionId, { agent });
   if (!runs.length) return { runs: [], items: [] };
   return collectWork(runs, (run, relayAlive) => {
     // While a coordinator runs in the run, every task but it reports to it; otherwise a task another
