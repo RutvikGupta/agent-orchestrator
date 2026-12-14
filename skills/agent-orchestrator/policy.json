@@ -6,7 +6,7 @@
         "model": "claude-haiku-5-5",
         "rank": 1,
         "effort": "xhigh",
-        "use": "mechanical steps with nothing to judge: running tests or gates and reporting, fetching CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merging or enqueueing; inventories, summaries, mechanical edits",
+        "use": "mechanical steps with nothing to judge: fetching CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merging or enqueueing; inventories, summaries, mechanical edits",
         "budget": 1,
         "timePerTask": 9.8,
         "capability": {
@@ -75,7 +75,7 @@
         "model": "gpt-6.3-astra",
         "rank": 1,
         "effort": "low",
-        "use": "work with nothing to judge: running tests or gates and reporting, lookups, inventories and summaries, reproducing a bug from given steps, mechanical edits. astra at low effort",
+        "use": "work with nothing to judge: lookups, inventories and summaries, reproducing a bug from given steps, mechanical edits. astra at low effort",
         "budget": 1,
         "timePerTask": 0.9,
         "capability": {
@@ -131,7 +131,7 @@
         "model": "gemini-4-hydrogen",
         "rank": 1,
         "effort": "low",
-        "use": "mechanical steps with nothing to judge: running tests or gates and reporting, inventories and summaries, mechanical edits",
+        "use": "mechanical steps with nothing to judge: inventories and summaries, mechanical edits",
         "budget": 1,
         "timePerTask": 1.3,
         "capability": {

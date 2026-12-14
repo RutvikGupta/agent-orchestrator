@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Briefs now reserve full suites, builds and long gates for command tasks. Agents run only short, focused tests themselves.
+
 - Remote agent rows for command tasks: a command can print `orch-remote: <JSON>` marker lines on
   stdout (`where`, `agent`, `model`, `effort`, `tier`, `state`, `steps`, `tokensIn`, `tokensOut`,
   `cachedIn`, `elapsedMs`, `activity`, `run`, `task`). `command-relay.mjs` stores the newest valid

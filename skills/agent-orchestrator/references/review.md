@@ -99,7 +99,7 @@ $ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what t
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
 of a finished task. Pass `--no-edit` when the reviewer must run tests, scripts, or commands with
-network/temp writes (for example a Claude reviewer verifying a test suite or a reviewer querying a
+network/temp writes (for example a Claude reviewer running a short focused test or a reviewer querying a
 local service) without editing the repository. It builds the reviewer's brief itself, including the diff for a Gemini reviewer. When `wait` names the reviewer, read it
 with `result <run> <review-task>` (the reviewer id `review` or `wait` returned, such as
 `review-<task-id>` or `review-<task-id>-2`), and check its findings against the brief and report
@@ -307,7 +307,7 @@ Run the review once per pull request:
    `$ORCH result <run> <task>`) into the pull request description under that heading, unfixed. Do
    not hold the pull request for them.
 6. **Full gates before merge.** Before merging any branch into the base, run the repository's full
-   gates once (as a command task while agents run) on the merged result, however small the change:
+   gates once as a command task on the merged result, however small the change:
    related tests alone have missed breaks.
 7. **Reflect (at most three lines).** Before you report, write at most three lines in your report to
    the user: what the review caught, what you dropped or could not check, and any recurring mistake

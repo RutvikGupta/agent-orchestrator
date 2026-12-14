@@ -39,8 +39,9 @@ another agent on it, and `rework` sends the findings to the author.
 **A delegated agent does its own task itself** and delegates only where it pays (3–10x token cost).
 These rules hold at every level:
 
-- **Delegate where it pays:** parallel parts, slow side work (tests, builds, research), large reads
+- **Delegate where it pays:** parallel parts, research, large reads
   to summarize, another model's review, or verifying costly work. Check break-even if unsure (`references/tiers.md`, "Return on cost").
+- **Run only focused tests taking a few minutes at most in the foreground.** Full suites, builds and longer gates always use command tasks (see `references/memory.md`, "Keep test runs small").
 - **Keep your context lean.** Have a `light` or `standard` task summarize large code, logs, diffs
   or query output; read its short result and evidence paths, never an agent's transcript (later
   calls re-read it). Keep run state (requirements, decisions, task ids, next steps) in a file.
@@ -122,15 +123,15 @@ prefer an agent because it is the CLI you run in, and none is the default.
   (costly or subtle mistakes need `complex`). At or above it, take the tier and agent with the lowest
   cost and time per accepted task (`$ORCH cost` and `$ORCH stats`), never a bigger model for comfort. In November
   2026, per accepted task, Opus cost 5 times Sonnet; Codex `standard`, 1/14.
-- `start` requires `--tier` and `--why`: one line on the deciding factor, such as `"light: runs the
-  tests; nothing to judge"`; for `complex` or `frontier` the table's criterion; between agents the
+- `start` requires `--tier` and `--why`: one line on the deciding factor, such as `"light: mechanical rename"`; for `complex` or `frontier` the table's criterion; between agents the
   numbers that decided it, or "Gemini's first coding tasks of this kind". A command task takes no tier.
 - `policy.json` fixes each tier's model, effort and default budget (never pass `--model`); only
   `frontier` takes `--effort` (`medium` or `high`). Prices, costs and records: `references/tiers.md`.
 
 | The task | Tier |
 | --- | --- |
-| Mechanical steps with nothing to judge: run tests or gates and report, fetch CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merge or enqueue; inventories, summaries, reproducing a bug from given steps, mechanical edits | `light` (Codex: astra `low`, Gemini: Hydrogen) |
+| Full suites, builds and long gates | Command task (no tier) |
+| Mechanical steps with nothing to judge: fetch CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merge or enqueue; inventories, summaries, reproducing a bug from given steps, mechanical edits | `light` (Codex: astra `low`, Gemini: Hydrogen) |
 | Small judgment calls: a change or test from a clear spec in 1 to 5 files, follow-on fixes, lint or type fixes, docs and config edits; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; status reports; a first review of a small diff | `standard` (Codex: astra `low`, Gemini: Hydrogen); `strong` for bounded work that needs more judgment (reviews of medium diffs, debugging in a known area; live web research: Codex only): Claude Opus `high`, Codex astra `medium`, Gemini Neon |
 | **Any** of: implementation across several modules or more than about 5 files, or an interface other code depends on; costly or subtle mistakes (concurrency, security or authentication, data migrations or schemas, billing, performance-critical paths, integration between systems); a large, unfamiliar subsystem; an independent review of a large or risky diff; a failed `standard` attempt | `complex` (Codex: astra `high`, Gemini: Neon) |
 | Design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed `complex` attempt. Never routine or mechanical work, small reviews or waiting. Read `references/tiers.md` before you choose it | Claude `frontier` (`--effort medium` for less hard work) |
@@ -291,7 +292,7 @@ reflect in at most three lines: **read `references/review.md`, "Reviewing a bigg
 | `references/dashboard.md` | When the user asks about the dashboard, or it escalates an item |
 | `references/review.md` | Before you review, accept, rework or escalate a result (step 6) |
 | `references/integrate.md` | Before you integrate (step 7) |
-| `references/memory.md` | Before you run, or brief an agent to run, test suites, builds or containers; when `start` exits 7 (the machine is full or short of memory: `wait`, or `start --wait`) |
+| `references/memory.md` | Before scheduling test suites, builds or containers; when `start` exits 7 (the machine is full or short of memory: `wait`, or `start --wait`) |
 | `references/vm.md` | Before you send a task or a session to the user's VM: overnight or multi-hour work, a wait that may outlast this machine being awake, or no room here (needs the `vm-work` skill) |
 | `references/ownership.md` | Before you act on a run you did not launch, after an exit 4, or when you changed another session's task |
 | `references/patterns.md` | When you plan a parallel build, a second opinion, an implement-review-fix loop, competing debugging hypotheses, a research fan-out, a long sequential queue, best of N on a cheap tier, or a team of reviewers for a large or risky diff |

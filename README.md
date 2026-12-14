@@ -28,7 +28,7 @@ The attention lane: decisions, failures, results awaiting review and silent task
 ## Features
 
 - **Plan as data**: a JSON plan of tasks with owned paths, shared resources, dependencies and a `check` for each. A write task also names its expected `files`, a `checkpoint`, and, when it cannot be split, a `whole` reason. `brief` drafts each brief from a template.
-- **Task splitting**: a multi-part job splits along stages and seams: an investigation first, one builder per seam, and tests, gates, slow runs and review as tasks of their own, never inside a builder. `plan` refuses a write task at `strong`, `complex` or `frontier` with no `checkpoint`, and a lone `complex` or `frontier` write task with no `whole`. It only notes a missing `files` count, more than 5 files or 3 owned paths, and a missing `checkpoint` at a lighter tier. The agent commits at its checkpoint and says so with `tell`.
+- **Task splitting**: a multi-part job splits along stages and seams: an investigation first, one builder per seam, and command tasks for full suites, builds and long gates. Builders run only short, focused tests. Reviews use separate agents. `plan` refuses a write task at `strong`, `complex` or `frontier` with no `checkpoint`, and a lone `complex` or `frontier` write task with no `whole`. It only notes a missing `files` count, more than 5 files or 3 owned paths, and a missing `checkpoint` at a lighter tier. The agent commits at its checkpoint and says so with `tell`.
 - **Held tasks**: a running write task with no new commit for 45 minutes (`AGENT_ORCH_HOLD_AFTER`, `0` turns it off) is flagged. `wait` returns it once, so you can split it, steer it or leave it.
 - **Coordinator tasks**: `start --coordinator` runs a background Claude task at the main session's level, on the main session's model, read again at each attempt. It plans, dispatches, reviews and integrates a whole job with several tasks while the main session stays free to answer you.
 - **Dispatch**: `dispatch` starts every ready task, up to 8 per run and the machine's limits on live agents and free memory. Each writer gets its own worktree and branch.
@@ -225,7 +225,7 @@ flowchart TD
     J -->|"no"| INV["Investigate first when the area is unknown: a read-only task"]
     INV --> CTR["Settle the contract: the interface in both briefs, or a failing test committed"]
     CTR --> BLD["One build task per seam, each with files, a check and a checkpoint"]
-    BLD --> VER["Tests, gates, slow runs and review as their own tasks, after the builds"]
+    BLD --> VER["Command tasks for full suites, builds and long gates. Agents for reviews"]
     WH --> PL
     VER --> PL["plan validates and records"]
     PL --> RF{"Refused?"}
@@ -244,8 +244,10 @@ flowchart TD
 ```
 
 Work is split by independently checkable outcome, along stages and seams: an investigation first
-when the area is unknown, one builder per seam, and tests, gates, slow runs and review as tasks of
-their own, so that no builder waits on a long run in its foreground. `plan` refuses a write task at
+when the area is unknown, one builder per seam, and a separate review agent.
+Builders run only focused tests that take a few minutes at most. After commit or merge, the
+orchestrator starts one command task per full suite, build or long gate and reads the result.
+`plan` refuses a write task at
 `strong`, `complex` or `frontier` with no `checkpoint`, a plan whose only write task is `complex` or
 `frontier` with no `whole`, and conflicts between tasks that can run at once; a missing `files`
 count, a task over 5 files or 3 owned paths without `whole`, and a missing `checkpoint` at a lighter

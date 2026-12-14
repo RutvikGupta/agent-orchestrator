@@ -48,7 +48,7 @@ $ORCH integrate <run> <task-id> [--into <ref>] --already-merged [--pr <number>]
    (`git -C <worktree> merge <base>`), or resume the task's agent with a delta brief to do it.
    When the folder was collected, restore it first (`references/worktrees.md`, "Restoring a
    collected worktree").
-2. Re-run the gates there, and commit.
+2. Commit there, then rerun the gates as command tasks with `--cd <worktree>` and check their results.
 3. `accept` and `integrate` again.
 
 If a conflict shows that the plan was wrong, stop and tell the user.

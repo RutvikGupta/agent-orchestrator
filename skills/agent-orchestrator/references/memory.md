@@ -1,6 +1,6 @@
 # Tests, builds and memory
 
-Read this before you run, or brief an agent to run, test suites, builds or containers, and when
+Read this before scheduling test suites, builds or containers, and when
 `start` refuses an agent because the machine is full ("Agent admission", below).
 
 ## The heavy lane
@@ -112,7 +112,14 @@ What to do:
 
 ## Keep test runs small
 
-- Prefer the narrowest test target that proves the change. Leave a full suite to one agent.
+- Implementers and reviewers run only focused tests that prove the change in a few minutes at most.
+- After commit or merge, the main session or coordinator starts one command task per full suite,
+  build or longer gate and reads its result. It costs no tokens while running.
+  `$ORCH start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>`
+  Use `sh -c '...'` for shell syntax. Only ask an agent to read saved output when a script cannot judge it.
+- Report gates assigned to the orchestrator as not run. If you must get the result yourself,
+  start the command task in your own run and end with `PARKED: waits for <task>` and outcome
+  `parked`. Child completion wakes you automatically. Never poll or sleep.
 - Reuse a running container instead of starting one per command, when the project allows it.
 - Bound test workers: never `-n auto` or one worker per core. Use at most 2 parallel workers (for
   example `pytest -n 2`): each worker holds its own copy of the imports and fixtures.

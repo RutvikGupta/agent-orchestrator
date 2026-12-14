@@ -1,4 +1,4 @@
-<!-- tier: Codex standard (only Codex has live web search); Claude light or standard for lookups and summaries; a test or gate run that only reports: Claude light (write mode, a brief that forbids edits) or Codex standard; complex only when the question needs deep judgment; Gemini light or standard may run non-web lookups and summaries -->
+<!-- tier: Codex standard (only Codex has live web search); Claude light or standard for lookups and summaries; full suites, builds and long gates use command tasks; complex only when the question needs deep judgment; Gemini light or standard may run non-web lookups and summaries -->
 {{role}}
 
 ## Question

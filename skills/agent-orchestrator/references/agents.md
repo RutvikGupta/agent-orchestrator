@@ -11,7 +11,7 @@ use is decided in `SKILL.md` ("Choose the agent and model"); the models live in 
 
 These are hard limits of the relays on this machine:
 
-- **Run commands without editing** (reproduce a bug, run tests or scripts and report, take
+- **Run commands without editing** (reproduce a bug, confirm a finding with a short focused test, take
   screenshots, read `git log`): `--no-edit` on any agent (keeps shell, network, and writes outside
   any git checkout; denies repository edits and publish commands — see `--no-edit` below). For
   offline read-only commands on Codex, `--read-only` also works.
@@ -45,7 +45,7 @@ These are hard limits of the relays on this machine:
 ## Practical notes
 
 - **Implementation is ordinary work for Codex.** Its write mode has the network and the user's tools
-  (`danger-full-access`), so it builds, tests and pushes as a Claude task does. Like every implementer, it
+  (`danger-full-access`), so it runs focused tests and pushes as a Claude task does. Like every implementer, it
   reports the pull request it opens and is done (`SKILL.md`, step 8). Which agent implements a task is chosen by the agents' records
   (`SKILL.md`, "Choose the agent and model").
 - **Gemini through Antigravity.** Start with `--agent gemini`. The `antigravity-delegate` relay

@@ -69,8 +69,8 @@ Every brief must stand alone. The templates give it this shape:
   agreed shape of each interface in `uses` and `produces`;
 - the **scope**;
 - the **house rules**, copied in, so every agent receives them;
-- the **gates**: the project's real test, lint and build commands, plus the applicable testing
-  skill;
+- the **gates** split between short focused tests for the agent and command tasks for the
+  orchestrator (full suites, builds and longer gates), plus the applicable testing skill;
 - the **report contract**.
 
 Put the decisions you already made in the brief.

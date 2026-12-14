@@ -114,10 +114,11 @@ test('a delegated write brief ends with the delegation note: split, lightest tie
   assert.match(note, /Never start an agent to wait or to run a command: make it one command task \(`start <run> <task> --agent command .*until <check>; do sleep 30; done; <commands>'`\)\. To judge after a wait, park \(`park-until -- <check>`\)/);
   assert.match(note, /Never forward your whole task to a single agent.*split it, or do it yourself.*say so with `node .*orch\.mjs ask/);
   assert.match(note, /two or more independent parts, split it and start one agent per part/);
-  assert.match(note, /slow side work \(test suites, gates, builds, deploys, long runs, reviews/);
+  assert.match(note, /Delegate reviews, research and second opinions to agents/);
+  assert.match(note, /full suite, build or long gate.*node .*orch\.mjs start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>.*park.*PARKED:.*without polling or sleeping/);
   // The lightest tier for each piece, with the deciding factor in --why.
   assert.match(note, /Size each piece on its own: the lightest tier that does it as well as the top one/);
-  assert.match(note, /Running tests or gates, reproducing a bug, lookups, and mechanical edits fit `light`; small well-specified changes, docs, and reviews of small diffs fit `standard`/);
+  assert.match(note, /Reproducing a bug, lookups, and mechanical edits fit `light`; small well-specified changes, docs, and reviews of small diffs fit `standard`/);
   assert.match(note, /Name the deciding factor in `--why`/);
   // Pass it on, one sentence on the automatic notice, and the safety lines that stay.
   assert.match(note, /tell it in its brief to delegate them the same way/);
