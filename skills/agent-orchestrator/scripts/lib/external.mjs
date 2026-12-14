@@ -5,10 +5,10 @@
 // relays also record their agents, including sessions recovered after a short process exits.
 //
 // Each record names who started the agent, from the variables it inherited: AGENT_ORCH_RUN and
-// AGENT_ORCH_TASK (a task's shell), CLAUDE_CODE_SESSION_ID (a Claude Code session's shell) and
-// CODEX_THREAD_ID (a Codex session's shell). A shell nested in both kinds of session has both
-// session variables, so the nearest Claude Code or Codex process above it decides between them, as
-// detectOrchestrator() does.
+// AGENT_ORCH_TASK (a task's shell), CLAUDE_CODE_SESSION_ID (a Claude Code session's shell),
+// CODEX_THREAD_ID / CODEX_SESSION_ID (a Codex session's shell) and ANTIGRAVITY_CONVERSATION_ID
+// (an Antigravity session's shell). A shell nested in more than one host has multiple session
+// variables, so the nearest host process above it decides between them, as detectOrchestrator() does.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -19,7 +19,7 @@ import { appendExternalRecord, compactExternalRecords, externalAgentLabel, exter
 export { headlessKind } from "./command-group.mjs";
 import { newSummary, summarizeEvents, summarizeRollout } from "./events.mjs";
 import { codexNativeAgents, nativeRow } from "./native.mjs";
-import { processSnapshot } from "./runs.mjs";
+import { agentOfCommand, processSnapshot } from "./runs.mjs";
 import { readJson } from "./util.mjs";
 
 const words = (command) => String(command || "").trim().split(/\s+/);
@@ -32,15 +32,14 @@ function nearestAgent(pid, table) {
   for (let p = table.get(pid)?.ppid, hops = 0; p > 1 && hops < 20; hops++) {
     const row = table.get(p);
     if (!row) return null;
-    const names = words(row.command).slice(0, 2).map(base);
-    if (names.some((n) => n === "codex" || n === "codex.js")) return "codex";
-    if (names.includes("claude")) return "claude";
+    const agent = agentOfCommand(row.command);
+    if (agent) return agent;
     p = row.ppid;
   }
   return null;
 }
 
-const ENV_NAMES = ["AGENT_ORCH_RUN", "AGENT_ORCH_TASK", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"];
+const ENV_NAMES = ["AGENT_ORCH_RUN", "AGENT_ORCH_TASK", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"];
 // The variables above from a process's environment: /proc on Linux, `ps -E` on macOS (which
 // prints the environment after the arguments, so the last match is the variable).
 function processEnv(pid) {
@@ -113,7 +112,8 @@ function describe(pid, kind, row, table) {
       run: env.AGENT_ORCH_RUN || null,
       task: env.AGENT_ORCH_TASK || null,
       claude: env.CLAUDE_CODE_SESSION_ID || null,
-      codex: env.CODEX_THREAD_ID || null,
+      codex: env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || null,
+      ...(env.ANTIGRAVITY_CONVERSATION_ID ? { agy: env.ANTIGRAVITY_CONVERSATION_ID } : {}),
       nearest: nearestAgent(pid, table),
     },
   };

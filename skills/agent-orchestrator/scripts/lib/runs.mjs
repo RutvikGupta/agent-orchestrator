@@ -1179,12 +1179,13 @@ export function listTasks(run) {
   return listTaskRecords(run).map((task) => describe(run, task));
 }
 
-// "claude" or "codex" when a command line runs that host (its program, or the script a `node`
-// launcher runs), else null.
+// "claude", "codex" or "agy" when a command line runs that host (its program, or the script a
+// `node` launcher runs), else null.
 export function agentOfCommand(command) {
   const argv0 = String(command || "").trim().split(/\s+/).slice(0, 2).map((a) => path.basename(a));
   if (argv0.includes("codex") || argv0.includes("codex.js")) return "codex";
   if (argv0.includes("claude")) return "claude";
+  if (argv0.includes("agy") || argv0.includes("antigravity")) return "agy";
   return null;
 }
 
@@ -1246,11 +1247,12 @@ export function coordinatorGone(run, to, alive = relayAlive) {
 // parent-run links and the depth-0 guard on starting a coordinator still see it as a task.
 export const delegateDepth = () => (isCoordinatorCaller() ? 0 : DEPTH);
 
-// The nearest claude or codex ancestor process is the orchestrator. Environment variables alone
-// are ambiguous: a Codex session started from Claude Code inherits Claude's variables. Without such
-// an ancestor (or a readable process table), a session variable still names the session. `started`
-// adds the host process's start time, which tells it apart from a later process with the same PID;
-// `new` records it, so ownership.mjs can tell when the launcher has gone.
+// The nearest claude, codex or agy ancestor process is the orchestrator. Environment variables alone
+// are ambiguous: a session started from another host inherits the outer host's variables. Without
+// such an ancestor (or a readable process table), a single unambiguous session variable still names
+// the session; conflicting variables fail closed. `started` adds the host process's start time,
+// which tells it apart from a later process with the same PID; `new` records it, so ownership.mjs
+// can tell when the launcher has gone.
 export function detectOrchestrator({ started = false } = {}) {
   const env = process.env;
   if (env.AGENT_ORCH_DEPTH) {
@@ -1258,6 +1260,8 @@ export function detectOrchestrator({ started = false } = {}) {
   }
   const claudeId = env.CLAUDE_CODE_SESSION_ID || null;
   const codexId = env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || null;
+  const agyId = env.ANTIGRAVITY_CONVERSATION_ID || null;
+  const sessionIds = { claude: claudeId, codex: codexId, agy: agyId };
   // Ancestors come from the shared snapshot when a fresh one holds them (as after `status` read its
   // relays), else from one `ps` each, which also gives the host's start time. This never reads a new
   // snapshot: one read before describe() would serve its relay checks up to a second stale.
@@ -1266,7 +1270,7 @@ export function detectOrchestrator({ started = false } = {}) {
   for (let hops = 0; pid > 1 && hops < 20; hops++) {
     let row = table?.get(pid);
     if (!row) {
-      const r = spawnSync("ps", ["-o", "ppid=,lstart=,command=", "-p", String(pid)], { encoding: "utf8", env: PS_ENV(), timeout: 5000 });
+      const r = spawnSync("ps", ["-ww", "-o", "ppid=,lstart=,command=", "-p", String(pid)], { encoding: "utf8", env: PS_ENV(), timeout: 5000 });
       const m = r.error ? null : /^(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s(.*)$/.exec((r.stdout || "").trim());
       if (!m) break;
       row = { ppid: Number(m[1]), started: m[2].replace(/\s+/g, " "), command: m[3] };
@@ -1274,11 +1278,13 @@ export function detectOrchestrator({ started = false } = {}) {
     const agent = agentOfCommand(row.command);
     if (agent) {
       const when = row.started || (started ? processStarted(pid) : null);
-      return { agent, sessionId: agent === "codex" ? codexId : claudeId, pid, ...(when ? { started: when } : {}) };
+      return { agent, sessionId: sessionIds[agent] ?? null, pid, ...(when ? { started: when } : {}) };
     }
     pid = row.ppid;
   }
-  if (claudeId) return { agent: "claude", sessionId: claudeId, pid: null };
-  if (codexId) return { agent: "codex", sessionId: codexId, pid: null };
+  const set = Object.entries(sessionIds).filter(([, id]) => id);
+  const distinct = new Set(set.map(([, id]) => id));
+  if (distinct.size === 1) return { agent: set[0][0], sessionId: set[0][1], pid: null };
+  if (distinct.size > 1) return { agent: "unknown", sessionId: null, pid: null, ambiguous: true };
   return { agent: "terminal", sessionId: null };
 }

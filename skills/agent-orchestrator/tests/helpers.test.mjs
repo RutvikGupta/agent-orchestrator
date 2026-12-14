@@ -88,12 +88,13 @@ test('test entry point clears session variables and accepts a named file', async
   fs.writeFileSync(file, `import assert from 'node:assert/strict';
 import test from 'node:test';
 test('clean session', () => {
-  for (const key of ['AGENT_ORCH_DEPTH', 'AGENT_ORCH_RUN', 'AGENT_ORCH_TASK', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID']) assert.equal(process.env[key], undefined, key);
+  for (const key of ['AGENT_ORCH_DEPTH', 'AGENT_ORCH_RUN', 'AGENT_ORCH_TASK', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID']) assert.equal(process.env[key], undefined, key);
 });\n`);
   const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
   const result = spawnSync('bash', [script, file], { encoding: 'utf8', timeout: 10_000, env: {
     ...f.env, AGENT_ORCH_DEPTH: '3', AGENT_ORCH_RUN: 'parent', AGENT_ORCH_TASK: 'child',
-    CLAUDE_CODE_SESSION_ID: 'session', CODEX_THREAD_ID: 'thread',
+    CLAUDE_CODE_SESSION_ID: 'session', CODEX_THREAD_ID: 'thread', CODEX_SESSION_ID: 'codex-session',
+    ANTIGRAVITY_CONVERSATION_ID: 'agy-conv',
   } });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /clean session/);

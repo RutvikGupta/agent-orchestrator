@@ -481,7 +481,8 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
   for (const x of externals) {
     const p = x.parent || {};
     const { row } = x;
-    const sessions = (p.nearest === "claude" ? [["claude", p.claude], ["codex", p.codex]] : [["codex", p.codex], ["claude", p.claude]]).filter(([, id]) => id);
+    const candidates = [["codex", p.codex], ["claude", p.claude], ["agy", p.agy]];
+    const sessions = (p.nearest ? [...candidates.filter(([a]) => a === p.nearest), ...candidates.filter(([a]) => a !== p.nearest)] : candidates).filter(([, id]) => id);
     // The variable of the nearest session is set by the shell that ran the command, so it names the
     // launcher more closely than the inherited AGENT_ORCH_* variables.
     const ofTask = p.run && p.task ? tasks.get(`${p.run}/${p.task}`) : null;
@@ -730,8 +731,8 @@ export function buildDashboardState() {
   for (const x of externals) known.add(x.sessionId);
   // A section for a session that launched no run, headed by the session's own row. Without its
   // transcript there is no such row: then null, unless `always`.
-  // Only Claude Code and Codex sessions launch runs (runs.mjs, detectOrchestrator).
-  const HOST_NAMES = { claude: "Claude Code", codex: "Codex" };
+  // Claude Code, Codex and Antigravity sessions launch runs (runs.mjs, detectOrchestrator).
+  const HOST_NAMES = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
   const sessionSection = (agent, sessionId, firstMs, always = false) => {
     const run = { id: `${agent}-${sessionId}`, createdAt: new Date(firstMs).toISOString(), orchestrator: { agent, sessionId }, sessionOnly: true };
     const main = mainRow(run);

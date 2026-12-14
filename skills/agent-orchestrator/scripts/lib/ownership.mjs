@@ -71,8 +71,9 @@ const adoptAfter = () => parseDuration(process.env.AGENT_ORCH_ADOPT_AFTER ?? "30
 
 // Who runs this command: { kind, record }. `record` is what `new` would record as the launcher
 // (detectOrchestrator). The kind is `task` inside an orch task, `user` with no session variables
-// (the user at a terminal), `session` for a Claude or Codex session with its id, and `unknown` when
-// the host's own session variable is missing or the orch task named does not exist.
+// (the user at a terminal), `session` for a Claude, Codex or Antigravity session with its id,
+// `ambiguous` when process inspection fails and multiple host ids conflict (fails closed), and
+// `unknown` when the host's own session variable is missing or the orch task named does not exist.
 let callerCache = null;
 export function callerIdentity() {
   if (callerCache) return callerCache;
@@ -82,7 +83,8 @@ export function callerIdentity() {
   if (record.agent === "delegated-agent") {
     const { parentRun: run, parentTask: task } = record;
     kind = run && task && NAME.test(run) && NAME.test(task) && fs.existsSync(path.join(RUNS_DIR, run, "tasks", task, "task.json")) ? "task" : "unknown";
-  } else if (!env.CLAUDE_CODE_SESSION_ID && !env.CODEX_THREAD_ID && !env.CODEX_SESSION_ID) kind = "user";
+  } else if (!env.CLAUDE_CODE_SESSION_ID && !env.CODEX_THREAD_ID && !env.CODEX_SESSION_ID && !env.ANTIGRAVITY_CONVERSATION_ID) kind = "user";
+  else if (record.ambiguous) kind = "ambiguous";
   else kind = record.sessionId ? "session" : "unknown";
   callerCache = { kind, via: kind === "user" ? "terminal" : null, record };
   return callerCache;
@@ -94,7 +96,7 @@ export function actorOf(caller) {
   if (caller.kind === "user") return caller.via === "dashboard" ? USER_DASHBOARD : USER_TERMINAL;
   const r = caller.record || {};
   if (r.agent === "delegated-agent") return { agent: r.agent, run: r.parentRun, task: r.parentTask };
-  return { agent: r.agent, sessionId: r.sessionId || null, pid: r.pid || null, ...(caller.kind === "unknown" ? { unidentified: true } : {}) };
+  return { agent: r.agent, sessionId: r.sessionId || null, pid: r.pid || null, ...(caller.kind === "unknown" || caller.kind === "ambiguous" ? { unidentified: true } : {}) };
 }
 
 // The actor that automatic worktree collection records (`gc --auto`, and worktree creation on a
@@ -146,7 +148,7 @@ function runById(id) {
   return run ? { ...run, dir } : null;
 }
 
-const AGENT_HOSTS = new Set(["claude", "codex"]);
+const AGENT_HOSTS = new Set(["claude", "codex", "agy"]);
 
 // Whether a session launcher's process is gone: { gone, why }. A launcher with no PID recorded, or
 // one that `ps` cannot read, is not known to be gone. A launcher recorded before start times were
@@ -384,7 +386,10 @@ function sessionLiveness(o) {
   if (!o.sessionId) return { state: "ended", why };
   const recorded = typeof o.hostRoot === "string" && o.hostRoot ? o.hostRoot : null;
   const root = recorded || hostRootOf(o.agent);
-  const live = !root ? "unknown" : o.agent === "claude" ? claudeSessionLive(o.sessionId, root, Boolean(recorded)) : codexSessionLive(o.sessionId, root, Boolean(recorded));
+  const live = !root ? "unknown"
+    : o.agent === "claude" ? claudeSessionLive(o.sessionId, root, Boolean(recorded))
+      : o.agent === "codex" ? codexSessionLive(o.sessionId, root, Boolean(recorded))
+        : "unknown";
   if (live === "alive") return { state: "alive", why: `session ${o.sessionId} runs in another process` };
   if (live === "unknown") return unknown(`${why}, and whether session ${o.sessionId} runs in another process could not be read`);
   return { state: "ended", why };
@@ -539,6 +544,7 @@ function askHow(o) {
   if (o?.agent === "delegated-agent") return `message its agent with: node ${CLI_PATH} send ${o.parentRun} ${o.parentTask} "<what you need>"`;
   if (o?.agent === "claude") return `in Claude Code, find that session with ListAgents and send it the request with SendMessage`;
   if (o?.agent === "codex") return "Codex sessions take no messages from other sessions, so ask the user to pass the request on";
+  if (o?.agent === "agy") return "Antigravity sessions take no messages from other sessions, so ask the user to pass the request on";
   return "ask the user";
 }
 
@@ -684,7 +690,7 @@ export function returnReclaimed(run, id) {
 function adoptRun(run, own, actor, what) {
   const caller = own.caller;
   if (!["session", "task"].includes(caller.kind)) {
-    die(`--adopt makes the calling Claude or Codex session, or orch task, the run's owner, and this caller has no such identity (${actorLabel(actor)}); act without --adopt`, 2);
+    die(`--adopt makes the calling Claude, Codex or Antigravity session, or orch task, the run's owner, and this caller has no such identity (${actorLabel(actor)}); act without --adopt`, 2);
   }
   if (!own.orphaned) {
     const why = own.userOwned

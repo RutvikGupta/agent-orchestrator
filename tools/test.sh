@@ -51,5 +51,6 @@ else
 fi
 
 exec env -u AGENT_ORCH_DEPTH -u AGENT_ORCH_RUN -u AGENT_ORCH_TASK \
-  -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID \
+  -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u CODEX_SESSION_ID \
+  -u ANTIGRAVITY_CONVERSATION_ID \
   node --test "--test-concurrency=$workers" --test-reporter=spec --test-reporter-destination=stdout "${files[@]}"

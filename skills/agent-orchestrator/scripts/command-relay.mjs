@@ -208,7 +208,8 @@ function commandAgents() {
       pid: observed?.pid || null, command, startedMs, seenMs: Date.now(),
       ...externalAgentLabel(agent, command, observed?.via || null),
       parent: { run: process.env.AGENT_ORCH_RUN || null, task: process.env.AGENT_ORCH_TASK || null,
-        claude: process.env.CLAUDE_CODE_SESSION_ID || null, codex: process.env.CODEX_THREAD_ID || null, nearest: null },
+        claude: process.env.CLAUDE_CODE_SESSION_ID || null, codex: process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID || null,
+        ...(process.env.ANTIGRAVITY_CONVERSATION_ID ? { agy: process.env.ANTIGRAVITY_CONVERSATION_ID } : {}), nearest: null },
     };
     const prior = saved.get(key);
     if (prior && (!observed || prior.pid === r.pid && prior.file === transcript)) return;
