@@ -1288,3 +1288,27 @@ test('stale ceilings and invalid policy do not fail the board', (t) => {
     assert.doesNotThrow(() => foldCommandAgents([{ ...task, maxTier: 'standard' }, agent], () => readPolicy(file)));
   }
 });
+
+test('the dashboard scanner ignores a codex rollout from a nested home under CODEX_HOME/sessions', async (t) => {
+  const { f, fakes } = await setup(t);
+  const run = await launchedRun(f);
+  const realId = codexId();
+  const nestedId = codexId();
+  const timestamp = new Date().toISOString();
+  const nestedCodex = path.join(f.codex, 'sessions', 'orch-test-nested', 'codex');
+  const nestedRollout = jsonl(path.join(nestedCodex, 'sessions', ...timestamp.slice(0, 10).split('-'), `rollout-${timestamp.slice(0, 19).replaceAll(':', '-')}-${nestedId}.jsonl`), [
+    { type: 'session_meta', timestamp, payload: { id: nestedId, timestamp, cwd: f.repo, originator: 'codex_exec', source: 'exec' } },
+    { type: 'turn_context', timestamp, payload: { turn_id: nestedId, cwd: f.repo, model: 'test-model', effort: 'medium' } },
+  ]);
+  const env = { CLAUDE_CODE_SESSION_ID: 'launching-session' };
+  fakes.start(fakes.session('main', 'claude', [
+    fakes.script(`${SKILL}/codex_review.sh`, fakes.codex('real-codex', rollout(f, realId), { env })),
+    fakes.script(`${SKILL}/standards_review.sh`, fakes.codex('nested-codex', nestedRollout, { env: { ...env, CODEX_HOME: nestedCodex } })),
+  ]));
+  await fakes.ready('real-codex', 'nested-codex');
+  const board = await f.dashboard();
+  await recorded(board, f, [`codex:${realId}`]);
+  const keys = records(f).map((r) => r.key);
+  assert.ok(!keys.includes(`codex:${nestedId}`), 'nested CODEX_HOME rollout must not be recorded by the dashboard scanner');
+  assert.ok(run.id);
+});

@@ -613,7 +613,7 @@ const agentRow = (extra = {}) => ({ key: 'r~work~standards-review', id: 'standar
 const transcriptUrl = (file) => `api/transcript?file=${encodeURIComponent(file)}`;
 const CLAUDE_FILE = '/home/user/.claude/projects/p/one.jsonl';
 const CODEX_FILE = '/home/user/.codex/sessions/rollout-two.jsonl';
-const codexRow = (extra = {}) => agentRow({ key: 'r~work~codex-review', id: 'codex-review', agent: 'codex', kind: 'codex exec', model: 'test-model', modelLabel: 'test-model', state: 'completed', outDir: CODEX_FILE,
+const codexRow = (extra = {}) => agentRow({ key: 'r~work~codex-review', id: 'codex-review', agent: 'codex', kind: 'codex exec', model: 'test-model', modelLabel: 'test-model medium', state: 'completed', outDir: CODEX_FILE,
   lastActiveMs: 500, session: 'two', tokensIn: 40, tokensCached: 0, tokensOut: 10, now: '$ git diff', ...extra });
 const choose = (context, row) => { context.sel = `s/${row.key}`; context.lastDetail = ''; return context.detail(); };
 
