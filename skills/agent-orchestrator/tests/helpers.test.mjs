@@ -100,6 +100,36 @@ test('clean session', () => {
   assert.match(result.stdout, /clean session/);
 });
 
+test('the test runner shields fixtures from an agy ancestor even without a worker title', async (t) => {
+  const f = await fixture(t);
+  const file = path.join(f.root, 'ancestor.test.mjs');
+  fs.writeFileSync(file, `
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    import { fixture } from ${JSON.stringify(new URL('./helpers.mjs', import.meta.url).href)};
+    process.title = 'node';
+    test('isolated caller', async (t) => {
+      const f = await fixture(t);
+      const run = await f.newRun();
+      assert.equal(run.orchestrator.agent, 'codex');
+      assert.equal(run.orchestrator.sessionId, null);
+      f.launchingSession(run, 'fixture-conversation', 'agy');
+      await f.start(run, 'done', { flags: ['--read-only'] });
+      await f.finished(run, 'done');
+    });
+  `);
+  const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
+  const result = spawnSync(process.execPath, ['-e', `
+    const { spawnSync } = require('node:child_process');
+    process.exit(spawnSync('bash', process.argv.slice(1), { stdio: 'inherit' }).status ?? 1);
+  `, script, file], {
+    argv0: 'agy', encoding: 'utf8', timeout: 15_000,
+    env: { ...f.env, ANTIGRAVITY_CONVERSATION_ID: 'outer' },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /isolated caller/);
+});
+
 test('repository test instructions describe the current entry points and fixture behavior', () => {
   for (const location of ['../../../AGENTS.md', '../AGENTS.md', './README.md']) {
     const text = fs.readFileSync(new URL(location, import.meta.url), 'utf8');
