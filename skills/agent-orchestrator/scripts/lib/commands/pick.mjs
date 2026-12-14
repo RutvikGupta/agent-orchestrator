@@ -185,12 +185,15 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       ...(restTotal > 0 ? rest.map((w) => (w / restTotal) * restShare) : []),
     ];
     const total = weights.reduce((a, b) => a + b, 0);
+    const windowed = recentCounts !== null;
     shared = ranked.map((c, i) => {
-      const recent = recentCounts ? (recentCounts.get(c.agent) || 0) : c.finished;
-      return { ...c, recent, sharePct: Math.round((weights[i] / total) * 100), behind: recent / weights[i], order: i };
+      const recent = windowed ? (recentCounts.get(c.agent) || 0) : null;
+      const count = windowed ? recent : c.finished;
+      return { ...c, ...(windowed ? { recent } : {}), sharePct: Math.round((weights[i] / total) * 100), behind: count / weights[i], order: i };
     });
   }
   const byCapability = shared !== null;
+  const windowed = byCapability && recentCounts !== null;
   const alternate = !byCapability && pool.some((c) => c.finished < EVIDENCE_MIN_TASKS);
   const rule = byCapability ? "capability" : alternate ? "alternate" : "records";
   const preferGemini = CODING_TYPES.has(type) && GEMINI_CODING_TIERS.has(tier);
@@ -200,8 +203,8 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
   if (byCapability) {
     const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
     winner = records.find((c) => c.agent === next.agent);
-    const list = shared.map((c) => `${c.agent} ${c.sharePct}% (${c.recent} of last ${rotationWindow}; score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
-    why = `${winner.agent} ${tier}: its turn over the last ${rotationWindow} tasks among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first for coding, by the user's choice)` : ""}: ${list}`;
+    const list = shared.map((c) => `${c.agent} ${c.sharePct}% (${windowed ? `${c.recent} of last ${rotationWindow}; ` : ""}score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
+    why = `${winner.agent} ${tier}: its turn${windowed ? ` over the last ${rotationWindow} tasks` : ""} among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first for coding, by the user's choice)` : ""}: ${list}`;
   } else if (alternate) {
     const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;
@@ -250,7 +253,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
     timePerAcceptedMs, publicTimePerTaskMinutes, capability, score, sharePct }) => ({
     agent, tier: t, model, finished, firstTryPct, costPerAccepted, ...(capability !== null ? { capability } : {}),
     ...(publicTimePerTaskMinutes !== undefined ? { publicTimePerTaskMinutes } : { timePerAcceptedMs }),
-    ...(score !== undefined ? { score, sharePct, recent } : {}),
+    ...(score !== undefined ? { score, sharePct, ...(windowed ? { recent } : {}) } : {}),
   }));
   return {
     ok: true,
@@ -261,7 +264,7 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       effort: winner.effort,
       why,
       rule,
-      ...(byCapability ? { rotationWindow } : {}),
+      ...(windowed ? { rotationWindow } : {}),
       candidates,
       excluded,
     },
@@ -292,7 +295,7 @@ export function cmdPick(args) {
   const width = Math.max(...labels.map((s) => s.length));
   const lines = [
     `pick: ${tierText(res.agent, res.tier)}`,
-    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted, ${timeText(c)}${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}% (${c.recent} of last ${res.rotationWindow})` : ""}`),
+    ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted, ${timeText(c)}${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}%${c.recent !== undefined ? ` (${c.recent} of last ${res.rotationWindow})` : ""}` : ""}`),
     ...(res.excluded.length ? [`  excluded: ${res.excluded.map((e) => `${e.agent} (${e.reason})`).join("; ")}`] : []),
     `--why "${res.why}"`,
   ];

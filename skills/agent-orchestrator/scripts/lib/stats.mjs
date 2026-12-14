@@ -145,8 +145,17 @@ function taskItems(runs, policy = null) {
     const firstSummary = !task.coordinator && !results[1]?.model && !task.attemptModels?.[1]
       ? summarizeEvents(attemptAgent(task, 1), path.join(dir, "attempt-1", "events.jsonl"), task.cd)
       : null;
-    const startedAt = task.startedAt || results[1]?.startedAt || task.createdAt || run.createdAt || null;
-    const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+    const firstStartedAt = results[1]?.startedAt
+      || (task.attempt === 1 ? task.startedAt : null)
+      || task.createdAt
+      || null;
+    let startedMs = firstStartedAt ? Date.parse(firstStartedAt) : NaN;
+    if (!Number.isFinite(startedMs) && task.attempt > 1) {
+      startedMs = newestFileTime(path.join(dir, "attempt-1")) ?? NaN;
+    }
+    if (!Number.isFinite(startedMs)) {
+      startedMs = Date.parse(task.startedAt || run.createdAt || "");
+    }
     items.push({ ...baseItem(task, Object.values(results)), finished: !["running", "prepared"].includes(row.state),
       startedMs: Number.isFinite(startedMs) ? startedMs : 0,
       modelLabel: modelLabel(task),

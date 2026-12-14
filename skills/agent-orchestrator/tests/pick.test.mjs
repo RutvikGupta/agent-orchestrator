@@ -230,7 +230,7 @@ test('under a capability preference, work is shared by capability rank: 50%, 30%
   const first = pick();
   assert.equal(first.rule, 'capability');
   assert.equal(first.agent, 'gemini');
-  assert.match(first.why, /gemini strong: its turn over the last 20 tasks among the agents ranked for implement work by benchmark and record: gemini 50% \(0 of last 20; score 75: coding benchmark 58\.6, 70% first try over 0; 0 finished\), claude 30%/);
+  assert.match(first.why, /gemini strong: its turn among the agents ranked for implement work by benchmark and record: gemini 50% \(score 75: coding benchmark 58\.6, 70% first try over 0; 0 finished\), claude 30%/);
   // Over 100 tasks every agent gets its share.
   for (let i = 0; i < 100; i++) counts[pick().agent] += 1;
   assert.deepEqual(counts, { claude: 30, codex: 20, gemini: 50 });
@@ -551,4 +551,59 @@ test('a share change in policy takes effect within one rotationWindow', () => {
   assert.ok(nextWindow.codex >= 11 && nextWindow.codex <= 13, `expected codex near 12 (60%), got ${JSON.stringify(nextWindow)}`);
   assert.ok(nextWindow.gemini >= 4 && nextWindow.gemini <= 6, `expected gemini near 5 (25%), got ${JSON.stringify(nextWindow)}`);
   assert.ok(nextWindow.claude >= 2 && nextWindow.claude <= 4, `expected claude near 3 (15%), got ${JSON.stringify(nextWindow)}`);
+});
+
+test('retrying an older task does not move it back into the rotation window', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('retry-window');
+  const policy = loadPolicy();
+  const baseMs = Date.now() - 2 * 86400000;
+  const iso = (offsetHours) => new Date(baseMs + offsetHours * 3600000).toISOString();
+
+  // Start one Codex complex implement task, then place its attempt 1 before 20 Gemini tasks.
+  const first = await f.start(run, 'codex-old', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'codex-old');
+  const firstResultFile = path.join(first.outDir, 'result.json');
+  writeJson(firstResultFile, { ...readJson(firstResultFile), startedAt: iso(0), finishedAt: iso(0) });
+  const taskFile = f.taskFile(run, 'codex-old');
+  writeJson(taskFile, { ...readJson(taskFile), startedAt: iso(0), plan: { type: 'implement' } });
+
+  for (let i = 1; i <= 20; i++) {
+    seedTask(run, `gemini-${i}`, { agent: 'gemini', tier: 'complex', type: 'implement', startedAt: iso(i), policy });
+  }
+
+  // Before retry: window is 20 gemini, 0 codex, 0 claude -> codex wins.
+  const before = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(before.agent, 'codex');
+  assert.equal(before.candidates.find((c) => c.agent === 'codex').recent, 0);
+
+  // Resume/retry the old Codex task: start.mjs overwrites task.startedAt with now (after all 20 Gemini tasks).
+  await f.start(run, 'codex-old', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'codex-old');
+
+  // After retry: attempt 1's start time still places codex-old outside the latest 20 tasks.
+  const after = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(after.agent, 'codex');
+  assert.equal(after.candidates.find((c) => c.agent === 'codex').recent, 0);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').recent, 20);
+});
+
+test('chooseAgent omits window fields and wording when called with aggregate counts alone', () => {
+  const policy = loadPolicy();
+  const res = chooseAgent({
+    type: 'implement',
+    tier: 'complex',
+    policy,
+    byAgentTierType: [
+      { agent: 'gemini', tier: 'complex', type: 'implement', tasks: 36, accepted: 36, firstAttemptAcceptance: 0.8, costPerAccepted: 2 },
+      { agent: 'codex', tier: 'complex', type: 'implement', tasks: 3, accepted: 3, firstAttemptAcceptance: 0.8, costPerAccepted: 2 },
+      { agent: 'claude', tier: 'complex', type: 'implement', tasks: 14, accepted: 14, firstAttemptAcceptance: 0.8, costPerAccepted: 2 },
+    ],
+  }).result;
+  assert.equal(res.agent, 'codex');
+  assert.equal(res.rotationWindow, undefined);
+  for (const c of res.candidates) assert.equal(c.recent, undefined);
+  assert.doesNotMatch(res.why, /over the last \d+ tasks/);
+  assert.doesNotMatch(res.why, /\d+ of last \d+/);
+  assert.match(res.why, /gemini 40% \(score .*; 36 finished\)/);
 });
