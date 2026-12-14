@@ -72,8 +72,7 @@ These rules hold at every level:
 
 ## Setup
 
-`<skill-dir>` is the folder holding this `SKILL.md` (Claude Code prints it as "Base directory for
-this skill"; otherwise `~/.agents/skills/agent-orchestrator`). Once per session:
+`<skill-dir>` is the folder holding the `SKILL.md` you read (its parent directory, or `~/.agents/skills/agent-orchestrator` if no path was shown). Once per session:
 
 ```bash
 ORCH="node <skill-dir>/scripts/orch.mjs"     # write the expanded path in each command
