@@ -24,8 +24,8 @@ export function writeJson(file, value) {
   fs.renameSync(tmp, file);
 }
 
-export function which(bin) {
-  const r = spawnSync("sh", ["-c", 'command -v "$1"', "sh", bin], { encoding: "utf8" });
+export function which(bin, env = process.env) {
+  const r = spawnSync("sh", ["-c", 'command -v "$1"', "sh", bin], { encoding: "utf8", env });
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
@@ -55,10 +55,10 @@ export function findRelay(key) {
 
 // Whether an agent's CLI (at `binPath`) is logged in: "ok", "logged-out", or "unknown" for an agent
 // with no login check. The output of agy login --status names the account, so discard it.
-export function agentLogin(key, binPath) {
+export function agentLogin(key, binPath, env = process.env) {
   const meta = AGENTS[key];
   if (!meta?.authCmd) return "unknown";
-  const r = spawnSync(binPath, meta.authCmd, { encoding: "utf8", timeout: 20000, stdio: meta.authExitOnly ? "ignore" : ["ignore", "pipe", "pipe"] });
+  const r = spawnSync(binPath, meta.authCmd, { encoding: "utf8", timeout: 20000, env, stdio: meta.authExitOnly ? "ignore" : ["ignore", "pipe", "pipe"] });
   if (meta.authExitOnly) return r.status === 0 ? "ok" : "logged-out";
   const text = `${r.stdout || ""}${r.stderr || ""}`;
   return r.status === 0 && !/"loggedIn"\s*:\s*false|not logged in/i.test(text) ? "ok" : "logged-out";

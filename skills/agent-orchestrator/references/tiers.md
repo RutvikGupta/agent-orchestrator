@@ -285,7 +285,7 @@ task type":
    or `"prefer": "cost"`, the lower product wins and higher first-try acceptance breaks a tie.
 4. Under a cost preference only: while any of them has fewer than 5 finished tasks of that kind,
    alternate between them, starting the next task on the one with the fewest (`tasks`).
-5. Write the deciding numbers in the task's `--why`; `pick` prints them.
+5. Write the deciding numbers in the task's `--why`; `pick` skips agents that are not ready (using the cached check from `agents`) and prints the choice and left-out reasons.
 
 **Pinned coding shares (`codingFirst`).** For coding work (implementation, debugging, code review),
 `codingFirst` in `policy.json` (the user's choice, 2026-12-11) pins shares by tier: at `complex`,

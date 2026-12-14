@@ -74,11 +74,13 @@ export async function fixture(t) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(relay, target);
   }
-  // Both agents and usage-limit handovers probe agy even for non-Gemini tasks.
-  // Keep the installed CLI and its account out of fixtures. Login tests supply their own PATH.
+  // Fake CLIs keep the installed CLIs and their accounts out of fixtures so start/pick see ready
+  // agents without spawning real binaries. Login/readiness tests supply their own PATH.
   const probeBin = path.join(root, 'probe-bin');
   fs.mkdirSync(probeBin);
-  fs.writeFileSync(path.join(probeBin, 'agy'), '#!/bin/sh\nif [ "$1" = --version ]; then echo fixture; else exit 1; fi\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(probeBin, 'claude'), '#!/bin/sh\ncase "$1" in --version) echo 2.1.347-fixture ;; auth) echo \'{"loggedIn":true}\' ;; agents) echo \'[]\' ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(probeBin, 'codex'), '#!/bin/sh\ncase "$1" in --version) echo "codex-cli 0.177.1" ;; login) exit 0 ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(probeBin, 'agy'), '#!/bin/sh\ncase "$1" in --version) echo 1.5.30-fixture ;; login) exit 0 ;; *) exit 1 ;; esac\n', { mode: 0o755 });
   // An allowlist prevents inherited nesting, git overrides, session IDs, Node preloads,
   // credentials, or user configuration from influencing any child process.
   // AGENT_ORCH_LAUNCHD=off keeps every start direct: no test loads a job into the real launchd
