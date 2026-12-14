@@ -127,18 +127,16 @@ export function launcherLabel(o) {
 }
 
 // Whether `me` (a caller's record) is the launcher `o`: the same orch task, or the same session (by
-// session id, or by PID when neither has one, as for a host that sets no session variable). Session
-// ids are the hosts' own unique ids, so they match whichever host was recorded: detection takes the
-// id of the nearest host only, never one inherited from a host above it.
+// session id, or by PID when neither has one). Antigravity always needs its own conversation ID.
 export function sameLauncher(o, me) {
   if (!o?.agent || !me?.agent) return false;
   if (o.agent === "delegated-agent" || me.agent === "delegated-agent") {
     return o.agent === me.agent && Boolean(o.parentRun && o.parentTask) && o.parentRun === me.parentRun && o.parentTask === me.parentTask;
   }
-  if (o.sessionId || me.sessionId) {
-    if ((o.agent === "agy" || me.agent === "agy") && o.agent !== me.agent) return false;
-    return o.sessionId === me.sessionId;
+  if (o.agent === "agy" || me.agent === "agy") {
+    return o.agent === me.agent && Boolean(o.sessionId) && o.sessionId === me.sessionId;
   }
+  if (o.sessionId || me.sessionId) return o.sessionId === me.sessionId;
   if (o.agent !== me.agent) return false;
   if (o.agent === "terminal") return true;
   return Boolean(o.pid) && o.pid === me.pid;

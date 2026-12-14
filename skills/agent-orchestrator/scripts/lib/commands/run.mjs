@@ -18,6 +18,9 @@ export function cmdNew(args) {
   if (launcher.ambiguous) {
     die("cannot create run: conflicting host session variables are set and process inspection failed; unset inherited session variables or run outside the sandbox", REFUSED);
   }
+  if (launcher.agent === "agy" && !launcher.sessionId) {
+    die("cannot create run: agy requires ANTIGRAVITY_CONVERSATION_ID to identify the owning conversation", REFUSED);
+  }
   const top = git(repo, ["rev-parse", "--show-toplevel"], { allowFail: true });
   const root = top || repo;
   // Two runs started in the same second with the same name would share an id: the folder is created

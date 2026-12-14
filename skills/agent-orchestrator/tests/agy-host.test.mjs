@@ -471,6 +471,34 @@ test('Finding 2: an identified agy host missing ANTIGRAVITY_CONVERSATION_ID fail
   f.release(termTask);
 });
 
+test('agy without a conversation ID cannot own an old run even if its PID was reused', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await f.start(run, 'work', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(task);
+  const host = sessionHost(t, f, 'agy', {});
+  const file = path.join(run.dir, 'run.json');
+  const orchestrator = { agent: 'agy', sessionId: null, pid: host.pid, started: 'Mon Jan 1 00:00:00 2001' };
+  writeJson(file, { ...readJson(file), orchestrator });
+  await host.run(['close', run.id, 'work'], { code: 4 });
+  assert.ok(alive(task.pid));
+  assert.deepEqual(readJson(file).orchestrator, orchestrator);
+  f.release(task);
+});
+
+test('agy without a conversation ID refuses new before allocating a run', async (t) => {
+  const f = await fixture(t);
+  const hosts = makeHosts(f);
+  const dir = path.join(f.state, 'runs');
+  const runs = () => fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  const before = runs();
+  for (const env of [{}, { CLAUDE_CODE_SESSION_ID: 'outer', CODEX_THREAD_ID: 'inherited' }]) {
+    const refused = hosts.run('agy', env, ['new', '--repo', f.repo, '--json'], { code: 4 });
+    assert.match(refused.stderr, /ANTIGRAVITY_CONVERSATION_ID/);
+    assert.deepEqual(runs(), before);
+  }
+});
+
 test('Finding 3: equal session IDs across agy and Claude/Codex do not conflate ownership', async (t) => {
   const f = await fixture(t);
   const hosts = makeHosts(f);
