@@ -3,7 +3,7 @@
 import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
 import { codingFirstFor, loadPolicy, tierText } from "../policy.mjs";
-import { agentReadiness } from "../readiness.mjs";
+import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { listRuns } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
 import { die, emit } from "../util.mjs";
@@ -306,7 +306,7 @@ export function cmdPick(args) {
   const eligible = args.tier && needs.every((n) => Object.hasOwn(NEEDS, n))
     ? Object.keys(AGENTS).filter((a) => policy[a]?.tiers && Object.hasOwn(policy[a].tiers, args.tier) && needs.every((n) => NEEDS[n].allows(a)))
     : [];
-  const readiness = eligible.length ? agentReadiness(eligible) : null;
+  const readiness = eligible.length ? agentReadiness(eligible, { env: effectiveAgentEnv() }) : null;
   const choice = chooseAgent({
     type: args.type,
     tier: args.tier,

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chooseAgent } from '../scripts/lib/commands/pick.mjs';
 import { loadPolicy } from '../scripts/lib/policy.mjs';
-import { fixture, jsonl, readJson, writeJson } from './helpers.mjs';
+import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
 
 async function finishedTask(f, run, id, { agent, tier, type, accepted = true, attempts = 1, tokensIn = 1000 } = {}) {
   const started = await f.start(run, id, { agent, flags: ['--tier', tier] });
@@ -753,8 +755,121 @@ test('pick reuses the fresh readiness cache without running agent CLIs and refre
   await f.json(['pick', '--type', 'implement', '--tier', 'standard'], { env });
   assert.deepEqual(readCalls(), []);
 
-  // Changing AGY_ADC_AUTH misses the old env cache and picks gemini again when logged in.
+  // Changing AGY_ADC_AUTH misses only gemini's cache and picks gemini again without re-probing claude or codex.
   const loggedIn = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: { ...env, AGY_ADC_AUTH: '1' } });
   assert.equal(loggedIn.agent, 'gemini');
-  assert.deepEqual(readCalls().map((c) => c.agent).sort(), ['agy', 'claude', 'codex']);
+  assert.deepEqual(readCalls().map((c) => c.agent), ['agy']);
+});
+
+test('pick counts an agent authenticated only through agent-env.json as ready', async (t) => {
+  const f = await fixture(t);
+  const env = fakeCliEnv(f, 'agent-env-pick', { agyMode: 'env' });
+  const xdgConfig = path.join(f.root, 'agent-env-cfg');
+  fs.mkdirSync(path.join(xdgConfig, 'agent-orchestrator'), { recursive: true });
+  fs.writeFileSync(path.join(xdgConfig, 'agent-orchestrator', 'agent-env.json'), JSON.stringify({ AGY_ADC_AUTH: '1' }));
+
+  // Without agent-env.json, gemini is logged out in this shell.
+  const withoutEnv = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env });
+  assert.equal(withoutEnv.agent, 'claude');
+  assert.ok(withoutEnv.excluded.some((e) => e.agent === 'gemini' && /logged out/.test(e.reason)));
+
+  // With AGY_ADC_AUTH in agent-env.json, pick probes with the relay's effective environment and chooses gemini.
+  const withEnv = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: { ...env, XDG_CONFIG_HOME: xdgConfig } });
+  assert.equal(withEnv.agent, 'gemini');
+});
+
+test('CLAUDE_CODE_OAUTH_TOKEN is part of the readiness cache fingerprint', async (t) => {
+  const f = await fixture(t);
+  const dir = path.join(f.root, 'bin-oauth');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const tool of ['sh', 'ps']) {
+    const found = ['/bin', '/usr/bin'].map((d) => path.join(d, tool)).find((p) => fs.existsSync(p));
+    if (found) fs.symlinkSync(found, path.join(dir, tool));
+  }
+  const writeCli = (cmd, body) => fs.writeFileSync(path.join(dir, cmd), `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+  writeCli('claude', `const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('2.1.347-fixture'); process.exit(0); }
+const ok = Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN);
+if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: ok })); process.exit(ok ? 0 : 1); }
+process.exit(1);`);
+  writeCli('codex', `const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('codex-cli 0.177.1'); process.exit(0); }
+if (args[0] === 'login') process.exit(0);
+process.exit(1);`);
+  writeCli('agy', `const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('1.5.30-fixture'); process.exit(0); }
+if (args.join(' ') === 'login --status') process.exit(0);
+process.exit(1);`);
+
+  const baseEnv = { PATH: dir };
+  const authed = await f.json(['pick', '--type', 'implement', '--tier', 'frontier'], { env: { ...baseEnv, CLAUDE_CODE_OAUTH_TOKEN: 'tok-1' } });
+  assert.equal(authed.agent, 'claude');
+
+  // Removing CLAUDE_CODE_OAUTH_TOKEN must miss the cached positive entry for claude.
+  const noTokenPick = await f.command(['pick', '--type', 'implement', '--tier', 'frontier'], { code: 2, env: baseEnv });
+  assert.match(noTokenPick.stderr, /no agent is ready.*claude: no \(log in\)/);
+});
+
+test('slower older readiness probe never replaces a newer entry in the per-agent cache', async (t) => {
+  const f = await fixture(t);
+  const dir = path.join(f.root, 'bin-race');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const tool of ['sh', 'ps']) {
+    const found = ['/bin', '/usr/bin'].map((d) => path.join(d, tool)).find((p) => fs.existsSync(p));
+    if (found) fs.symlinkSync(found, path.join(dir, tool));
+  }
+  const agyState = path.join(f.root, 'agy-auth.txt');
+  const agyStarted = path.join(f.root, 'agy-started');
+  const agyRelease = path.join(f.root, 'agy-release');
+  fs.writeFileSync(agyState, 'ok');
+  const writeCli = (cmd, body) => fs.writeFileSync(path.join(dir, cmd), `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+  writeCli('claude', `const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('2.1.347-fixture'); process.exit(0); }
+if (args[0] === 'auth') { console.log('{"loggedIn":true}'); process.exit(0); }
+process.exit(1);`);
+  writeCli('codex', `const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('codex-cli 0.177.1'); process.exit(0); }
+if (args[0] === 'login') process.exit(0);
+process.exit(1);`);
+  writeCli('agy', `const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('1.5.30-fixture'); process.exit(0); }
+if (args.join(' ') === 'login --status') {
+  const code = fs.readFileSync(${JSON.stringify(agyState)}, 'utf8').trim() === 'ok' ? 0 : 1;
+  if (!process.env.SKIP_AGY_HOLD) {
+    fs.writeFileSync(${JSON.stringify(agyStarted)}, '');
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    while (!fs.existsSync(${JSON.stringify(agyRelease)})) Atomics.wait(pause, 0, 0, 10);
+  }
+  process.exit(code);
+}
+process.exit(1);`);
+
+  const env = { PATH: dir };
+  // 1) Start a cold pick that sees agy logged in (exit 0) and pauses before returning/writing.
+  const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
+  const slowPick = new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, 'pick', '--type', 'implement', '--tier', 'standard', '--json'], {
+      cwd: f.repo, env: { ...f.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '', err = '';
+    child.stdout.on('data', (s) => { out += s; });
+    child.stderr.on('data', (s) => { err += s; });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, out, err }));
+  });
+  await eventually(() => fs.existsSync(agyStarted), 'slow pick did not reach agy probe');
+
+  // 2) While slowPick is still running, refresh agents with gemini logged out (writes newer logged-out entry).
+  fs.writeFileSync(agyState, 'logged-out');
+  const agents = await f.json(['agents'], { env: { ...env, SKIP_AGY_HOLD: '1' } });
+  assert.equal(agents.agents.find((a) => a.key === 'gemini').auth, 'logged-out');
+
+  // 3) Release slowPick (whose older probe returns ok); it must not overwrite the newer logged-out entry.
+  fs.writeFileSync(agyRelease, '');
+  assert.equal((await slowPick).code, 0);
+
+  const afterPick = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env });
+  assert.equal(afterPick.agent, 'claude');
+  assert.ok(afterPick.excluded.some((e) => e.agent === 'gemini' && /logged out/.test(e.reason)));
 });

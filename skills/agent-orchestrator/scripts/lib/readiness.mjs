@@ -1,19 +1,45 @@
-// Shared agent readiness check (`which`, relay, login state) and its short-lived disk cache.
-// Used by `agents`, `pick`, and `start` so all three agree on who is ready without running agent
-// CLIs repeatedly when the cache is fresh.
+// Shared agent readiness check (`which`, relay, login state) and its short-lived per-agent disk
+// cache. Used by `agents` and `pick` so both agree on who is ready without running agent CLIs
+// repeatedly when the cache is fresh.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { AGENTS, READINESS_CACHE, STATE_ROOT, relayFolder } from "./config.mjs";
+import os from "node:os";
+import path from "node:path";
+import { AGENTS, STATE_ROOT, relayFolder } from "./config.mjs";
 import { agentLogin, findRelay, readJson, which, writeJson } from "./util.mjs";
 
 export const READINESS_TTL_MS = 5 * 60 * 1000;
-const CACHE_VERSION = 1;
-const ENV_KEY = /^(PATH|HOME|XDG_CONFIG_HOME|XDG_STATE_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME|CODEX_API_KEY|CODEX_ACCESS_TOKEN|AGENT_ORCH_SKILLS_DIR|AGY_|ANTIGRAVITY_|ANTHROPIC_|OPENAI_|GOOGLE_)/;
+const CACHE_DIR = () => path.join(STATE_ROOT, "cache", "readiness");
+const COMMON_ENV = /^(?:PATH|HOME|XDG_CONFIG_HOME)$/;
+const AGENT_ENV = {
+  claude: /^(?:CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_API_KEY_HELPER|CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY))$|^ANTHROPIC_/,
+  codex: /^(?:CODEX_HOME|CODEX_API_KEY|CODEX_ACCESS_TOKEN)$|^OPENAI_/,
+  gemini: /^GEMINI_API_KEY$|^(?:AGY_|ANTIGRAVITY_|GOOGLE_)/,
+};
+const RESERVED_AGENT_ENV = new Set(["XDG_STATE_HOME", "HOME", "PATH", "NODE_OPTIONS"]);
 
-function envFingerprint(env = process.env) {
+// Shell environment overlaid with valid non-reserved entries from agent-env.json, matching what
+// start.mjs passes to a relay.
+export function effectiveAgentEnv(baseEnv = process.env) {
+  const envFile = path.join(baseEnv.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "agent-orchestrator", "agent-env.json");
+  const values = readJson(envFile);
+  if (!values || Array.isArray(values) || typeof values !== "object") return baseEnv;
+  const entries = Object.entries(values);
+  if (entries.some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || !["string", "number", "boolean"].includes(typeof v) || String(v).includes("\0"))) {
+    return baseEnv;
+  }
+  const merged = { ...baseEnv };
+  for (const [k, v] of entries) {
+    if (!k.startsWith("AGENT_ORCH_") && !RESERVED_AGENT_ENV.has(k)) merged[k] = String(v);
+  }
+  return merged;
+}
+
+function envFingerprint(key, env = process.env) {
+  const agentRe = AGENT_ENV[key];
   const entries = Object.entries(env)
-    .filter(([k, v]) => v !== undefined && ENV_KEY.test(k))
+    .filter(([k, v]) => v !== undefined && (COMMON_ENV.test(k) || (agentRe && agentRe.test(k))))
     .sort(([a], [b]) => a.localeCompare(b));
   return createHash("sha256").update(JSON.stringify(entries)).digest("hex").slice(0, 16);
 }
@@ -59,26 +85,14 @@ function isFresh(entry, relay, now) {
   return true;
 }
 
-function readCache() {
-  const raw = readJson(READINESS_CACHE);
-  return raw?.version === CACHE_VERSION && raw.envs && typeof raw.envs === "object" ? raw : { version: CACHE_VERSION, envs: {} };
-}
-
-function writeCache(cache, now) {
-  const pruned = {};
-  for (const [hash, agents] of Object.entries(cache.envs || {})) {
-    if (!agents || typeof agents !== "object") continue;
-    const kept = {};
-    for (const [key, entry] of Object.entries(agents)) {
-      if (entry && typeof entry.checkedAt === "number" && now - entry.checkedAt >= 0 && now - entry.checkedAt < READINESS_TTL_MS) {
-        kept[key] = entry;
-      }
-    }
-    if (Object.keys(kept).length) pruned[hash] = kept;
-  }
+function writeAgentEntry(file, entry, refresh) {
   try {
-    fs.mkdirSync(STATE_ROOT, { recursive: true });
-    writeJson(READINESS_CACHE, { version: CACHE_VERSION, envs: pruned });
+    const prev = readJson(file);
+    const prevStamp = prev && typeof prev.checkedAt === "number" ? (prev.startedAt ?? prev.checkedAt) : -1;
+    const newer = refresh ? entry.startedAt >= prevStamp : entry.startedAt > prevStamp;
+    if (prev && !newer) return;
+    fs.mkdirSync(CACHE_DIR(), { recursive: true });
+    writeJson(file, entry);
   } catch {
     // Best-effort cache: a read-only state directory must not block commands.
   }
@@ -86,43 +100,22 @@ function writeCache(cache, now) {
 
 export function agentReadiness(keys = Object.keys(AGENTS), { refresh = false, env = process.env } = {}) {
   const now = Date.now();
-  const hash = envFingerprint(env);
-  const cache = readCache();
-  const cachedEnv = cache.envs[hash] || {};
-  const nextEnv = {};
-  for (const [k, entry] of Object.entries(cachedEnv)) {
-    if (entry && typeof entry.checkedAt === "number" && now - entry.checkedAt >= 0 && now - entry.checkedAt < READINESS_TTL_MS) {
-      nextEnv[k] = entry;
-    }
-  }
   const out = {};
-  let dirty = false;
   for (const key of keys) {
     if (!Object.hasOwn(AGENTS, key)) continue;
     const relay = findRelay(key);
-    const cached = !refresh ? cachedEnv[key] : null;
+    const file = path.join(CACHE_DIR(), `${key}-${envFingerprint(key, env)}.json`);
+    const cached = !refresh ? readJson(file) : null;
     if (isFresh(cached, relay, now)) {
       out[key] = formatStatus(key, { bin: cached.bin, relay, auth: cached.auth, probed: false });
       continue;
     }
-    const bin = which(AGENTS[key].bin);
-    const auth = bin ? agentLogin(key, bin) : "-";
-    nextEnv[key] = { checkedAt: now, bin: bin || null, relay: relay || null, auth };
-    dirty = true;
+    const startedAt = Date.now();
+    const bin = which(AGENTS[key].bin, env);
+    const auth = bin ? agentLogin(key, bin, env) : "-";
+    const checkedAt = Date.now();
+    writeAgentEntry(file, { startedAt, checkedAt, bin: bin || null, relay: relay || null, auth }, refresh);
     out[key] = formatStatus(key, { bin, relay, auth, probed: true });
   }
-  if (dirty) {
-    cache.envs[hash] = nextEnv;
-    writeCache(cache, now);
-  }
   return out;
-}
-
-export function checkAgentReady(key, { env = process.env } = {}) {
-  const status = agentReadiness([key], { refresh: false, env })[key];
-  // A cached "not ready" may reflect a login performed moments ago; re-probe once before refusing.
-  if (status && !status.ok && !status.probed) {
-    return agentReadiness([key], { refresh: true, env })[key];
-  }
-  return status;
 }

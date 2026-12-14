@@ -22,9 +22,8 @@ import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, strongerThan, tierText } from "../policy.mjs";
-import { checkAgentReady } from "../readiness.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, taskDir, validTask } from "../runs.mjs";
-import { die, emit, parseDuration } from "../util.mjs";
+import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
 // A model task whose --why says it waits: waiting needs no model. A word match cannot tell "waits
@@ -350,9 +349,7 @@ function prepareStart(args, extra = {}) {
     const line = unquoted.split(/\r?\n/).find((line) => line.match(MARKER));
     refuse(`brief contains ${markers.length} unfilled marker${markers.length === 1 ? "" : "s"}: ${line.trim()}`, 2);
   }
-  const status = checkAgentReady(key);
-  const relay = status.relay || refuse(`no ${relayFolder(key)} relay found in: ${SKILL_ROOTS.join(", ")}`);
-  if (!status.ok) refuse(`agent ${key} is not ready: ${status.ready}`);
+  const relay = findRelay(key) || refuse(`no ${relayFolder(key)} relay found in: ${SKILL_ROOTS.join(", ")}`);
 
   const prev = loadTask(run, id) || { id, createdAt: new Date().toISOString() };
   const previousRow = prev.attempt ? describe(run, prev) : null;
