@@ -145,16 +145,12 @@ function taskItems(runs, policy = null) {
     const firstSummary = !task.coordinator && !results[1]?.model && !task.attemptModels?.[1]
       ? summarizeEvents(attemptAgent(task, 1), path.join(dir, "attempt-1", "events.jsonl"), task.cd)
       : null;
-    const firstStartedAt = results[1]?.startedAt
-      || (task.attempt === 1 ? task.startedAt : null)
-      || task.createdAt
-      || null;
+    const firstStartedAt = results[1]?.startedAt || (task.attempt === 1 ? task.startedAt : null) || null;
     let startedMs = firstStartedAt ? Date.parse(firstStartedAt) : NaN;
-    if (!Number.isFinite(startedMs) && task.attempt > 1) {
-      startedMs = newestFileTime(path.join(dir, "attempt-1")) ?? NaN;
-    }
     if (!Number.isFinite(startedMs)) {
-      startedMs = Date.parse(task.startedAt || run.createdAt || "");
+      startedMs = fileTime(path.join(dir, "attempt-1", "orch-brief.md"))
+        ?? newestFileTime(path.join(dir, "attempt-1"))
+        ?? Date.parse(task.createdAt || task.startedAt || run.createdAt || "");
     }
     items.push({ ...baseItem(task, Object.values(results)), finished: !["running", "prepared"].includes(row.state),
       startedMs: Number.isFinite(startedMs) ? startedMs : 0,
@@ -334,6 +330,14 @@ function attemptState(dir, task, n) {
   if (!task.pid || relayAlive(task.pid, task.startedAt, task.outDir)) return { result: null, ended: false };
   // The relay may have published its result and exited between the two checks.
   return { result: readJson(file), ended: true };
+}
+
+function fileTime(file) {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
 }
 
 // When an attempt that left no result ended: the newest file time in its folder (its event log, its

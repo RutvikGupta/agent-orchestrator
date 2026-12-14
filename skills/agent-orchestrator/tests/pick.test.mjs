@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { chooseAgent } from '../scripts/lib/commands/pick.mjs';
 import { loadPolicy } from '../scripts/lib/policy.mjs';
@@ -606,4 +607,43 @@ test('chooseAgent omits window fields and wording when called with aggregate cou
   assert.doesNotMatch(res.why, /over the last \d+ tasks/);
   assert.doesNotMatch(res.why, /\d+ of last \d+/);
   assert.match(res.why, /gemini 40% \(score .*; 36 finished\)/);
+});
+
+test('retrying a prepared task whose attempt 1 left no result keeps its attempt-1 start time', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('crash-retry-window');
+  const policy = loadPolicy();
+  const baseMs = Date.now() - 2 * 86400000;
+  const iso = (offsetHours) => new Date(baseMs + offsetHours * 3600000).toISOString();
+
+  // Prepare a Codex worktree before the 20 Gemini tasks (so task.createdAt is older than all 20).
+  await f.command(['worktree', run.id, 'codex-prepared']);
+  const taskFile = f.taskFile(run, 'codex-prepared');
+  writeJson(taskFile, { ...readJson(taskFile), createdAt: iso(0) });
+
+  for (let i = 1; i <= 20; i++) {
+    seedTask(run, `gemini-${i}`, { agent: 'gemini', tier: 'complex', type: 'implement', startedAt: iso(i), policy });
+  }
+
+  // Start the prepared Codex task after all 20 Gemini tasks, then simulate attempt 1 crashing without result.json.
+  const first = await f.start(run, 'codex-prepared', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'codex-prepared');
+  fs.unlinkSync(path.join(first.outDir, 'result.json'));
+  writeJson(taskFile, { ...readJson(taskFile), plan: { type: 'implement' } });
+
+  // Before retry: codex-prepared is the newest task (1 codex, 19 gemini in window) -> claude wins.
+  const before = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(before.agent, 'claude');
+  assert.equal(before.candidates.find((c) => c.agent === 'codex').recent, 1);
+  assert.equal(before.candidates.find((c) => c.agent === 'gemini').recent, 19);
+
+  // Retry the crashed Codex task: attempt 1 still has no result.json, but attempt-1/orch-brief.md marks its start.
+  await f.start(run, 'codex-prepared', { agent: 'codex', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'codex-prepared');
+
+  // After retry: codex-prepared stays in the window instead of falling back to worktree createdAt.
+  const after = await f.json(['pick', '--type', 'implement', '--tier', 'complex']);
+  assert.equal(after.agent, 'claude');
+  assert.equal(after.candidates.find((c) => c.agent === 'codex').recent, 1);
+  assert.equal(after.candidates.find((c) => c.agent === 'gemini').recent, 19);
 });
