@@ -1179,40 +1179,27 @@ export function listTasks(run) {
   return listTaskRecords(run).map((task) => describe(run, task));
 }
 
-const JS_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno"]);
-const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash"]);
+const AGY_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno", "sh", "bash", "zsh", "dash"]);
+const isAgy = (name) => name === "agy" || name === "antigravity";
 
-function hostExecutable(name) {
-  if (name === "codex" || name === "codex.js") return "codex";
-  if (name === "claude") return "claude";
-  if (name === "agy" || name === "antigravity") return "agy";
-  return null;
-}
-
-function interpreterEntry(interp, arg) {
-  if (!arg || arg.startsWith("-")) return null;
-  const hasPath = arg.includes("/") || arg.includes("\\");
-  if (JS_INTERPRETERS.has(interp)) return hasPath || arg.endsWith(".js") ? hostExecutable(path.basename(arg)) : null;
-  if (SHELL_INTERPRETERS.has(interp)) return hasPath ? hostExecutable(path.basename(arg)) : null;
-  return null;
-}
-
-// "claude", "codex" or "agy" when a command line runs that host (its executable, or the script a
-// recognized interpreter runs), else null. Non-interpreter arguments (e.g. `make agy`) never match.
 export function agentOfCommand(command) {
-  const parts = String(command || "").trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return null;
-  const first = path.basename(parts[0]);
-  const direct = hostExecutable(first);
-  if (direct) return direct;
-  if (first === "env") {
-    let i = 1;
+  const parts = String(command || "").trim().split(/\s+/);
+  // Preserve the original first-two-basename rule and Codex precedence, even for wrappers.
+  const argv0 = parts.slice(0, 2).map((a) => path.basename(a));
+  if (argv0.includes("codex") || argv0.includes("codex.js")) return "codex";
+  if (argv0.includes("claude")) return "claude";
+
+  // Only match agy as the program or an interpreter's script path, never e.g. `make agy`.
+  let i = 0;
+  if (argv0[0] === "env") {
+    i++;
     while (i < parts.length && (parts[i].startsWith("-") || parts[i].includes("="))) i++;
-    if (i >= parts.length) return null;
-    const target = path.basename(parts[i]);
-    return hostExecutable(target) || interpreterEntry(target, parts[i + 1]);
   }
-  return interpreterEntry(first, parts[1]);
+  const program = path.basename(parts[i] || "");
+  if (isAgy(program)) return "agy";
+  const script = parts[i + 1];
+  if (AGY_INTERPRETERS.has(program) && script?.includes("/") && !script.startsWith("-") && isAgy(path.basename(script))) return "agy";
+  return null;
 }
 
 // Whether the calling process holds main-level coordinator standing: its environment carries

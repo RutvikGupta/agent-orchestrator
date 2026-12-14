@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -347,20 +347,61 @@ test('dashboard userEnv clears ANTIGRAVITY_CONVERSATION_ID and CODEX_SESSION_ID 
   f.release(task);
 });
 
-test('Finding 1: agentOfCommand ignores non-interpreter command arguments such as make agy', async (t) => {
-  // Direct unit checks for executables vs non-host arguments.
-  assert.equal(agentOfCommand('make agy'), null);
-  assert.equal(agentOfCommand('/usr/bin/make agy'), null);
-  assert.equal(agentOfCommand('git checkout agy'), null);
-  assert.equal(agentOfCommand('make claude'), null);
-  assert.equal(agentOfCommand('make codex'), null);
-  assert.equal(agentOfCommand('sh -c "agy"'), null);
-  assert.equal(agentOfCommand('node -e "agy"'), null);
-  assert.equal(agentOfCommand('/opt/homebrew/Caskroom/antigravity-cli/1.5.30/antigravity -p hi'), 'agy');
-  assert.equal(agentOfCommand('/opt/homebrew/bin/agy --model test'), 'agy');
-  assert.equal(agentOfCommand('/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js'), 'codex');
-  assert.equal(agentOfCommand('/bin/sh /tmp/host/claude arg1'), 'claude');
-  assert.equal(agentOfCommand('/usr/bin/env node /opt/local/bin/claude'), 'claude');
+test('Claude and Codex command matching agrees with main, including launcher arguments', async (t) => {
+  const f = await fixture(t);
+  // main can import modules that do not exist on this branch.
+  const input = execFileSync('git', ['archive', 'main', 'scripts/lib', 'policy.json'], { cwd: skillRoot, maxBuffer: 8 * 1024 * 1024 });
+  execFileSync('tar', ['-xf', '-'], { cwd: f.root, input });
+  const file = path.join(f.root, 'scripts/lib/runs.mjs');
+  fs.writeFileSync(file, execFileSync('git', ['show', 'main:skills/agent-orchestrator/scripts/lib/runs.mjs'], { cwd: skillRoot }));
+  const main = await import(file);
+  const commands = [
+    'claude', 'codex', 'codex.js', '/usr/bin/claude -p hi', '/bin/codex exec',
+    'node /opt/bin/claude', 'node claude -p hi', 'node codex exec', 'node codex.js', 'nodejs claude',
+    '/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js',
+    'bun claude', 'bun ./codex', 'deno codex.js', 'deno run ./claude',
+    'env claude', '/usr/bin/env codex', 'env FOO=1 claude', '/usr/bin/env node /opt/local/bin/claude',
+    '/bin/sh /tmp/host/claude arg1', 'bash ./codex', 'zsh claude', 'dash /bin/codex.js', 'sh -c claude',
+    'make claude', 'make codex', 'sudo /opt/bin/claude', 'wrapper codex.js', 'git checkout codex',
+    'claude codex', 'codex claude', 'claude ./codex.js', 'echo --name=claude', 'node -e "codex"',
+    '  node\tclaude  ', 'node --inspect claude', 'echo "claude"', 'claude.js', '', '   ',
+  ];
+  for (const command of commands) assert.equal(agentOfCommand(command), main.agentOfCommand(command), command);
+});
+
+test('node claude inside Codex cannot close the outer session’s task', async (t) => {
+  const f = await fixture(t);
+  const hosts = makeHosts(f);
+  const outer = hosts.bin('codex');
+  const runner = path.join(path.dirname(outer), 'run.mjs');
+  const env = { ...f.env, CLAUDE_CODE_SESSION_ID: 'C', CODEX_THREAD_ID: 'X' };
+  const run = JSON.parse(hosts.run('codex', env, ['new', '--repo', f.repo, '--json']).stdout);
+  const task = await f.start(run, 'work', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(task);
+  fs.writeFileSync(path.join(f.repo, 'claude'), `
+    const { spawnSync } = require('node:child_process');
+    process.exit(spawnSync(process.execPath, process.argv.slice(3), { stdio: 'inherit' }).status ?? 1);
+  `);
+  const inner = (...args) => spawnSync(outer, [runner, process.execPath, 'claude', '-p', cli, ...args],
+    { cwd: f.repo, env, encoding: 'utf8', timeout: 15_000 });
+  const created = inner('new', '--repo', f.repo, '--json');
+  assert.equal(created.status, 0, created.stderr);
+  const { orchestrator } = JSON.parse(created.stdout);
+  assert.deepEqual([orchestrator.agent, orchestrator.sessionId], ['claude', 'C']);
+  const close = inner('close', run.id, 'work');
+  assert.equal(close.status, 4, close.stderr);
+  assert.ok(alive(task.pid));
+  f.release(task);
+});
+
+test('agy matches executables and interpreter paths, never unrelated arguments', async (t) => {
+  for (const command of ['make agy', '/usr/bin/make agy', 'git checkout agy', 'sh -c "agy"', 'node -e "agy"', 'echo /bin/agy']) {
+    assert.equal(agentOfCommand(command), null, command);
+  }
+  for (const command of ['/opt/homebrew/Caskroom/antigravity-cli/1.5.30/antigravity -p hi',
+    '/opt/homebrew/bin/agy --model test', 'env X=1 agy', 'env node /bin/agy', 'sh ./antigravity']) {
+    assert.equal(agentOfCommand(command), 'agy', command);
+  }
 
   // End-to-end: Claude session C inheriting agy ID A runs `make agy`, whose recipe invokes orch.mjs.
   const f = await fixture(t);
