@@ -37,7 +37,7 @@ function assertAllowed(result, detail) {
   assert.notEqual(result.stdout && JSON.parse(result.stdout).permission, 'deny', detail);
 }
 
-function cursorShell(command) {
+function beforeShellExecution(command) {
   return { hook_event_name: 'beforeShellExecution', command };
 }
 
@@ -150,9 +150,9 @@ test('the Codex example matches and refuses both captured PreToolUse payloads', 
   }
 });
 
-test('Cursor denies shell and Write with JSON and allows main sessions', () => {
+test('beforeShellExecution and preToolUse deny shell and Write with JSON and allow main sessions', () => {
   const write = content => ({ hook_event_name: 'preToolUse', tool_name: 'Write', tool_input: { file_path: 'test.mjs', content } });
-  for (const payload of [cursorShell('open https://example.com'), write('await page.bringToFront();')]) {
+  for (const payload of [beforeShellExecution('open https://example.com'), write('await page.bringToFront();')]) {
     const result = run(payload);
     assert.equal(result.status, 0, result.stderr);
     const output = JSON.parse(result.stdout);
@@ -161,14 +161,14 @@ test('Cursor denies shell and Write with JSON and allows main sessions', () => {
     assert.match(output.agent_message, /finally/);
     assertAllowed(run(payload, false));
   }
-  assertAllowed(run(cursorShell('rg "connect_over_cdp|bringToFront" .')));
+  assertAllowed(run(beforeShellExecution('rg "connect_over_cdp|bringToFront" .')));
   assertAllowed(run(write('await chromium.launch({headless: true});')));
   assertAllowed(run({ ...write('page.bringToFront()'), hook_event_name: 'afterFileEdit' }));
 });
 
 test('unrecognized and malformed tool inputs fail open', () => {
   for (const payload of [
-    '', '{not-json', 'null', [], {}, cursorShell(5),
+    '', '{not-json', 'null', [], {}, beforeShellExecution(5),
     claude('Bash', { command: ['open', 1] }),
     claude('Unknown', { command: 'open https://example.com' }),
     claude('Edit', { new_string: null }),
@@ -176,17 +176,17 @@ test('unrecognized and malformed tool inputs fail open', () => {
   ]) assertAllowed(run(payload));
 });
 
-test('pattern-kill retains exit 2 for Claude/Codex and returns Cursor JSON', () => {
+test('pattern-kill retains exit 2 for Claude/Codex and returns JSON for beforeShellExecution', () => {
   const script = fileURLToPath(new URL('../../../integrations/claude/hooks/block-pattern-kill.sh', import.meta.url));
   const command = ['pkill', 'example'].join(' ');
   const claudeResult = run(claude('Bash', { command }), false, script);
   assert.equal(claudeResult.status, 2);
   assert.match(claudeResult.stderr, /kills processes by pattern/);
-  const cursorResult = run(cursorShell(command), false, script);
-  assert.equal(cursorResult.status, 0);
-  assert.equal(JSON.parse(cursorResult.stdout).permission, 'deny');
-  assert.match(JSON.parse(cursorResult.stdout).agent_message, /kills processes by pattern/);
-  assertAllowed(run(cursorShell('kill 12345'), false, script));
+  const shellResult = run(beforeShellExecution(command), false, script);
+  assert.equal(shellResult.status, 0);
+  assert.equal(JSON.parse(shellResult.stdout).permission, 'deny');
+  assert.match(JSON.parse(shellResult.stdout).agent_message, /kills processes by pattern/);
+  assertAllowed(run(beforeShellExecution('kill 12345'), false, script));
 });
 
 test('missing Node fails open using the host allow response', t => {
@@ -195,7 +195,7 @@ test('missing Node fails open using the host allow response', t => {
   const env = { ...process.env, AGENT_ORCH_TASK: 't', PATH: path };
   for (const [payload, stdout] of [
     [claude('Bash', { command: 'ls' }), ''],
-    [cursorShell('ls'), '{}\n'],
+    [beforeShellExecution('ls'), '{}\n'],
   ]) {
     const result = spawnSync('/bin/bash', [hook], { env, input: JSON.stringify(payload), encoding: 'utf8' });
     assertAllowed(result);
@@ -211,7 +211,7 @@ test('an internal exception discards partial output and fails open', t => {
   const env = { ...process.env, AGENT_ORCH_TASK: 't', NODE_OPTIONS: '--require=' + JSON.stringify(crash) };
   for (const [payload, stdout] of [
     [claude('Bash', { command: 'open https://example.com' }), ''],
-    [cursorShell('open https://example.com'), '{}\n'],
+    [beforeShellExecution('open https://example.com'), '{}\n'],
   ]) {
     const result = spawnSync('/bin/bash', [hook], { env, input: JSON.stringify(payload), encoding: 'utf8' });
     assertAllowed(result);

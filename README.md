@@ -1,6 +1,6 @@
 # Agent Orchestrator
 
-Agent Orchestrator runs Claude Code, Codex CLI and Gemini through Cursor’s `agent` sessions as background agents on one machine.
+Agent Orchestrator runs Claude Code, Codex CLI and Gemini through Antigravity (`agy`) as background agents on one machine.
 An orchestrating session, usually your own Claude Code or Codex session (the main session), plans the work, briefs and
 dispatches agents (each writer in its own git worktree), then reviews and integrates their results.
 Everything shows on a live local dashboard.
@@ -63,16 +63,16 @@ flowchart TB
     subgraph Relays["One relay process per task"]
         RC["claude-delegate"]
         RX["codex-delegate"]
-        RG["cursor-delegate"]
+        RG["antigravity-delegate"]
         RM["command-relay, no model"]
     end
     CLI -->|"starts"| Relays
     RC --> Claude["Claude Code"]
     RX --> Codex["Codex CLI"]
-    RG --> Cursor["Cursor agent, Gemini 4"]
+    RG --> Antigravity["Antigravity agy, Gemini 4"]
     Claude -->|"edits in"| WT
     Codex -->|"edits in"| WT
-    Cursor -->|"edits in"| WT
+    Antigravity -->|"edits in"| WT
     Relays -->|"events and result"| State
     subgraph Dash["Dashboard, 127.0.0.1:4777"]
         Board["Board and messages"]
@@ -89,7 +89,7 @@ You talk to one session, the main session, which runs `orch.mjs` commands. For a
 tasks it can start a coordinator, a background Claude task that runs the same commands in its place.
 The CLI keeps all run state in files, by default under `~/.local/state/agent-orchestrator`, makes a
 git worktree for each writer and starts one relay process per task. Each relay runs one agent CLI
-(Claude Code, Codex CLI, or Gemini through Cursor's `agent`) and writes its events and result back to
+(Claude Code, Codex CLI, or Gemini through Antigravity’s `agy`) and writes its events and result back to
 the state folder; a command task runs a plain command through `command-relay` with no model. The
 dashboard reads the same files: its board shows the tasks and messages them, and its inbox holds the
 cards that need you and writes your answers back. The hooks guard the main session and deliver
@@ -468,7 +468,7 @@ usage. `RUN` is a run id, a run directory, or `latest`.
 
 ## Install
 
-Requires Node.js 18 or newer (22 for the Cursor relay and the tests), git, `jq`, and at least one of Claude Code, Codex CLI or Cursor’s `agent` logged in;
+Requires Node.js 18 or newer (22 for the tests), git, `jq`, and at least one of Claude Code, Codex CLI or Antigravity’s `agy` logged in;
 `gh` for pull-request features. Built on macOS.
 
 ```bash
@@ -476,15 +476,16 @@ git clone https://github.com/RutvikGupta/agent-orchestrator.git ~/agent-orchestr
 cd ~/agent-orchestrator && ./install.sh
 ```
 
-`install.sh` links `agent-orchestrator`, `claude-delegate`, `codex-delegate` and `cursor-delegate` into `~/.agents/skills/` and `~/.claude/skills/`, the shared shell hooks into
+`install.sh` links `agent-orchestrator`, `claude-delegate`, `codex-delegate` and `antigravity-delegate` into `~/.agents/skills/` and `~/.claude/skills/`, the shared shell hooks into
 `~/.claude/hooks/`, and a browser agent and a Chrome DevTools MCP definition into `~/.claude/`. It moves anything in the way to `~/.agents/backups/`. Because these are links, changes
 to the checkout reach every session at once.
 
 Merge the example entries into your settings, keeping existing entries:
 
 - `integrations/claude/settings.example.json` into `~/.claude/settings.json`;
-- `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`;
-- `integrations/cursor/hooks.example.json` into `~/.cursor/hooks.json` (`version: 1`).
+- `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`.
+
+Antigravity supports `PreToolUse` in `hooks.json`. This installer sets up no Antigravity hooks.
 
 In the interactive Codex CLI, open `/hooks` and review and trust the process-kill and
 visible-browser entries after merging them. Codex skips new or changed hook definitions
@@ -493,7 +494,7 @@ until you trust their current hashes. An enabled entry marked **Modified** is sk
 
 The hooks:
 
-- block process kills by pattern (Claude Code, Codex and Cursor);
+- block process kills by pattern (Claude Code and Codex);
 - refuse recognizable visible-browser commands and proposed browser code when
   `AGENT_ORCH_TASK` marks a delegated task. Use a headless browser in your own context
   and close it in a `finally` block. Manual sessions remain free to open a browser;
@@ -503,11 +504,9 @@ The hooks:
 - start the dashboard when a session starts a sub-agent, and tell new sessions to load the skill (Claude Code).
 
 Claude Code checks Bash, Write and edit requests. Codex checks shell commands and additions
-to patches. Cursor's `beforeShellExecution` checks shell commands and `preToolUse` checks
-`Write` requests. Cursor CLI 2026.12.10 can report a search-and-replace as a `Write`
-with the proposed content. Some headless probes applied that edit without a pre-tool event,
-so verify hook delivery in your Cursor setup. Its `afterFileEdit` event arrives after the
-write. The hook checks literal commands and new text. Existing scripts and dynamically
+to patches. For existing installations, the browser hook still checks shell commands on
+`beforeShellExecution` and `Write` requests on `preToolUse`.
+The hook checks literal commands and new text. Existing scripts and dynamically
 built commands are outside its checks.
 
 Leave out any you do not want. The Claude example also sets `AGENT_ORCH_CODEX_APP_SERVER=1`, so the dashboard reads Codex sessions.
@@ -524,4 +523,4 @@ node ~/.agents/skills/agent-orchestrator/scripts/orch.mjs dashboard --detach --o
 The Claude and Codex delegate skills come from the MIT-licensed
 [delegate-skills](https://github.com/amElnagdy/delegate-skills) project. The Claude relay carries a
 local patch (`skills/agent-orchestrator/references/claude-delegate-network.patch`) for network,
-sandbox and publishing options. The Cursor relay is maintained in this repository.
+sandbox and publishing options. The Antigravity relay is maintained in this repository.

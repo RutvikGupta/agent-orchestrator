@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Claude Code / Codex PreToolUse, and Cursor beforeShellExecution / preToolUse.
+# Claude Code / Codex PreToolUse, and legacy beforeShellExecution / preToolUse.
 IFS= read -r -d '' input || :
-cursor_event='"hook_event_name"[[:space:]]*:[[:space:]]*"(beforeShellExecution|preToolUse)"'
+legacy_event='"hook_event_name"[[:space:]]*:[[:space:]]*"(beforeShellExecution|preToolUse)"'
 allow() {
-  if [[ $input =~ $cursor_event ]]; then printf '{}\n'; fi
+  if [[ $input =~ $legacy_event ]]; then printf '{}\n'; fi
   exit 0
 }
 [[ -n "${AGENT_ORCH_TASK:-}" ]] && command -v node >/dev/null 2>&1 || allow
@@ -20,7 +20,7 @@ try {
 }
 
 const { hook_event_name: event, tool_name: tool, tool_input: input } = payload ?? {};
-const cursor = event === 'beforeShellExecution' || event === 'preToolUse';
+const legacyEvent = event === 'beforeShellExecution' || event === 'preToolUse';
 
 const docs = /\.(?:mdx?|rst|adoc|txt)$/i;
 const visibleCode = /\b(?:connectOverCDP|connect_over_cdp|bringToFront|bring_to_front)\s*\(|\bpuppeteer\s*\.\s*connect\s*\(|\bheadless["']?\s*[:=]\s*false\b/i;
@@ -186,8 +186,8 @@ if (event === 'beforeShellExecution') {
 
 if (blocked) {
   const message = "Delegated tasks must use a hidden browser. Use chromium.launch({channel: 'chrome', headless: true}) or your host's equivalent.\nCreate your own context and close the browser in a finally block.";
-  if (cursor) {
-    console.log('cursor ' + JSON.stringify({ permission: 'deny', user_message: message, agent_message: message }));
+  if (legacyEvent) {
+    console.log('json ' + JSON.stringify({ permission: 'deny', user_message: message, agent_message: message }));
   } else {
     console.log('refuse ' + message);
   }
@@ -198,7 +198,7 @@ NODE
 # Only relay an explicit refusal after Node finishes successfully.
 reply=$(check) || allow
 case "$reply" in
-  "cursor "*) printf '%s\n' "${reply#cursor }" ;;
+  "json "*) printf '%s\n' "${reply#json }" ;;
   "refuse "*) printf '%s\n' "${reply#refuse }" >&2; exit 2 ;;
   *) allow ;;
 esac
