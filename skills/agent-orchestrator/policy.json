@@ -125,7 +125,7 @@
     }
   },
   "gemini": {
-    "note": "Gemini 4 only, through Antigravity's agy CLI (the antigravity-delegate relay). Tiers are listed lightest first. Hydrogen is the fast, cheap model; Neon is the coding model: first on public agentic-coding indexes. Antigravity puts the effort in the model id (gemini-4-neon-high).",
+    "note": "Gemini 4 only, through Antigravity's agy CLI (the antigravity-delegate relay). Tiers are listed lightest first. Hydrogen is the fast, cheap model; Neon is the coding model: first on public agentic-coding indexes. Antigravity puts the effort in the model id (gemini-4-neon-xhigh). xhigh is used at complex only, where costly or subtle mistakes make two index points (62 vs 60) outweigh the extra time (20.8 vs 11.6 min per index task) and higher token spend ($6.44 vs $3.74; verbose output, ~56s first token vs ~25s); strong stays at Neon medium, and Hydrogen xhigh takes no tier because Neon medium scores higher, runs faster and costs less.",
     "tiers": {
       "light": {
         "model": "gemini-4-hydrogen",
@@ -165,13 +165,13 @@
       "complex": {
         "model": "gemini-4-neon",
         "rank": 4,
-        "effort": "high",
+        "effort": "xhigh",
         "use": "hard or high-risk implementation: several modules, an interface other code depends on, a large unfamiliar subsystem, a large or risky review, a failed strong attempt",
-        "budget": 12,
-        "timePerTask": 13.5,
+        "budget": 20,
+        "timePerTask": 20.8,
         "capability": {
-          "general": 60,
-          "coding": 58.6
+          "general": 62,
+          "coding": 59
         }
       }
     }
@@ -190,8 +190,8 @@
     { "agent": "gemini", "share": 60, "tiers": ["strong"] }
   ],
   "codingFirstNote": "The user's choice (2026-12-11): for coding work (implement, debug, review) at complex, pick ranks Codex astra (high) first with 45% of the tasks, Gemini Neon second with 40%, and Claude Opus takes the remaining 15%; at strong, Gemini Neon stays first with 60% and the others (Claude Opus high, Codex astra medium) split 40% by score (25% and 15%). Remove codingFirst to rank by score alone.",
-  "capabilityNote": "All general scores are the Artificial Analysis Intelligence Index v5.0.2 at each tier's effort, read 2026-12-11. Coding scores are the Coding Agent Index v2.1, read 2026-11-26 at max or xhigh with each vendor's harness (none for Hydrogen low). Astra's coding scores come from the Models table on Artificial Analysis's Codex vs. Claude Code page, read 2026-12-11 at each tier's effort. For implement, debug and review, pick uses coding when every candidate has it. Otherwise it uses general. With prefer set to capability, pick blends that score with first-try acceptance on this machine and shares work by rank (50%, 30%, 20%) subject to codingFirst. With cost, pick minimizes dollars per accepted task times minutes per accepted task. The same product breaks capability ties.",
-  "timeNote": "timePerTask is Artificial Analysis's estimated weighted-average minutes per Intelligence Index task, read 2026-12-11. Each benchmark's answer and reasoning tokens per task are divided by API output speed and weighted as in the index. This is an estimate, not a timed run. An index task is different from one of our tasks. Astra has no published time at max or persistent effort.",
+  "capabilityNote": "All general scores are the Artificial Analysis Intelligence Index v5.0.2 at each tier's effort, read 2026-12-11 (2026-12-14 for Gemini complex). Coding scores are the Coding Agent Index v2.1, read 2026-11-26 at max or xhigh with each vendor's harness (none for Hydrogen low; Neon xhigh read 2026-12-14 with the Antigravity CLI). Astra's coding scores come from the Models table on Artificial Analysis's Codex vs. Claude Code page, read 2026-12-11 at each tier's effort. For implement, debug and review, pick uses coding when every candidate has it. Otherwise it uses general. With prefer set to capability, pick blends that score with first-try acceptance on this machine and shares work by rank (50%, 30%, 20%) subject to codingFirst. With cost, pick minimizes dollars per accepted task times minutes per accepted task. The same product breaks capability ties.",
+  "timeNote": "timePerTask is Artificial Analysis's estimated weighted-average minutes per Intelligence Index task, read 2026-12-11 (2026-12-14 for Gemini complex). Each benchmark's answer and reasoning tokens per task are divided by API output speed and weighted as in the index. This is an estimate, not a timed run. An index task is different from one of our tasks. Astra has no published time at max or persistent effort.",
   "rankNote": "rank is how strong a tier's model is, on one scale for every agent. A delegated task may start tasks at its own rank or lower, never higher (start refuses it).",
   "budgetNote": "budget: a tier's default cost budget per task in US dollars, used until the tier has 5 finished tasks on this machine; after that the budget is the tier's measured cost per accepted task (orch.mjs cost)."
 }

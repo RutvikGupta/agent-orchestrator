@@ -317,7 +317,7 @@ test('codingFirst list pins astra 45% and Neon 40% at complex, keeps Neon 60% at
   assert.match(complex.why, /\(codex, then gemini first for coding, by the user's choice\): codex 45% .*gemini 40% .*claude 15% /);
   const candLines = complexOut.split('\n').filter((line) => line.startsWith('  '));
   assert.match(candLines[0], /codex complex \(gpt-6\.3-astra high\).*share 45%/);
-  assert.match(candLines[1], /gemini complex \(gemini-4-neon high\).*share 40%/);
+  assert.match(candLines[1], /gemini complex \(gemini-4-neon xhigh\).*share 40%/);
   assert.match(candLines[2], /claude complex \(claude-opus-5-5 xhigh\).*share 15%/);
 
   // Over 100 complex implement tasks, shares match 45 / 40 / 15.
@@ -338,12 +338,13 @@ test('codingFirst list pins astra 45% and Neon 40% at complex, keeps Neon 60% at
   ]);
   assert.match(strong.why, /\(gemini first for coding, by the user's choice\)/);
 
-  // Non-coding work at complex uses the capability rule (no codingFirst pinning).
+  // Non-coding work at complex uses the capability rule (no codingFirst pinning):
+  // Gemini Neon xhigh (62) leads Codex astra high (61) and Claude Opus xhigh (58).
   const research = chooseAgent({ type: 'research', tier: 'complex', policy, byAgentTierType: [] }).result;
   assert.doesNotMatch(research.why, /first for coding/);
   assert.deepEqual(research.candidates.map((c) => [c.agent, c.sharePct]), [
-    ['codex', 50],
-    ['gemini', 30],
+    ['gemini', 50],
+    ['codex', 30],
     ['claude', 20],
   ]);
 
