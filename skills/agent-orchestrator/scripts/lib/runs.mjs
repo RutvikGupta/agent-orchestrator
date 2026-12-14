@@ -1087,9 +1087,10 @@ export function describe(run, task, status = taskStatus(task)) {
     name: task.name || null,
     names: Array.isArray(task.names) ? task.names : [],
     agent: task.agent || "-",
+    ...(task.agent === "gemini" && /(?:^|[\\/])cursor-delegate[\\/]/.test(task.relay || "") ? { legacyGemini: true } : {}),
     mode: !task.pid
       ? "-"
-      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}`,
+      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && task.agent !== "gemini" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}`,
     state,
     attempt: task.attempt || 0,
     elapsed: task.pid ? formatElapsed(elapsedMs) : "-",

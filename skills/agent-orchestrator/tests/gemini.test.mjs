@@ -273,11 +273,32 @@ test('Gemini keeps step usage when the final event has no totals', async (t) => 
   checkUsage(await f.finished(run, 'live'));
 });
 
-test('legacy Gemini attempts remain readable but their sessions cannot resume on agy', async (t) => {
+test('sandboxed Gemini no-edit briefs describe an offline shell', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  const task = await f.start(run, 'legacy', { agent: 'gemini', config: { hold: true } });
-  await f.ready(task);
+  const task = await f.start(run, 'boxed', { agent: 'gemini', flags: ['--no-edit', '--sandbox'] });
+  await f.finished(run, 'boxed');
+  const brief = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
+  assert.match(brief, /shell commands \(offline\)/);
+  assert.doesNotMatch(brief, /shell commands with network access/);
+});
+
+test('sandboxed Gemini explains terminal network limits without suggesting --offline', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const brief = f.brief('network', { status: 'failed', error: 'Network disabled by sandbox' });
+  const start = await f.command(['start', run.id, 'network', '--agent', 'gemini', '--tier', 'light',
+    '--why', 'Network limits', '--brief', brief, '--sandbox', '--no-edit']);
+  const row = await f.finished(run, 'network');
+  const wait = await f.command(['wait', run.id, '--timeout', '1s']);
+  assert.equal(row.mode, 'no-edit+sandbox');
+  for (const output of [start.stdout, wait.stdout, (await f.command(['result', run.id, 'network'])).stdout]) {
+    assert.match(output, /no terminal network/);
+    assert.doesNotMatch(output, /--offline|\+offline/);
+  }
+});
+
+function markLegacy(f, run) {
   const file = f.taskFile(run, 'legacy');
   const saved = readJson(file);
   saved.relay = path.join(f.skills, 'cursor-delegate', 'scripts', 'relay.mjs');
@@ -285,10 +306,39 @@ test('legacy Gemini attempts remain readable but their sessions cannot resume on
   saved.vendor = 'Google via ' + legacyName[0].toUpperCase() + legacyName.slice(1);
   delete saved.firstAntigravityAttempt;
   fs.writeFileSync(file, JSON.stringify(saved));
+  return legacyName;
+}
+
+test('automatic return to a legacy Gemini task starts a fresh conversation', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'legacy', { agent: 'gemini' });
+  await f.finished(run, 'legacy');
+  markLegacy(f, run);
+  await f.start(run, 'legacy', { agent: 'codex' });
+  await f.finished(run, 'legacy');
+  const back = await f.command(['start', run.id, 'legacy', '--agent', 'gemini', '--tier', 'standard',
+    '--why', 'Return to Gemini', '--brief', f.brief('back')]);
+  await f.finished(run, 'legacy');
+  assert.match(back.stdout, /fresh Antigravity session/);
+  const task = readJson(f.taskFile(run, 'legacy'));
+  assert.equal(task.resumedFrom, null);
+  assert.ok(!argvOf(task).includes('--session'));
+});
+
+test('legacy Gemini attempts remain readable but their sessions cannot resume on agy', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await f.start(run, 'legacy', { agent: 'gemini', config: { hold: true } });
+  await f.ready(task);
+  const file = f.taskFile(run, 'legacy');
+  const legacyName = markLegacy(f, run);
   const board = await f.dashboard();
   for (const state of ['running', 'completed']) {
     assert.equal((await f.json(['status', run.id])).tasks[0].state, state);
-    assert.match((await f.command(['result', run.id, 'legacy'])).stdout, new RegExp(state));
+    const result = await f.command(['result', run.id, 'legacy']);
+    assert.match(result.stdout, new RegExp(state));
+    assert.doesNotMatch(result.stdout, /--session/);
     await f.json(['stats', run.id]);
     const cost = await f.json(['cost', run.id, 'legacy']);
     if (state === 'completed') close(cost.usd, HYDROGEN_CALL, 'legacy cost');
