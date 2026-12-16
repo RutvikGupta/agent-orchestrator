@@ -569,12 +569,14 @@ test("tool steps, shell errors, refusals and usage normalize to stream-json", (t
 });
 
 test("web permissions approve only configured reads and preserve user restrictions", (t) => {
-  for (const server of ["pages", ""]) {
+  for (const [server, override] of [["pages"], [""], ["pages", true], ["", true]]) {
     const f = fixture(t, true);
     const policy = path.join(f.root, "agent-orchestrator/policy.json");
     fs.mkdirSync(path.dirname(policy));
-    fs.writeFileSync(policy, JSON.stringify({ firecrawl: { server, tools: ["firecrawl_search", "firecrawl_scrape"] } }));
-    const result = f.run(["--read-only", "--deny", "Mcp(pages/firecrawl_scrape)"]);
+    const firecrawl = { server, tools: ["firecrawl_search", "firecrawl_scrape"] };
+    fs.writeFileSync(policy, JSON.stringify({ firecrawl: override ? { server: "other", tools: ["other"] } : firecrawl }));
+    const env = { AGENT_ORCH_FIRECRAWL: override ? JSON.stringify(firecrawl) : undefined };
+    const result = f.run(["--read-only", "--deny", "Mcp(pages/firecrawl_scrape)"], { env });
     assert.equal(result.status, 0, result.stderr);
     const { allow, deny } = f.invocationData().settings.permissions;
     assert.deepEqual(allow, server ? ["mcp(pages/firecrawl_search)", "mcp(pages/firecrawl_scrape)"] : []);

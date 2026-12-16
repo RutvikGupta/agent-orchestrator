@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Claude, Codex and Gemini prefer a configured Firecrawl MCP server for search and page reads.
-  They fall back to built-in web tools and report which tool they used.
+  They fall back to built-in web tools and report which tool they used. Networked Claude tasks
+  now get WebSearch and WebFetch even without Firecrawl. Read-only and offline Claude tasks keep
+  their existing tool restrictions.
 
 - Codex briefs now ask for board updates, evidence-based review responses and completion of unblocked work. Changing the requested result needs the orchestrator’s approval.
 

@@ -103,7 +103,9 @@ export function settings(opts, root) {
   const allow = new Set([...(saved.allow || []), ...opts.allow]);
   if (!sandbox) {
     try {
-      const { server, tools } = JSON.parse(fs.readFileSync(new URL("../../agent-orchestrator/policy.json", import.meta.url), "utf8")).firecrawl;
+      const { server, tools } = process.env.AGENT_ORCH_FIRECRAWL !== undefined
+        ? JSON.parse(process.env.AGENT_ORCH_FIRECRAWL)
+        : JSON.parse(fs.readFileSync(new URL("../../agent-orchestrator/policy.json", import.meta.url), "utf8")).firecrawl;
       if (server && /^[\w-]+$/.test(server)) {
         for (const tool of tools) if (/^[\w-]+$/.test(tool)) allow.add(`mcp(${server}/${tool})`);
       }

@@ -15,7 +15,7 @@ metadata:
 
 # Claude Delegate
 
-In web briefs, include this rule. For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. Other Firecrawl tools require an explicit request by name.
+In web briefs, include this rule. For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. The relay blocks unlisted MCP tools.
 
 You are the **orchestrator**. Delegate one bounded coding task to a separate **implementer** — a Claude
 Code CLI session — then review what it produced and land it yourself. You write the brief and own the

@@ -337,9 +337,11 @@ Codex only, `frontier` is Claude only, and `--offline` rules out Gemini.
 
 When a Firecrawl MCP server is configured, all three agents try search and scrape first,
 fall back to built-in web tools if unavailable or unsuccessful, and report which tool they used.
-Other Firecrawl tools require an explicit request by name. Set `firecrawl.server` in
+Claude now gets WebSearch and WebFetch on networked write and `--no-edit` tasks, including
+`--sandbox` with all domains allowed. Its relay blocks MCP calls outside the configured list.
+On other agents, additional Firecrawl tools require an explicit request by name. Set `firecrawl.server` in
 [`policy.json`](skills/agent-orchestrator/policy.json) to your server name or `""` to disable
-this preference and the relay grants. This leaves your own CLI permissions intact.
+this preference and the relay's Firecrawl grants. This leaves your own CLI permissions intact.
 
 ### Independent review of a bigger pull request
 

@@ -301,19 +301,44 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
   for (const relay of [CLAUDE_RELAY, CODEX_RELAY]) {
     fs.cpSync(path.dirname(relay), path.join(root, path.relative(path.join(REPO_ROOT, "skills"), path.dirname(relay))), { recursive: true });
   }
-  const remote = { type: "http", url: "https://example.org/mcp" };
+  delete env.AGENT_ORCH_FIRECRAWL;
+  const remote = { type: "http", url: "https://example.org/synthetic-key/mcp", headers: { Authorization: "Bearer synthetic-key" } };
   fs.writeFileSync(path.join(root, ".claude.json"), JSON.stringify({ mcpServers: { pages: remote, unrelated: remote } }));
-  for (const server of ["pages", "", "missing"]) {
+  for (const [server, override] of [["pages"], [""], ["missing"], ["pages", true]]) {
     const firecrawl = { server, tools: ["firecrawl_search", "firecrawl_scrape"] };
-    fs.writeFileSync(policy, JSON.stringify({ firecrawl }));
+    fs.writeFileSync(policy, JSON.stringify({ firecrawl: override ? { server: "unrelated", tools: ["other"] } : firecrawl }));
+    const policyEnv = override ? { AGENT_ORCH_FIRECRAWL: JSON.stringify(firecrawl) } : {};
     for (const agent of ["claude", "codex"]) {
-      const output = path.join(root, `${agent}-web-${server}`);
-      const flags = agent === "claude" ? ["--no-edit", "--no-sandbox"] : ["--read-only", "--web-search", "live"];
+      const output = path.join(root, `${agent}-web-${server}${override ? "-sandbox" : ""}`);
+      const flags = agent === "codex" ? ["--read-only", "--web-search", "live"]
+        : override ? ["--confine", "--allow-domain", "*"] : ["--no-edit", "--no-sandbox"];
       const result = spawnSync(process.execPath, [
         path.join(root, agent + "-delegate/scripts/relay.mjs"), "--cd", repo, "--brief", briefFile, "--out-dir", output, ...flags,
-      ], { env: { ...env, MOCK_OUT: output + ".json" }, encoding: "utf8" });
+      ], { env: { ...env, ...policyEnv, MOCK_OUT: output + ".json" }, encoding: "utf8" });
       assert.equal(result.status, 0, result.stderr);
-      const { args, mcp } = readJson(output + ".json");
+      const { args, mcp, settings } = readJson(output + ".json");
+      if (mcp) {
+        const file = args[args.indexOf("--mcp-config") + 1];
+        const dir = path.dirname(file).replaceAll("\\", "/").replace(/^\/+/, "");
+        for (const tool of ["Read", "Edit", "Write"]) {
+          assert.ok(settings.permissions.deny.includes(`${tool}(//${dir}/**)`), `missing ${tool} deny for temporary config`);
+        }
+        assert.doesNotMatch(JSON.stringify({ args, settings }), /synthetic-key/);
+        assert.ok(!fs.existsSync(file));
+        if (override) {
+          assert.deepEqual(settings.sandbox.filesystem.denyRead, [path.dirname(file)]);
+          assert.deepEqual(settings.sandbox.filesystem.denyWrite, [path.dirname(file)]);
+        }
+        const [guard] = settings.hooks.PreToolUse;
+        for (const [tool_name, status] of [
+          ["mcp__pages__firecrawl_search", 0], ["mcp__pages__firecrawl_scrape", 0],
+          ["mcp__pages__firecrawl_map", 2], ["mcp__unrelated__firecrawl_search", 2],
+        ]) {
+          assert.match(tool_name, new RegExp(guard.matcher));
+          const hook = spawnSync(guard.hooks[0].command, { shell: true, input: JSON.stringify({ tool_name }), env });
+          assert.equal(hook.status, status, tool_name);
+        }
+      }
       if (agent === "codex") {
         assert.equal(args[args.indexOf("-s") + 1], "read-only");
         assert.ok(args.includes("web_search=live"));
@@ -322,6 +347,17 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
         assert.ok(args.includes("--strict-mcp-config"));
         const allowed = args[args.indexOf("--allowedTools") + 1].split(",");
         assert.ok(allowed.includes("WebSearch") && allowed.includes("WebFetch"));
+        if (!server) {
+          assert.deepEqual(allowed, ["WebSearch", "WebFetch", "Bash"]);
+          assert.deepEqual(args, [
+            "-p", "--output-format", "stream-json", "--verbose", "--tools", "Read,Glob,Grep,Edit,Write,Bash,WebSearch,WebFetch",
+            "--strict-mcp-config", "--disallowedTools", "mcp__*", "--disable-slash-commands", "--settings", path.join(output, "profile.json"),
+            "--add-dir", ...new Set([root, env.TMPDIR, output].filter(Boolean)),
+            "--permission-mode", "acceptEdits", "--allowedTools", "WebSearch,WebFetch,Bash",
+          ]);
+          assert.equal(settings.hooks, undefined);
+          assert.deepEqual(settings.sandbox, { enabled: false });
+        }
         assert.deepEqual(allowed.filter(t => t.startsWith("mcp__")), server === "pages"
           ? ["mcp__pages__firecrawl_search", "mcp__pages__firecrawl_scrape"] : []);
         assert.deepEqual(mcp, server === "pages" ? { mcpServers: { pages: remote } } : null);

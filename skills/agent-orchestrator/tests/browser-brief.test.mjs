@@ -43,8 +43,13 @@ test('start appends the Browser rule to claude, codex and gemini briefs across t
     const started = await f.start(run, id, opts);
     await f.finished(run, id);
     const brief = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
+    const invocation = JSON.parse(fs.readFileSync(path.join(started.outDir, 'invocation.json'), 'utf8'));
+    assert.deepEqual(invocation.firecrawl, JSON.parse(read('skills/agent-orchestrator/policy.json')).firecrawl);
     if (id === 'claude-ro' || id === 'codex-offline' || id === 'gemini-sandbox') assert.doesNotMatch(brief, /Firecrawl/);
-    else assert.match(brief, /Firecrawl MCP .*firecrawl_search, firecrawl_scrape.*call fails.*built-in web tools.*by name.*Report/);
+    else {
+      assert.match(brief, /Firecrawl MCP .*firecrawl_search, firecrawl_scrape.*call fails.*built-in web tools.*Report/);
+      assert.match(brief, opts.agent === 'claude' ? /other MCP tools are blocked/ : /requests them by name/);
+    }
     assert.ok(brief.includes(expected), `${id} brief must include the appended Browser rule`);
   }
 

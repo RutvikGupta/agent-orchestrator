@@ -580,16 +580,26 @@ function fileDirectories(opts) {
     .filter((dir) => dir && existsSync(dir));
 }
 
-function profileSettings(opts) {
+// --allowedTools preapproves calls but does not restrict other MCP tools.
+// A blocking hook checks the full name even when user settings allow a server.
+function mcpGuard(allowed) {
+  const names = allowed.map(name => `'${name}'`).join(",");
+  const command = `node -e "const {tool_name}=JSON.parse(require('node:fs').readFileSync(0,'utf8')); if (![${names}].includes(tool_name)) { console.error('MCP tool denied by relay policy'); process.exit(2) }"`;
+  return { PreToolUse: [{ matcher: "^mcp__", hooks: [{ type: "command", command }] }] };
+}
+
+function profileSettings(opts, mcp) {
   const shell = shellTool();
   const shellSandboxEnabled = !opts.readOnly && process.platform !== "win32" && !opts.noSandbox;
   return {
     disableClaudeAiConnectors: true,
+    ...(mcp ? { hooks: mcpGuard(mcp.allowed) } : {}),
     ...(process.platform === "win32"
       ? { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: "1" } }
       : {}),
     permissions: {
       deny: [
+        ...(mcp ? ["Read", "Edit", "Write"].map(tool => `${tool}(//${mcp.dir.replaceAll("\\", "/").replace(/^\/+/, "")}/**)`) : []),
         ...CREDENTIAL_PATHS.flatMap((p) => ["Read", "Edit", "Write"].map((tool) => `${tool}(${p})`)),
         // Git wildcard forms cover `git -C <dir> push` too. Match relay execution,
         // rather than a skill directory name, so shell reads remain allowed.
@@ -612,6 +622,7 @@ function profileSettings(opts) {
             excludedCommands: [],
             filesystem: {
               disabled: false,
+              ...(mcp ? { denyRead: [mcp.dir], denyWrite: [mcp.dir] } : {}),
               ...(opts.allowWrite.length ? { allowWrite: [...new Set(opts.allowWrite)] } : {}),
             },
             // This block replaces any sandbox settings from the user or project, so a
@@ -631,11 +642,14 @@ function timestamp() {
 }
 
 function prepareRun(opts, brief) {
+  const web = !opts.readOnly && (opts.noSandbox || opts.allowDomains.includes("*"));
+  const mcp = web && !opts.dangerouslySkipPermissions && webServer();
   const outDir =
     opts.outDir ||
     join(tmpdir(), "delegate-relay", `${basename(opts.cd) || "repo"}-${timestamp()}-${process.pid}`);
   mkdirSync(outDir, { recursive: true });
   const run = {
+    web, mcp,
     startedAt: new Date().toISOString(),
     outDir,
     briefPath: join(outDir, "brief.txt"),
@@ -649,7 +663,7 @@ function prepareRun(opts, brief) {
   writeFileSync(run.eventsPath, "", "utf8");
   writeFileSync(run.finalPath, "", "utf8");
   writeFileSync(run.stderrPath, "", "utf8");
-  writeFileSync(run.settingsPath, `${JSON.stringify(profileSettings(opts), null, 2)}\n`, "utf8");
+  writeFileSync(run.settingsPath, `${JSON.stringify(profileSettings(opts, mcp), null, 2)}\n`, "utf8");
   return run;
 }
 
@@ -657,25 +671,26 @@ function prepareRun(opts, brief) {
 // or execute a local server command just because it has the configured name.
 function webServer() {
   try {
-    const { server, tools } = JSON.parse(readFileSync(new URL("../../agent-orchestrator/policy.json", import.meta.url), "utf8")).firecrawl;
+    const { server, tools } = process.env.AGENT_ORCH_FIRECRAWL !== undefined
+      ? JSON.parse(process.env.AGENT_ORCH_FIRECRAWL)
+      : JSON.parse(readFileSync(new URL("../../agent-orchestrator/policy.json", import.meta.url), "utf8")).firecrawl;
     if (!server || !/^[\w-]+$/.test(server) || !tools.length || !tools.every(t => /^[\w-]+$/.test(t))) return;
     const file = join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
     const config = JSON.parse(readFileSync(file, "utf8")).mcpServers?.[server];
     if (!["http", "sse"].includes(config?.type) || !["http:", "https:"].includes(new URL(config.url).protocol)) return;
-    const dir = mkdtempSync(join(tmpdir(), "relay-mcp-"));
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), "relay-mcp-"));
     process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
     const configPath = join(dir, "server.json");
     writeFileSync(configPath, JSON.stringify({ mcpServers: { [server]: config } }), { mode: 0o600 });
-    return { configPath, allowed: tools.map(t => `mcp__${server}__${t}`) };
+    return { dir, configPath, allowed: tools.map(t => `mcp__${server}__${t}`) };
   } catch {
     // The orchestrator policy and user MCP configuration are both optional.
   }
 }
 
 function buildArgv(opts, run) {
-  const web = !opts.readOnly && (opts.noSandbox || opts.allowDomains.includes("*"));
-  const mcp = web && !opts.dangerouslySkipPermissions && webServer();
-  const allowed = web ? ["WebSearch", "WebFetch", ...(mcp?.allowed || [])] : [];
+  const { mcp } = run;
+  const allowed = run.web ? ["WebSearch", "WebFetch", ...(mcp?.allowed || [])] : [];
   const argv = [
     "-p",
     "--output-format", "stream-json",

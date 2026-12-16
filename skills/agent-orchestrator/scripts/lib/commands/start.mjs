@@ -561,7 +561,7 @@ function prepareStart(args, extra = {}) {
       try { defaultBudget = tier ? readPolicy()[key]?.tiers?.[tier]?.budget ?? null : null; } catch { defaultBudget = null; }
       const costText = launchModel ? costNote({ agent: key, tier: tier || "no tier", model: launchModel, price: priceOf(launchModel), defaultBudget, coordinator: isCoordinator }) : "";
       const web = offline || (key === "gemini" && sandbox) ? "\nStay offline. Do not use web tools or remote MCP servers.\n"
-        : key === "claude" && readOnly ? "" : webNote(policy?.firecrawl);
+        : key === "claude" && readOnly ? "" : webNote(policy?.firecrawl, key);
       // The inbox note stays last: agents and tests find it at the end of the brief.
       fs.appendFileSync(brief, decisionNote(key) + web + browserNote() + costText + waitingChildrenNote(childrenWaitingOn(run, id)) + inboxNote(run, id, key));
       // Files the brief points to, such as the messages a parked task's watcher delivers in full.
@@ -682,6 +682,7 @@ function prepareStart(args, extra = {}) {
       owner();
       const relayEnv = {
         ...agentEnv,
+        AGENT_ORCH_FIRECRAWL: JSON.stringify(policy?.firecrawl ?? null),
         ...(net.httpsGit ? gitHttpsEnv(process.env) : {}),
         ...(compact?.env || {}),
         ...(isCoordinator && launchEffort ? { CLAUDE_CODE_EFFORT_LEVEL: launchEffort } : {}),
