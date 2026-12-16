@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex briefs now ask for board updates, evidence-based review responses and completion of unblocked work. Changing the requested result needs the orchestrator’s approval.
+
 - `pick` now shares `agents`'s readiness check (`readiness.mjs`, cached per agent under `cache/readiness/` so fresh `pick` calls run no agent CLI): `pick` probes with the effective agent environment (`agent-env.json` included), excludes agents that are not ready, re-splits shares among ready candidates without recording skipped turns, names left-out agents in `--why` and the table, and exits 2 with `agents`'s hint when none is ready.
 
 - Briefs now reserve full suites, builds and long gates for command tasks. Agents run only short, focused tests themselves.

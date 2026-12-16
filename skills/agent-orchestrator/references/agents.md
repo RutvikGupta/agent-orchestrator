@@ -44,6 +44,7 @@ These are hard limits of the relays on this machine:
 
 ## Practical notes
 
+- See [Briefing Codex (Astra)](briefing.md#briefing-codex-astra) for prompt and board guidance.
 - **Implementation is ordinary work for Codex.** Its write mode has the network and the user's tools
   (`danger-full-access`), so it runs focused tests and pushes as a Claude task does. Like every implementer, it
   reports the pull request it opens and is done (`SKILL.md`, step 8). Which agent implements a task is chosen by the agents' records

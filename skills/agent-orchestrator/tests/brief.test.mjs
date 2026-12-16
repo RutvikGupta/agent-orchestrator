@@ -5,6 +5,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixture, writeJson } from './helpers.mjs';
 
+import { decisionNote } from '../scripts/lib/briefs.mjs';
+
+test('Codex gets board, review and partial blocker guidance only in its own brief', () => {
+  for (const agent of ['codex', 'claude', 'gemini']) {
+    const note = decisionNote(agent);
+    for (const phrase of ['Outline your plan', 'Weigh review findings', 'try another in scope',
+      "needs the orchestrator's answer", 'Finish the rest', 'report it as `not-run`',
+      'same failure survives two fix attempts', 'a blocker leaves nothing else to do']) {
+      assert.equal(note.includes(phrase), agent === 'codex', agent + ' / ' + phrase);
+    }
+  }
+});
+
 const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
 const WRITE_ROLE = 'You are a delegated implementer working in this directory. Commit your work on this branch as you go, following the repository\'s commit rules; push it, or open a pull request, when your task calls for it. Stay inside the files listed under Scope. You may hand parts of the task to other agents as "Delegating further" below describes.';
 const markers = (text) => text.split('<fill in:').length - 1;
