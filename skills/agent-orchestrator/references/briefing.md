@@ -75,6 +75,20 @@ Every brief must stand alone. The templates give it this shape:
 
 Put the decisions you already made in the brief.
 
+## Briefing Codex (Astra)
+
+Follow [Using GPT-6.3](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.3-astra).
+
+- Start with the current brief. Keep required conventions and outputs. Test removing one broad
+  formatting, coding or design rule at a time on the same tasks at production reasoning settings.
+- Ask Codex to weigh feedback, defend sound choices, investigate doubts and name and fix mistakes.
+- Name the check for success. Allow other methods in scope. Require approval before changing
+  the result. Have Codex finish unblocked work and explain any gaps.
+- For outward messages, give the audience and purpose. Mark background notes and internal debate
+  to leave out.
+- For the board, request a plan first, then updates at key findings or changes of course.
+  Skip unchanged status. `start` adds these progress and judgment rules for Codex.
+
 ## What `start` appends
 
 - **"How to work"** gives every agent four rules: think before coding (ask when a brief can be read

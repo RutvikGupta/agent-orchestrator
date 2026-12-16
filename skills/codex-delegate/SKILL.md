@@ -40,6 +40,18 @@ as designed-for, not yet proven.)
    relay also records the version it ran into `result.json`, so a stale binary is visible after the fact.
 3. You are in (or will point `--cd` at) the target git repository.
 
+## Briefing Codex (Astra)
+
+Follow [Using GPT-6.3](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.3-astra).
+
+- Start with the current brief. Keep required conventions and outputs. Test removing one broad
+  formatting, coding or design rule at a time on the same tasks at production reasoning settings.
+- Ask Codex to weigh feedback, defend sound choices, investigate doubts and name and fix mistakes.
+- Name the check for success. Allow other methods in scope. Require approval before changing
+  the result. Have Codex finish unblocked work and explain any gaps.
+- For outward messages, give the audience and purpose. Mark background notes and internal debate
+  to leave out.
+
 ## The loop
 
 Run these five steps per task. Steps 1, 4, and 5 are your judgment; 2 and 3 are mechanical.
