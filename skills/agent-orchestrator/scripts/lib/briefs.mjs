@@ -144,14 +144,14 @@ export function decisionNote(agent) {
 
 ${codex ? `- Outline your plan first. Update the board through commentary at key findings or changes of course. Skip unchanged status.
 - Weigh review findings. Explain sound objections, investigate doubts and name and fix real mistakes.
-- If a method fails, try another in scope. A different result is beyond scope and needs the orchestrator's answer via \`ask\` before you proceed with it.
-- For a partial blocker, stop only the blocked part. Finish the rest and report what remains and why.
+- If your approach is the obstacle, try another in scope. A different result is beyond scope and needs the orchestrator's answer via \`ask\` before you proceed with it.
+- If a gate cannot run, report it as \`not-run\`. Finish the rest and explain any gaps.
 
 ` : ""}## Decisions
 
 Questions reach whoever started you while you work, so never stop to wait for an answer, and never leave a point open as "pending a decision" (in a reply on GitHub or anywhere else). When you finish, the agent that started you is told at once.
 
-- When you are${codex ? " fully" : ""} blocked (a gate cannot run here, a credential or service is missing, or the same failure has survived two fix attempts), stop and report it right away in your final message, with the exact command and error. Do not keep retrying or work around it silently.
+- ${codex ? "If the same failure survives two fix attempts, or a blocker leaves nothing else to do" : "When you are blocked (a gate cannot run here, a credential or service is missing, or the same failure has survived two fix attempts)"}, stop and report it right away in your final message, with the exact command and error. Do not keep retrying or work around it silently.
 - Decide yourself whatever this brief's goal and scope cover, choosing what the brief, the repository's rules, and the existing code point to. List those choices in your final message.
 - Hand back only a decision beyond this brief: one that changes its scope, the security posture, or the cost, or that needs something only the user has (an approval, a credential, a login). Ask it at once, and keep working: \`node ${CLI_PATH} ask "<question>" --options "a|b" --recommend a\`. The answer arrives as a message. Meanwhile do everything that does not depend on it; when only that is left, wait with \`node ${CLI_PATH} nap 5m\`, which returns as soon as a message arrives (an attempt's naps may add up to ${napBudgetText()}; past that, \`nap\` refuses and you finish as below).
 - If nothing else is left and no answer has come (or you cannot run \`ask\`), finish what you can, then end your session with a final message whose first line is \`NEEDS DECISION:\`, followed by one line per question with the options and your recommendation. The agent that started you decides and resumes this same session with the answer.

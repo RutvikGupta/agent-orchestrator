@@ -11,7 +11,8 @@ test('Codex gets board, review and partial blocker guidance only in its own brie
   for (const agent of ['codex', 'claude', 'gemini']) {
     const note = decisionNote(agent);
     for (const phrase of ['Outline your plan', 'Weigh review findings', 'try another in scope',
-      "needs the orchestrator's answer", 'Finish the rest', 'fully blocked']) {
+      "needs the orchestrator's answer", 'Finish the rest', 'report it as `not-run`',
+      'same failure survives two fix attempts', 'a blocker leaves nothing else to do']) {
       assert.equal(note.includes(phrase), agent === 'codex', agent + ' / ' + phrase);
     }
   }

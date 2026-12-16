@@ -91,14 +91,15 @@ Follow [Using GPT-6.3](https://developers.openai.com/api/docs/guides/latest-mode
 
 ## What `start` appends
 
-- **"How to work"** gives every agent four rules: think before coding (ask when a brief can be read
+- **"How to work"** gives every agent these rules: think before coding (ask when a brief can be read
   more than one way, never silently pick one reading); simplicity first (minimum code, nothing the
   task does not need); surgical edits (touch only what is required and no file outside the task; list what
   else looks wrong instead of "fixing" it for consistency); goal-driven (turn fuzzy instructions into verifiable targets first); and pass checks honestly
   (never weaken a test or special-case the checker to get a pass).
 - **"Decisions"** tells the agent never to wait idle or leave a point "pending a decision". It
-  decides what the brief covers. It reports a blocker at once: a gate that cannot run, a missing
-  credential or service, or a failure that survived two fixes. It asks about anything beyond the
+  decides what the brief covers. All agents stop and report the same failure after two fixes.
+  For other blockers, Codex finishes independent work first and marks unavailable gates
+  `not-run`. Other agents report blockers immediately. It asks about anything beyond the
   brief with `ask` while it keeps working. It ends with `NEEDS DECISION:` only when nothing else is
   left (`SKILL.md`, "Decisions agents hand back").
 - **"Structured result"** asks for an `orch-result` block, which `result` parses: outcome, changed
