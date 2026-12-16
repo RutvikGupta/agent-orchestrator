@@ -40,7 +40,7 @@
  * are outside it.
  *
  * Every profile disables configured MCP discovery and Claude.ai connectors,
- * denies all MCP tools, and disables skills and commands for the child while
+ * loads only the optional web server on networked runs, and disables skills and commands for the child while
  * preserving normal authentication, CLAUDE.md discovery, hooks, and the rest of
  * the inherited environment. Hooks are outside the tool restriction and can
  * mutate a read-only run; readOnlyViolation is the tripwire. When nested under
@@ -130,6 +130,8 @@ import {
   constants as fsConstants,
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  rmSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -651,14 +653,36 @@ function prepareRun(opts, brief) {
   return run;
 }
 
+// Keep strict discovery. Never copy unrelated servers, put credentials in argv,
+// or execute a local server command just because it has the configured name.
+function webServer() {
+  try {
+    const { server, tools } = JSON.parse(readFileSync(new URL("../../agent-orchestrator/policy.json", import.meta.url), "utf8")).firecrawl;
+    if (!server || !/^[\w-]+$/.test(server) || !tools.length || !tools.every(t => /^[\w-]+$/.test(t))) return;
+    const file = join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
+    const config = JSON.parse(readFileSync(file, "utf8")).mcpServers?.[server];
+    if (!["http", "sse"].includes(config?.type) || !["http:", "https:"].includes(new URL(config.url).protocol)) return;
+    const dir = mkdtempSync(join(tmpdir(), "relay-mcp-"));
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    const configPath = join(dir, "server.json");
+    writeFileSync(configPath, JSON.stringify({ mcpServers: { [server]: config } }), { mode: 0o600 });
+    return { configPath, allowed: tools.map(t => `mcp__${server}__${t}`) };
+  } catch {
+    // The orchestrator policy and user MCP configuration are both optional.
+  }
+}
+
 function buildArgv(opts, run) {
+  const web = !opts.readOnly && (opts.noSandbox || opts.allowDomains.includes("*"));
+  const mcp = web && !opts.dangerouslySkipPermissions && webServer();
+  const allowed = web ? ["WebSearch", "WebFetch", ...(mcp?.allowed || [])] : [];
   const argv = [
     "-p",
     "--output-format", "stream-json",
     "--verbose",
-    "--tools", toolSurface(opts),
+    "--tools", [toolSurface(opts), ...allowed].join(","),
     "--strict-mcp-config",
-    "--disallowedTools", "mcp__*",
+    ...(mcp ? ["--mcp-config", mcp.configPath] : ["--disallowedTools", "mcp__*"]),
     "--disable-slash-commands",
     "--settings", run.settingsPath,
   ];
@@ -676,8 +700,9 @@ function buildArgv(opts, run) {
     // Claude's sandbox. Native Windows has no shell sandbox, so approving its
     // selected shell is the explicit tradeoff that keeps print mode headless;
     // --no-sandbox makes the same tradeoff on every platform.
-    if (process.platform === "win32" || opts.noSandbox) argv.push("--allowedTools", shellTool());
+    if (process.platform === "win32" || opts.noSandbox) allowed.push(shellTool());
   }
+  if (allowed.length) argv.push("--allowedTools", allowed.join(","));
 
   // The selected permission profile is passed on every invocation, including
   // --continue/--resume, rather than assuming a session remembers it.

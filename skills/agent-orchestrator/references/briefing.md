@@ -91,6 +91,8 @@ Follow [Using GPT-6.3](https://developers.openai.com/api/docs/guides/latest-mode
 
 ## What `start` appends
 
+For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. Other Firecrawl tools require an explicit request by name.
+
 - **"How to work"** gives every agent these rules: think before coding (ask when a brief can be read
   more than one way, never silently pick one reading); simplicity first (minimum code, nothing the
   task does not need); surgical edits (touch only what is required and no file outside the task; list what

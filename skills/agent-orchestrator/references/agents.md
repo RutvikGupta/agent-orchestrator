@@ -15,12 +15,13 @@ These are hard limits of the relays on this machine:
   screenshots, read `git log`): `--no-edit` on any agent (keeps shell, network, and writes outside
   any git checkout; denies repository edits and publish commands — see `--no-edit` below). For
   offline read-only commands on Codex, `--read-only` also works.
-- **Look things up on the live web:** only Codex, with `-- --web-search live`. The Claude relay
-  removes Claude's web tools. Gemini is not used for live web research.
+- **Live web research** goes only to Codex with `-- --web-search live`.
+  For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. Other Firecrawl tools require an explicit request by name.
 - **Review a diff on its own:** Codex can run `git diff`; any agent can with `--no-edit` (including
   `review --no-edit`). A read-only Claude or Gemini reviewer gets the diff in its brief.
 - **Network access** (GitHub, package installs, APIs): write and `--no-edit` tasks have it by
-  default. A read-only Codex task does not. Gemini's `--sandbox` blocks terminal network access
+  default. Codex `--read-only` keeps the shell offline. Configured remote MCP tools can still
+  work. Use `--no-edit` for shell network access. Invoke no web tools with `--offline`. Gemini's `--sandbox` blocks terminal network access
   by default.
 
 ## Modes and flags
@@ -29,7 +30,7 @@ These are hard limits of the relays on this machine:
 | --- | --- | --- | --- |
 | Model and effort | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them, with no `--model` or `--effort` override |
 | Loads project instructions | `CLAUDE.md` (not `AGENTS.md`) | `AGENTS.md` (not `CLAUDE.md`) | Not checked |
-| Write mode (default) | `acceptEdits`; file tools can read and write home and the agent's `$TMPDIR`; only Read, Glob, Grep, Edit, Write, and shell tools; no shell sandbox, shell pre-approved; publishes as `SKILL.md` ("Guardrails") allows, and nested `claude` is denied; `--no-publish` denies `git commit`, `git push` and `gh` writes | `danger-full-access`: no sandbox, full network; nothing denied beyond the brief | Antigravity terminal sandbox off. Credential and shell rules apply (below). `--no-publish` also denies commits, pushes and GitHub writes |
+| Write mode (default) | `acceptEdits`; file tools can read and write home and the agent's `$TMPDIR`; Read, Glob, Grep, Edit, Write, shell and web tools; no shell sandbox, shell pre-approved; publishes as `SKILL.md` ("Guardrails") allows, and nested `claude` is denied; `--no-publish` denies `git commit`, `git push` and `gh` writes | `danger-full-access`: no sandbox, full network; nothing denied beyond the brief | Antigravity terminal sandbox off. Credential and shell rules apply (below). `--no-publish` also denies commits, pushes and GitHub writes |
 | `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run | Antigravity with file-tool writes denied and shell commands allowed. Commits, pushes and GitHub writes are denied. The relay reports checkout changes as `readOnlyViolation` |
 | `--no-edit` (not supported on Windows yet) | Shell and network as in write mode, with writes allowed under the attempt output folder, `$TMPDIR`, and paths outside a git checkout; `Edit`, `Write`, `NotebookEdit` denied on the repository checkout; `git commit`, `git push`, `gh pr create`, and `gh pr merge` denied (`gh pr edit`, `gh pr comment`, and `gh` reads stay allowed unless `--no-publish` is also passed); shell commands can still write files, so a git tripwire reports `readOnlyViolation` | Codex permission profile (`default_permissions="noedit"`) with network on, writes allowed outside the checkout, and the repository checkout + `.git` read-only (enforced by Codex for tools and shell, blocking file edits and `git commit`); Codex has no CLI deny rules for `git push` or `gh` writes, so those rely on the brief note, and a git tripwire reports `readOnlyViolation` | Shell and network as in write mode. File tools cannot write to the checkout. Rules deny commits, pushes, `gh pr create` and `gh pr merge`. PR comments and edits stay allowed unless held by `--no-publish` or `--sandbox` |
 | Session id (for `-- --session`; a follow-up's tier: `references/review.md`, "Escalate a tier") | `sessionId` | `threadId` | `sessionId`. Use `-- --session ID` for an Antigravity conversation. Start a fresh task for sessions from the previous relay |
@@ -39,7 +40,7 @@ These are hard limits of the relays on this machine:
 | `--confine` | File tools stay in the working directory; shell access is unchanged | Unchanged | Refused |
 | Credential file tools | Read, Edit and Write deny `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials`, `~/.claude/.credentials*`, `~/.codex/auth.json`, `~/.config/gh`, `~/.config/graphite`, `~/.config/github-copilot`, `~/.boto`, `~/.kube`, `~/.fly`, `~/.gnupg`, `~/.npmrc`, `~/.claude.json`, and the resolved orchestrator dashboard token; configured Claude/Codex paths are also denied. An unsandboxed shell can still read these files | Unchanged | File tools cannot read or write the same credential paths as for Claude. These rules do not restrict shell access |
 | `--sandbox` | Write-task file tools stay in the working directory. Shell sandbox: writes only in the working directory and tool caches; network to every host; GitHub over HTTPS | `workspace-write` sandbox with network access | Antigravity terminal sandbox on. Network off by default. Publishing denied |
-| Unavailable in the child | MCP servers, skill invocation (it reads a skill's `SKILL.md` instead, as briefs ask for testing skills), slash commands, subagents, web tools | MCP servers it is not configured with; with `--sandbox` or `--read-only`, the network | Not checked |
+| Unavailable in the child | MCP servers other than the configured web server, skill invocation (it reads a skill's `SKILL.md` instead, as briefs ask for testing skills), slash commands, subagents | Unconfigured MCP servers and, with `--read-only`, shell networking | Not checked |
 | Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login` | `agy login --status` (exit 0 means signed in, discard the output) / `agy login` |
 
 ## Practical notes

@@ -101,6 +101,16 @@ export function settings(opts, root) {
   const sandbox = opts.sandbox === "enabled";
   const deny = new Set([...(saved.deny || []), ...opts.deny]);
   const allow = new Set([...(saved.allow || []), ...opts.allow]);
+  if (!sandbox) {
+    try {
+      const { server, tools } = JSON.parse(fs.readFileSync(new URL("../../agent-orchestrator/policy.json", import.meta.url), "utf8")).firecrawl;
+      if (server && /^[\w-]+$/.test(server)) {
+        for (const tool of tools) if (/^[\w-]+$/.test(tool)) allow.add(`mcp(${server}/${tool})`);
+      }
+    } catch {
+      // Standalone installations may have no orchestrator policy.
+    }
+  }
   if (!opts.allow.includes("execute_url(*)")) deny.add("execute_url(*)");
   if (opts.readOnly) deny.add("write_file(*)");
   if (opts.noEdit && root) deny.add(`write_file(${root})`);

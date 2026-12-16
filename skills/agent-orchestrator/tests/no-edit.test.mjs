@@ -266,7 +266,9 @@ const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("2.1.0"); process.exit(0); }
 const settingsIdx = args.indexOf("--settings");
 const settings = settingsIdx >= 0 ? JSON.parse(fs.readFileSync(args[settingsIdx + 1], "utf8")) : null;
-fs.writeFileSync(process.env.MOCK_OUT, JSON.stringify({ args, settings }));
+const idx = args.indexOf("--mcp-config");
+const mcp = idx < 0 ? null : JSON.parse(fs.readFileSync(args[idx + 1], "utf8"));
+fs.writeFileSync(process.env.MOCK_OUT, JSON.stringify({ args, settings, mcp }));
 if (process.env.MOCK_EDIT === "1") fs.writeFileSync(path.join(process.cwd(), "file.txt"), "mutated\\n");
 if (process.env.MOCK_WRITE_OUT === "1") fs.writeFileSync(path.join(process.env.MOCK_ARTIFACT_DIR, "shot.txt"), "ok\\n");
 console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "cl-sess-1" }));
@@ -288,9 +290,59 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
 `;
   fs.writeFileSync(path.join(bin, "codex"), fakeCodex, { mode: 0o755 });
 
-  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    HOME: root, CLAUDE_CONFIG_DIR: root, CODEX_HOME: root, AGENT_ORCH_HOME: path.join(root, "state") };
   const briefFile = path.join(root, "brief.md");
   fs.writeFileSync(briefFile, "Run check\n");
+
+  // Exercise both CLIs against an isolated policy, including a renamed and disabled server.
+  const policy = path.join(root, "agent-orchestrator", "policy.json");
+  fs.mkdirSync(path.dirname(policy));
+  for (const relay of [CLAUDE_RELAY, CODEX_RELAY]) {
+    fs.cpSync(path.dirname(relay), path.join(root, path.relative(path.join(REPO_ROOT, "skills"), path.dirname(relay))), { recursive: true });
+  }
+  const remote = { type: "http", url: "https://example.org/mcp" };
+  fs.writeFileSync(path.join(root, ".claude.json"), JSON.stringify({ mcpServers: { pages: remote, unrelated: remote } }));
+  for (const server of ["pages", "", "missing"]) {
+    const firecrawl = { server, tools: ["firecrawl_search", "firecrawl_scrape"] };
+    fs.writeFileSync(policy, JSON.stringify({ firecrawl }));
+    for (const agent of ["claude", "codex"]) {
+      const output = path.join(root, `${agent}-web-${server}`);
+      const flags = agent === "claude" ? ["--no-edit", "--no-sandbox"] : ["--read-only", "--web-search", "live"];
+      const result = spawnSync(process.execPath, [
+        path.join(root, agent + "-delegate/scripts/relay.mjs"), "--cd", repo, "--brief", briefFile, "--out-dir", output, ...flags,
+      ], { env: { ...env, MOCK_OUT: output + ".json" }, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      const { args, mcp } = readJson(output + ".json");
+      if (agent === "codex") {
+        assert.equal(args[args.indexOf("-s") + 1], "read-only");
+        assert.ok(args.includes("web_search=live"));
+        assert.ok(!args.some(arg => /mcp|ignore-user-config|network_access/.test(arg)));
+      } else {
+        assert.ok(args.includes("--strict-mcp-config"));
+        const allowed = args[args.indexOf("--allowedTools") + 1].split(",");
+        assert.ok(allowed.includes("WebSearch") && allowed.includes("WebFetch"));
+        assert.deepEqual(allowed.filter(t => t.startsWith("mcp__")), server === "pages"
+          ? ["mcp__pages__firecrawl_search", "mcp__pages__firecrawl_scrape"] : []);
+        assert.deepEqual(mcp, server === "pages" ? { mcpServers: { pages: remote } } : null);
+        assert.equal(args.includes("mcp__*"), server !== "pages");
+      }
+    }
+  }
+
+  // Even a configured server must not bypass plan mode or a restricted shell network.
+  fs.writeFileSync(path.join(root, ".claude.json"), JSON.stringify({ mcpServers: { firecrawl: remote } }));
+  for (const mode of ["--read-only", "--confine"]) {
+    const output = path.join(root, "restricted" + mode);
+    const result = spawnSync(process.execPath, [
+      CLAUDE_RELAY, "--cd", repo, "--brief", briefFile, "--out-dir", output, mode,
+    ], { env: { ...env, MOCK_OUT: output + ".json" }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const { args, mcp } = readJson(output + ".json");
+    assert.equal(mcp, null);
+    assert.ok(args.includes("mcp__*"));
+    assert.doesNotMatch(args[args.indexOf("--tools") + 1], /Web|mcp__/);
+  }
 
   // 1) Claude relay refuses --read-only + --no-edit.
   const clBad = spawnSync(process.execPath, [CLAUDE_RELAY, "--cd", repo, "--out-dir", path.join(root, "cl-bad"), "--brief", briefFile, "--read-only", "--no-edit"], { env, encoding: "utf8" });

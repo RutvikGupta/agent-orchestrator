@@ -16,6 +16,8 @@ metadata:
 
 # Codex Delegate
 
+In web briefs, include this rule. For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. Other Firecrawl tools require an explicit request by name.
+
 You are the **orchestrator**. This skill lets you hand a bounded coding task to a separate
 **implementer** — the OpenAI Codex CLI — then review what it produced and land it yourself. You write
 the brief and own the judgment; Codex does the typing in its own sandbox; you verify and commit.

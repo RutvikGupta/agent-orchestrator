@@ -70,9 +70,11 @@ earlier launch.
 The relay never adds `--bg`: Claude documents background mode as incompatible with `-p`. It never adds
 `--bare`, because bare mode skips `CLAUDE.md` and OAuth/keychain authentication.
 
-`--strict-mcp-config` without an MCP config prevents configured-server discovery. The inline settings
-also disable Claude.ai connectors, while `--disallowedTools 'mcp__*'` denies any MCP tool that managed
-policy still supplies. `--disable-slash-commands` prevents skill and command recursion, and `--tools`
+`--strict-mcp-config` prevents general server discovery. With `--no-sandbox` or `--allow-domain '*'`,
+the relay adds WebSearch and WebFetch. For a user-scoped HTTP or SSE Firecrawl server, it replaces
+the blanket MCP deny with a temporary, single-server `--mcp-config` and preapproves only the MCP
+tools listed in the orchestrator policy. Other tools on that server remain visible and can
+inherit broader user or managed permissions. Claude.ai connectors stay disabled. `--disable-slash-commands` prevents skill and command recursion, and `--tools`
 omits the Agent tool. These controls do not suppress project `CLAUDE.md` or normal authentication.
 
 ## Permission reach

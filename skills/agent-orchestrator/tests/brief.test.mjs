@@ -202,7 +202,7 @@ test('every template suggests a tier in the command output, and the brief itself
   const expected = {
     implement: [/light or standard for a mechanical change or a well-specified one to 1 to 5 files/, /complex for several modules, an open approach, or costly or subtle mistakes/],
     review: [/standard for a small diff, on the agent that did not write it/, /complex for a large or risky diff/],
-    research: [/Codex standard \(only Codex has live web search\)/, /full suites, builds and long gates use command tasks/],
+    research: [/Codex standard \(live web research goes only to Codex\)/, /full suites, builds and long gates use command tasks/],
     debug: [/by the criteria: light or standard to reproduce a bug/, /complex when the cause is unknown across modules/],
   };
   for (const [type, patterns] of Object.entries(expected)) {
