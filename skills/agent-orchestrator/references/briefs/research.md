@@ -1,4 +1,4 @@
-<!-- tier: pick among Claude, Codex and Gemini by complexity (light or standard for lookups and summaries; strong when synthesis needs judgment; complex only when the question needs deep judgment); use --no-edit on Claude for web research (plan mode has no web), -- --web-search live on Codex, and no --sandbox on Gemini; full suites, builds and long gates use command tasks -->
+<!-- tier: pick among Claude, Codex and Gemini by complexity (light or standard for lookups and summaries; strong when synthesis needs judgment; complex only when the question needs deep judgment); use --no-edit on Claude for web research (plan mode has no web), -- --web-search live on Codex if the Firecrawl preference is off, and no --sandbox on Gemini; full suites, builds and long gates use command tasks -->
 {{role}}
 
 ## Question
@@ -23,7 +23,7 @@
 
 ## Method
 
-- When web access is allowed and the brief enables Firecrawl, try its MCP search or scrape first. Fall back to built-in web tools if unavailable or unsuccessful. Report the tool used.
+- When web access is allowed and the brief enables Firecrawl, try its MCP search or scrape first. If missing or any call fails (credits, payment, plan, rate limit, sign-in, timeout), retry at most once. Never stop or ask. Use built-in web tools for the rest of the task. Report the tool used and any Firecrawl failure with brief error text and the replacement tool.
 
 - Prefer primary sources: official documentation, specifications, source code, and release notes.
   Note each source's date or version.

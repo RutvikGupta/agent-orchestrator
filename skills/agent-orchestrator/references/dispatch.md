@@ -68,8 +68,8 @@ and repeats the call while it exits 3, as it does with `wait`.
 
 ## `start`
 
-`SKILL.md` step 4 says which tasks to start by hand; Codex live web search (`-- --web-search live`)
-is one that needs relay flags, and Claude web research needs `--no-edit` (not `--read-only`, which
+`SKILL.md` step 4 says which tasks to start by hand; Codex defaults to live search when
+Firecrawl is preferred and the task is online. Claude web research needs `--no-edit` (not `--read-only`, which
 has no web or shell).
 
 - `start` runs the agent's delegate relay (`antigravity-delegate/scripts/relay.mjs` for Gemini) as a detached background process
