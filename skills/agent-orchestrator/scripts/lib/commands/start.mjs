@@ -719,6 +719,7 @@ function prepareStart(args, extra = {}) {
     if (startedBy) noteChild(run, id, attempt, startedBy);
     const warnings = briefModeWarnings(briefText, {
       agent: key,
+      type: task.plan?.type || null,
       readOnly: Boolean(args["read-only"]),
       noEdit,
       offline,

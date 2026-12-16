@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Live web research is now open to all three agents (Claude, Codex and Gemini) instead of Codex
+  only: `pick --type research` and `--needs web` rank all ready candidates by general benchmark and
+  record (`--needs web` no longer excludes Claude or Gemini). Documented per-agent web access by
+  mode across `SKILL.md`, references, `README.md` and delegate docs (Claude in networked write and
+  `--no-edit` modes, not `--read-only` or `--offline`; Codex via `--web-search live` across
+  sandboxes plus configured MCP; Gemini via Firecrawl/built-in `search_web`/shell when not
+  `--sandbox`), and `start` warns when a research or web brief runs under Claude `--read-only` or
+  Gemini `--sandbox`.
+
 - Claude, Codex and Gemini prefer a configured Firecrawl MCP server for search and page reads.
   They fall back to built-in web tools and report which tool they used. Networked Claude tasks
   now get WebSearch and WebFetch even without Firecrawl. Read-only and offline Claude tasks keep

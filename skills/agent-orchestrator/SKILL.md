@@ -117,8 +117,8 @@ prefer an agent because it is the CLI you run in, and none is the default.
   names whose turn it is.
 - **Pinned coding shares.** For implementation, debugging and code review (`codingFirst` in
   `policy.json`, user's choice): at `complex`, Codex astra takes 45%, Gemini Neon 40%, Claude Opus
-  15%; at `strong`, Neon takes 60% and the others split 40% by score. Never Gemini for live web
-  research (Codex only), `frontier` work, or `--offline` (`references/tiers.md`).
+  15%; at `strong`, Neon takes 60% and the others split 40% by score. Never Gemini for
+  `frontier` work or `--offline` (`references/tiers.md`).
 - `$ORCH pick --type <type> --tier <tier>` applies this rule and prints the `--why`.
 - **Weigh cost against complexity.** The table sets the lowest tier the task's complexity allows
   (costly or subtle mistakes need `complex`). At or above it, take the tier and agent with the lowest
@@ -133,7 +133,7 @@ prefer an agent because it is the CLI you run in, and none is the default.
 | --- | --- |
 | Full suites, builds and long gates | Command task (no tier) |
 | Mechanical steps with nothing to judge: fetch CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merge or enqueue; inventories, summaries, reproducing a bug from given steps, mechanical edits | `light` (Codex: astra `low`, Gemini: Hydrogen) |
-| Small judgment calls: a change or test from a clear spec in 1 to 5 files, follow-on fixes, lint or type fixes, docs and config edits; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; status reports; a first review of a small diff | `standard` (Codex: astra `low`, Gemini: Hydrogen); `strong` for bounded work that needs more judgment (reviews of medium diffs, debugging in a known area; live web research: Codex only): Claude Opus `high`, Codex astra `medium`, Gemini Neon |
+| Small judgment calls: a change or test from a clear spec in 1 to 5 files, follow-on fixes, lint or type fixes, docs and config edits; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; status reports; a first review of a small diff | `standard` (Codex: astra `low`, Gemini: Hydrogen); `strong` for bounded work that needs more judgment (reviews of medium diffs, debugging in a known area, live web research): Claude Opus `high`, Codex astra `medium`, Gemini Neon |
 | **Any** of: implementation across several modules or more than about 5 files, or an interface other code depends on; costly or subtle mistakes (concurrency, security or authentication, data migrations or schemas, billing, performance-critical paths, integration between systems); a large, unfamiliar subsystem; an independent review of a large or risky diff; a failed `standard` attempt | `complex` (Codex: astra `high`, Gemini: Neon) |
 | Design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed `complex` attempt. Never routine or mechanical work, small reviews or waiting. Read `references/tiers.md` before you choose it | Claude `frontier` (`--effort medium` for less hard work) |
 | A review, verification or second opinion of another agent's work | An agent other than the author: `standard` for a small diff, `strong` for a larger fast pass, `complex` for a shared module or `--full` risky diff, `frontier` when the review itself is difficult |
@@ -168,7 +168,7 @@ $ORCH start <run> <task-id> --agent claude|codex|gemini --tier <tier> --why "<as
 **Before your first `dispatch` or `start` in a session, read `references/dispatch.md`.** Once the
 first briefs are written, run `dispatch --follow` in Claude Code's background: it starts each task as
 its prerequisites are integrated, and returns when the plan is done or a task needs you. Otherwise
-run `dispatch` after every `integrate`. A task the plan omits needs `start --unplanned`. `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
+run `dispatch` after every `integrate`. A task the plan omits needs `start --unplanned`. `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell or web); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
 
 ## 5. Wait and monitor
 

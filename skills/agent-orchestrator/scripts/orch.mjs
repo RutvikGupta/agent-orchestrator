@@ -101,7 +101,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --sandbox confines a task; --offline confines it and blocks the
                                   network (not for gemini, which uses Antigravity's terminal
                                   sandbox; --confine is Claude only).
-                                  --read-only means: Claude plan mode (Read, Glob, and Grep only, no shell);
+                                  --read-only means: Claude plan mode (Read, Glob, and Grep only, no shell or web);
                                   Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity
                                   with file-tool writes denied and shell commands allowed (no commits,
                                   pushes, or gh writes; reports readOnlyViolation).

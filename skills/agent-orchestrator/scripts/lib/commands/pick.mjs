@@ -22,7 +22,7 @@ const DEFAULT_ROTATION_WINDOW = 20;
 
 // Abilities each --needs value requires, and why an agent that lacks it is excluded.
 const NEEDS = {
-  web: { allows: (agent) => agent === "codex", reason: "needs web (live web search is codex only)" },
+  web: { allows: () => true, reason: "" },
   offline: { allows: (agent) => agent !== "gemini", reason: "needs offline (not supported on gemini)" },
 };
 

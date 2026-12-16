@@ -15,14 +15,36 @@ These are hard limits of the relays on this machine:
   screenshots, read `git log`): `--no-edit` on any agent (keeps shell, network, and writes outside
   any git checkout; denies repository edits and publish commands — see `--no-edit` below). For
   offline read-only commands on Codex, `--read-only` also works.
-- **Live web research** goes only to Codex with `-- --web-search live`.
+- **Live web research** is open to Claude, Codex and Gemini (`pick --type research --tier <tier>`).
+  What each agent has by mode:
+  - **Claude:** Firecrawl `firecrawl_search` / `firecrawl_scrape` (when an HTTP/SSE server is
+    configured in `~/.claude.json`) plus built-in `WebSearch` and `WebFetch` in networked write and
+    `--no-edit` modes (including `start --sandbox` without `--offline`, which passes
+    `--allow-domain *`); **no web tools or MCP** in `--read-only`, `--offline`, or domain-restricted
+    runs without `--allow-domain *` (`--read-only` is `plan` mode with no shell either, while
+    `--offline` and domain-restricted write/`--no-edit` modes keep the shell).
+    `--dangerously-skip-permissions` omits Firecrawl MCP.
+  - **Codex:** `-- --web-search live` (re-passed on every resume; default without it is Codex's
+    configured mode, usually `cached`) works under **every** sandbox (`--read-only` included).
+    `--offline` adds a brief instruction to stay offline and keeps shell networking off, but does not
+    disable `-c web_search=live` or suppress Codex's user config (pass `-- --ignore-user-config` to
+    drop user MCP servers). Shell networking (`curl`, `gh`) works in write, `--no-edit`, and
+    `--sandbox`, and is enforced offline in `--read-only` and `--offline`.
+  - **Gemini (`agy`):** Firecrawl `firecrawl_search` / `firecrawl_scrape` when `firecrawl.server` is
+    configured and allowed by the user's `~/.gemini/antigravity-cli/settings.json` / `--deny` rules,
+    plus built-in `search_web` (`read_url` if allowed) and host-networked shell commands in write,
+    `--no-edit`, and `--read-only` (without `--sandbox`) — even when `firecrawl.server` is empty;
+    under `--sandbox`, denies `mcp(*)` and `unsandboxed(*)`, strips `mcp(...)` and saved
+    `read_url`/`command` allows, and blocks terminal network (explicit `--allow 'WebFetch(...)'`
+    or `--allow 'execute_url(*)'` flags and Project/Shared rules still apply; `--offline` is
+    refused). `execute_url(*)` is denied by default.
   For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. Other Firecrawl tools require an explicit request by name.
 - **Review a diff on its own:** Codex can run `git diff`; any agent can with `--no-edit` (including
   `review --no-edit`). A read-only Claude or Gemini reviewer gets the diff in its brief.
 - **Network access** (GitHub, package installs, APIs): write and `--no-edit` tasks have it by
-  default. Codex `--read-only` keeps the shell offline. Configured remote MCP tools can still
-  work. Use `--no-edit` for shell network access. Invoke no web tools with `--offline`. Gemini's `--sandbox` blocks terminal network access
-  by default.
+  default. Codex `--read-only` keeps the shell offline (hosted `-- --web-search live` and configured
+  MCP servers can still run). Use `--no-edit` for shell network access. Invoke no web tools with
+  `--offline`. Gemini's `--sandbox` blocks MCP and terminal network access.
 
 ## Modes and flags
 
@@ -31,7 +53,7 @@ These are hard limits of the relays on this machine:
 | Model and effort | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them, with no `--model` or `--effort` override |
 | Loads project instructions | `CLAUDE.md` (not `AGENTS.md`) | `AGENTS.md` (not `CLAUDE.md`) | Not checked |
 | Write mode (default) | `acceptEdits`; file tools can read and write home and the agent's `$TMPDIR`; Read, Glob, Grep, Edit, Write, shell and web tools; no shell sandbox, shell pre-approved; publishes as `SKILL.md` ("Guardrails") allows, and nested `claude` is denied; `--no-publish` denies `git commit`, `git push` and `gh` writes | `danger-full-access`: no sandbox, full network; nothing denied beyond the brief | Antigravity terminal sandbox off. Credential and shell rules apply (below). `--no-publish` also denies commits, pushes and GitHub writes |
-| `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run | Antigravity with file-tool writes denied and shell commands allowed. Commits, pushes and GitHub writes are denied. The relay reports checkout changes as `readOnlyViolation` |
+| `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell, web tools, or MCP), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run (shell offline; `-- --web-search live` still works) | Antigravity with file-tool writes denied and shell commands allowed (Firecrawl/built-in web active unless `--sandbox`). Commits, pushes and GitHub writes are denied. The relay reports checkout changes as `readOnlyViolation` |
 | `--no-edit` (not supported on Windows yet) | Shell and network as in write mode, with writes allowed under the attempt output folder, `$TMPDIR`, and paths outside a git checkout; `Edit`, `Write`, `NotebookEdit` denied on the repository checkout; `git commit`, `git push`, `gh pr create`, and `gh pr merge` denied (`gh pr edit`, `gh pr comment`, and `gh` reads stay allowed unless `--no-publish` is also passed); shell commands can still write files, so a git tripwire reports `readOnlyViolation` | Codex permission profile (`default_permissions="noedit"`) with network on, writes allowed outside the checkout, and the repository checkout + `.git` read-only (enforced by Codex for tools and shell, blocking file edits and `git commit`); Codex has no CLI deny rules for `git push` or `gh` writes, so those rely on the brief note, and a git tripwire reports `readOnlyViolation` | Shell and network as in write mode. File tools cannot write to the checkout. Rules deny commits, pushes, `gh pr create` and `gh pr merge`. PR comments and edits stay allowed unless held by `--no-publish` or `--sandbox` |
 | Session id (for `-- --session`; a follow-up's tier: `references/review.md`, "Escalate a tier") | `sessionId` | `threadId` | `sessionId`. Use `-- --session ID` for an Antigravity conversation. Start a fresh task for sessions from the previous relay |
 | Messages from the orchestrator | Context after its next tool call, through the user's `PostToolUse` hook | `$ORCH inbox <run> <task> --ack` at each gate | Context before its next model call when the workspace registers `orch-inbox.mjs PreInvocation` (`integrations/agy/hooks.example.json`), otherwise `$ORCH inbox <run> <task> --ack` at each gate |

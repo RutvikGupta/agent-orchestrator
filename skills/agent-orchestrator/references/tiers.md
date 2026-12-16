@@ -291,12 +291,13 @@ task type":
 `codingFirst` in `policy.json` (the user's choice, 2026-12-11) pins shares by tier: at `complex`,
 Codex astra ranks first with 45%, Gemini Neon second with 40%, and Claude Opus takes the remaining
 15%; at `strong`, Gemini Neon stays first with 60% and the others split 40% by score (25% and 15%).
-When a candidate is missing (not ready, `--offline`, live web), each present pinned agent keeps its
+When a candidate is missing (not ready, `--offline`), each present pinned agent keeps its
 weight, present unpinned agents split 100 minus all pinned weights for that tier, and everything
 scales to 100%. Remove `codingFirst` to rank by score alone. (Under a cost preference only: while Gemini
 has fewer than 5 finished tasks of a coding kind, its turn in the alternation comes first.) Hydrogen
-(`light`, `standard`) is scored the same way as the other light tiers. Gemini is not offered live web research (Codex only), `frontier` work
-(Claude Fable) or a task that needs `--offline`. Why Neon, with its sources: "Why Gemini 4 Neon for coding", below.
+(`light`, `standard`) is scored the same way as the other light tiers. Research (`--type research`)
+ranks all three ready agents by `general` benchmark and record with no `codingFirst` pinning.
+Gemini is not offered `frontier` work (Claude Fable) or a task that needs `--offline`. Why Neon, with its sources: "Why Gemini 4 Neon for coding", below.
 
 Why the rule has no default agent. Since 2026-11-01 on this machine, 36 planned implementation tasks
 ran on Claude and 5 on Codex, while Codex did 260 reviews, 127 read-only tasks and 45 debug tasks.

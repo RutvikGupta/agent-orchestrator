@@ -106,3 +106,13 @@ test('review docs route diff reading to reviewers, gates to command tasks, and l
     assert.match(guide, /command task/, `${delegate} review-and-land routes gate reruns to a command task`);
   }
 });
+
+test('agent web docs accurately describe offline, sandbox, and shell limits per agent', () => {
+  const agents = read('references/agents.md').replace(/\s+/g, ' ');
+  assert.match(agents, /--read-only` is `plan` mode with no shell either, while `--offline` and domain-restricted write\/`--no-edit` modes keep the shell/);
+  assert.match(agents, /--offline` adds a brief instruction to stay offline and keeps shell networking off, but does not disable `-c web_search=live` or suppress Codex's user config/);
+  assert.match(agents, /explicit `--allow 'WebFetch\(\.\.\.\)'` or `--allow 'execute_url\(\*\)'` flags/);
+
+  const agyPoll = fs.readFileSync(path.join(SKILL_DIR, '..', 'antigravity-delegate', 'references', 'dispatch-and-poll.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(agyPoll, /explicit `--allow` flags \(such as `WebFetch\(example\.org\)` or `execute_url\(\*\)`\)/);
+});
