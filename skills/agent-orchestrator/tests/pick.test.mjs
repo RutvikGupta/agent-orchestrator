@@ -713,9 +713,18 @@ process.exit(1);`);
   }
   if (agyMode !== null) {
     const check = agyMode === 'env' ? 'process.env.AGY_ADC_AUTH ? 0 : 1' : String(agyMode);
+    const modelsText = Object.values(loadPolicy().gemini.tiers)
+      .map((t) => `${t.effort ? `${t.model}-${t.effort}` : t.model}\t${t.model}`)
+      .join('\n');
     writeCli('agy', `const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('1.5.30-fixture'); process.exit(0); }
 if (args.join(' ') === 'login --status') process.exit(${check});
+if (args.join(' ') === 'models') {
+  if (process.env.AGY_MODELS_FAIL) process.exit(1);
+  if (process.env.AGY_MODELS_TEXT !== undefined) { console.log(process.env.AGY_MODELS_TEXT); process.exit(0); }
+  console.log(${JSON.stringify(modelsText)});
+  process.exit(0);
+}
 process.exit(1);`);
   }
   return { PATH: dir };
@@ -795,7 +804,36 @@ test('pick reuses the fresh readiness cache without running agent CLIs and refre
   // Changing AGY_ADC_AUTH misses only gemini's cache and picks gemini again without re-probing claude or codex.
   const loggedIn = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: { ...env, AGY_ADC_AUTH: '1' } });
   assert.equal(loggedIn.agent, 'gemini');
-  assert.deepEqual(readCalls().map((c) => c.agent), ['agy']);
+  assert.deepEqual(readCalls().map((c) => [c.agent, c.args]), [['agy', ['login', '--status']], ['agy', ['models']]]);
+
+  // A subsequent pick reuses the cached gemini readiness without running agy again.
+  fs.writeFileSync(calls, '');
+  await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: { ...env, AGY_ADC_AUTH: '1' } });
+  assert.deepEqual(readCalls(), []);
+});
+
+test('pick excludes gemini with models-unavailable reason when agy models fails or lacks a policy model, and caches it', async (t) => {
+  const f = await fixture(t);
+  const calls = path.join(f.root, 'models-fail-calls.jsonl');
+  const readCalls = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const env = fakeCliEnv(f, 'models-fail', { agyMode: 0, logFile: calls });
+
+  // When `agy models` fails while signed in, pick leaves gemini out with the models-unavailable reason.
+  const failEnv = { ...env, AGY_MODELS_FAIL: '1' };
+  const res = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: failEnv });
+  assert.notEqual(res.agent, 'gemini');
+  assert.ok(res.excluded.some((e) => e.agent === 'gemini' && e.reason === 'not ready: models unavailable'));
+  assert.match(res.why, /gemini left out: models unavailable$/);
+
+  // The failed models state is reused from the existing readiness cache on the next pick.
+  fs.writeFileSync(calls, '');
+  await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: failEnv });
+  assert.deepEqual(readCalls(), []);
+
+  // When no other agent is ready and agy models fails, pick exits 2 with the ADC/agy login hint.
+  const onlyAgyFail = { ...fakeCliEnv(f, 'only-agy-fail', { claudeExit: 1, codexExit: null, agyMode: 0 }), AGY_MODELS_FAIL: '1' };
+  const fail = await f.command(['pick', '--type', 'implement', '--tier', 'standard'], { code: 2, env: onlyAgyFail });
+  assert.match(fail.stderr, /gemini: no \(.*gcloud auth application-default set-quota-project <project>.*agy login.*\)/);
 });
 
 test('pick counts an agent authenticated only through agent-env.json as ready', async (t) => {
@@ -836,6 +874,10 @@ process.exit(1);`);
   writeCli('agy', `const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('1.5.30-fixture'); process.exit(0); }
 if (args.join(' ') === 'login --status') process.exit(0);
+if (args.join(' ') === 'models') {
+  console.log(${JSON.stringify(Object.values(loadPolicy().gemini.tiers).map((t) => `${t.effort ? `${t.model}-${t.effort}` : t.model}\t${t.model}`).join('\n'))});
+  process.exit(0);
+}
 process.exit(1);`);
 
   const baseEnv = { PATH: dir };
@@ -879,6 +921,10 @@ if (args.join(' ') === 'login --status') {
     while (!fs.existsSync(${JSON.stringify(agyRelease)})) Atomics.wait(pause, 0, 0, 10);
   }
   process.exit(code);
+}
+if (args.join(' ') === 'models') {
+  console.log(${JSON.stringify(Object.values(loadPolicy().gemini.tiers).map((t) => `${t.effort ? `${t.model}-${t.effort}` : t.model}\t${t.model}`).join('\n'))});
+  process.exit(0);
 }
 process.exit(1);`);
 

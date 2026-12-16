@@ -27,13 +27,24 @@ const HYDROGEN_CALL = (100 * 1.5 + 20 * 0.075 + 30 * 7.5) / 1e6;
 const prices = readJson(new URL('../prices.json', import.meta.url));
 const callCost = (model) => (100 * prices[model].input + 20 * prices[model].cacheRead + 30 * prices[model].output) / 1e6;
 
-// The login probe must discard both output streams and trust only the exit code.
+// The login and models probes must discard account output and trust only exit codes and model ids.
+const POLICY_AGY_MODELS = Object.values(tiers)
+  .map((t) => `${t.effort ? `${t.model}-${t.effort}` : t.model}\tFixture ${t.model}`)
+  .join('\\n');
 const FAKE_AGY = `const args = process.argv.slice(2);
 if (args.join(' ') === '--version') console.log('1.5.30-fixture');
 else if (args.join(' ') === 'login --status') {
   console.log('private-marker');
   console.error('private-marker: not logged in');
   process.exit(Number(process.env.FAKE_AGY_EXIT || 0));
+} else if (args.join(' ') === 'models') {
+  console.error('private-models-stderr');
+  if (process.env.FAKE_AGY_MODELS !== undefined) {
+    if (process.env.FAKE_AGY_MODELS) console.log(process.env.FAKE_AGY_MODELS);
+  } else {
+    console.log('${POLICY_AGY_MODELS}\\nprivate-extra-model\\tPrivate Extra Label');
+  }
+  process.exit(Number(process.env.FAKE_AGY_MODELS_EXIT || 0));
 } else process.exit(2);`;
 
 // A PATH of its own: the shell, ps and git, which the CLI runs, and the fake CLIs named in `programs`,
@@ -74,11 +85,35 @@ test('agents lists gemini: its CLI version and login, the antigravity-delegate r
   }
   assert.match(text, /^ {2}gemini unknown \(agy usage gives no quota summary for this account type\)$/m);
 
-  assert.doesNotMatch(text + JSON.stringify(report), /private-marker/);
+  assert.doesNotMatch(text + JSON.stringify(report), /private-marker|private-models-stderr|private-extra-model/);
   for (const status of [1, 2]) {
     const out = (await f.json(['agents'], { env: { ...env, FAKE_AGY_EXIT: String(status) } })).agents.find((r) => r.key === 'gemini');
     assert.deepEqual([out.auth, out.ready], ['logged-out', 'no (log in)']);
   }
+  // When login --status passes but `agy models` fails or omits a policy model, Gemini is not ready
+  // with auth=no-models and the ADC/agy login hint, while Claude and Codex rows stay unchanged.
+  const peers = pathWith(f, 'peers', {
+    agy: FAKE_AGY,
+    claude: 'const a = process.argv.slice(2); if (a[0] === "--version") console.log("2.1.347-fixture"); else if (a[0] === "auth") console.log(\'{"loggedIn":true}\'); else process.exit(1);',
+    codex: 'const a = process.argv.slice(2); if (a[0] === "--version") console.log("codex-cli 0.177.1"); else if (a[0] === "login") process.exit(0); else process.exit(1);',
+  });
+  const okRows = (await f.json(['agents'], { env: peers })).agents;
+  const modelsFail = await f.json(['agents'], { env: { ...peers, FAKE_AGY_MODELS_EXIT: '1' } });
+  const failRow = modelsFail.agents.find((r) => r.key === 'gemini');
+  assert.equal(failRow.auth, 'no-models');
+  assert.match(failRow.ready, /^no \(.*gcloud auth application-default set-quota-project <project>.*agy login.*\)$/);
+  assert.doesNotMatch(JSON.stringify(modelsFail), /private-models-stderr/);
+  assert.deepEqual(
+    modelsFail.agents.filter((r) => r.key !== 'gemini'),
+    okRows.filter((r) => r.key !== 'gemini'),
+  );
+  const partialModels = Object.values(tiers).slice(0, -1)
+    .map((t) => `${t.effort ? `${t.model}-${t.effort}` : t.model}\tFixture ${t.model}`)
+    .join('\n');
+  const modelsIncomplete = (await f.json(['agents'], { env: { ...peers, FAKE_AGY_MODELS: partialModels } })).agents.find((r) => r.key === 'gemini');
+  assert.equal(modelsIncomplete.auth, 'no-models');
+  assert.match(modelsIncomplete.ready, /^no \(.*gcloud auth application-default set-quota-project <project>.*agy login.*\)$/);
+
   const bare = (await f.json(['agents'], { env: pathWith(f, 'bare') })).agents.find((r) => r.key === 'gemini');
   assert.deepEqual([bare.bin, bare.version, bare.auth, bare.ready], ['-', '-', '-', 'no (install agy)']);
   fs.rmSync(path.join(f.skills, 'antigravity-delegate'), { recursive: true });
@@ -457,6 +492,13 @@ test('a gemini task stopped by a usage limit names the other ready agents to res
   assert.match((await f.command(['result', run.id, 'limited'], { env: out })).stdout, /once one is ready \(claude, codex: none is installed and logged in\)/);
   assert.match((await f.command(['wait', run.id, '--timeout', '1s'], { env: out })).stdout, /once one is ready \(claude, codex: none is installed and logged in\)/);
   assert.deepEqual((await f.json(['agents'], { env: out })).agents.map((r) => [r.key, r.auth]), [['claude', 'logged-out'], ['codex', 'logged-out'], ['gemini', '-']]);
+
+  // Usage-limit hand-over also excludes Gemini when `agy models` fails, and includes it once models work.
+  await f.start(run, 'claude-limited', { agent: 'claude', config: { status: 'failed', error: 'You have hit your usage limit.' } });
+  assert.equal((await f.finished(run, 'claude-limited')).limitHit, true);
+  const brokenAgy = pathWith(f, 'broken-agy', { agy: FAKE_AGY });
+  assert.match((await f.command(['result', run.id, 'claude-limited'], { env: { ...brokenAgy, FAKE_AGY_MODELS_EXIT: '1' } })).stdout, /once one is ready \(codex, gemini: none is installed and logged in\)/);
+  assert.match((await f.command(['result', run.id, 'claude-limited'], { env: brokenAgy })).stdout, /resume it on another agent that is ready: gemini/);
 });
 
 test('the dashboard lists Gemini usage as unknown', async (t) => {

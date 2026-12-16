@@ -67,7 +67,7 @@ These are hard limits of the relays on this machine:
 | Credential file tools | Read, Edit and Write deny `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials`, `~/.claude/.credentials*`, `~/.codex/auth.json`, `~/.config/gh`, `~/.config/graphite`, `~/.config/github-copilot`, `~/.boto`, `~/.kube`, `~/.fly`, `~/.gnupg`, `~/.npmrc`, `~/.claude.json`, and the resolved orchestrator dashboard token; configured Claude/Codex paths are also denied. An unsandboxed shell can still read these files | Unchanged | File tools cannot read or write the same credential paths as for Claude. These rules do not restrict shell access |
 | `--sandbox` | Write-task file tools stay in the working directory. Shell sandbox: writes only in the working directory and tool caches; network to every host; GitHub over HTTPS | `workspace-write` sandbox with network access | Antigravity terminal sandbox on. Network off by default. Publishing denied |
 | Unavailable in the child | MCP servers other than the configured web server, skill invocation (it reads a skill's `SKILL.md` instead, as briefs ask for testing skills), slash commands, subagents | Unconfigured MCP servers and, with `--read-only`, shell networking | Not checked |
-| Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login` | `agy login --status` (exit 0 means signed in, discard the output) / `agy login` |
+| Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login` | `agy login --status` and `agy models` (for policy models; discard output) / `agy login` or set ADC quota project (`gcloud auth application-default set-quota-project <project>`) |
 
 ## Practical notes
 
@@ -88,6 +88,7 @@ These are hard limits of the relays on this machine:
   workspace `.agents/hooks.json`; see `integrations/agy/hooks.example.json`. Without the
   `PreInvocation` hook, read messages with `inbox`. Never open a visible browser.
   `agy usage` gives no quota summary for this account type, so the board shows unknown.
+  Readiness also runs `agy models` so a signed-in account whose model list fails or omits a policy model shows `no-models` (`gcloud auth application-default set-quota-project <project>` for ADC, or `agy login`).
 - **Who reviews.** `review` starts another agent as the read-only reviewer: Codex for Claude's work,
   Claude for Codex's, and Codex for Gemini's. `review --agent <agent>` picks a different one. A
   Gemini reviewer gets the diff in its brief, as a Claude reviewer does.

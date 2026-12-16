@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { AGENTS, SKILL_ROOTS, relayFolder } from "./config.mjs";
+import { AGENTS, POLICY_PATH, SKILL_ROOTS, relayFolder } from "./config.mjs";
 
 export function die(message, code = 1) {
   process.stderr.write(`orch: ${message}\n`);
@@ -62,26 +62,53 @@ export function findRelay(key) {
   return null;
 }
 
-// Whether an agent's CLI (at `binPath`) is logged in: "ok", "logged-out", or "unknown" for an agent
-// with no login check. The output of agy login --status names the account, so discard it.
+function requiredGeminiModels() {
+  const tiers = Object.values(readJson(POLICY_PATH)?.gemini?.tiers || {});
+  return tiers
+    .map((tier) => (tier?.model ? (tier.effort ? `${tier.model}-${tier.effort}` : tier.model) : null))
+    .filter(Boolean);
+}
+
+// Whether an agent's CLI (at `binPath`) is logged in and able to run its models: "ok",
+// "logged-out", "no-models" (signed in, but its model list failed or lacks a policy model), or
+// "unknown" for an agent with no login check. The output of agy login --status names the account,
+// so discard it; capture agy models only to check model ids and never print or store its output.
 export function agentLogin(key, binPath, env = process.env) {
   const meta = AGENTS[key];
   if (!meta?.authCmd) return "unknown";
   const r = spawnSync(binPath, meta.authCmd, { encoding: "utf8", timeout: 20000, env, stdio: meta.authExitOnly ? "ignore" : ["ignore", "pipe", "pipe"] });
-  if (meta.authExitOnly) return r.status === 0 ? "ok" : "logged-out";
-  const text = `${r.stdout || ""}${r.stderr || ""}`;
-  return r.status === 0 && !/"loggedIn"\s*:\s*false|not logged in/i.test(text) ? "ok" : "logged-out";
+  if (meta.authExitOnly) {
+    if (r.status !== 0) return "logged-out";
+  } else {
+    const text = `${r.stdout || ""}${r.stderr || ""}`;
+    if (r.status !== 0 || /"loggedIn"\s*:\s*false|not logged in/i.test(text)) return "logged-out";
+  }
+  if (meta.modelsCmd) {
+    const m = spawnSync(binPath, meta.modelsCmd, { encoding: "utf8", timeout: 20000, env, stdio: ["ignore", "pipe", "pipe"] });
+    if (m.status !== 0) return "no-models";
+    const available = new Set(
+      String(m.stdout || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim().split(/\s+/)[0])
+        .filter(Boolean),
+    );
+    const required = key === "gemini" ? requiredGeminiModels() : [];
+    if (required.some((id) => !available.has(id))) return "no-models";
+  }
+  return "ok";
 }
 
 // Where a task stopped by a usage limit of `limited` (one agent key or several) can go on: "resume it
 // on another agent that is ready: codex or gemini". An agent is ready when its CLI and its relay are
-// installed and its CLI is logged in, as `agents` reports.
+// installed and its CLI is logged in (and for Gemini, can list its policy models), as `agents` reports.
 export function handOverText(limited) {
   const skip = new Set([limited].flat());
   const others = Object.keys(AGENTS).filter((key) => !skip.has(key));
   const ready = others.filter((key) => {
     const bin = which(AGENTS[key].bin);
-    return bin && findRelay(key) && agentLogin(key, bin) !== "logged-out";
+    if (!bin || !findRelay(key)) return false;
+    const auth = agentLogin(key, bin);
+    return auth === "ok" || auth === "unknown";
   });
   if (ready.length) return `resume it on another agent that is ready: ${ready.join(" or ")}`;
   return others.length ? `resume it on another agent once one is ready (${others.join(", ")}: none is installed and logged in)` : "resume it once its usage window resets";
