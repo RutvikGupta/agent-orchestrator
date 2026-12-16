@@ -302,6 +302,10 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
     fs.cpSync(path.dirname(relay), path.join(root, path.relative(path.join(REPO_ROOT, "skills"), path.dirname(relay))), { recursive: true });
   }
   delete env.AGENT_ORCH_FIRECRAWL;
+  const temp = path.join(root, "real-temp");
+  fs.mkdirSync(temp);
+  env.TMPDIR = path.join(root, "temp-link");
+  fs.symlinkSync(temp, env.TMPDIR, "dir");
   const remote = { type: "http", url: "https://example.org/synthetic-key/mcp", headers: { Authorization: "Bearer synthetic-key" } };
   fs.writeFileSync(path.join(root, ".claude.json"), JSON.stringify({ mcpServers: { pages: remote, unrelated: remote } }));
   for (const [server, override] of [["pages"], [""], ["missing"], ["pages", true]]) {
@@ -319,17 +323,26 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
       const { args, mcp, settings } = readJson(output + ".json");
       if (mcp) {
         const file = args[args.indexOf("--mcp-config") + 1];
-        const dir = path.dirname(file).replaceAll("\\", "/").replace(/^\/+/, "");
-        for (const tool of ["Read", "Edit", "Write"]) {
-          assert.ok(settings.permissions.deny.includes(`${tool}(//${dir}/**)`), `missing ${tool} deny for temporary config`);
+        const dirs = [env.TMPDIR, temp].map(base => path.join(base, path.basename(path.dirname(file))));
+        for (const dir of dirs) {
+          const rule = dir.replaceAll("\\", "/").replace(/^\/+/, "");
+          for (const tool of ["Read", "Edit", "Write"]) {
+            assert.ok(settings.permissions.deny.includes(`${tool}(//${rule}/**)`), `missing ${tool} deny for ${dir}`);
+          }
+          assert.ok(!fs.existsSync(path.join(dir, "server.json")));
         }
         assert.doesNotMatch(JSON.stringify({ args, settings }), /synthetic-key/);
         assert.ok(!fs.existsSync(file));
         if (override) {
-          assert.deepEqual(settings.sandbox.filesystem.denyRead, [path.dirname(file)]);
-          assert.deepEqual(settings.sandbox.filesystem.denyWrite, [path.dirname(file)]);
+          assert.deepEqual(settings.sandbox.filesystem.denyRead, dirs);
+          assert.deepEqual(settings.sandbox.filesystem.denyWrite, dirs);
         }
         const [guard] = settings.hooks.PreToolUse;
+        const command = guard.hooks[0].command;
+        assert.ok(command.includes(process.execPath));
+        for (const [cmd, input] of [[command, "invalid JSON"], [command.replace(process.execPath, path.join(root, "missing-node")), "{}"]]) {
+          assert.equal(spawnSync(cmd, { shell: true, input, env }).status, 2);
+        }
         for (const [tool_name, status] of [
           ["mcp__pages__firecrawl_search", 0], ["mcp__pages__firecrawl_scrape", 0],
           ["mcp__pages__firecrawl_map", 2], ["mcp__unrelated__firecrawl_search", 2],

@@ -118,6 +118,8 @@ export function settings(opts, root) {
   if (opts.noEdit && root) deny.add(`write_file(${root})`);
   if (sandbox) {
     deny.add("unsandboxed(*)");
+    deny.add("mcp(*)");
+    for (const rule of allow) if (rule.startsWith("mcp(")) allow.delete(rule);
     // An inherited allow may authorize a sandbox escape or network access.
     for (const rule of saved.allow || []) {
       if (/^(command|unsandboxed|read_url)\(/.test(rule) && !opts.allow.includes(rule)) allow.delete(rule);

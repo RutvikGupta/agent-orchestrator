@@ -584,7 +584,9 @@ function fileDirectories(opts) {
 // A blocking hook checks the full name even when user settings allow a server.
 function mcpGuard(allowed) {
   const names = allowed.map(name => `'${name}'`).join(",");
-  const command = `node -e "const {tool_name}=JSON.parse(require('node:fs').readFileSync(0,'utf8')); if (![${names}].includes(tool_name)) { console.error('MCP tool denied by relay policy'); process.exit(2) }"`;
+  // Claude blocks only on exit 2, including when Node cannot start or parse the input.
+  const node = `'${process.execPath.replaceAll("'", "'\\''")}'`;
+  const command = `${node} -e "const {tool_name}=JSON.parse(require('node:fs').readFileSync(0,'utf8')); if (![${names}].includes(tool_name)) { console.error('MCP tool denied by relay policy'); process.exit(2) }" || exit 2`;
   return { PreToolUse: [{ matcher: "^mcp__", hooks: [{ type: "command", command }] }] };
 }
 
@@ -599,7 +601,8 @@ function profileSettings(opts, mcp) {
       : {}),
     permissions: {
       deny: [
-        ...(mcp ? ["Read", "Edit", "Write"].map(tool => `${tool}(//${mcp.dir.replaceAll("\\", "/").replace(/^\/+/, "")}/**)`) : []),
+        ...(mcp ? mcp.dirs.flatMap(dir => ["Read", "Edit", "Write"].map(tool =>
+          `${tool}(//${dir.replaceAll("\\", "/").replace(/^\/+/, "")}/**)`)) : []),
         ...CREDENTIAL_PATHS.flatMap((p) => ["Read", "Edit", "Write"].map((tool) => `${tool}(${p})`)),
         // Git wildcard forms cover `git -C <dir> push` too. Match relay execution,
         // rather than a skill directory name, so shell reads remain allowed.
@@ -622,7 +625,7 @@ function profileSettings(opts, mcp) {
             excludedCommands: [],
             filesystem: {
               disabled: false,
-              ...(mcp ? { denyRead: [mcp.dir], denyWrite: [mcp.dir] } : {}),
+              ...(mcp ? { denyRead: mcp.dirs, denyWrite: mcp.dirs } : {}),
               ...(opts.allowWrite.length ? { allowWrite: [...new Set(opts.allowWrite)] } : {}),
             },
             // This block replaces any sandbox settings from the user or project, so a
@@ -678,11 +681,11 @@ function webServer() {
     const file = join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
     const config = JSON.parse(readFileSync(file, "utf8")).mcpServers?.[server];
     if (!["http", "sse"].includes(config?.type) || !["http:", "https:"].includes(new URL(config.url).protocol)) return;
-    const dir = mkdtempSync(join(realpathSync(tmpdir()), "relay-mcp-"));
+    const dir = mkdtempSync(join(tmpdir(), "relay-mcp-"));
     process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
     const configPath = join(dir, "server.json");
     writeFileSync(configPath, JSON.stringify({ mcpServers: { [server]: config } }), { mode: 0o600 });
-    return { dir, configPath, allowed: tools.map(t => `mcp__${server}__${t}`) };
+    return { dirs: [...new Set([dir, realpathSync(dir)])], configPath, allowed: tools.map(t => `mcp__${server}__${t}`) };
   } catch {
     // The orchestrator policy and user MCP configuration are both optional.
   }

@@ -506,7 +506,8 @@ test("settings preserve user restrictions, deny browsers by default and never ch
   const f = fixture(t);
   const file = path.join(f.userConfig, "settings.json");
   const original = JSON.stringify({ model: "default", permissions: {
-    ask: ["mcp(example/*)"], deny: ["command(saved)"], allow: ["execute_url(*)", "unsandboxed(*)", "read_url(*)"],
+    ask: ["mcp(example/*)"], deny: ["command(saved)"],
+    allow: ["execute_url(*)", "unsandboxed(*)", "read_url(*)", "mcp(firecrawl/*)", "mcp(firecrawl/firecrawl_search)"],
   } });
   fs.writeFileSync(file, original);
   const run = f.run(["--sandbox", "enabled", "--allow", "WebFetch(example.org)", "--allow", "Shell(git status)",
@@ -517,6 +518,7 @@ test("settings preserve user restrictions, deny browsers by default and never ch
   assert.ok(deny.includes("command(saved)"));
   assert.ok(deny.includes("execute_url(*)"));
   assert.ok(deny.includes("mcp(example/tool)"));
+  assert.ok(deny.includes("mcp(*)"));
   assert.ok(deny.includes(`read_file(${f.cwd}/file.txt)`));
   assert.ok(allow.includes(`write_file(${f.cwd}/out)`));
   assert.ok(allow.includes("read_url(example.org)"));
@@ -525,6 +527,7 @@ test("settings preserve user restrictions, deny browsers by default and never ch
   assert.ok(allow.includes("command(git status)"));
   assert.equal(f.run(["--allow", "execute_url(*)"]).status, 0);
   assert.ok(!f.invocationData().settings.permissions.deny.includes("execute_url(*)"));
+  assert.ok(f.invocationData().settings.permissions.allow.includes("mcp(firecrawl/*)"));
   assert.equal(fs.readFileSync(file, "utf8"), original);
 });
 
