@@ -40,7 +40,7 @@
  * are outside it.
  *
  * Every profile disables configured MCP discovery and Claude.ai connectors,
- * denies all MCP tools, and disables skills and commands for the child while
+ * loads only the optional web server on networked runs, and disables skills and commands for the child while
  * preserving normal authentication, CLAUDE.md discovery, hooks, and the rest of
  * the inherited environment. Hooks are outside the tool restriction and can
  * mutate a read-only run; readOnlyViolation is the tripwire. When nested under
@@ -130,6 +130,8 @@ import {
   constants as fsConstants,
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  rmSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -578,16 +580,29 @@ function fileDirectories(opts) {
     .filter((dir) => dir && existsSync(dir));
 }
 
-function profileSettings(opts) {
+// --allowedTools preapproves calls but does not restrict other MCP tools.
+// A blocking hook checks the full name even when user settings allow a server.
+function mcpGuard(allowed) {
+  const names = allowed.map(name => `'${name}'`).join(",");
+  // Claude blocks only on exit 2, including when Node cannot start or parse the input.
+  const node = `'${process.execPath.replaceAll("'", "'\\''")}'`;
+  const command = `${node} -e "const {tool_name}=JSON.parse(require('node:fs').readFileSync(0,'utf8')); if (![${names}].includes(tool_name)) { console.error('MCP tool denied by relay policy'); process.exit(2) }" || exit 2`;
+  return { PreToolUse: [{ matcher: "^mcp__", hooks: [{ type: "command", command }] }] };
+}
+
+function profileSettings(opts, mcp) {
   const shell = shellTool();
   const shellSandboxEnabled = !opts.readOnly && process.platform !== "win32" && !opts.noSandbox;
   return {
     disableClaudeAiConnectors: true,
+    ...(mcp ? { hooks: mcpGuard(mcp.allowed) } : {}),
     ...(process.platform === "win32"
       ? { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: "1" } }
       : {}),
     permissions: {
       deny: [
+        ...(mcp ? mcp.dirs.flatMap(dir => ["Read", "Edit", "Write"].map(tool =>
+          `${tool}(//${dir.replaceAll("\\", "/").replace(/^\/+/, "")}/**)`)) : []),
         ...CREDENTIAL_PATHS.flatMap((p) => ["Read", "Edit", "Write"].map((tool) => `${tool}(${p})`)),
         // Git wildcard forms cover `git -C <dir> push` too. Match relay execution,
         // rather than a skill directory name, so shell reads remain allowed.
@@ -610,6 +625,7 @@ function profileSettings(opts) {
             excludedCommands: [],
             filesystem: {
               disabled: false,
+              ...(mcp ? { denyRead: mcp.dirs, denyWrite: mcp.dirs } : {}),
               ...(opts.allowWrite.length ? { allowWrite: [...new Set(opts.allowWrite)] } : {}),
             },
             // This block replaces any sandbox settings from the user or project, so a
@@ -629,11 +645,14 @@ function timestamp() {
 }
 
 function prepareRun(opts, brief) {
+  const web = !opts.readOnly && (opts.noSandbox || opts.allowDomains.includes("*"));
+  const mcp = web && !opts.dangerouslySkipPermissions && webServer();
   const outDir =
     opts.outDir ||
     join(tmpdir(), "delegate-relay", `${basename(opts.cd) || "repo"}-${timestamp()}-${process.pid}`);
   mkdirSync(outDir, { recursive: true });
   const run = {
+    web, mcp,
     startedAt: new Date().toISOString(),
     outDir,
     briefPath: join(outDir, "brief.txt"),
@@ -647,18 +666,41 @@ function prepareRun(opts, brief) {
   writeFileSync(run.eventsPath, "", "utf8");
   writeFileSync(run.finalPath, "", "utf8");
   writeFileSync(run.stderrPath, "", "utf8");
-  writeFileSync(run.settingsPath, `${JSON.stringify(profileSettings(opts), null, 2)}\n`, "utf8");
+  writeFileSync(run.settingsPath, `${JSON.stringify(profileSettings(opts, mcp), null, 2)}\n`, "utf8");
   return run;
 }
 
+// Keep strict discovery. Never copy unrelated servers, put credentials in argv,
+// or execute a local server command just because it has the configured name.
+function webServer() {
+  try {
+    const { server, tools } = process.env.AGENT_ORCH_FIRECRAWL !== undefined
+      ? JSON.parse(process.env.AGENT_ORCH_FIRECRAWL)
+      : JSON.parse(readFileSync(new URL("../../agent-orchestrator/policy.json", import.meta.url), "utf8")).firecrawl;
+    if (!server || !/^[\w-]+$/.test(server) || !tools.length || !tools.every(t => /^[\w-]+$/.test(t))) return;
+    const file = join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
+    const config = JSON.parse(readFileSync(file, "utf8")).mcpServers?.[server];
+    if (!["http", "sse"].includes(config?.type) || !["http:", "https:"].includes(new URL(config.url).protocol)) return;
+    const dir = mkdtempSync(join(tmpdir(), "relay-mcp-"));
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    const configPath = join(dir, "server.json");
+    writeFileSync(configPath, JSON.stringify({ mcpServers: { [server]: config } }), { mode: 0o600 });
+    return { dirs: [...new Set([dir, realpathSync(dir)])], configPath, allowed: tools.map(t => `mcp__${server}__${t}`) };
+  } catch {
+    // The orchestrator policy and user MCP configuration are both optional.
+  }
+}
+
 function buildArgv(opts, run) {
+  const { mcp } = run;
+  const allowed = run.web ? ["WebSearch", "WebFetch", ...(mcp?.allowed || [])] : [];
   const argv = [
     "-p",
     "--output-format", "stream-json",
     "--verbose",
-    "--tools", toolSurface(opts),
+    "--tools", [toolSurface(opts), ...allowed].join(","),
     "--strict-mcp-config",
-    "--disallowedTools", "mcp__*",
+    ...(mcp ? ["--mcp-config", mcp.configPath] : ["--disallowedTools", "mcp__*"]),
     "--disable-slash-commands",
     "--settings", run.settingsPath,
   ];
@@ -676,8 +718,9 @@ function buildArgv(opts, run) {
     // Claude's sandbox. Native Windows has no shell sandbox, so approving its
     // selected shell is the explicit tradeoff that keeps print mode headless;
     // --no-sandbox makes the same tradeoff on every platform.
-    if (process.platform === "win32" || opts.noSandbox) argv.push("--allowedTools", shellTool());
+    if (process.platform === "win32" || opts.noSandbox) allowed.push(shellTool());
   }
+  if (allowed.length) argv.push("--allowedTools", allowed.join(","));
 
   // The selected permission profile is passed on every invocation, including
   // --continue/--resume, rather than assuming a session remembers it.

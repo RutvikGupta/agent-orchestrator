@@ -1,4 +1,4 @@
-<!-- tier: Codex standard (only Codex has live web search); Claude light or standard for lookups and summaries; full suites, builds and long gates use command tasks; complex only when the question needs deep judgment; Gemini light or standard may run non-web lookups and summaries -->
+<!-- tier: Codex standard (live web research goes only to Codex); Claude light or standard for lookups and summaries; full suites, builds and long gates use command tasks; complex only when the question needs deep judgment; Gemini light or standard may run non-web lookups and summaries -->
 {{role}}
 
 ## Question
@@ -22,6 +22,8 @@
 {{houseRules}}
 
 ## Method
+
+- When web access is allowed and the brief enables Firecrawl, try its MCP search or scrape first. Fall back to built-in web tools if unavailable or unsuccessful. Report the tool used.
 
 - Prefer primary sources: official documentation, specifications, source code, and release notes.
   Note each source's date or version.

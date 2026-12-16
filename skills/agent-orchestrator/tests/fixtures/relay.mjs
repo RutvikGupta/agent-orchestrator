@@ -28,6 +28,7 @@ const eventModel = gemini ? agyModel : model;
 const event = (entry) => fs.appendFileSync(path.join(out, 'events.jsonl'), `${JSON.stringify(entry)}\n`);
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, 'invocation.json'), JSON.stringify({
+  firecrawl: JSON.parse(process.env.AGENT_ORCH_FIRECRAWL ?? "null"),
   argv, cwd: process.cwd(), depth: process.env.AGENT_ORCH_DEPTH,
   coordinator: process.env.AGENT_ORCH_COORDINATOR ?? null,
   run: process.env.AGENT_ORCH_RUN, task: process.env.AGENT_ORCH_TASK,

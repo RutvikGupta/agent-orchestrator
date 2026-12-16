@@ -15,6 +15,8 @@ metadata:
 
 # Claude Delegate
 
+In web briefs, include this rule. For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. The relay blocks unlisted MCP tools.
+
 You are the **orchestrator**. Delegate one bounded coding task to a separate **implementer** — a Claude
 Code CLI session — then review what it produced and land it yourself. You write the brief and own the
 judgment; the separate Claude session edits the working tree; you verify and commit.
@@ -142,7 +144,7 @@ The normal profile is deliberately explicit:
   dependencies and no unsandboxed retry. Commands that stay sandboxed are auto-approved so ordinary
   gates can run headlessly. The sandbox governs shell processes and their children only; merged
   local or managed sandbox settings can add effective paths or exclusions.
-- Configured MCP discovery and Claude.ai connectors are disabled, all MCP tools are denied, and
+- Only the configured Firecrawl server loads on networked runs. Claude.ai connectors,
   skills, commands, and Claude's Agent tool are unavailable to the child. Project `CLAUDE.md`, hooks,
   normal authentication, session persistence, and other local settings still load.
 - String rules deny common direct shell forms of `git commit`, `git push`, and nested `claude`, plus

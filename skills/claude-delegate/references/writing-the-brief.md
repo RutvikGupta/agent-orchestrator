@@ -12,7 +12,7 @@ not assume the implementer knows it.
 
 The relay deliberately does not use `--bare`, so Claude Code discovers the project's `CLAUDE.md`,
 normal local Claude settings, and session state in its usual way. The relay overrides a small,
-inspectable subset for the child: MCP servers are not discovered, skills and commands are disabled,
+inspectable subset for the child: only the configured web server can load, skills and commands are disabled,
 and the built-in tool surface is restricted. Local hooks still load; account for any repository
 effects they are configured to perform.
 

@@ -83,6 +83,15 @@ The user asked to review this work before it lands: do not commit, push, or open
 `;
 }
 
+export function webNote(config, agent) {
+  const limit = agent === "claude" ? "All other MCP tools are blocked."
+    : "Use other Firecrawl tools (crawl, agent, monitors, jobs) only if the task requests them by name.";
+  const first = config?.server && Array.isArray(config.tools) && config.tools.length
+    ? `When configured, try Firecrawl MCP (${config.server}: ${config.tools.join(", ")}) first. If unavailable or a call fails, use built-in web tools. ${limit}`
+    : "Use built-in web tools.";
+  return `\nFor web searches, scraping or reading pages: ${first} Report which tool you used.\n`;
+}
+
 // Appended to every agent task's brief: keep browser work hidden, reuse one page, and close it.
 export function browserNote() {
   return `

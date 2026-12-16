@@ -101,11 +101,25 @@ export function settings(opts, root) {
   const sandbox = opts.sandbox === "enabled";
   const deny = new Set([...(saved.deny || []), ...opts.deny]);
   const allow = new Set([...(saved.allow || []), ...opts.allow]);
+  if (!sandbox) {
+    try {
+      const { server, tools } = process.env.AGENT_ORCH_FIRECRAWL !== undefined
+        ? JSON.parse(process.env.AGENT_ORCH_FIRECRAWL)
+        : JSON.parse(fs.readFileSync(new URL("../../agent-orchestrator/policy.json", import.meta.url), "utf8")).firecrawl;
+      if (server && /^[\w-]+$/.test(server)) {
+        for (const tool of tools) if (/^[\w-]+$/.test(tool)) allow.add(`mcp(${server}/${tool})`);
+      }
+    } catch {
+      // Standalone installations may have no orchestrator policy.
+    }
+  }
   if (!opts.allow.includes("execute_url(*)")) deny.add("execute_url(*)");
   if (opts.readOnly) deny.add("write_file(*)");
   if (opts.noEdit && root) deny.add(`write_file(${root})`);
   if (sandbox) {
     deny.add("unsandboxed(*)");
+    deny.add("mcp(*)");
+    for (const rule of allow) if (rule.startsWith("mcp(")) allow.delete(rule);
     // An inherited allow may authorize a sandbox escape or network access.
     for (const rule of saved.allow || []) {
       if (/^(command|unsandboxed|read_url)\(/.test(rule) && !opts.allow.includes(rule)) allow.delete(rule);

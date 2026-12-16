@@ -335,6 +335,14 @@ its share goes next. For coding at `complex`, Codex astra (`high`) ranks first (
 stays first (60%) — all by the user's choice (`codingFirst` in `policy.json`). Live web research is
 Codex only, `frontier` is Claude only, and `--offline` rules out Gemini.
 
+When a Firecrawl MCP server is configured, all three agents try search and scrape first,
+fall back to built-in web tools if unavailable or unsuccessful, and report which tool they used.
+Claude now gets WebSearch and WebFetch on networked write and `--no-edit` tasks, including
+`--sandbox` with all domains allowed. Its relay blocks MCP calls outside the configured list.
+On other agents, additional Firecrawl tools require an explicit request by name. Set `firecrawl.server` in
+[`policy.json`](skills/agent-orchestrator/policy.json) to your server name or `""` to disable
+this preference and the relay's Firecrawl grants. This leaves your own CLI permissions intact.
+
 ### Independent review of a bigger pull request
 
 ```mermaid

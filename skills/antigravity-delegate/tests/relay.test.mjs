@@ -71,7 +71,7 @@ if (args[0] === "--version") {
 }
 `;
 
-function fixture(t) {
+function fixture(t, isolated = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-relay-test-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cwd = path.join(root, "repo");
@@ -100,7 +100,9 @@ function fixture(t) {
       setTimeout(() => {}, 8000);
     `,
   };
-  const args = (...extra) => [relay, "--out-dir", out, "--cd", cwd, ...extra];
+  const relayPath = isolated ? path.join(root, "antigravity-delegate/scripts/relay.mjs") : relay;
+  if (isolated) fs.cpSync(path.dirname(relay), path.dirname(relayPath), { recursive: true });
+  const args = (...extra) => [relayPath, "--out-dir", out, "--cd", cwd, ...extra];
   const run = (extra = [], options = {}) => spawnSync(process.execPath, args(...extra), {
     env: { ...env, ...options.env }, input: options.input ?? "synthetic brief\n", encoding: "utf8", timeout: 10000,
   });
@@ -504,7 +506,8 @@ test("settings preserve user restrictions, deny browsers by default and never ch
   const f = fixture(t);
   const file = path.join(f.userConfig, "settings.json");
   const original = JSON.stringify({ model: "default", permissions: {
-    ask: ["mcp(example/*)"], deny: ["command(saved)"], allow: ["execute_url(*)", "unsandboxed(*)", "read_url(*)"],
+    ask: ["mcp(example/*)"], deny: ["command(saved)"],
+    allow: ["execute_url(*)", "unsandboxed(*)", "read_url(*)", "mcp(firecrawl/*)", "mcp(firecrawl/firecrawl_search)"],
   } });
   fs.writeFileSync(file, original);
   const run = f.run(["--sandbox", "enabled", "--allow", "WebFetch(example.org)", "--allow", "Shell(git status)",
@@ -515,13 +518,16 @@ test("settings preserve user restrictions, deny browsers by default and never ch
   assert.ok(deny.includes("command(saved)"));
   assert.ok(deny.includes("execute_url(*)"));
   assert.ok(deny.includes("mcp(example/tool)"));
+  assert.ok(deny.includes("mcp(*)"));
   assert.ok(deny.includes(`read_file(${f.cwd}/file.txt)`));
   assert.ok(allow.includes(`write_file(${f.cwd}/out)`));
   assert.ok(allow.includes("read_url(example.org)"));
+  assert.ok(!allow.some(rule => rule.startsWith("mcp(")));
   assert.ok(!allow.includes("read_url(*)") && !allow.includes("unsandboxed(*)"));
   assert.ok(allow.includes("command(git status)"));
   assert.equal(f.run(["--allow", "execute_url(*)"]).status, 0);
   assert.ok(!f.invocationData().settings.permissions.deny.includes("execute_url(*)"));
+  assert.ok(f.invocationData().settings.permissions.allow.includes("mcp(firecrawl/*)"));
   assert.equal(fs.readFileSync(file, "utf8"), original);
 });
 
@@ -563,4 +569,20 @@ test("tool steps, shell errors, refusals and usage normalize to stream-json", (t
   assert.equal(denied.is_error, true);
   assert.match(denied.content, /Permission to use Write has been denied/);
   assert.equal(f.events().at(-2).message.content[0].text, "blocked");
+});
+
+test("web permissions approve only configured reads and preserve user restrictions", (t) => {
+  for (const [server, override] of [["pages"], [""], ["pages", true], ["", true]]) {
+    const f = fixture(t, true);
+    const policy = path.join(f.root, "agent-orchestrator/policy.json");
+    fs.mkdirSync(path.dirname(policy));
+    const firecrawl = { server, tools: ["firecrawl_search", "firecrawl_scrape"] };
+    fs.writeFileSync(policy, JSON.stringify({ firecrawl: override ? { server: "other", tools: ["other"] } : firecrawl }));
+    const env = { AGENT_ORCH_FIRECRAWL: override ? JSON.stringify(firecrawl) : undefined };
+    const result = f.run(["--read-only", "--deny", "Mcp(pages/firecrawl_scrape)"], { env });
+    assert.equal(result.status, 0, result.stderr);
+    const { allow, deny } = f.invocationData().settings.permissions;
+    assert.deepEqual(allow, server ? ["mcp(pages/firecrawl_search)", "mcp(pages/firecrawl_scrape)"] : []);
+    assert.ok(deny.includes("mcp(pages/firecrawl_scrape)") && deny.includes("write_file(*)"));
+  }
 });

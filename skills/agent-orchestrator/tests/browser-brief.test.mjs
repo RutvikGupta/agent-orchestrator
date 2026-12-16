@@ -30,8 +30,10 @@ test('start appends the Browser rule to claude, codex and gemini briefs across t
   const cases = [
     ['claude-light', { agent: 'claude', flags: ['--tier', 'light'] }],
     ['claude-ro', { agent: 'claude', flags: ['--tier', 'complex', '--read-only'] }],
+    ['codex-offline', { agent: 'codex', flags: ['--tier', 'light', '--offline'] }],
     ['codex-std', { agent: 'codex', flags: ['--tier', 'standard'] }],
     ['codex-noedit', { agent: 'codex', flags: ['--tier', 'strong', '--no-edit'] }],
+    ['gemini-sandbox', { agent: 'gemini', flags: ['--tier', 'light', '--sandbox'] }],
     ['gemini-std', { agent: 'gemini', flags: ['--tier', 'standard'] }],
     ['gemini-strong', { agent: 'gemini', flags: ['--tier', 'strong'] }],
   ];
@@ -41,6 +43,13 @@ test('start appends the Browser rule to claude, codex and gemini briefs across t
     const started = await f.start(run, id, opts);
     await f.finished(run, id);
     const brief = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
+    const invocation = JSON.parse(fs.readFileSync(path.join(started.outDir, 'invocation.json'), 'utf8'));
+    assert.deepEqual(invocation.firecrawl, JSON.parse(read('skills/agent-orchestrator/policy.json')).firecrawl);
+    if (id === 'claude-ro' || id === 'codex-offline' || id === 'gemini-sandbox') assert.doesNotMatch(brief, /Firecrawl/);
+    else {
+      assert.match(brief, /Firecrawl MCP .*firecrawl_search, firecrawl_scrape.*call fails.*built-in web tools.*Report/);
+      assert.match(brief, opts.agent === 'claude' ? /other MCP tools are blocked/ : /requests them by name/);
+    }
     assert.ok(brief.includes(expected), `${id} brief must include the appended Browser rule`);
   }
 
@@ -76,4 +85,8 @@ test('briefing and dispatch references document the Browser rule and hook', () =
   const dispatch = read('skills/agent-orchestrator/references/dispatch.md').replace(/\s+/g, ' ');
   assert.match(dispatch, /visible browser window/i);
   assert.match(dispatch, /a hook refuses these in delegated tasks/);
+});
+
+test('an empty web server disables the preference', () => {
+  assert.doesNotMatch(briefs.webNote({ server: '', tools: ['firecrawl_search'] }), /firecrawl/i);
 });
