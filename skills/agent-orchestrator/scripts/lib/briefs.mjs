@@ -91,7 +91,7 @@ export function webNote(config, agent) {
   const limit = agent === "claude" ? "All other MCP tools are blocked."
     : "Use other Firecrawl tools (crawl, agent, monitors, jobs) only if the task requests them by name.";
   const first = prefersFirecrawl(config)
-    ? `When configured, try Firecrawl MCP (${config.server}: ${config.tools.join(", ")}) first. If unavailable or any call fails (credits, payment, plan, rate limit, sign-in, timeout), retry at most once. Never stop or ask. Use built-in web tools for the rest of the task. Report the tool used and any Firecrawl failure (brief error text and replacement tool). ${limit}`
+    ? `When configured, try Firecrawl MCP (${config.server}: ${config.tools.join(", ")}) first. If unavailable or any call fails (credits, payment, plan, rate limit, sign-in, timeout), retry at most once. Do not stop or ask because Firecrawl failed. Use built-in web tools for the rest of the task. Report the tool used and any Firecrawl failure (brief error text and replacement tool). ${limit}`
     : "Use built-in web tools. Report which tool you used.";
   return `\nFor web searches, scraping or reading pages: ${first}\n`;
 }

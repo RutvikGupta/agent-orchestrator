@@ -53,7 +53,7 @@ test('start appends the Browser rule to claude, codex and gemini briefs across t
     if (id === 'claude-ro' || id === 'codex-offline' || id === 'gemini-sandbox') assert.doesNotMatch(brief, /Firecrawl/);
     else {
       assert.match(brief, /Firecrawl MCP .*firecrawl_search, firecrawl_scrape.*call fails.*built-in web tools.*Report/);
-      assert.match(brief, /retry at most once.*Never stop or ask.*rest of the task.*Firecrawl failure.*error text.*replacement tool/);
+      assert.match(brief, /retry at most once.*Do not stop or ask because Firecrawl failed.*rest of the task.*Firecrawl failure.*error text.*replacement tool/);
       assert.match(brief, opts.agent === 'claude' ? /other MCP tools are blocked/ : /requests them by name/);
     }
     assert.ok(brief.includes(expected), `${id} brief must include the appended Browser rule`);

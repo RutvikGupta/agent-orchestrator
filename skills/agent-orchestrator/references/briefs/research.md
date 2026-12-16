@@ -23,7 +23,7 @@
 
 ## Method
 
-- When web access is allowed and the brief enables Firecrawl, try its MCP search or scrape first. If missing or any call fails (credits, payment, plan, rate limit, sign-in, timeout), retry at most once. Never stop or ask. Use built-in web tools for the rest of the task. Report the tool used and any Firecrawl failure with brief error text and the replacement tool.
+- When web access is allowed and the brief enables Firecrawl, try its MCP search or scrape first. If missing or any call fails (credits, payment, plan, rate limit, sign-in, timeout), retry at most once. Do not stop or ask because Firecrawl failed. Use built-in web tools for the rest of the task. Report the tool used and any Firecrawl failure with brief error text and the replacement tool.
 
 - Prefer primary sources: official documentation, specifications, source code, and release notes.
   Note each source's date or version.
