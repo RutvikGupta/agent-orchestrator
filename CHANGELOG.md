@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Gemini readiness (`agents`, `pick`, and usage-limit hand-over text) now also runs `agy models`
+  after `agy login --status` passes, marking Gemini not ready (`no-models`) when the command fails
+  or lacks a policy tier's `<model>-<effort>` id, with a generic hint for application-default
+  credentials (`gcloud auth application-default set-quota-project <project>`) or `agy login`;
+  `antigravity-delegate`'s relay adds the same hint when `agy` exits with `invalid model selection`.
+
 - After a Firecrawl error, agents retry at most once, finish with built-in web tools and report
   the error and replacement tool. With Firecrawl preferred, Codex defaults to live search unless
   offline or given an explicit search mode.

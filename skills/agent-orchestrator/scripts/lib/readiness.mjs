@@ -55,11 +55,21 @@ function isExecutable(file) {
 
 function formatStatus(key, { bin, relay, auth, probed }) {
   const meta = AGENTS[key];
-  const ok = Boolean(bin && relay && auth !== "logged-out");
-  const missing = [!bin && `install ${meta.bin}`, !relay && `install ${relayFolder(key)}`, auth === "logged-out" && "log in"]
+  const ok = Boolean(bin && relay && (auth === "ok" || auth === "unknown"));
+  const authMissing = auth === "logged-out"
+    ? "log in"
+    : auth === "no-models"
+      ? "for application-default credentials: gcloud auth application-default set-quota-project <project>; otherwise agy login"
+      : null;
+  const authReason = auth === "logged-out"
+    ? "logged out"
+    : auth === "no-models"
+      ? "models unavailable"
+      : null;
+  const missing = [!bin && `install ${meta.bin}`, !relay && `install ${relayFolder(key)}`, authMissing]
     .filter(Boolean)
     .join(", ");
-  const reason = [!bin && `missing ${meta.bin} CLI`, !relay && `missing ${relayFolder(key)} relay`, auth === "logged-out" && "logged out"]
+  const reason = [!bin && `missing ${meta.bin} CLI`, !relay && `missing ${relayFolder(key)} relay`, authReason]
     .filter(Boolean)
     .join(", ");
   return {

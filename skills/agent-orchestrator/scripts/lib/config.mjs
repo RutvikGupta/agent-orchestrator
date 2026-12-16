@@ -88,7 +88,7 @@ export function napBudgetMs(value = process.env.AGENT_ORCH_NAP_BUDGET) {
 export const AGENTS = {
   claude: { bin: "claude", vendor: "Anthropic", authCmd: ["auth", "status"] },
   codex: { bin: "codex", vendor: "OpenAI", authCmd: ["login", "status"] },
-  gemini: { bin: "agy", relay: "antigravity", vendor: "Google via Antigravity", authCmd: ["login", "--status"], authExitOnly: true },
+  gemini: { bin: "agy", relay: "antigravity", vendor: "Google via Antigravity", authCmd: ["login", "--status"], authExitOnly: true, modelsCmd: ["models"] },
 };
 
 // The delegate skill folder whose scripts/relay.mjs runs an agent: claude-delegate, antigravity-delegate.

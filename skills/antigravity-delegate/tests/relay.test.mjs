@@ -51,6 +51,9 @@ if (args[0] === "--version") {
   } else if (mode === "fail") {
     console.error("first diagnostic\\nHTTP 429: quota exhausted");
     process.exitCode = 7;
+  } else if (mode === "invalid-model") {
+    console.error("invalid model selection (adc): model gemini-4-neon-xhigh is not recognized as a known model or custom model in settings");
+    process.exit(1);
   } else {
     if (mode === "edit") fs.writeFileSync(process.env.FAKE_EDIT_PATH || "changed.txt", "changed");
     if (mode === "switch-branch") require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.FAKE_BRANCH]);
@@ -264,6 +267,21 @@ test("preserves failure exit codes and records usage-limit errors in both result
   assert.equal(f.events().at(-1).is_error, true);
   assert.deepEqual(f.result().stderrTail, ["first diagnostic", "HTTP 429: quota exhausted"]);
   assert.equal(f.artifact("stderr.txt"), "first diagnostic\nHTTP 429: quota exhausted\n");
+});
+
+test("invalid model selection appends a one-line agy models and sign-in hint to result", (t) => {
+  const f = fixture(t);
+  const run = f.run(["--model", "gemini-4-neon", "--effort", "xhigh"], { env: { FAKE_MODE: "invalid-model" } });
+  assert.equal(run.status, 1);
+  const r = f.result();
+  assert.equal(r.status, "failed");
+  const lines = r.error.split("\n");
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /invalid model selection/);
+  assert.match(lines[1], /agy models/);
+  assert.match(lines[1], /agy login/);
+  assert.match(lines[1], /gcloud auth application-default set-quota-project <project>/);
+  assert.equal(f.events().at(-1).result, r.error);
 });
 
 test("an Antigravity error result marks the relay failed even when the CLI exits zero", (t) => {

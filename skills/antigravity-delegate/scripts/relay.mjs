@@ -341,6 +341,9 @@ function failureText(message) {
   if (/quota|rate[ _-]?limit|resource[ _]exhausted|too many requests|\b429\b/i.test(message)) {
     return `Antigravity usage limit: ${message}`;
   }
+  if (/invalid model selection/i.test(message)) {
+    return `${message}\nRun \`agy models\` to check available models and your sign-in (for ADC, set a quota project with \`gcloud auth application-default set-quota-project <project>\`; otherwise \`agy login\`).`;
+  }
   return message;
 }
 
@@ -453,9 +456,9 @@ async function relay(opts, brief) {
       } else if (exitCode === 0 && vendorResult?.status === "SUCCESS") {
         status = "completed";
       } else {
-        error = child.spawnError?.message
-          || vendorResult?.error || vendorResult?.status
+        error = vendorResult?.error || vendorResult?.status
           || stderrTail.toString().trim()
+          || child.spawnError?.message
           || (signal ? `agy terminated by ${signal}` : `agy exited ${exitCode} without a successful result`);
       }
     }
