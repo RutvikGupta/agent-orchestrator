@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { AGENTS, CLI_PATH, COORDINATOR, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, nodeBin, parallelAt, relayFolder } from "../config.mjs";
-import { webNote, browserNote, coordinatorNote, costNote, decisionNote, nestingNote, noEditNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
+import { prefersFirecrawl, webNote, browserNote, coordinatorNote, costNote, decisionNote, nestingNote, noEditNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
 import { priceOf } from "../cost.mjs";
 import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
@@ -581,6 +581,11 @@ function prepareStart(args, extra = {}) {
       // A tier without an effort runs at the CLI's default for its model.
       relayArgs.push("--model", launchModel, ...(launchEffort ? ["--effort", launchEffort] : []));
       relayArgs.push(...net.args);
+    }
+    // Hosted search also works in the read-only shell sandbox.
+    if (key === "codex" && !offline && prefersFirecrawl(policy?.firecrawl) &&
+        !relayArgs.includes("--web-search") && !passthrough.includes("--web-search")) {
+      relayArgs.push("--web-search", "live");
     }
     if (automatic?.tier && !callerHasSession) {
       const session = previousRow?.session;

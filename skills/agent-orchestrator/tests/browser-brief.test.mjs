@@ -31,6 +31,8 @@ test('start appends the Browser rule to claude, codex and gemini briefs across t
     ['claude-light', { agent: 'claude', flags: ['--tier', 'light'] }],
     ['claude-ro', { agent: 'claude', flags: ['--tier', 'complex', '--read-only'] }],
     ['codex-offline', { agent: 'codex', flags: ['--tier', 'light', '--offline'] }],
+    ['codex-ro', { agent: 'codex', flags: ['--read-only'] }],
+    ['codex-explicit', { agent: 'codex', flags: ['--', '--web-search', 'cached'] }],
     ['codex-std', { agent: 'codex', flags: ['--tier', 'standard'] }],
     ['codex-noedit', { agent: 'codex', flags: ['--tier', 'strong', '--no-edit'] }],
     ['gemini-sandbox', { agent: 'gemini', flags: ['--tier', 'light', '--sandbox'] }],
@@ -45,9 +47,13 @@ test('start appends the Browser rule to claude, codex and gemini briefs across t
     const brief = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
     const invocation = JSON.parse(fs.readFileSync(path.join(started.outDir, 'invocation.json'), 'utf8'));
     assert.deepEqual(invocation.firecrawl, JSON.parse(read('skills/agent-orchestrator/policy.json')).firecrawl);
+    const modes = invocation.argv.flatMap((arg, i) => arg === '--web-search' ? [invocation.argv[i + 1]] : []);
+    assert.deepEqual(modes, opts.agent !== 'codex' || id === 'codex-offline' ? [] :
+      [id === 'codex-explicit' ? 'cached' : 'live'], id);
     if (id === 'claude-ro' || id === 'codex-offline' || id === 'gemini-sandbox') assert.doesNotMatch(brief, /Firecrawl/);
     else {
       assert.match(brief, /Firecrawl MCP .*firecrawl_search, firecrawl_scrape.*call fails.*built-in web tools.*Report/);
+      assert.match(brief, /retry at most once.*Do not stop or ask because Firecrawl failed.*rest of the task.*Firecrawl failure.*error text.*replacement tool/);
       assert.match(brief, opts.agent === 'claude' ? /other MCP tools are blocked/ : /requests them by name/);
     }
     assert.ok(brief.includes(expected), `${id} brief must include the appended Browser rule`);

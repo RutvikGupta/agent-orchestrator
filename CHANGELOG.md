@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- After a Firecrawl error, agents retry at most once, finish with built-in web tools and report
+  the error and replacement tool. With Firecrawl preferred, Codex defaults to live search unless
+  offline or given an explicit search mode.
+
 - Live web research is now open to all three agents (Claude, Codex and Gemini) instead of Codex
   only: `pick --type research` and `--needs web` rank all ready candidates by general benchmark and
   record (`--needs web` no longer excludes Claude or Gemini). Documented per-agent web access by
