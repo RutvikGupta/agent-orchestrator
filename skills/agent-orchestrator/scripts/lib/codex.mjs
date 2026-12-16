@@ -3,6 +3,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileStat } from "./util.mjs";
 import { CODEX_HOME } from "./config.mjs";
 import { relPath, shortText, unwrapShell } from "./format.mjs";
 
@@ -118,8 +119,9 @@ export function applyCodexRolloutEvent(s, e) {
 const codexMetaCache = new Map(); // rollout path -> its session_meta payload, which never changes
 
 function firstJsonLine(file) {
-  const fd = fs.openSync(file, "r");
+  let fd;
   try {
+    fd = fs.openSync(file, "r");
     const chunks = [];
     const buf = Buffer.alloc(65536);
     for (let pos = 0, total = 0; total < 8 * 1024 * 1024; ) {
@@ -135,7 +137,7 @@ function firstJsonLine(file) {
   } catch {
     return null;
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -207,7 +209,7 @@ const codexStartCache = new Map();
 export function codexThreadStart(threadId) {
   if (codexStartCache.has(threadId)) return codexStartCache.get(threadId);
   const file = codexRolloutsSince(0).find((f) => f.endsWith(`-${threadId}.jsonl`));
-  const started = file ? Date.parse(codexMeta(file)?.timestamp || "") || fs.statSync(file).birthtimeMs : null;
+  const started = file ? Date.parse(codexMeta(file)?.timestamp || "") || fileStat(file)?.birthtimeMs || null : null;
   if (started) codexStartCache.set(threadId, started);
   return started;
 }
