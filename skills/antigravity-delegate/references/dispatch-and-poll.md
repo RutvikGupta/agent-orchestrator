@@ -63,8 +63,9 @@ intervenes; when `firecrawl.server` is configured, the relay adds `mcp(<server>/
 
 With `--sandbox enabled`, the relay selects `proceed-in-sandbox` and denies `unsandboxed(*)` and
 `mcp(*)`. It removes `mcp(*)` and saved global command, sandbox escape and `read_url` grants from
-the sandbox profile, leaving no Firecrawl or external web access. Antigravity also applies
-Project and Shared rules. Check those scopes for grants before relying on isolation.
+the sandbox profile, leaving no Firecrawl or terminal network access; explicit `--allow` flags
+(such as `WebFetch(example.org)` or `execute_url(*)`) and Antigravity Project and Shared rules
+still apply. Check those scopes for grants before relying on isolation.
 
 In a macOS test, a command could read a sibling directory under the system temporary
 folder. It could not read a separate folder

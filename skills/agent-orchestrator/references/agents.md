@@ -20,21 +20,24 @@ These are hard limits of the relays on this machine:
   - **Claude:** Firecrawl `firecrawl_search` / `firecrawl_scrape` (when an HTTP/SSE server is
     configured in `~/.claude.json`) plus built-in `WebSearch` and `WebFetch` in networked write and
     `--no-edit` modes (including `start --sandbox` without `--offline`, which passes
-    `--allow-domain *`); **no web tools, MCP or shell** in `--read-only` (`plan` mode), `--offline`,
-    or domain-restricted runs without `--allow-domain *`. `--dangerously-skip-permissions` omits
-    Firecrawl MCP.
+    `--allow-domain *`); **no web tools or MCP** in `--read-only`, `--offline`, or domain-restricted
+    runs without `--allow-domain *` (`--read-only` is `plan` mode with no shell either, while
+    `--offline` and domain-restricted write/`--no-edit` modes keep the shell).
+    `--dangerously-skip-permissions` omits Firecrawl MCP.
   - **Codex:** `-- --web-search live` (re-passed on every resume; default without it is Codex's
-    configured mode, usually `cached`) works under **every** sandbox (`--read-only` included) unless
-    `--offline` applies. Firecrawl and other MCP servers run from Codex's config (unless
-    `--ignore-user-config` or `--offline`). Shell networking (`curl`, `gh`) works in write,
-    `--no-edit`, and `--sandbox`, and is offline in `--read-only` and `--offline`.
+    configured mode, usually `cached`) works under **every** sandbox (`--read-only` included).
+    `--offline` adds a brief instruction to stay offline and keeps shell networking off, but does not
+    disable `-c web_search=live` or suppress Codex's user config (pass `-- --ignore-user-config` to
+    drop user MCP servers). Shell networking (`curl`, `gh`) works in write, `--no-edit`, and
+    `--sandbox`, and is enforced offline in `--read-only` and `--offline`.
   - **Gemini (`agy`):** Firecrawl `firecrawl_search` / `firecrawl_scrape` when `firecrawl.server` is
     configured and allowed by the user's `~/.gemini/antigravity-cli/settings.json` / `--deny` rules,
     plus built-in `search_web` (`read_url` if allowed) and host-networked shell commands in write,
     `--no-edit`, and `--read-only` (without `--sandbox`) — even when `firecrawl.server` is empty;
-    **none** under `--sandbox` (denies `mcp(*)` and `unsandboxed(*)`, strips `read_url`/`command`
-    allows, and blocks terminal network; `--offline` is refused). `execute_url(*)` is denied by
-    default.
+    under `--sandbox`, denies `mcp(*)` and `unsandboxed(*)`, strips `mcp(...)` and saved
+    `read_url`/`command` allows, and blocks terminal network (explicit `--allow 'WebFetch(...)'`
+    or `--allow 'execute_url(*)'` flags and Project/Shared rules still apply; `--offline` is
+    refused). `execute_url(*)` is denied by default.
   For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. Other Firecrawl tools require an explicit request by name.
 - **Review a diff on its own:** Codex can run `git diff`; any agent can with `--no-edit` (including
   `review --no-edit`). A read-only Claude or Gemini reviewer gets the diff in its brief.
