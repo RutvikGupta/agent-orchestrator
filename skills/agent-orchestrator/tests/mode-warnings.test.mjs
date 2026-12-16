@@ -53,6 +53,36 @@ test('briefModeWarnings: each rule fires once with first sign and skips clean or
     agent: 'claude', readOnly: true, offline: true, sandbox: false, noPublish: true,
   });
   assert.deepEqual(negated, []);
+
+  // Non-research briefs must not trigger web warnings on incidental keywords (Finding 1).
+  assert.deepEqual(briefModeWarnings('Check the Firecrawl docs for typos.', {
+    agent: 'claude', type: 'review', readOnly: true, offline: false, sandbox: false, noPublish: false,
+  }), []);
+  assert.deepEqual(briefModeWarnings('Check the Firecrawl docs for typos.', {
+    agent: 'claude', readOnly: true, offline: false, sandbox: false, noPublish: false,
+  }), []);
+  assert.deepEqual(briefModeWarnings('Rename the PostgreSQL heading.', {
+    agent: 'gemini', type: 'implement', readOnly: false, offline: false, sandbox: true, noPublish: false,
+  }), []);
+  assert.deepEqual(briefModeWarnings('Rename the PostgreSQL heading.', {
+    agent: 'gemini', readOnly: false, offline: false, sandbox: true, noPublish: false,
+  }), []);
+
+  // Unplanned researcher role triggers the web warnings, and offline Claude read-only advises a fresh task (Findings 1 & 2).
+  const unplannedResearch = 'You are a delegated researcher working in this directory.';
+  const offlineClaudeRes = briefModeWarnings(unplannedResearch, {
+    agent: 'claude', readOnly: true, offline: true, sandbox: false, noPublish: false,
+  });
+  assert.equal(offlineClaudeRes.length, 1);
+  assert.equal(offlineClaudeRes[0].id, 'claude-read-only-web');
+  assert.match(offlineClaudeRes[0].message, /start a fresh task without `--offline` using `--no-edit`/);
+
+  const unplannedGeminiSb = briefModeWarnings(unplannedResearch, {
+    agent: 'gemini', readOnly: false, offline: false, sandbox: true, noPublish: false,
+  });
+  assert.equal(unplannedGeminiSb.length, 1);
+  assert.equal(unplannedGeminiSb[0].id, 'gemini-sandbox-web');
+  assert.match(unplannedGeminiSb[0].message, /start a fresh task without `--sandbox`/);
 });
 
 test('start prints warning: lines, warnings[] in --json, and per-agent read-only line', async (t) => {
@@ -125,7 +155,7 @@ test('start prints warning: lines, warnings[] in --json, and per-agent read-only
   await f.finished(researchRun, 'g-ro');
 
   const gSb = await f.json(['start', researchRun.id, 'g-sb', '--agent', 'gemini', '--tier', 'standard', '--read-only', '--sandbox', '--why', 'Research test', '--brief', researchBrief]);
-  assert.ok(gSb.warnings.some((w) => /Gemini --sandbox disables MCP tools and terminal network/.test(w)), JSON.stringify(gSb.warnings));
+  assert.ok(gSb.warnings.some((w) => /Gemini --sandbox disables MCP tools and terminal network.*start a fresh task without `--sandbox`/.test(w)), JSON.stringify(gSb.warnings));
   await f.finished(researchRun, 'g-sb');
 
   const startHelp = await f.command(['start', '--help']);

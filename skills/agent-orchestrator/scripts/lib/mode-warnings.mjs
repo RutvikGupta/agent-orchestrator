@@ -43,6 +43,10 @@ const PUBLISH_SIGNS = [
   { re: /\bgh\s+(?:pr\s+(?:create|edit|comment|merge)|issue\s+(?:create|edit|comment))\b/i },
 ];
 
+function isResearchBrief(cleaned, mode) {
+  return mode.type === "research" || (!mode.type && /^You are a delegated researcher\b/im.test(cleaned));
+}
+
 export const BRIEF_MODE_RULES = [
   {
     id: "claude-read-only-shell",
@@ -53,11 +57,16 @@ export const BRIEF_MODE_RULES = [
   },
   {
     id: "claude-read-only-web",
-    when: ({ agent, readOnly }) => agent === "claude" && Boolean(readOnly),
+    when: (mode, cleaned) => mode.agent === "claude" && Boolean(mode.readOnly) && isResearchBrief(cleaned, mode),
     signs: WEB_RESEARCH_SIGNS,
     typeSign: "research",
-    message: (sign) =>
-      `Claude read-only has no web access or shell (${sign === "research" ? "research task" : `brief mentions "${sign}"`}) — for web research use \`--no-edit\` (or write mode), or run on Codex/Gemini`,
+    message: (sign, mode) => {
+      const target = sign === "research" ? "research task" : `brief mentions "${sign}"`;
+      const fix = mode?.offline
+        ? "start a fresh task without `--offline` using `--no-edit` (or write mode), or run on Codex/Gemini"
+        : "use `--no-edit` (or write mode), or run on Codex/Gemini";
+      return `Claude read-only has no web access or shell (${target}) — ${fix}`;
+    },
   },
   {
     id: "codex-read-only-network",
@@ -68,11 +77,11 @@ export const BRIEF_MODE_RULES = [
   },
   {
     id: "gemini-sandbox-web",
-    when: ({ agent, sandbox, offline }) => agent === "gemini" && Boolean(sandbox) && !offline,
+    when: (mode, cleaned) => mode.agent === "gemini" && Boolean(mode.sandbox) && !mode.offline && isResearchBrief(cleaned, mode),
     signs: [...WEB_RESEARCH_SIGNS, ...NETWORK_SIGNS],
     typeSign: "research",
     message: (sign) =>
-      `Gemini --sandbox disables MCP tools and terminal network (${sign === "research" ? "research task" : `brief mentions "${sign}"`}) — drop \`--sandbox\` if the task needs web access`,
+      `Gemini --sandbox disables MCP tools and terminal network (${sign === "research" ? "research task" : `brief mentions "${sign}"`}) — start a fresh task without \`--sandbox\`, or run on Claude/Codex`,
   },
   {
     id: "offline-network",
@@ -135,10 +144,10 @@ export function briefModeWarnings(briefText, mode) {
   const cleaned = stripNegatedProse(stripIgnoredSections(briefText));
   const out = [];
   for (const rule of BRIEF_MODE_RULES) {
-    if (!rule.when(mode)) continue;
+    if (!rule.when(mode, cleaned)) continue;
     const sign = firstMatch(cleaned, rule.signs) || (rule.typeSign && mode.type === rule.typeSign ? rule.typeSign : null);
     if (!sign) continue;
-    out.push({ id: rule.id, sign, message: rule.message(sign) });
+    out.push({ id: rule.id, sign, message: rule.message(sign, mode) });
   }
   return out;
 }

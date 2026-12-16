@@ -390,7 +390,10 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
     const { args, mcp } = readJson(output + ".json");
     assert.equal(mcp, null);
     assert.ok(args.includes("mcp__*"));
-    assert.doesNotMatch(args[args.indexOf("--tools") + 1], /Web|mcp__/);
+    const tools = args[args.indexOf("--tools") + 1];
+    assert.doesNotMatch(tools, /Web|mcp__/);
+    if (mode === "--read-only") assert.doesNotMatch(tools, /\b(?:Bash|PowerShell)\b/);
+    else assert.match(tools, /\b(?:Bash|PowerShell)\b/);
   }
 
   // 1) Claude relay refuses --read-only + --no-edit.

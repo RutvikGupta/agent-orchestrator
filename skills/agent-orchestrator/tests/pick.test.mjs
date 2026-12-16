@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,13 +103,19 @@ test('pick --needs filters abilities, supports repetition, and exits 2 when none
   assert.equal(frontierWeb.agent, 'claude');
   assert.deepEqual(frontierWeb.candidates.map((c) => c.agent), ['claude']);
 
-  // No candidate left when the only tier candidate lacks the needed ability -> error.
+  // No candidate left when the only tier candidate lacks the needed ability -> CLI exits 2.
   const geminiOnlyPolicy = structuredClone(loadPolicy());
   delete geminiOnlyPolicy.claude.tiers.strong;
   delete geminiOnlyPolicy.codex.tiers.strong;
-  const noneLeft = chooseAgent({ type: 'research', tier: 'strong', needs: ['offline'], policy: geminiOnlyPolicy });
-  assert.equal(noneLeft.ok, false);
-  assert.match(noneLeft.error, /no candidate left/);
+  const skillCopy = path.join(f.root, 'skill-copy');
+  fs.cpSync(fileURLToPath(new URL('../scripts', import.meta.url)), path.join(skillCopy, 'scripts'), { recursive: true });
+  writeJson(path.join(skillCopy, 'policy.json'), geminiOnlyPolicy);
+  const noneLeftCli = spawnSync(process.execPath, [
+    path.join(skillCopy, 'scripts', 'orch.mjs'),
+    'pick', '--prefer', 'cost', '--type', 'research', '--tier', 'strong', '--needs', 'offline',
+  ], { cwd: f.repo, env: f.env, encoding: 'utf8' });
+  assert.equal(noneLeftCli.status, 2, noneLeftCli.stderr);
+  assert.match(noneLeftCli.stderr, /no candidate left/);
 
   // Unknown --needs -> exit 2.
   const unknownNeed = await f.command(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'standard', '--needs', 'magic'], { code: 2 });
