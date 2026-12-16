@@ -10,6 +10,15 @@ export function die(message, code = 1) {
   process.exit(code);
 }
 
+export function fileStat(file) {
+  try {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    return stat?.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));

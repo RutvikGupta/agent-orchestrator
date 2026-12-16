@@ -20,7 +20,7 @@ import { DASHBOARD_CALLER, ownershipOf, resetHostView, sessionsEnded } from "./o
 import { ceilingFor, modelExceedsCeiling, readPolicy } from "./policy.mjs";
 import { exists, isParked, listRuns, listTasks, loadTask, processSnapshot, relayAlive, resumeBlockedMs } from "./runs.mjs";
 import { INBOX_HANDLED_FILE, buildSectionInbox, hasOpenSessionInbox } from "./user-inbox.mjs";
-import { parseDuration, tailText } from "./util.mjs";
+import { fileStat, parseDuration, tailText } from "./util.mjs";
 import { totals, totalsText, treeOrder } from "./views.mjs";
 
 // Durations the environment may override, such as AGENT_ORCH_BOARD_IDLE=90m. They are read when
@@ -367,11 +367,12 @@ function claudeSessionsWithAgents() {
       let firstMs = Infinity;
       let lastMs = 0;
       for (const n of names) {
-        const st = fs.statSync(path.join(dir, n));
+        const st = fileStat(path.join(dir, n));
+        if (!st) continue;
         firstMs = Math.min(firstMs, st.birthtimeMs || st.mtimeMs);
         lastMs = Math.max(lastMs, st.mtimeMs);
       }
-      if (names.length) sessions.push({ sessionId: entry.name, file: path.join(CLAUDE_PROJECTS, project, `${entry.name}.jsonl`), firstMs, lastMs });
+      if (firstMs !== Infinity) sessions.push({ sessionId: entry.name, file: path.join(CLAUDE_PROJECTS, project, `${entry.name}.jsonl`), firstMs, lastMs });
     }
   }
   claudeScan = { at: Date.now(), sessions };
@@ -691,7 +692,7 @@ export function buildDashboardState() {
     }
     const described = listTasks(run);
     reviveParked(run, described); // a parked task whose watcher is not running gets a new one
-    const main = mainRow(run, liveness);
+    const main = mainRow(run, liveness, true);
     // The sub-agents of an agent that launched this run are rows under that agent's row, not under a main row.
     const agentHost = agentHostOf(run);
     const natives = listNative(run, described, runs).filter((t) => !(agentHost && t.parent === "orchestrator"));

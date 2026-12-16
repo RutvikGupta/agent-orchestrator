@@ -13,12 +13,12 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { CLAUDE_PROJECTS, CLAUDE_SESSIONS, CODEX_HOME, EXTERNAL_FILE } from "./config.mjs";
+import { CLAUDE_SESSIONS, CODEX_HOME, EXTERNAL_FILE } from "./config.mjs";
 import { codexMeta } from "./codex.mjs";
 import { appendExternalRecord, compactExternalRecords, externalAgentLabel, externalLauncher, headlessKind, isOwnCodexRollout } from "./command-group.mjs";
 export { headlessKind } from "./command-group.mjs";
 import { newSummary, summarizeEvents, summarizeRollout } from "./events.mjs";
-import { codexNativeAgents, nativeRow } from "./native.mjs";
+import { claudeTranscript, codexNativeAgents, nativeRow } from "./native.mjs";
 import { agentOfCommand, processSnapshot } from "./runs.mjs";
 import { readJson } from "./util.mjs";
 
@@ -195,21 +195,6 @@ export function scanExternalAgents(now = Date.now()) {
     }
     entry.done = !record || append(record) !== false;
   }
-}
-
-// A Claude Code session's transcript, <projects>/<project>/<session>.jsonl (cached once found).
-const transcripts = new Map();
-function claudeTranscript(sessionId, cwd) {
-  if (transcripts.has(sessionId)) return transcripts.get(sessionId);
-  const guess = cwd ? path.join(CLAUDE_PROJECTS, cwd.replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`) : null;
-  let file = guess && fs.existsSync(guess) ? guess : null;
-  if (!file) {
-    try {
-      file = fs.readdirSync(CLAUDE_PROJECTS).map((p) => path.join(CLAUDE_PROJECTS, p, `${sessionId}.jsonl`)).find((f) => fs.existsSync(f)) || null;
-    } catch {}
-  }
-  if (file) transcripts.set(sessionId, file);
-  return file;
 }
 
 // Outside agents still running, or active since `sinceMs`, oldest first. `keep(record)` names more

@@ -11,12 +11,12 @@ import path from "node:path";
 import { pidLiveness } from "./addressee.mjs";
 import { CLAUDE_PROJECTS, QUIET_AFTER_MS, TURN_SILENT_MS } from "./config.mjs";
 import { decisionsIn } from "./briefs.mjs";
-import { codexMeta, codexRolloutsSince, codexThreadStart } from "./codex.mjs";
+import { codexMeta, codexRolloutFor, codexRolloutsSince, codexThreadStart } from "./codex.mjs";
 import { newSummary, summarizeEvents, summarizeRollout } from "./events.mjs";
 import { firstLine, formatElapsed, slug } from "./format.mjs";
 import { DASHBOARD_CALLER, ownershipOf, sessionsEnded } from "./ownership.mjs";
 import { listRuns } from "./runs.mjs";
-import { readJson } from "./util.mjs";
+import { fileStat, readJson } from "./util.mjs";
 import { claudeSessions, codexThreads } from "./vendor-status.mjs";
 
 // How long a Claude session's transcript must be quiet, after its turn ended, before a busy listing
@@ -89,8 +89,10 @@ export function codexNativeAgents(rootId, parentLabel, window = [0, Infinity]) {
     for (const { file, meta } of kids) {
       const startedMs = Date.parse(meta.timestamp);
       if (top && !(startedMs >= window[0] && startedMs < window[1])) continue;
+      const stat = fileStat(file);
+      if (!stat) continue;
       const summary = summarizeRollout(file);
-      const lastMs = fs.statSync(file).mtimeMs;
+      const lastMs = stat.mtimeMs;
       const busy = summary.busy && Date.now() - lastMs < TURN_SILENT_MS;
       if (meta.thread_source === "guardian_review") {
         reviews.count += 1;
@@ -153,7 +155,8 @@ export function claudeNativeAgents(sessionId, parentLabel, window = [0, Infinity
     }
     for (const n of names.filter((f) => /^agent-.*\.jsonl$/.test(f))) {
       const file = path.join(dir, n);
-      const stat = fs.statSync(file);
+      const stat = fileStat(file);
+      if (!stat) continue;
       const startedMs = stat.birthtimeMs || stat.mtimeMs;
       if (!(startedMs >= window[0] && startedMs < window[1])) continue;
       const meta = readJson(file.replace(/\.jsonl$/, ".meta.json")) || {};
@@ -172,29 +175,41 @@ export function claudeNativeAgents(sessionId, parentLabel, window = [0, Infinity
   return rows;
 }
 
-// Transcript of the session that launched `run` (cached: a session keeps its file).
-const transcriptCache = new Map();
-export function mainTranscript(run) {
-  const o = run.orchestrator;
-  if (!o?.sessionId || !["claude", "codex"].includes(o.agent)) return null;
-  const cacheKey = `${o.agent}:${o.hostRoot || ""}:${o.sessionId}`;
-  if (transcriptCache.has(cacheKey)) return transcriptCache.get(cacheKey);
-  let file = null;
-  if (o.agent === "codex") {
-    file = codexRolloutsSince(codexThreadStart(o.sessionId) || 0).find((f) => f.endsWith(`-${o.sessionId}.jsonl`)) || null;
-  } else {
-    const roots = [...new Set([o.hostRoot ? path.join(o.hostRoot, "projects") : null, CLAUDE_PROJECTS].filter(Boolean))];
-    for (const projects of roots) {
-      try {
-        file = fs.readdirSync(projects).map((p) => path.join(projects, p, `${o.sessionId}.jsonl`)).find((f) => fs.existsSync(f)) || null;
-      } catch {
-        file = null;
+// A resumed session can move to another project. Recheck hits and retry misses
+// after a second so a new transcript can appear without scanning for every run.
+const transcripts = new Map();
+export function claudeTranscript(sessionId, cwd, projects = CLAUDE_PROJECTS) {
+  const key = `${projects}:${sessionId}`;
+  const hit = transcripts.get(key);
+  if (hit?.file && fileStat(hit.file)) return hit.file;
+  if (hit && !hit.file && Date.now() - hit.at < 1000) return null;
+  const name = `${sessionId}.jsonl`;
+  const guess = cwd && path.join(projects, cwd.replace(/[^A-Za-z0-9]/g, "-"), name);
+  let file = guess && fileStat(guess) ? guess : null;
+  if (!file) {
+    let folders = [];
+    try {
+      folders = fs.readdirSync(projects);
+    } catch {}
+    for (const project of folders) {
+      const candidate = path.join(projects, project, name);
+      if (fileStat(candidate)) {
+        file = candidate;
+        break;
       }
-      if (file) break;
     }
   }
-  if (file) transcriptCache.set(cacheKey, file);
+  transcripts.set(key, { file, at: Date.now() });
   return file;
+}
+
+export function mainTranscript(run) {
+  const o = run.orchestrator;
+  if (!o?.sessionId) return null;
+  if (o.agent === "codex") return codexRolloutFor(o.sessionId, 0);
+  if (o.agent !== "claude") return null;
+  const projects = o.hostRoot && path.join(o.hostRoot, "projects");
+  return (projects && claudeTranscript(o.sessionId, run.repo, projects)) || claudeTranscript(o.sessionId, run.repo);
 }
 
 const CLAUDE_MODEL_NAME = /^[A-Za-z0-9._:@/[\]-]+$/;
@@ -232,26 +247,26 @@ export function launcherClaudeModel(run) {
 // The session that launched the run, read from its own transcript: Codex's rollout, or Claude
 // Code's <projects>/<project>/<session>.jsonl. Its counts cover the whole session, not only this
 // run, so they stay out of the run's totals.
-export function mainRow(run, liveness = (run) => sessionsEnded(ownershipOf(run, DASHBOARD_CALLER))) {
+export function mainRow(run, liveness = (run) => sessionsEnded(ownershipOf(run, DASHBOARD_CALLER)), showMissing = false) {
   const o = run.orchestrator;
   const file = mainTranscript(run);
-  if (!file) return null;
-  const stat = fs.statSync(file);
-  const summary = o.agent === "codex" ? summarizeRollout(file) : summarizeEvents("claude", file, run.repo);
+  const stat = file && fileStat(file);
+  if (!stat && (!showMissing || !o?.sessionId || !["claude", "codex"].includes(o.agent))) return null;
+  const summary = !stat ? newSummary() : o.agent === "codex" ? summarizeRollout(file) : summarizeEvents("claude", file, run.repo);
   // Both hosts mark each turn's start and end; a turn left open but silent for long was cut off
   // (the session was killed mid-turn). A Codex Persistent-mode turn can stay silent for hours.
-  const running = Boolean(summary.busy) && (summary.effort === "persistent" || Date.now() - stat.mtimeMs < TURN_SILENT_MS);
-  const startedMs = (o.agent === "codex" && codexThreadStart(o.sessionId)) || stat.birthtimeMs || stat.mtimeMs;
+  const running = Boolean(stat && summary.busy) && (summary.effort === "persistent" || Date.now() - stat.mtimeMs < TURN_SILENT_MS);
+  const startedMs = (o.agent === "codex" && codexThreadStart(o.sessionId)) || stat?.birthtimeMs || stat?.mtimeMs || Date.parse(run.createdAt);
   // Claude Code also writes bookkeeping lines (costs, titles) to an idle session; its last message dates it.
-  const lastMs = Math.min(Date.parse(summary.lastAt) || stat.mtimeMs, stat.mtimeMs);
-  const row = nativeRow({ id: "main", agent: o.agent, parent: null, startedMs, lastMs, running, summary, sessionId: o.sessionId, file, why: "the session that launched this run; its counts cover the whole session" });
+  const lastMs = stat ? Math.min(Date.parse(summary.lastAt) || stat.mtimeMs, stat.mtimeMs) : startedMs;
+  const row = nativeRow({ id: "main", agent: o.agent, parent: null, startedMs, lastMs, running, summary, sessionId: o.sessionId, file: stat ? file : null, why: "the session that launched this run; its counts cover the whole session" });
   // A missing recorded PID is a cheap first check. The shared host view also finds resumes.
   const ended = pidLiveness(run, o).state === "ended" && liveness(run, o).state === "ended";
   const state = ended ? "ended" : summary.sessionExited ? "idle"
     : row.stateSource === "transcript" ? running ? "running" : "idle"
     : row.state === "completed" ? "idle" : row.state;
   return { ...row, native: false, main: true, mode: "main", state, closed: false,
-    ...(ended || summary.sessionExited ? { quietMs: null, waiting: false, elapsed: formatElapsed(lastMs - startedMs), now: firstLine(summary.lastMessage) || summary.activity || "" } : {}) };
+    ...(!stat ? { now: "transcript not found" } : ended || summary.sessionExited ? { quietMs: null, waiting: false, elapsed: formatElapsed(lastMs - startedMs), now: firstLine(summary.lastMessage) || summary.activity || "" } : {}) };
 }
 
 // Every native sub-agent of the session that launched this run, shown once: each belongs to the

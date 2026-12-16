@@ -19,6 +19,7 @@ import { applyClaudeEvent, claudeActionEvent, claudeCommandEvent, claudeLineShor
 import { applyCodexEvent, applyCodexRolloutEvent, codexActionEvent, codexCommandEvent } from "./codex.mjs";
 import { unwrapShell } from "./format.mjs";
 import { rememberClaudeLimits } from "./limits.mjs";
+import { fileStat } from "./util.mjs";
 
 const eventCache = new Map(); // events path -> { offset, rest, summary }; reused by `watch`
 
@@ -74,19 +75,25 @@ export function openToolNow(s) {
 // Feed each complete line appended to `file` since the last call to `onLine`, reading in chunks
 // so that a transcript of hundreds of megabytes never sits in memory whole.
 function readNewLines(entry, file, onLine) {
-  let size;
+  const stat = fileStat(file);
+  if (!stat || stat.size <= entry.offset) return;
+  let fd;
   try {
-    size = fs.statSync(file).size;
+    fd = fs.openSync(file, "r");
   } catch {
     return;
   }
-  if (size <= entry.offset) return;
+  const { size, mtimeMs } = stat;
   entry.decoder ||= new StringDecoder("utf8");
-  const fd = fs.openSync(file, "r");
   try {
     const chunk = Buffer.alloc(Math.min(16 << 20, size - entry.offset));
     while (entry.offset < size) {
-      const n = fs.readSync(fd, chunk, 0, Math.min(chunk.length, size - entry.offset), entry.offset);
+      let n;
+      try {
+        n = fs.readSync(fd, chunk, 0, Math.min(chunk.length, size - entry.offset), entry.offset);
+      } catch {
+        break; // Keep complete lines and retry from this offset on the next refresh.
+      }
       if (n <= 0) break;
       entry.offset += n;
       const lines = (entry.rest + entry.decoder.write(chunk.subarray(0, n))).split("\n");
@@ -96,6 +103,7 @@ function readNewLines(entry, file, onLine) {
   } finally {
     fs.closeSync(fd);
   }
+  return mtimeMs;
 }
 
 // Saved summaries of large files. Sets and Maps in a summary are kept as tagged arrays. A saved
@@ -152,7 +160,7 @@ export function summarizeEvents(agent, file, cwd) {
   const s = entry.summary;
   const tracker = actionTracker(s);
   const limitsBefore = s.limits;
-  readNewLines(entry, file, (line) => {
+  const mtimeMs = readNewLines(entry, file, (line) => {
     s.lines += 1; // every line counts, so an action's index is its line's ordinal in any process
     if (agent === "claude" && claudeLineShortcut(s, line)) return;
     try {
@@ -165,7 +173,7 @@ export function summarizeEvents(agent, file, cwd) {
     }
   });
   if (s.limits && s.limits !== limitsBefore) {
-    rememberClaudeLimits(s.limits, new Date(fs.statSync(file).mtimeMs).toISOString(), file);
+    rememberClaudeLimits(s.limits, new Date(mtimeMs).toISOString(), file);
   }
   maybeSave(file, `events:${agent}`, entry);
   return s;

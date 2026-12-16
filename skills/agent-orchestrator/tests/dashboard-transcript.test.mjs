@@ -21,6 +21,72 @@ async function mainTranscript(f) {
   return { run, file: path.join(f.claude, 'projects', 'fixture-project', session + '.jsonl') };
 }
 
+test('a missing main transcript leaves the session and other rows on the board', async (t) => {
+  const f = await fixture(t);
+  const { run } = await mainTranscript(f);
+  await f.start(run, 'other');
+  await f.finished(run, 'other');
+  const [section] = await (await f.dashboard()).json('/api/state');
+  const main = section.tasks.find((row) => row.main);
+  assert.equal(main.now, 'transcript not found');
+  assert.equal(main.tokensIn, 0);
+  assert.ok(section.tasks.some((row) => row.id === 'other' && row.state === 'completed'));
+});
+
+test('a transcript that cannot be opened is retried on the next refresh', async (t) => {
+  const f = await fixture(t);
+  const { file } = await mainTranscript(f);
+  jsonl(file, [prompt('Start a turn')]);
+  // Simulate permission loss after stat, even when the test runs as root.
+  const preload = path.join(f.root, 'deny-open.cjs');
+  const denied = path.join(f.root, 'denied');
+  fs.writeFileSync(denied, '');
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs');
+    const open = fs.openSync;
+    fs.openSync = function (name, ...args) {
+      if (name === ${JSON.stringify(file)} && fs.existsSync(${JSON.stringify(denied)})) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return open(name, ...args);
+    };
+  `);
+  f.env.NODE_OPTIONS = `--require=${JSON.stringify(preload)}`;
+  const board = await f.dashboard();
+  const main = async () => (await board.json('/api/state'))[0].tasks.find((row) => row.main);
+  assert.equal((await main()).tokensIn, 0);
+  assert.equal((await main()).state, 'idle');
+  fs.unlinkSync(denied);
+  await eventually(async () => (await main()).state === 'running');
+});
+
+test('the dashboard follows a moved Claude transcript and keeps refreshing after deletion', async (t) => {
+  const f = await fixture(t);
+  const { file } = await mainTranscript(f);
+  jsonl(file, [prompt('Start a turn')]);
+  const other = await f.newRun('other');
+  f.launchingSession(other, 'other-session');
+  const second = jsonl(path.join(path.dirname(file), 'other-session.jsonl'), [prompt('Another turn')]);
+  const board = await f.dashboard();
+  const mains = async () => (await board.json('/api/state')).flatMap((s) => s.tasks.filter((row) => row.main));
+  assert.ok((await mains()).some((row) => row.outDir === file && row.state === 'running'));
+
+  const moved = path.join(f.claude, 'projects', 'another-project', path.basename(file));
+  fs.mkdirSync(path.dirname(moved));
+  fs.renameSync(file, moved);
+  fs.appendFileSync(moved, line(prompt('/exit')));
+  await eventually(async () => (await mains()).some((row) => row.outDir === moved && row.state === 'idle'),
+    'the board did not read the transcript in its new project');
+
+  fs.unlinkSync(moved);
+  fs.appendFileSync(second, line(prompt('/exit')));
+  await eventually(async () => {
+    const rows = await mains();
+    return rows.some((row) => row.now === 'transcript not found' && !row.outDir)
+      && rows.some((row) => row.outDir === second && row.state === 'idle');
+  }, 'the other session stopped updating after deletion');
+});
+
 test('the dashboard reads the whole prompt history and follows changes to the transcript', async (t) => {
   const f = await fixture(t);
   const { file } = await mainTranscript(f);
