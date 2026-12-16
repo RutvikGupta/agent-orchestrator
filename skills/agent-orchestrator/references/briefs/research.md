@@ -1,4 +1,4 @@
-<!-- tier: Codex standard (live web research goes only to Codex); Claude light or standard for lookups and summaries; full suites, builds and long gates use command tasks; complex only when the question needs deep judgment; Gemini light or standard may run non-web lookups and summaries -->
+<!-- tier: pick among Claude, Codex and Gemini by complexity (light or standard for lookups and summaries; strong when synthesis needs judgment; complex only when the question needs deep judgment); use --no-edit on Claude for web research (plan mode has no web), -- --web-search live on Codex, and no --sandbox on Gemini; full suites, builds and long gates use command tasks -->
 {{role}}
 
 ## Question

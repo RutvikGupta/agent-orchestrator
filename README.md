@@ -306,10 +306,9 @@ flowchart TD
     C --> U
     U{"Did the user name an agent?"}
     U -->|"yes"| UA["Use it"]
-    U -->|"no"| N{"Needs live web or offline?"}
-    N -->|"live web"| CX["Codex only"]
-    N -->|"offline"| ND["Drop Gemini"]
-    N -->|"neither"| Q{"Coding at strong or complex?"}
+    U -->|"no"| N{"Needs --offline?"}
+    N -->|"yes"| ND["Drop Gemini"]
+    N -->|"no"| Q{"Coding at strong or complex?"}
     Q -->|"yes"| G["complex: Codex astra 45%, Gemini Neon xhigh 40%, Claude Opus 15%<br/>strong: Gemini Neon medium 60%, others 25% and 15% by score"]
     Q -->|"no"| SC["Score each agent: benchmark blended with its first-try record"]
     ND --> SC
@@ -318,7 +317,6 @@ flowchart TD
     SH --> T
     T --> W["start records the tier and why"]
     UA --> W
-    CX --> W
     F --> W
 ```
 
@@ -333,13 +331,19 @@ acceptance on this kind of task, so the record takes over as it grows, and the a
 its share goes next. For coding at `complex`, Codex astra (`high`) ranks first (45%) and Gemini Neon
 (`xhigh`) second (40%), with Claude Opus (`xhigh`) taking 15%; at `strong`, Gemini Neon (`medium`)
 stays first (60%) — all by the user's choice (`codingFirst` in `policy.json`). Live web research is
-Codex only, `frontier` is Claude only, and `--offline` rules out Gemini.
+open to all three agents (`frontier` is Claude only, and `--offline` rules out Gemini).
 
 When a Firecrawl MCP server is configured, all three agents try search and scrape first,
-fall back to built-in web tools if unavailable or unsuccessful, and report which tool they used.
-Claude now gets WebSearch and WebFetch on networked write and `--no-edit` tasks, including
-`--sandbox` with all domains allowed. Its relay blocks MCP calls outside the configured list.
-On other agents, additional Firecrawl tools require an explicit request by name. Set `firecrawl.server` in
+fall back to built-in web tools if unavailable or unsuccessful, and report which tool they used:
+- **Claude** gets Firecrawl search/scrape plus `WebSearch` and `WebFetch` on networked write and
+  `--no-edit` tasks (including `--sandbox` with all domains allowed), and none in `--read-only`
+  (`plan` mode) or `--offline`; its relay blocks MCP calls outside the configured list.
+- **Codex** keeps `--web-search live` across sandboxes (`--read-only` included) and loads Firecrawl
+  from its own config.
+- **Gemini** gets Firecrawl search/scrape when configured and allowed by `agy` settings, plus
+  built-in `search_web` and host-networked shell commands in non-sandboxed modes (`--read-only`
+  included), and none under `--sandbox`.
+On Codex and Gemini, additional Firecrawl tools require an explicit request by name. Set `firecrawl.server` in
 [`policy.json`](skills/agent-orchestrator/policy.json) to your server name or `""` to disable
 this preference and the relay's Firecrawl grants. This leaves your own CLI permissions intact.
 

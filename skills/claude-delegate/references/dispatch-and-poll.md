@@ -71,8 +71,9 @@ The relay never adds `--bg`: Claude documents background mode as incompatible wi
 `--bare`, because bare mode skips `CLAUDE.md` and OAuth/keychain authentication.
 
 `--strict-mcp-config` prevents general server discovery. With `--no-sandbox` or `--allow-domain '*'`,
-the relay now preapproves WebSearch and WebFetch even without Firecrawl. Read-only, offline and
-domain-restricted profiles keep their previous tools. For a user-scoped HTTP or SSE Firecrawl
+the relay preapproves `WebSearch` and `WebFetch` even without Firecrawl. Read-only (`plan` mode),
+offline, and domain-restricted profiles without `--allow-domain '*'` omit `WebSearch`, `WebFetch`,
+and MCP tools. For a user-scoped HTTP or SSE Firecrawl
 server, the relay passes a temporary, single-server `--mcp-config`. File tools and the sandboxed
 shell cannot read or modify its directory. The relay preapproves the listed MCP tools and a
 `PreToolUse` hook blocks other MCP calls, including tools visible on the same server. Without

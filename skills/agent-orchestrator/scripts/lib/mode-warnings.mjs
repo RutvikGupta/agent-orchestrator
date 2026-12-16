@@ -1,10 +1,10 @@
 // Mode descriptions, brief-vs-mode start warnings, and blocked-on-mode resume hints.
 
 export const READ_ONLY_SUMMARY =
-  "--read-only means: Claude plan mode (Read, Glob, and Grep only, no shell); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).";
+  "--read-only means: Claude plan mode (Read, Glob, and Grep only, no shell or web); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).";
 
 export function readOnlyDescription(agent, { sandboxed = false } = {}) {
-  if (agent === "claude") return "read-only — Claude plan mode: Read, Glob, and Grep only (no shell)";
+  if (agent === "claude") return "read-only — Claude plan mode: Read, Glob, and Grep only (no shell or web)";
   if (agent === "codex") return "read-only — Codex: shell commands in an offline read-only sandbox";
   if (agent === "gemini") {
     return `read-only — Gemini: Antigravity with file-tool writes denied and shell commands allowed (${sandboxed ? "Antigravity sandbox on, " : ""}no commits, pushes, or gh writes; reports readOnlyViolation)`;
@@ -33,6 +33,11 @@ const CLAUDE_COMMAND_SIGNS = [
   { re: /(?<!\bend-to-end\s)(?<!\bdry\s)(?<![-\w])run(?![-\w])/i },
 ];
 
+const WEB_RESEARCH_SIGNS = [
+  { re: /^You are a delegated researcher\b/im, format: () => "researcher role" },
+  { re: /\b(?:WebSearch|WebFetch|Firecrawl|web\s+search|live\s+web)\b/i },
+];
+
 const PUBLISH_SIGNS = [
   { re: /\bgit\s+push\b/i },
   { re: /\bgh\s+(?:pr\s+(?:create|edit|comment|merge)|issue\s+(?:create|edit|comment))\b/i },
@@ -47,11 +52,27 @@ export const BRIEF_MODE_RULES = [
       `Claude read-only has no shell (Read, Glob, Grep only) — brief mentions "${sign}"; ${CLAUDE_READ_ONLY_ALTERNATIVE}`,
   },
   {
+    id: "claude-read-only-web",
+    when: ({ agent, readOnly }) => agent === "claude" && Boolean(readOnly),
+    signs: WEB_RESEARCH_SIGNS,
+    typeSign: "research",
+    message: (sign) =>
+      `Claude read-only has no web access or shell (${sign === "research" ? "research task" : `brief mentions "${sign}"`}) — for web research use \`--no-edit\` (or write mode), or run on Codex/Gemini`,
+  },
+  {
     id: "codex-read-only-network",
     when: ({ agent, readOnly }) => agent === "codex" && Boolean(readOnly),
     signs: NETWORK_SIGNS,
     message: (sign) =>
       `Codex read-only runs in an offline sandbox — brief mentions "${sign}"; for network or local-service access use write mode with \`--cd <dir>\` and a brief that forbids edits (add \`--no-publish\` to deny pushes)`,
+  },
+  {
+    id: "gemini-sandbox-web",
+    when: ({ agent, sandbox, offline }) => agent === "gemini" && Boolean(sandbox) && !offline,
+    signs: [...WEB_RESEARCH_SIGNS, ...NETWORK_SIGNS],
+    typeSign: "research",
+    message: (sign) =>
+      `Gemini --sandbox disables MCP tools and terminal network (${sign === "research" ? "research task" : `brief mentions "${sign}"`}) — drop \`--sandbox\` if the task needs web access`,
   },
   {
     id: "offline-network",
@@ -115,7 +136,7 @@ export function briefModeWarnings(briefText, mode) {
   const out = [];
   for (const rule of BRIEF_MODE_RULES) {
     if (!rule.when(mode)) continue;
-    const sign = firstMatch(cleaned, rule.signs);
+    const sign = firstMatch(cleaned, rule.signs) || (rule.typeSign && mode.type === rule.typeSign ? rule.typeSign : null);
     if (!sign) continue;
     out.push({ id: rule.id, sign, message: rule.message(sign) });
   }
@@ -152,7 +173,7 @@ export function modeBlockedHint(run, task, row, resumeFn) {
   let reason;
   if (task.readOnly) {
     flag = "--read-only";
-    if (task.agent === "claude") reason = "blocked on read-only mode (Claude read-only has no shell)";
+    if (task.agent === "claude") reason = "blocked on read-only mode (Claude read-only has no shell or web)";
     else if (task.agent === "codex") reason = "blocked on read-only mode (Codex read-only sandbox is offline)";
     else if (task.agent === "gemini") reason = "blocked on read-only mode (Gemini read-only denies writes)";
     else reason = "blocked on read-only mode";

@@ -82,9 +82,9 @@ test('pick --needs filters abilities, supports repetition, and exits 2 when none
   const f = await fixture(t);
 
   const web = await f.json(['pick', '--prefer', 'cost', '--type', 'research', '--tier', 'strong', '--needs', 'web']);
+  assert.deepEqual(web.candidates.map((c) => c.agent), ['claude', 'codex', 'gemini']);
+  assert.deepEqual(web.excluded, []);
   assert.equal(web.agent, 'codex');
-  assert.deepEqual(web.candidates.map((c) => c.agent), ['codex']);
-  assert.ok(web.excluded.some((e) => e.agent === 'gemini' && /web/.test(e.reason)));
 
   const offline = await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'complex', '--needs', 'offline']);
   assert.deepEqual(offline.candidates.map((c) => c.agent), ['claude', 'codex']);
@@ -92,18 +92,49 @@ test('pick --needs filters abilities, supports repetition, and exits 2 when none
   // Without gemini, lowest default budget at complex is codex ($15 vs claude $50).
   assert.equal(offline.agent, 'codex');
 
-  // Repeated --needs that still leave a candidate.
+  // Repeated --needs that still leave candidates (offline drops gemini, web keeps claude and codex).
   const webOffline = await f.json(['pick', '--prefer', 'cost', '--type', 'research', '--tier', 'complex', '--needs', 'web', '--needs', 'offline']);
   assert.equal(webOffline.agent, 'codex');
-  assert.deepEqual(webOffline.candidates.map((c) => c.agent), ['codex']);
+  assert.deepEqual(webOffline.candidates.map((c) => c.agent), ['claude', 'codex']);
+  assert.ok(webOffline.excluded.some((e) => e.agent === 'gemini' && /offline/.test(e.reason)));
 
-  // Frontier + --needs web leaves no candidate -> exit 2.
-  const frontierWeb = await f.command(['pick', '--prefer', 'cost', '--type', 'research', '--tier', 'frontier', '--needs', 'web'], { code: 2 });
-  assert.match(frontierWeb.stderr, /no candidate left/);
+  // Frontier + --needs web keeps claude.
+  const frontierWeb = await f.json(['pick', '--prefer', 'cost', '--type', 'research', '--tier', 'frontier', '--needs', 'web']);
+  assert.equal(frontierWeb.agent, 'claude');
+  assert.deepEqual(frontierWeb.candidates.map((c) => c.agent), ['claude']);
+
+  // No candidate left when the only tier candidate lacks the needed ability -> error.
+  const geminiOnlyPolicy = structuredClone(loadPolicy());
+  delete geminiOnlyPolicy.claude.tiers.strong;
+  delete geminiOnlyPolicy.codex.tiers.strong;
+  const noneLeft = chooseAgent({ type: 'research', tier: 'strong', needs: ['offline'], policy: geminiOnlyPolicy });
+  assert.equal(noneLeft.ok, false);
+  assert.match(noneLeft.error, /no candidate left/);
 
   // Unknown --needs -> exit 2.
   const unknownNeed = await f.command(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'standard', '--needs', 'magic'], { code: 2 });
   assert.match(unknownNeed.stderr, /unknown --needs "magic"/);
+});
+
+test('pick --type research ranks all three agents by general score and names each across turns', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('research-rotation');
+  const policy = loadPolicy();
+  const baseMs = Date.now() - 3600_000;
+  const picked = [];
+  for (let i = 1; i <= 5; i++) {
+    const res = await f.json(['pick', '--type', 'research', '--tier', 'strong', ...(i === 1 ? ['--needs', 'web'] : [])]);
+    assert.equal(res.rule, 'capability');
+    assert.deepEqual(res.excluded, []);
+    assert.deepEqual(res.candidates.map((c) => [c.agent, c.sharePct]), [
+      ['codex', 50],
+      ['gemini', 30],
+      ['claude', 20],
+    ]);
+    picked.push(res.agent);
+    seedTask(run, `res-${i}`, { agent: res.agent, tier: 'strong', type: 'research', startedAt: new Date(baseMs + i * 60_000).toISOString(), policy });
+  }
+  assert.deepEqual([...new Set(picked)].sort(), ['claude', 'codex', 'gemini']);
 });
 
 test('pick validates unknown tier, missing flags, and bad duration with exit 2', async (t) => {

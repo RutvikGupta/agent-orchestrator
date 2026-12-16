@@ -34,7 +34,7 @@
         "model": "claude-opus-5-5",
         "rank": 3,
         "effort": "high",
-        "use": "bounded work that needs more judgment than standard: debugging in a known area, reviews of medium diffs, a change across a few modules from a clear design, a failed standard attempt. Opus at high effort; complex runs it at xhigh",
+        "use": "bounded work that needs more judgment than standard: research, debugging in a known area, reviews of medium diffs, a change across a few modules from a clear design, a failed standard attempt. Opus at high effort; complex runs it at xhigh",
         "budget": 25,
         "timePerTask": 9.2,
         "capability": {
@@ -103,7 +103,7 @@
         "model": "gpt-6.3-astra",
         "rank": 3,
         "effort": "medium",
-        "use": "bounded work that needs more judgment: live web research, reviews of medium diffs, debugging in a known area, a standard attempt that failed. astra at medium effort",
+        "use": "bounded work that needs more judgment: research, reviews of medium diffs, debugging in a known area, a standard attempt that failed. astra at medium effort",
         "budget": 5,
         "timePerTask": 2.3,
         "capability": {
@@ -158,7 +158,7 @@
         "model": "gemini-4-neon",
         "rank": 3,
         "effort": "medium",
-        "use": "coding that needs more judgment: a change across a few modules from a clear design, debugging in a known area, reviews of medium diffs, a standard attempt that failed",
+        "use": "bounded work that needs more judgment: research, coding across a few modules from a clear design, debugging in a known area, reviews of medium diffs, a standard attempt that failed",
         "budget": 6,
         "timePerTask": 7.3,
         "capability": {

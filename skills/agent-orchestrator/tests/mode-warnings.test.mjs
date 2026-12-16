@@ -64,7 +64,7 @@ test('start prints warning: lines, warnings[] in --json, and per-agent read-only
     'start', run.id, 'c-warn', '--agent', 'claude', '--tier', 'light', '--read-only',
     '--why', 'Test warning', '--brief', badClaudeBrief,
   ]);
-  assert.match(claudeOut.stdout, /mode: read-only — Claude plan mode: Read, Glob, and Grep only \(no shell\)/);
+  assert.match(claudeOut.stdout, /mode: read-only — Claude plan mode: Read, Glob, and Grep only \(no shell or web\)/);
   assert.match(claudeOut.stdout, /^warning: Claude read-only has no shell/m);
   assert.match(claudeOut.stdout, /^warning: this mode cannot publish.*gh pr edit/m);
   await f.finished(run, 'c-warn');
@@ -100,6 +100,33 @@ test('start prints warning: lines, warnings[] in --json, and per-agent read-only
   ]);
   assert.deepEqual(cleanJson.warnings, []);
   await f.finished(run, 'c-clean');
+
+  // Research tasks in modes without web access warn at start (Claude --read-only, Gemini --sandbox).
+  const researchRun = await f.newRun('research-warn');
+  const researchBrief = writeBrief(f, 'research-b', 'You are a delegated researcher working in this directory. Investigate the release notes.');
+  const planFile = path.join(f.root, 'research-plan.json');
+  writeJson(planFile, {
+    goal: 'Research warning test',
+    acceptance: ['findings reported'],
+    tasks: [
+      { id: 'c-res', goal: 'Check notes', type: 'research', owns: [], dependsOn: [], agent: 'claude', tier: 'standard', why: 'fixture', readOnly: true, brief: researchBrief },
+      { id: 'g-ro', goal: 'Check notes', type: 'research', owns: [], dependsOn: [], agent: 'gemini', tier: 'standard', why: 'fixture', readOnly: true, brief: researchBrief },
+      { id: 'g-sb', goal: 'Check notes', type: 'research', owns: [], dependsOn: [], agent: 'gemini', tier: 'standard', why: 'fixture', readOnly: true, brief: researchBrief },
+    ],
+  });
+  await f.command(['plan', researchRun.id, planFile]);
+
+  const cRes = await f.json(['start', researchRun.id, 'c-res', '--agent', 'claude', '--tier', 'standard', '--read-only', '--why', 'Research test', '--brief', researchBrief]);
+  assert.ok(cRes.warnings.some((w) => /Claude read-only has no web access or shell/.test(w)), JSON.stringify(cRes.warnings));
+  await f.finished(researchRun, 'c-res');
+
+  const gRo = await f.json(['start', researchRun.id, 'g-ro', '--agent', 'gemini', '--tier', 'standard', '--read-only', '--why', 'Research test', '--brief', researchBrief]);
+  assert.deepEqual(gRo.warnings, []);
+  await f.finished(researchRun, 'g-ro');
+
+  const gSb = await f.json(['start', researchRun.id, 'g-sb', '--agent', 'gemini', '--tier', 'standard', '--read-only', '--sandbox', '--why', 'Research test', '--brief', researchBrief]);
+  assert.ok(gSb.warnings.some((w) => /Gemini --sandbox disables MCP tools and terminal network/.test(w)), JSON.stringify(gSb.warnings));
+  await f.finished(researchRun, 'g-sb');
 
   const startHelp = await f.command(['start', '--help']);
   assert.match(startHelp.stdout, /--read-only means: Claude plan mode/);

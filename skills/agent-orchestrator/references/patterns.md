@@ -22,8 +22,10 @@ conditions below say when it usually does.
   one owner, however many cases it has. Fixing one kind can reveal others it masked: group again
   after each fix.
 - **Research fan-out:** split broad research into independent areas, one task per area, all at
-  once. Research agents run on Codex with live web search (`brief --type research`, then
-  `start <run> <id> --agent codex --tier strong --read-only --why "..." --brief <file> -- --web-search live`).
+  once (`brief --type research`, choosing among Claude, Codex and Gemini via `pick --type research --tier <tier>`).
+  Start Claude web research with `--no-edit` (`--read-only` has no web or shell), Codex with
+  `--read-only -- --web-search live` (or `--no-edit`), and Gemini with `--read-only` (without
+  `--sandbox`) or `--no-edit`.
   Merge their answers yourself, and check the claims that matter against their sources.
 - **Long sequential queue:** one task at a time, each one landed before the next is dispatched. See
   `~/.agents/skills/codex-delegate/references/multi-task-queues.md`.
