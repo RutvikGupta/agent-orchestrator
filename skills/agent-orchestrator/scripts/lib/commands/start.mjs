@@ -21,7 +21,7 @@ import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
-import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, strongerThan, tierText } from "../policy.mjs";
+import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
@@ -253,6 +253,10 @@ function planChecks(run, id, args, previous, { note = false } = {}) {
     if (badType) {
       refuse(`cannot start ${id}: ${badType}; replace or remove it in the plan and record it again`);
     }
+    const badScores = !args.coordinator && args.agent !== COMMAND_AGENT && entry && scoresProblem(entry.scores);
+    if (badScores) {
+      refuse(`cannot start ${id}: ${badScores}; fix or remove scores in the plan and record it again`);
+    }
     const nonEditing = Boolean(args["read-only"] || args["no-edit"] || args.agent === COMMAND_AGENT || args.coordinator);
     const reservation = { ...(entry || { id, owns: nonEditing ? [] : ["."] }), ...(args.coordinator ? { owns: [], resources: [] } : {}), agent: args.agent, readOnly: nonEditing };
     const phases = phaseMap(run, rows, plan);
@@ -301,10 +305,12 @@ function prepareStart(args, extra = {}) {
   if (previous?.takenOver) refuse(`task ${id} was taken over at ${previous.takenOver.at}, so it never runs again; start a new task instead`, 2);
   const hasModelOverride = args.model !== undefined || args.effort !== undefined
     || passthrough.some((arg) => arg === "--model" || arg.startsWith("--model=") || arg === "--effort" || arg.startsWith("--effort="));
+  const hasScoreFlags = SCORE_NAMES.some((k) => args[k] !== undefined && args[k] !== null);
   if (args.coordinator) {
     if (args.persistent) refuse(persistentRefusal("coordinator", null, loadPolicy(), "a coordinator"), 2);
     if (args.agent !== undefined) refuse("--coordinator cannot be combined with --agent (a coordinator always runs Claude on the main session's model)", 2);
     if (args.tier !== undefined) refuse("--coordinator cannot be combined with --tier (a coordinator runs the main session's model, not a policy tier)", 2);
+    if (hasScoreFlags) refuse("--coordinator cannot be combined with score flags (--scope, --knowledge, --ambiguity)", 2);
     if (hasModelOverride) refuse("--coordinator takes no --model or --effort: it follows the launching main Claude session's model and effort", 2);
     if (previous?.attempt && !previous.coordinator) refuse(`task ${id} was started as a regular task, not a coordinator; start a new task with --coordinator`, 2);
   } else if (previous?.coordinator) {
@@ -312,6 +318,7 @@ function prepareStart(args, extra = {}) {
     if (args.persistent) refuse(persistentRefusal("coordinator", null, loadPolicy(), "a coordinator"), 2);
     if (args.agent !== undefined && args.agent !== "claude") refuse(`task ${id} is a coordinator and cannot switch to --agent ${args.agent}`, 2);
     if (args.tier !== undefined || hasModelOverride) refuse(`task ${id} is a coordinator and follows the main session's model; omit --tier, --model and --effort`, 2);
+    if (hasScoreFlags) refuse(`task ${id} is a coordinator and follows the main session's model; omit score flags (--scope, --knowledge, --ambiguity)`, 2);
   }
   const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
   // One coordinator at a time takes a run's tasks (finish-notice.mjs, parentOf): --force does not
@@ -326,6 +333,8 @@ function prepareStart(args, extra = {}) {
   const key = isCoordinator ? "claude" : (args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2));
   if (key === COMMAND_AGENT) return () => startCommand(run, id, args, extra);
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
+  const parsedScores = parseScoreFlags(args);
+  if (!parsedScores.ok) refuse(parsedScores.error, 2);
   const readOnly = Boolean(args["read-only"]);
   const noEdit = Boolean(args["no-edit"]);
   if (noEdit && process.platform === "win32") {
@@ -614,6 +623,13 @@ function prepareStart(args, extra = {}) {
       ...(prev.attempt && prev.effort !== undefined ? { [prev.attempt]: prev.effort ?? null } : {}),
       ...(prev.attemptEfforts || {}),
     } : null;
+    const scores = isCoordinator ? null : (parsedScores.scores || validScores(prev.scores) || validScores(fields.plan?.scores) || null);
+    const priorAttemptScores = !isCoordinator
+      ? (prev.attemptScores || (prev.attempt === 1 && validScores(prev.scores) ? { 1: validScores(prev.scores) } : null))
+      : null;
+    const attemptScores = !isCoordinator && (priorAttemptScores || scores)
+      ? { ...(priorAttemptScores || {}), ...(scores ? { [attempt]: scores } : {}) }
+      : null;
     const task = {
       ...prev,
       ...(isCoordinator ? { coordinator: true } : {}),
@@ -622,6 +638,8 @@ function prepareStart(args, extra = {}) {
       agent: key,
       ...(key === "gemini" ? { firstAntigravityAttempt: prev.firstAntigravityAttempt ?? attempt } : {}),
       tier,
+      ...(scores ? { scores } : {}),
+      ...(attemptScores ? { attemptScores } : {}),
       model: launchModel,
       effort: launchEffort,
       ...(persistent ? { persistent: true } : prev.persistent ? { persistent: false } : {}),
@@ -1010,6 +1028,7 @@ function startCommand(run, id, args, extra) {
     ...prev,
     agent: COMMAND_AGENT,
     tier: null,
+    scores: undefined,
     model: null,
     effort: null,
     why,

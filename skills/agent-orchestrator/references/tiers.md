@@ -4,6 +4,37 @@ Read this before you choose Claude `frontier`, and when cost, the models, a tier
 the choice between the agents bear on a decision. How to choose a tier is in `SKILL.md`, "Choose the agent and model"; `../policy.json`
 holds each tier's model, effort and one-line use.
 
+## Task scores
+
+Score each task on three 1-to-3 dimensions before picking its tier, and pass them to `pick` and
+`start` (`--scope N --knowledge N --ambiguity N`, or `"scores": {"scope":2,"knowledge":1,"ambiguity":2}`
+in a plan entry). Pass all three flags or none; scores stay optional everywhere.
+
+| Score | 1 | 2 | 3 |
+| --- | --- | --- | --- |
+| `scope` (how much it touches) | one file or a mechanical step | a few files in one module (about 2 to 5) | several modules, more than about 5 files, or an interface other code depends on |
+| `knowledge` (what must be known beyond the brief) | nothing: the brief holds it | a known area of this repo, or a documented API | a large unfamiliar subsystem, or a subtle domain (concurrency, security, migrations, billing, performance) |
+| `ambiguity` (how settled the answer is) | fully specified, nothing to judge | small judgment calls | unsettled design, unknown root cause, or several plausible answers |
+
+### Mapping scores to a tier
+
+`pick` maps the three scores to a tier (`tierForScores` in `scripts/lib/policy.mjs`):
+
+- All three `1` → `light`
+- Highest score `2` → `standard`; `strong` when two or more scores are `2`
+- Any score `3` → `complex`
+- `ambiguity` `3` together with `scope` `3` or `knowledge` `3` → `frontier`
+
+Without `--tier`, `pick` derives the tier, prints why the scores gave it, and prints the
+ready-to-paste score flags beside `--why` (which includes `scores s/k/a`). With `--tier`, `pick`
+keeps the given tier and prints a note when it differs from the derived tier (no refusal). Existing
+tier rules stay in force: only Claude has `frontier` in `policy.json`, delegated tasks cannot start
+a tier above their own `rank`, and command tasks take no tier or scores.
+
+**First guess, not measured.** This mapping is a starting hypothesis, not a measured rule. Once
+enough scored tasks have finished, check "By task scores" in `$ORCH stats` to test whether these
+scores predict first-try acceptance and refine the mapping from the records.
+
 ## The models
 
 Artificial Analysis Intelligence Index v5.0.2 and estimated minutes per index task, read from
@@ -244,7 +275,8 @@ the columns `tasks`, `attempts`, `first accepted`, `accepted`, `integrated`, `fa
 `cost`, `cost per accepted` (dollars) and `time`.
 "By agent and model" shows each group's tier beside its model so tiers sharing a model and effort
 stay separate; "By agent, tier and task type" is the table for choosing an agent ("Choosing between
-the agents", below).
+the agents", below). When any scored tasks have finished, `stats` also prints a short "By task
+scores" section counting finished tasks and first-try acceptance per score triple.
 
 - It reads the runs created in the window; with a run named, only that run, whatever `--since` says.
 - `tasks` counts every Claude, Codex and Gemini task of those runs that started, running ones too.

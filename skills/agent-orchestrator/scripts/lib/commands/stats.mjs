@@ -28,10 +28,19 @@ export function cmdStats(args) {
     cost: costCell(g.costUsd, g.costPartial), "cost per accepted": costCell(g.costPerAccepted, g.costPartial), time: timeText(g),
   }));
   const columns = ["group", "tasks", "attempts", "first accepted", "accepted", "integrated", "failed", "limit hits", "transient", "first elapsed", "review wait", "tokens in", "tokens out", "tokens in per accepted", "cost", "cost per accepted", "time"];
+  const scoreRows = (entries) => entries.map((g) => ({
+    scores: g.scores,
+    "derived tier": g.derivedTier,
+    finished: g.finished,
+    "first accepted": `${g.firstAttemptAccepted}/${g.accepted}`,
+    "first try": g.firstAttemptAcceptance === null ? "-" : `${Math.round(g.firstAttemptAcceptance * 100)}%`,
+  }));
+  const scoreColumns = ["scores", "derived tier", "finished", "first accepted", "first try"];
   const text = groups.byAgent.length ? [
     "By agent and model", table(rows(groups.byAgent, (g) => `${g.agent} ${g.modelLabel}${g.tier && g.tier !== "unknown" ? ` (${g.tier})` : ""}`), columns),
     "By task type", table(rows(groups.byType, (g) => g.type), columns),
     "By agent, tier and task type", table(rows(groups.byAgentTierType, (g) => `${g.agent} ${g.tier} ${g.type}${g.modelLabel ? ` (${g.modelLabel})` : ""}`), columns),
+    ...(groups.byScores?.length ? ["By task scores", table(scoreRows(groups.byScores), scoreColumns)] : []),
   ].join("\n") : "no tasks in range";
   emit(args, groups, text);
 }

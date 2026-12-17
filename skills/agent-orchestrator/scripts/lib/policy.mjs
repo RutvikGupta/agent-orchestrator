@@ -40,6 +40,92 @@ const RETIRED_ENV_KEYS = new Set([
 ]);
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+// The three task-sizing dimensions (each 1, 2 or 3): scope, knowledge, ambiguity.
+export const SCORE_NAMES = ["scope", "knowledge", "ambiguity"];
+
+// Validate a { scope, knowledge, ambiguity } object (e.g. from plan.json). Returns null when
+// valid or absent, else a one-line problem string.
+export function scoresProblem(scores) {
+  if (scores === undefined) return null;
+  if (!isObject(scores)) return "scores must be an object with scope, knowledge and ambiguity (each 1, 2 or 3)";
+  const extra = Object.keys(scores).filter((k) => !SCORE_NAMES.includes(k));
+  if (extra.length) return `scores has unknown field${extra.length === 1 ? "" : "s"} ${extra.join(", ")} (use scope, knowledge, ambiguity)`;
+  const missing = SCORE_NAMES.filter((k) => scores[k] === undefined);
+  if (missing.length) return `scores needs scope, knowledge and ambiguity (missing ${missing.join(", ")})`;
+  for (const key of SCORE_NAMES) {
+    if (!Number.isInteger(scores[key]) || scores[key] < 1 || scores[key] > 3) {
+      return `scores.${key} must be 1, 2 or 3`;
+    }
+  }
+  return null;
+}
+
+// Return a clean { scope, knowledge, ambiguity } copy when `scores` is valid, else null.
+export function validScores(scores) {
+  if (!scores || scoresProblem(scores)) return null;
+  return { scope: scores.scope, knowledge: scores.knowledge, ambiguity: scores.ambiguity };
+}
+
+// Parse --scope, --knowledge, --ambiguity from CLI args (all three or none; each 1, 2 or 3).
+// Returns { ok: true, scores } (scores is null when none passed) or { ok: false, error }.
+export function parseScoreFlags(args) {
+  const present = SCORE_NAMES.filter((k) => args?.[k] !== undefined && args?.[k] !== null);
+  if (!present.length) return { ok: true, scores: null };
+  const missing = SCORE_NAMES.filter((k) => !present.includes(k));
+  if (missing.length) {
+    return { ok: false, error: `pass all three score flags (--scope, --knowledge, --ambiguity) or none; missing ${missing.map((k) => `--${k}`).join(", ")}` };
+  }
+  const scores = {};
+  for (const key of SCORE_NAMES) {
+    const raw = args[key];
+    const n = typeof raw === "number" ? raw : typeof raw === "string" && /^[123]$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isInteger(n) || n < 1 || n > 3) {
+      return { ok: false, error: `--${key} must be 1, 2 or 3 (got ${JSON.stringify(raw)})` };
+    }
+    scores[key] = n;
+  }
+  return { ok: true, scores };
+}
+
+export const scoresLabel = (scores) => `${scores.scope}/${scores.knowledge}/${scores.ambiguity}`;
+export const scoresFlags = (scores) => `--scope ${scores.scope} --knowledge ${scores.knowledge} --ambiguity ${scores.ambiguity}`;
+
+// Map task scores { scope, knowledge, ambiguity } (each 1..3) to a policy tier.
+// First guess, not measured: check against recorded outcomes ("By task scores" in stats) once
+// enough scored tasks have finished.
+export function tierForScores(scores) {
+  const bad = scores === undefined ? "scores is required" : scoresProblem(scores);
+  if (bad) throw new RangeError(bad);
+  const { scope, knowledge, ambiguity } = scores;
+  if (ambiguity === 3 && (scope === 3 || knowledge === 3)) return "frontier";
+  if (scope === 3 || knowledge === 3 || ambiguity === 3) return "complex";
+  if (scope === 1 && knowledge === 1 && ambiguity === 1) return "light";
+  const twos = [scope, knowledge, ambiguity].filter((v) => v === 2).length;
+  return twos >= 2 ? "strong" : "standard";
+}
+
+// One short phrase saying how `scores` gave `tierForScores(scores)`.
+export function scoreTierReason(scores) {
+  const tier = tierForScores(scores);
+  const { scope, knowledge, ambiguity } = scores;
+  if (tier === "light") return "all three scores are 1";
+  if (tier === "standard") {
+    const two = SCORE_NAMES.find((k) => scores[k] === 2);
+    return `highest score is 2 (only ${two} is 2)`;
+  }
+  if (tier === "strong") {
+    const twos = SCORE_NAMES.filter((k) => scores[k] === 2);
+    return `highest score is 2 with ${twos.length} scores of 2 (${twos.join(", ")})`;
+  }
+  if (tier === "frontier") {
+    const paired = ["scope", "knowledge"].filter((k) => scores[k] === 3);
+    return `ambiguity is 3 with ${paired.join(" and ")} 3`;
+  }
+  const threes = SCORE_NAMES.filter((k) => scores[k] === 3);
+  if (threes.length === 1 && threes[0] === "ambiguity") return "ambiguity is 3 (without scope or knowledge 3)";
+  return `${threes.join(" and ")} ${threes.length === 1 ? "is" : "are"} 3`;
+}
+
 // What is wrong with a parsed policy.json, one entry per problem; [] when it is valid.
 export function policyProblems(policy) {
   if (!isObject(policy)) return ["it must be a JSON object"];
@@ -275,7 +361,7 @@ function effortFor(key, name, tier, wanted) {
 export function modelFor(key, args, previousTier = null) {
   // The words after `--` are the command itself, so a `--model` there is the command's own.
   if (key === COMMAND_AGENT) {
-    const given = ["tier", "model", "effort"].filter((name) => args[name] !== undefined && args[name] !== null);
+    const given = ["tier", "model", "effort", ...SCORE_NAMES].filter((name) => args[name] !== undefined && args[name] !== null);
     if (given.length) refuse(`a command task runs no model: drop ${given.map((name) => `--${name}`).join(", ")}`, 2);
     return { tier: null, model: null, effort: null };
   }

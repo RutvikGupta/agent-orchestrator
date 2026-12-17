@@ -8,7 +8,7 @@ import { summarizeEvents } from "./events.mjs";
 import { compact, formatElapsed } from "./format.mjs";
 import { phaseOf } from "./lifecycle.mjs";
 import { TASK_TYPES } from "./plan.mjs";
-import { POLICY_AGENTS, loadPolicy, modelLabel, readPolicy } from "./policy.mjs";
+import { COMMAND_AGENT, POLICY_AGENTS, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores } from "./policy.mjs";
 import { reportFields } from "./report.mjs";
 import { attemptAgent, describe, relayAlive } from "./runs.mjs";
 import { die, readJson, writeJson } from "./util.mjs";
@@ -134,6 +134,17 @@ function baseItem(task, results) {
     elapsedMs: durations[0], runMs: recorded.length ? recorded.reduce((sum, ms) => sum + ms, 0) : null };
 }
 
+// Scores from attempt 1, used for learning records (stats, pick, tier-evidence) so a later retry
+// with updated scores never reattributes attempt 1's outcome. Coordinators and command tasks carry
+// no scores even if started against a scored plan entry.
+function firstAttemptScores(task) {
+  if (!task || task.coordinator || task.agent === COMMAND_AGENT || attemptAgent(task, 1) === COMMAND_AGENT) return null;
+  if (task.attemptScores && typeof task.attemptScores === "object") {
+    return validScores(task.attemptScores[1]) || null;
+  }
+  return validScores(task.scores) || validScores(task.plan?.scores) || null;
+}
+
 // One record per task, with the numbers the stats groups add up.
 function taskItems(runs, policy = null) {
   const items = [];
@@ -152,6 +163,7 @@ function taskItems(runs, policy = null) {
         ?? newestFileTime(path.join(dir, "attempt-1"))
         ?? Date.parse(task.createdAt || task.startedAt || run.createdAt || "");
     }
+    const scores = firstAttemptScores(task);
     items.push({ ...baseItem(task, Object.values(results)), finished: !["running", "prepared"].includes(row.state),
       startedMs: Number.isFinite(startedMs) ? startedMs : 0,
       modelLabel: modelLabel(task),
@@ -160,6 +172,7 @@ function taskItems(runs, policy = null) {
       first: task.coordinator ? null : firstAttempt(task, results[1], firstSummary, policy || tierPolicy()),
       // Older records may hold the retired "babysit" plan type; treat them as ordinary tasks.
       type: (TASK_TYPES.includes(task.plan?.type) ? task.plan.type : null) || (task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"),
+      ...(scores ? { scores } : {}),
       integrated: Number(Boolean(task.integratedAt) || row.phase === "integrated"),
       failed: Number(!["completed", "needs-decision", "running", "prepared"].includes(row.state)),
       limitHits: Number(Boolean(row.limitHit)), transientErrors: Number(row.health === "transient-error" || task.retries > 0),
@@ -190,11 +203,26 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
   const tasks = currentTierOnly
     ? tierItems
-      .map(({ agent, tier, type, startedMs }) => ({ agent, tier, type, startedMs }))
+      .map(({ agent, tier, type, startedMs, scores }) => ({ agent, tier, type, startedMs, ...(scores ? { scores } : {}) }))
       .sort((a, b) => a.startedMs - b.startedMs)
     : undefined;
+  const tierOrder = { light: 1, standard: 2, strong: 3, complex: 4, frontier: 5 };
+  const scoredFinished = items.filter((item) => item.scores && item.finished);
+  const byScores = group(scoredFinished, ({ scores }) => ({
+    scores: scoresLabel(scores),
+    scope: scores.scope,
+    knowledge: scores.knowledge,
+    ambiguity: scores.ambiguity,
+    derivedTier: tierForScores(scores),
+  }))
+    .map(({ scores, scope, knowledge, ambiguity, derivedTier, finished, accepted, firstAttemptAccepted, firstAttemptAcceptance, failed }) => ({
+      scores, scope, knowledge, ambiguity, derivedTier, finished, accepted, firstAttemptAccepted, firstAttemptAcceptance, failed,
+    }))
+    .sort((a, b) => (tierOrder[a.derivedTier] ?? 99) - (tierOrder[b.derivedTier] ?? 99)
+      || a.scope - b.scope || a.knowledge - b.knowledge || a.ambiguity - b.ambiguity);
   return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
     byType: group(items, ({ type }) => ({ type })), byAgentTierType,
+    ...(byScores.length ? { byScores } : {}),
     ...(currentTierOnly ? { tasks } : {}) };
 }
 
@@ -416,9 +444,11 @@ function tierItem(dir, cutoff) {
     costUsd += attemptCost(agent, summary, attemptModel(task, i + 1, agent, tierPolicy(), path.join(dir, `attempt-${i + 1}`)))?.usd || 0;
     if (i === 0) firstSummary = summary;
   });
+  const scores = firstAttemptScores(task);
   return { settled: true, at,
     item: { ...baseItem(task, attempts.map((a) => a.result)), tokensIn, costUsd,
       first: firstAttempt(task, first.result, firstSummary, tierPolicy()),
+      ...(scores ? { scores } : {}),
       // The first attempt's outcome is known once it was accepted or rejected, once the task needed
       // another attempt, or once the attempt itself failed: a result that is not "completed", or none
       // at all. A task closed with no verdict says nothing about its tier.
@@ -440,7 +470,7 @@ function statKey(file) {
 // their own. A task that finished before the window keeps only its time, so that the file holds
 // no record of work the summary no longer counts. A task whose last attempt still runs is not kept.
 const EVIDENCE_CACHE = path.join(STATE_ROOT, "tier-evidence.json");
-const EVIDENCE_VERSION = 8;
+const EVIDENCE_VERSION = 9;
 
 // The tier summary over the tasks that finished in the last EVIDENCE_DAYS days, in every run (an old
 // run may hold a task that finished today). null when it cannot be read: callers then print no

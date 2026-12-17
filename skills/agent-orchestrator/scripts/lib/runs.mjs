@@ -14,7 +14,7 @@ import { codexRolloutFor } from "./codex.mjs";
 import { attemptCost, attemptModel } from "./cost.mjs";
 import { commandRuns, newSummary, shellNow, summarizeEvents, summarizeRollout } from "./events.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
-import { COMMAND_AGENT, modelLabel } from "./policy.mjs";
+import { COMMAND_AGENT, modelLabel, validScores } from "./policy.mjs";
 import { REMOTE_FILE, readRemote, remoteCost, remoteModelLabel, remoteNow } from "./remote.mjs";
 import { die, readJson, tailText, writeJson } from "./util.mjs";
 
@@ -1110,6 +1110,7 @@ export function describe(run, task, status = taskStatus(task)) {
   // A coordinator whose launcher took its job back (`takeover`) has ended for good.
   if (task.takenOver) now = `taken over by ${stopperText(task.takenOver.by) || "its launcher"} at ${task.takenOver.at}`;
 
+  const scores = task.coordinator || command ? null : (validScores(task.scores) || validScores(task.plan?.scores));
   const row = {
     id: task.id,
     // The name `rename` gave the task, which views show in place of its id, and every name it had,
@@ -1134,6 +1135,7 @@ export function describe(run, task, status = taskStatus(task)) {
     model: task.model || remote?.model || result?.model || current.model || null,
     effort: task.effort || remote?.effort || null,
     tier: task.tier || null,
+    ...(scores ? { scores } : {}),
     ...(task.persistent ? { persistent: true } : {}),
     ...(task.coordinator ? { coordinator: true } : {}),
     ...(task.takenOver ? { takenOver: task.takenOver } : {}),

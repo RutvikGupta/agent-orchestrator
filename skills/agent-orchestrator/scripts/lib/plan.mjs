@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { AGENTS, TASK_ID, agentName } from "./config.mjs";
-import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec } from "./policy.mjs";
+import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec, scoresProblem } from "./policy.mjs";
 import { readJson } from "./util.mjs";
 
 export const TASK_TYPES = ["implement", "review", "research", "debug"];
@@ -117,6 +117,8 @@ export function validatePlan(plan, held = new Map()) {
       if (problem) bad(problem);
     }
     if (!filled(task.why)) bad("why is empty: one line on why your assessment picked this agent");
+    const badScores = scoresProblem(task.scores);
+    if (badScores) bad(badScores);
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
     if (task.readOnly !== undefined && typeof task.readOnly !== "boolean") bad("readOnly must be true or false");
     if (task.noEdit !== undefined && typeof task.noEdit !== "boolean") bad("noEdit must be true or false");
