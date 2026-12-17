@@ -2,7 +2,7 @@
 // and model"), and print a ready `--why` line.
 import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
-import { codingFirstFor, loadPolicy, tierText } from "../policy.mjs";
+import { codingFirstFor, loadPolicy, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierForScores, tierText, validScores } from "../policy.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { listRuns } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
@@ -60,10 +60,22 @@ function byCostAndTime(a, b) {
   return left * (a.timePerAcceptedMs / 60000) - right * (b.timePerAcceptedMs / 60000);
 }
 
-// Pure decision rule: given { type, tier, needs, policy, byAgentTierType, tasks, readiness },
+// Pure decision rule: given { type, tier, scores, needs, policy, byAgentTierType, tasks, readiness },
 // returns either { ok: true, result } or { ok: false, error }.
-export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = [], tasks = null, readiness = null }) {
+export function chooseAgent({ type, tier, scores = null, needs = [], policy, byAgentTierType = [], tasks = null, readiness = null }) {
   const allTiers = availableTiers(policy);
+  let normalizedScores = null;
+  let derivedTier = null;
+  let scoreReason = null;
+  if (scores !== null && scores !== undefined) {
+    const badScores = scoresProblem(scores);
+    if (badScores) return { ok: false, error: badScores };
+    normalizedScores = validScores(scores);
+    derivedTier = tierForScores(normalizedScores);
+    scoreReason = scoreTierReason(normalizedScores);
+  }
+  const givenTier = tier || null;
+  tier = givenTier || derivedTier;
   if (!tier) return { ok: false, error: `--tier is required (choose: ${allTiers.join(", ")})` };
   const unknownNeed = needs.find((n) => !Object.hasOwn(NEEDS, n));
   if (unknownNeed) return { ok: false, error: `unknown --needs "${unknownNeed}" (choose: ${Object.keys(NEEDS).join(", ")})` };
@@ -268,6 +280,11 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
   if (notReady.length) {
     why += `; ${notReady.map((e) => `${e.agent} left out: ${e.reason}`).join("; ")}`;
   }
+  if (normalizedScores) {
+    const prefix = `${winner.agent} ${tier}: `;
+    const tag = `scores ${scoresLabel(normalizedScores)}`;
+    why = why.startsWith(prefix) ? `${prefix}${tag}; ${why.slice(prefix.length)}` : `${why}; ${tag}`;
+  }
 
   const ordered = shared || records;
   const candidates = ordered.map(({ agent, tier: t, model, finished, recent, firstTryPct, costPerAccepted,
@@ -286,6 +303,13 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
       why,
       rule,
       ...(windowed ? { rotationWindow } : {}),
+      ...(normalizedScores ? {
+        scores: normalizedScores,
+        derivedTier,
+        scoreReason,
+        ...(givenTier && derivedTier !== tier ? { tierDisagrees: true } : {}),
+        scoreFlags: scoresFlags(normalizedScores),
+      } : {}),
       candidates,
       excluded,
     },
@@ -293,23 +317,28 @@ export function chooseAgent({ type, tier, needs = [], policy, byAgentTierType = 
 }
 
 export function cmdPick(args) {
-  if (args._.length) die("usage: pick --type TYPE --tier TIER [--needs web|offline] [--since DUR] [--prefer capability|cost] [--json]", 2);
+  if (args._.length) die("usage: pick --type TYPE [--tier TIER] [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--needs web|offline] [--since DUR] [--prefer capability|cost] [--json]", 2);
   if (!args.type) die("--type is required (e.g. implement, debug, review, research)", 2);
   // --prefer overrides policy.json's `prefer` for this call.
   if (args.prefer !== undefined && !["capability", "cost"].includes(args.prefer)) die('--prefer must be "capability" or "cost"', 2);
+  const parsedScores = parseScoreFlags(args);
+  if (!parsedScores.ok) die(parsedScores.error, 2);
+  const scores = parsedScores.scores;
+  const effectiveTier = args.tier || (scores ? tierForScores(scores) : undefined);
   const policy = { ...loadPolicy(), ...(args.prefer ? { prefer: args.prefer } : {}) };
   const since = sinceDuration(args.since);
   const cutoff = Date.now() - since;
   const runs = listRuns().filter((run) => Date.parse(run.createdAt) >= cutoff);
   const { byAgentTierType, tasks } = taskStats(runs, { policy, currentTierOnly: true });
   const needs = args.needs || [];
-  const eligible = args.tier && needs.every((n) => Object.hasOwn(NEEDS, n))
-    ? Object.keys(AGENTS).filter((a) => policy[a]?.tiers && Object.hasOwn(policy[a].tiers, args.tier) && needs.every((n) => NEEDS[n].allows(a)))
+  const eligible = effectiveTier && needs.every((n) => Object.hasOwn(NEEDS, n))
+    ? Object.keys(AGENTS).filter((a) => policy[a]?.tiers && Object.hasOwn(policy[a].tiers, effectiveTier) && needs.every((n) => NEEDS[n].allows(a)))
     : [];
   const readiness = eligible.length ? agentReadiness(eligible, { env: effectiveAgentEnv() }) : null;
   const choice = chooseAgent({
     type: args.type,
     tier: args.tier,
+    scores,
     needs,
     policy,
     byAgentTierType,
@@ -320,11 +349,20 @@ export function cmdPick(args) {
   const res = choice.result;
   const labels = res.candidates.map((c) => tierText(c.agent, c.tier));
   const width = Math.max(...labels.map((s) => s.length));
+  const scoreHeader = !scores
+    ? []
+    : !args.tier
+      ? [`tier: ${res.derivedTier} (scores ${scoresLabel(scores)}: ${res.scoreReason})`]
+      : res.derivedTier !== res.tier
+        ? [`note: --tier ${res.tier} differs from score-derived tier ${res.derivedTier} (scores ${scoresLabel(scores)}: ${res.scoreReason})`]
+        : [];
+  const whyLine = scores ? `${res.scoreFlags} --why "${res.why}"` : `--why "${res.why}"`;
   const lines = [
+    ...scoreHeader,
     `pick: ${tierText(res.agent, res.tier)}`,
     ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted, ${timeText(c)}${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}%${c.recent !== undefined ? ` (${c.recent} of last ${res.rotationWindow})` : ""}` : ""}`),
     ...(res.excluded.length ? [`  excluded: ${res.excluded.map((e) => `${e.agent} (${e.reason})`).join("; ")}`] : []),
-    `--why "${res.why}"`,
+    whyLine,
   ];
   emit(args, res, lines.join("\n"));
 }

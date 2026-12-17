@@ -21,7 +21,7 @@ Delegate only where an agent pays for its cost, through the agent-orchestrator s
 - Run only focused tests that take a few minutes at most. Report the orchestrator's gates as not run. If blocked on a full suite, build or long gate, use your run (\`node ${CLI_PATH} start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>\`) and park with \`PARKED:\` until it ends without polling or sleeping.
 - Never start an agent to wait or to run a command: make it one command task (\`start <run> <task> --agent command -- sh -c 'until <check>; do sleep 30; done; <commands>'\`). To judge after a wait, park (\`park-until -- <check>\`).
 
-Size each piece on its own: the lightest tier that does it as well as the top one. Reproducing a bug, lookups, and mechanical edits fit \`light\`; small well-specified changes, docs, and reviews of small diffs fit \`standard\`. Name the deciding factor in \`--why\`. Do quick or coupled edits yourself.
+Size each piece on its own: the lightest tier that does it as well as the top one (score scope/knowledge/ambiguity 1–3). Reproducing a bug, lookups, and mechanical edits fit \`light\`; small well-specified changes, docs, and reviews of small diffs fit \`standard\`. Name the deciding factor in \`--why\`. Do quick or coupled edits yourself.
 
 Never forward your whole task to a single agent: split it, or do it yourself. Never pass its work to a stronger model either (\`start\` refuses one), even through a script that runs \`claude -p\`: if it truly needs one, say so with \`node ${CLI_PATH} ask "<why>"\` and keep doing what you can. Use only \`start\`, never host sub-agents.
 

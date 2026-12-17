@@ -7,7 +7,7 @@ import { compact, formatElapsed, shortText, table } from "./format.mjs";
 import { listNative, mainRow } from "./native.mjs";
 import { noticeText, ownershipOf, readOnlyMark, unseenNotices } from "./ownership.mjs";
 import { reviveParked } from "./park.mjs";
-import { sharedModelEffort } from "./policy.mjs";
+import { scoresLabel, sharedModelEffort } from "./policy.mjs";
 import { listRuns, listTasks, shownName } from "./runs.mjs";
 
 export function totals(tasks) {
@@ -117,7 +117,7 @@ function whyLines(tasks) {
   const chosen = tasks.filter((t) => t.why);
   if (!chosen.length) return [];
   const width = Math.max(...chosen.map((t) => shownName(t).length));
-  return ["why:", ...chosen.map((t) => `  ${shownName(t).padEnd(width)}  ${t.agent}${t.coordinator ? " coordinator" : t.tier ? ` ${t.tier}${t.persistent ? " persistent" : ""}` : ""}: ${shortText(t.why, 110)}`)];
+  return ["why:", ...chosen.map((t) => `  ${shownName(t).padEnd(width)}  ${t.agent}${t.coordinator ? " coordinator" : t.tier ? ` ${t.tier}${t.persistent ? " persistent" : ""}` : ""}${t.scores ? ` [${scoresLabel(t.scores)}]` : ""}: ${shortText(t.why, 110)}`)];
 }
 
 function orchestratorLabel(run) {

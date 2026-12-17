@@ -119,7 +119,7 @@ prefer an agent because it is the CLI you run in, and none is the default.
   `policy.json`, user's choice): at `complex`, Codex astra takes 45%, Gemini Neon 40%, Claude Opus
   15%; at `strong`, Neon takes 60% and the others split 40% by score. Never Gemini for
   `frontier` work or `--offline` (`references/tiers.md`).
-- `$ORCH pick --type <type> --tier <tier>` applies this rule and prints the `--why`.
+- **Score each task** on `scope` (how much it touches), `knowledge` (what must be known beyond the brief), and `ambiguity` (how settled the answer is), each 1 to 3 (3×3 anchors and tier mapping: `references/tiers.md`, "Task scores"). Pass `--scope N --knowledge N --ambiguity N` to `$ORCH pick --type <type>` (applies the rule above, derives the tier without `--tier` or notes disagreement, and prints score flags beside `--why`) and to `start` (or `"scores"` in a plan).
 - **Weigh cost against complexity.** The table sets the lowest tier the task's complexity allows
   (costly or subtle mistakes need `complex`). At or above it, take the tier and agent with the lowest
   cost and time per accepted task (`$ORCH cost` and `$ORCH stats`), never a bigger model for comfort. In November
@@ -162,7 +162,7 @@ start first, dispatch them, and write the others while they run.
 ```bash
 $ORCH dispatch <run> [--follow] [--max N] [--dry-run]
 $ORCH start <run> <task-id> --agent claude|codex|gemini --tier <tier> --why "<assessment>" --brief <brief-file> \
-  [--persistent] [--read-only | --no-edit] [--timeout 2h] [-- <agent-specific relay flags>]
+  [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--persistent] [--read-only | --no-edit] [--timeout 2h] [-- <agent-specific relay flags>]
 ```
 
 **Before your first `dispatch` or `start` in a session, read `references/dispatch.md`.** Once the

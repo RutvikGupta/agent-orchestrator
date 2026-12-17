@@ -13,7 +13,7 @@ import { agoText, formatElapsed, shortText, table } from "../format.mjs";
 import { taskPullRequest, viewPullRequest } from "../github.mjs";
 import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { MAX_TASK_FILES, MAX_TASK_OWNS, SPLIT_HINT, briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
-import { POLICY_AGENTS } from "../policy.mjs";
+import { POLICY_AGENTS, scoresProblem } from "../policy.mjs";
 import { guard, launcherLabel, ownershipOf, readOnlyMark, recordChange, touchOwner } from "../ownership.mjs";
 import { delegateDepth, describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, taskLastActivity, validTask } from "../runs.mjs";
 import { die, emit, git, parseDuration, writeJson } from "../util.mjs";
@@ -277,6 +277,8 @@ function dispatchWave(args, until = null) {
       // A plan recorded before tiers were required may lack one: refuse this task, not the batch.
       const noTier = tierProblem(entry);
       if (noTier) throw new StartRefused(`${noTier}; set its tier in the plan and record it again (${CLI} plan ${run.id} FILE)`);
+      const badScores = scoresProblem(entry.scores);
+      if (badScores) throw new StartRefused(`${badScores}; fix or remove scores in the plan and record it again (${CLI} plan ${run.id} FILE)`);
       const unready = briefRefusal(run, entry);
       if (unready) throw new StartRefused(unready);
       if (started.length >= slots) {
@@ -315,6 +317,7 @@ function dispatchWave(args, until = null) {
           _: [run.dir, entry.id],
           agent: entry.agent,
           ...(entry.tier ? { tier: entry.tier } : {}),
+          ...(entry.scores ? { scope: entry.scores.scope, knowledge: entry.scores.knowledge, ambiguity: entry.scores.ambiguity } : {}),
           ...(entry.persistent ? { persistent: true } : {}),
           why: entry.why,
           brief: briefPath(run.dir, entry.brief),

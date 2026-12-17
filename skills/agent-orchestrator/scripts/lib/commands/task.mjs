@@ -11,7 +11,7 @@ import { endPark, hasActivePark } from "../park.mjs";
 import { stopResume } from "../steer.mjs";
 import { guard, ownershipOf, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
-import { COMMAND_AGENT } from "../policy.mjs";
+import { COMMAND_AGENT, scoresLabel, tierForScores } from "../policy.mjs";
 import { eventLog } from "../event-log.mjs";
 import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter, stripControlChars } from "../remote.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
@@ -136,6 +136,7 @@ export function cmdResult(args) {
     d.name || earlier.length ? `id: ${id}${d.name ? ` · name: ${d.name}` : ""}${earlier.length ? ` · earlier names: ${earlier.join(", ")}` : ""}` : null,
     `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`,
     d.why ? `why: ${d.why}` : null,
+    d.scores ? `scores: ${scoresLabel(d.scores)} (scope ${d.scores.scope}, knowledge ${d.scores.knowledge}, ambiguity ${d.scores.ambiguity}; derived ${tierForScores(d.scores)})` : null,
     `cd: ${d.cd}${d.branch ? `  [branch ${d.branch}]` : ""}`,
     `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.remote ? ` · model ${d.modelLabel}` : d.model ? ` · model ${d.model}${d.persistent ? " (persistent)" : ""}` : ""}`,
     d.legacyGemini && session ? `session: ${session}  (older Gemini conversation, start a fresh Antigravity task)` :
