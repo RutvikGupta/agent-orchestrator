@@ -8,7 +8,7 @@ import { summarizeEvents } from "./events.mjs";
 import { compact, formatElapsed } from "./format.mjs";
 import { phaseOf } from "./lifecycle.mjs";
 import { TASK_TYPES } from "./plan.mjs";
-import { POLICY_AGENTS, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores } from "./policy.mjs";
+import { COMMAND_AGENT, POLICY_AGENTS, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores } from "./policy.mjs";
 import { reportFields } from "./report.mjs";
 import { attemptAgent, describe, relayAlive } from "./runs.mjs";
 import { die, readJson, writeJson } from "./util.mjs";
@@ -134,6 +134,17 @@ function baseItem(task, results) {
     elapsedMs: durations[0], runMs: recorded.length ? recorded.reduce((sum, ms) => sum + ms, 0) : null };
 }
 
+// Scores from attempt 1, used for learning records (stats, pick, tier-evidence) so a later retry
+// with updated scores never reattributes attempt 1's outcome. Coordinators and command tasks carry
+// no scores even if started against a scored plan entry.
+function firstAttemptScores(task) {
+  if (!task || task.coordinator || task.agent === COMMAND_AGENT || attemptAgent(task, 1) === COMMAND_AGENT) return null;
+  if (task.attemptScores && typeof task.attemptScores === "object") {
+    return validScores(task.attemptScores[1]) || null;
+  }
+  return validScores(task.scores) || validScores(task.plan?.scores) || null;
+}
+
 // One record per task, with the numbers the stats groups add up.
 function taskItems(runs, policy = null) {
   const items = [];
@@ -152,7 +163,7 @@ function taskItems(runs, policy = null) {
         ?? newestFileTime(path.join(dir, "attempt-1"))
         ?? Date.parse(task.createdAt || task.startedAt || run.createdAt || "");
     }
-    const scores = validScores(task.scores) || validScores(task.plan?.scores);
+    const scores = firstAttemptScores(task);
     items.push({ ...baseItem(task, Object.values(results)), finished: !["running", "prepared"].includes(row.state),
       startedMs: Number.isFinite(startedMs) ? startedMs : 0,
       modelLabel: modelLabel(task),
@@ -433,7 +444,7 @@ function tierItem(dir, cutoff) {
     costUsd += attemptCost(agent, summary, attemptModel(task, i + 1, agent, tierPolicy(), path.join(dir, `attempt-${i + 1}`)))?.usd || 0;
     if (i === 0) firstSummary = summary;
   });
-  const scores = validScores(task.scores) || validScores(task.plan?.scores);
+  const scores = firstAttemptScores(task);
   return { settled: true, at,
     item: { ...baseItem(task, attempts.map((a) => a.result)), tokensIn, costUsd,
       first: firstAttempt(task, first.result, firstSummary, tierPolicy()),

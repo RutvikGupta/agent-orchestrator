@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseScoreFlags, scoreTierReason, scoresProblem, tierForScores } from '../scripts/lib/policy.mjs';
 import { taskStats } from '../scripts/lib/stats.mjs';
-import { fixture, readJson, writeJson } from './helpers.mjs';
+import { fixture, jsonl, readJson, writeJson } from './helpers.mjs';
 
 test('tierForScores maps every combination of scope, knowledge, and ambiguity (all 27 triples)', () => {
   const expected = {
@@ -196,25 +196,48 @@ test('start stores scores, preserves them on resume, shows them in status/result
   const plainResult = (await f.command(['result', run.id, 'plain'])).stdout;
   assert.doesNotMatch(plainResult, /^scores:/m);
 
-  // Resuming without new score flags preserves scores; passing new flags updates them.
+  // Resuming without new score flags preserves scores; passing new flags updates current task.scores
+  // while keeping attempt-1 scores in attemptScores so learning records attribute attempt 1's outcome
+  // to the original assessment (2/1/2), not the retry override (3/1/2).
   const resumed = await f.start(run, 'scored', { agent: 'codex' });
   await f.finished(run, 'scored');
   assert.deepEqual(resumed.scores, { scope: 2, knowledge: 1, ambiguity: 2 });
   const updated = await f.start(run, 'scored', { agent: 'codex', flags: ['--scope', '3', '--knowledge', '1', '--ambiguity', '2'] });
   await f.finished(run, 'scored');
   assert.deepEqual(updated.scores, { scope: 3, knowledge: 1, ambiguity: 2 });
+  assert.deepEqual(updated.attemptScores, {
+    1: { scope: 2, knowledge: 1, ambiguity: 2 },
+    2: { scope: 2, knowledge: 1, ambiguity: 2 },
+    3: { scope: 3, knowledge: 1, ambiguity: 2 },
+  });
+  // Accept on attempt 3: first-attempt miss must count under attempt 1's 2/1/2, never 3/1/2.
+  writeJson(f.taskFile(run, 'scored'), {
+    ...readJson(f.taskFile(run, 'scored')),
+    acceptedAt: '2026-01-01T00:10:00Z', acceptedAttempt: 3,
+  });
 
-  // Learning records: tier-evidence.json (via `agents`) and taskStats({ currentTierOnly: true }).tasks carry scores.
+  // An unscored attempt 1 later retried with scores keeps attempt 1 unscored in learning records.
+  const plainRetry = await f.start(run, 'plain', { agent: 'codex', flags: ['--scope', '3', '--knowledge', '1', '--ambiguity', '2'] });
+  await f.finished(run, 'plain');
+  assert.deepEqual(plainRetry.scores, { scope: 3, knowledge: 1, ambiguity: 2 });
+  assert.deepEqual(plainRetry.attemptScores, { 2: { scope: 3, knowledge: 1, ambiguity: 2 } });
+
+  // Learning records: tier-evidence.json, taskStats.tasks, and stats byScores all attribute to attempt 1.
   await f.json(['agents']);
   const evidenceCache = readJson(path.join(f.state, 'tier-evidence.json'));
   const cachedScored = evidenceCache.tasks[path.join(run.dir, 'tasks', 'scored')];
   const cachedPlain = evidenceCache.tasks[path.join(run.dir, 'tasks', 'plain')];
-  assert.deepEqual(cachedScored.item.scores, { scope: 3, knowledge: 1, ambiguity: 2 });
+  assert.deepEqual(cachedScored.item.scores, { scope: 2, knowledge: 1, ambiguity: 2 });
   assert.equal('scores' in cachedPlain.item, false);
 
   const pickStats = taskStats([run], { currentTierOnly: true });
-  assert.deepEqual(pickStats.tasks.find((item) => item.tier === 'strong').scores, { scope: 3, knowledge: 1, ambiguity: 2 });
+  assert.deepEqual(pickStats.tasks.find((item) => item.tier === 'strong').scores, { scope: 2, knowledge: 1, ambiguity: 2 });
   assert.equal('scores' in pickStats.tasks.find((item) => item.tier === 'standard'), false);
+
+  const runStats = await f.json(['stats', run.id]);
+  assert.deepEqual(runStats.byScores, [
+    { scores: '2/1/2', scope: 2, knowledge: 1, ambiguity: 2, derivedTier: 'strong', finished: 1, accepted: 1, firstAttemptAccepted: 0, firstAttemptAcceptance: 0, failed: 0 },
+  ]);
 });
 
 test('plan --check validates scores and dispatch passes them through to start', async (t) => {
@@ -349,4 +372,112 @@ test('stats prints "By task scores" only when finished scored tasks exist and co
   assert.match(statsText, /1\/1\/1\s+light\s+1\s+1\/1\s+100%/);
   assert.match(statsText, /2\/1\/2\s+strong\s+3\s+1\/2\s+50%/);
   assert.match(statsText, /3\/1\/3\s+frontier\s+1\s+0\/0\s+-/);
+});
+
+
+function claudeLauncher(f, run, sessionId) {
+  const env = f.launchingSession(run, sessionId, 'claude');
+  jsonl(path.join(f.claude, 'projects', 'fixture-proj', `${sessionId}.jsonl`), [{
+    type: 'assistant', timestamp: new Date().toISOString(),
+    message: { id: `msg-${sessionId}`, model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] },
+  }]);
+  return env;
+}
+
+test('manual coordinator and command starts against scored plan entries do not inherit, display, or aggregate plan scores', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('no-inherit-scores');
+  const env = claudeLauncher(f, run, 'coord-session-scores');
+  const planFile = path.join(f.root, 'scored-plan.json');
+  writeJson(planFile, {
+    goal: 'Test coordinator and command score exclusion',
+    tasks: [
+      {
+        id: 'coord-entry', goal: 'Build coord-entry', type: 'implement', owns: ['src/a'], dependsOn: [],
+        agent: 'codex', tier: 'strong', why: 'Planned entry', checkpoint: 'First test',
+        scores: { scope: 2, knowledge: 1, ambiguity: 2 }, brief: f.brief('coord-entry'),
+      },
+      {
+        id: 'cmd-entry', goal: 'Build cmd-entry', type: 'implement', owns: ['src/b'], dependsOn: [],
+        agent: 'codex', tier: 'strong', why: 'Planned entry', checkpoint: 'First test',
+        scores: { scope: 2, knowledge: 1, ambiguity: 2 }, brief: f.brief('cmd-entry'),
+      },
+    ],
+  });
+  await f.command(['plan', run.id, planFile], { env });
+
+  // Manually start the scored plan entries as a coordinator and as a command task.
+  const coord = await f.json([
+    'start', run.id, 'coord-entry', '--coordinator', '--why', 'Coordinates instead', '--brief', f.brief('coord-entry'),
+  ], { env });
+  await f.finished(run, 'coord-entry');
+  const cmd = await f.json([
+    'start', run.id, 'cmd-entry', '--agent', 'command', '--why', 'Runs fixed command', '--', process.execPath, '-e', '',
+  ], { env });
+  await f.finished(run, 'cmd-entry');
+
+  // Neither task record inherits scores or attemptScores.
+  assert.equal('scores' in coord, false);
+  assert.equal('attemptScores' in coord, false);
+  assert.equal('scores' in readJson(f.taskFile(run, 'coord-entry')), false);
+  assert.equal('attemptScores' in readJson(f.taskFile(run, 'coord-entry')), false);
+  assert.equal('scores' in cmd, false);
+  assert.equal('attemptScores' in cmd, false);
+  assert.equal('scores' in readJson(f.taskFile(run, 'cmd-entry')), false);
+
+  // Neither status nor result displays the plan's scores for coordinator or command tasks.
+  const statusOut = (await f.command(['status', run.id], { env })).stdout;
+  assert.doesNotMatch(statusOut, /\[2\/1\/2\]/);
+  const statusJson = await f.json(['status', run.id], { env });
+  for (const id of ['coord-entry', 'cmd-entry']) {
+    assert.equal('scores' in statusJson.tasks.find((r) => r.id === id), false, `status --json ${id}`);
+    const resOut = (await f.command(['result', run.id, id], { env })).stdout;
+    assert.doesNotMatch(resOut, /^scores:/m, `result ${id}`);
+    const resJson = await f.json(['result', run.id, id], { env });
+    assert.equal('scores' in resJson, false, `result --json ${id}`);
+  }
+
+  // Neither task enters stats "By task scores" or tier-evidence.json score records.
+  const statsOut = (await f.command(['stats', run.id], { env })).stdout;
+  const statsJson = await f.json(['stats', run.id], { env });
+  assert.doesNotMatch(statsOut, /By task scores/);
+  assert.equal('byScores' in statsJson, false);
+  await f.json(['agents'], { env });
+  const cache = readJson(path.join(f.state, 'tier-evidence.json'));
+  assert.equal(cache.tasks[path.join(run.dir, 'tasks', 'coord-entry')].item, null);
+});
+
+test('unscored pick usage error and coordinator resume error preserve exact original stderr', async (t) => {
+  const f = await fixture(t);
+
+  // Unscored `pick` positional-arg usage error stays byte-for-byte identical.
+  const unscoredPick = await f.command(['pick', 'implement', '--tier', 'strong'], { code: 2 });
+  assert.equal(
+    unscoredPick.stderr,
+    'orch: usage: pick --type TYPE --tier TIER [--needs web|offline] [--since DUR] [--prefer capability|cost] [--json]\n',
+  );
+
+  // Scored `pick` positional-arg usage error includes score flags.
+  const scoredPick = await f.command(['pick', 'implement', '--scope', '2', '--knowledge', '1', '--ambiguity', '2'], { code: 2 });
+  assert.match(scoredPick.stderr, /--scope 1\|2\|3 --knowledge 1\|2\|3 --ambiguity 1\|2\|3/);
+
+  // Existing coordinator resumed with --tier (no score flags) preserves exact original stderr.
+  const run = await f.newRun('coord-resume-stderr');
+  const env = claudeLauncher(f, run, 'coord-session-stderr');
+  await f.json(['start', run.id, 'coord', '--coordinator', '--why', 'Coordinates', '--brief', f.brief('coord')], { env });
+  await f.finished(run, 'coord');
+
+  const tierResume = await f.command([
+    'start', run.id, 'coord', '--tier', 'strong', '--why', 'Resume', '--brief', f.brief('coord-2'),
+  ], { code: 2, env });
+  assert.equal(
+    tierResume.stderr,
+    'orch: task coord is a coordinator and follows the main session\'s model; omit --tier, --model and --effort\n',
+  );
+
+  // Resuming an existing coordinator with score flags is still refused with exit 2.
+  const scoreResume = await f.command([
+    'start', run.id, 'coord', '--scope', '2', '--knowledge', '1', '--ambiguity', '2', '--why', 'Resume', '--brief', f.brief('coord-3'),
+  ], { code: 2, env });
+  assert.match(scoreResume.stderr, /task coord is a coordinator.*omit score flags/);
 });

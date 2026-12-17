@@ -1110,7 +1110,7 @@ export function describe(run, task, status = taskStatus(task)) {
   // A coordinator whose launcher took its job back (`takeover`) has ended for good.
   if (task.takenOver) now = `taken over by ${stopperText(task.takenOver.by) || "its launcher"} at ${task.takenOver.at}`;
 
-  const scores = validScores(task.scores) || validScores(task.plan?.scores);
+  const scores = task.coordinator || command ? null : (validScores(task.scores) || validScores(task.plan?.scores));
   const row = {
     id: task.id,
     // The name `rename` gave the task, which views show in place of its id, and every name it had,

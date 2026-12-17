@@ -2,7 +2,7 @@
 // and model"), and print a ready `--why` line.
 import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
-import { codingFirstFor, loadPolicy, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierForScores, tierText, validScores } from "../policy.mjs";
+import { SCORE_NAMES, codingFirstFor, loadPolicy, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierForScores, tierText, validScores } from "../policy.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { listRuns } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
@@ -317,7 +317,12 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
 }
 
 export function cmdPick(args) {
-  if (args._.length) die("usage: pick --type TYPE [--tier TIER] [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--needs web|offline] [--since DUR] [--prefer capability|cost] [--json]", 2);
+  const hasScoreFlags = SCORE_NAMES.some((k) => args[k] !== undefined && args[k] !== null);
+  if (args._.length) {
+    die(hasScoreFlags
+      ? "usage: pick --type TYPE [--tier TIER] [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--needs web|offline] [--since DUR] [--prefer capability|cost] [--json]"
+      : "usage: pick --type TYPE --tier TIER [--needs web|offline] [--since DUR] [--prefer capability|cost] [--json]", 2);
+  }
   if (!args.type) die("--type is required (e.g. implement, debug, review, research)", 2);
   // --prefer overrides policy.json's `prefer` for this call.
   if (args.prefer !== undefined && !["capability", "cost"].includes(args.prefer)) die('--prefer must be "capability" or "cost"', 2);

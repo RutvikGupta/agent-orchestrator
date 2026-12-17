@@ -253,7 +253,7 @@ function planChecks(run, id, args, previous, { note = false } = {}) {
     if (badType) {
       refuse(`cannot start ${id}: ${badType}; replace or remove it in the plan and record it again`);
     }
-    const badScores = entry && scoresProblem(entry.scores);
+    const badScores = !args.coordinator && args.agent !== COMMAND_AGENT && entry && scoresProblem(entry.scores);
     if (badScores) {
       refuse(`cannot start ${id}: ${badScores}; fix or remove scores in the plan and record it again`);
     }
@@ -317,7 +317,8 @@ function prepareStart(args, extra = {}) {
     if (DEPTH > 0 || COORDINATOR) refuse("only a main session (depth 0) may start or resume a coordinator", 2);
     if (args.persistent) refuse(persistentRefusal("coordinator", null, loadPolicy(), "a coordinator"), 2);
     if (args.agent !== undefined && args.agent !== "claude") refuse(`task ${id} is a coordinator and cannot switch to --agent ${args.agent}`, 2);
-    if (args.tier !== undefined || hasModelOverride || hasScoreFlags) refuse(`task ${id} is a coordinator and follows the main session's model; omit --tier, --model, --effort and score flags`, 2);
+    if (args.tier !== undefined || hasModelOverride) refuse(`task ${id} is a coordinator and follows the main session's model; omit --tier, --model and --effort`, 2);
+    if (hasScoreFlags) refuse(`task ${id} is a coordinator and follows the main session's model; omit score flags (--scope, --knowledge, --ambiguity)`, 2);
   }
   const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
   // One coordinator at a time takes a run's tasks (finish-notice.mjs, parentOf): --force does not
@@ -622,7 +623,13 @@ function prepareStart(args, extra = {}) {
       ...(prev.attempt && prev.effort !== undefined ? { [prev.attempt]: prev.effort ?? null } : {}),
       ...(prev.attemptEfforts || {}),
     } : null;
-    const scores = parsedScores.scores || validScores(prev.scores) || validScores(fields.plan?.scores) || null;
+    const scores = isCoordinator ? null : (parsedScores.scores || validScores(prev.scores) || validScores(fields.plan?.scores) || null);
+    const priorAttemptScores = !isCoordinator
+      ? (prev.attemptScores || (prev.attempt === 1 && validScores(prev.scores) ? { 1: validScores(prev.scores) } : null))
+      : null;
+    const attemptScores = !isCoordinator && (priorAttemptScores || scores)
+      ? { ...(priorAttemptScores || {}), ...(scores ? { [attempt]: scores } : {}) }
+      : null;
     const task = {
       ...prev,
       ...(isCoordinator ? { coordinator: true } : {}),
@@ -632,6 +639,7 @@ function prepareStart(args, extra = {}) {
       ...(key === "gemini" ? { firstAntigravityAttempt: prev.firstAntigravityAttempt ?? attempt } : {}),
       tier,
       ...(scores ? { scores } : {}),
+      ...(attemptScores ? { attemptScores } : {}),
       model: launchModel,
       effort: launchEffort,
       ...(persistent ? { persistent: true } : prev.persistent ? { persistent: false } : {}),
@@ -1020,6 +1028,7 @@ function startCommand(run, id, args, extra) {
     ...prev,
     agent: COMMAND_AGENT,
     tier: null,
+    scores: undefined,
     model: null,
     effort: null,
     why,
