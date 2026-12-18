@@ -13,10 +13,11 @@
 // and the id of the inbox message that answered it (recordAnswers). Both files are only ever
 // appended to; readQuestions joins them by question id.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CLAUDE_PROJECTS, CLI_PATH, RUNS_DIR, napBudgetMs } from "./config.mjs";
+import { awakeSinceMs } from "./awake-clock.mjs";
+import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, HOME, RUNS_DIR, napBudgetMs, unreadAfterMs } from "./config.mjs";
 import { heldBy } from "./steer.mjs";
 
 export const INBOX_FILE = "inbox.jsonl";
@@ -243,30 +244,36 @@ export function markRead(dir, ids, { attempt = null } = {}) {
   fs.appendFileSync(path.join(dir, READ_FILE), ids.map((id) => `${JSON.stringify({ id, time, ...at })}\n`).join(""));
 }
 
-// The agents that read their inbox only by running `inbox`: Codex runs hooks only once the user
-// trusts them, and Gemini (Antigravity's `agy` CLI) has no orch-inbox hook. Claude gets the hook.
-export const POLLING_AGENTS = new Set(["codex", "gemini"]);
+// How long an unread message sent at ISO timestamp `isoTime` has waited, excluding detected
+// machine sleep where the OS reports it (awake-clock.mjs).
+export function unreadAgeMs(isoTime, now = Date.now(), sleepWindow = undefined) {
+  const sentMs = Date.parse(isoTime);
+  if (!Number.isFinite(sentMs)) return 0;
+  return sleepWindow === undefined ? awakeSinceMs(sentMs, now) : awakeSinceMs(sentMs, now, sleepWindow);
+}
 
 // Text appended to every brief after the decisions note, telling the agent how to read its inbox.
-// Codex and Gemini poll; Claude gets the hook, and polls at gate runs in case the hook is not
-// registered.
+// Claude and Gemini get per-run hooks from their relays (PostToolUse / PreInvocation); Codex runs
+// PostToolUse when its user-level hooks.json is registered and trusted. Every brief also names the
+// `inbox` command as a fallback.
 export function inboxNote(run, id, agent, { readOnly = false, shell = true, canWriteState = true } = {}) {
   const heading = `\n---\n\n${INBOX_HEADING}\n\nYour orchestrator or the user may send messages while you work.`;
   if (!canWriteState) {
     const how = shell
-      ? `After each gate and at least every 10 commands, run \`node ${CLI_PATH} inbox ${run.id} ${id}\` and follow new messages. Ignore repeats. Check immediately after an unexpected exit code 143 (SIGTERM). Keep long commands in the background, track their PIDs and stop them before finishing. Use \`node ${CLI_PATH} nap <duration>\` for short waits. Never loop or wait longer than a few minutes.`
+      ? `After each gate and at least every 10 tool calls (reads, edits, or commands), run \`node ${CLI_PATH} inbox ${run.id} ${id}\` and follow new messages. Ignore repeats. Check immediately after an unexpected exit code 143 (SIGTERM). Keep long commands in the background, track their PIDs and stop them before finishing. Use \`node ${CLI_PATH} nap <duration>\` for short waits. Never loop or wait longer than a few minutes.`
       : "Messages may appear as context after a tool call.";
     return `${heading} ${how} Answer each user message first in one or two sentences starting with \`${REPLY_PREFIX}\`.\n`;
   }
   const command = `\`node ${CLI_PATH} inbox ${run.id} ${id} --ack\``;
-  const polls = POLLING_AGENTS.has(agent);
-  const background = polls
-    ? (readOnly ? "" : "send its output to a file, ") + "start it with `&`, note its PID, and stop it before you finish"
-    : "the Bash tool's `run_in_background: true`";
-  const how =
-    polls
-      ? `After each gate run, and at least every 10 commands, run ${command} and follow any new message.`
-      : `They may appear as context after a tool call. At each gate run, also run ${command} and follow any new message.`;
+  const claude = agent === "claude";
+  const background = claude
+    ? "the Bash tool's `run_in_background: true`"
+    : (readOnly ? "" : "send its output to a file, ") + "start it with `&`, note its PID, and stop it before you finish";
+  const how = claude
+    ? `They may appear as context after a tool call. At each gate run, also run ${command} and follow any new message.`
+    : agent === "gemini"
+      ? `They may appear as a system message before your next step. At each gate run, also run ${command} and follow any new message.`
+      : `They may appear as context after a tool call; otherwise after each gate run, and at least every 10 tool calls (reads, edits, or commands), run ${command} and follow any new message.`;
   return `${heading} ${how} Answer each message from the user, in one or two sentences, with \`node ${CLI_PATH} reply ${run.id} ${id} "<your answer>"\` before you carry on.
 
 Stay reachable, so a message from the user is handled before the work in hand:
@@ -308,16 +315,191 @@ function memoText(file) {
   return text;
 }
 
-// Whether the orch-inbox hook is registered for Claude, and whether an attempt's brief has the inbox
-// note (an attempt started before messages existed has none, so it never runs `inbox`).
+// Whether the orch-inbox hook is registered in Claude's user settings, and whether an attempt's
+// brief has the inbox note (an attempt started before messages existed has none).
 export const inboxHookRegistered = () => memoText(CLAUDE_SETTINGS).includes("orch-inbox.mjs");
 export const briefNoted = (outDir) => memoText(path.join(outDir || "", "orch-brief.md")).includes(INBOX_HEADING);
+
+function agyHooksHasInbox(file) {
+  const raw = memoText(file);
+  if (!raw.includes("orch-inbox.mjs")) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    return Object.values(parsed).some((hook) =>
+      hook && typeof hook === "object" && hook.enabled !== false && Array.isArray(hook.PreInvocation)
+      && hook.PreInvocation.some((h) => typeof h?.command === "string" && h.command.includes("orch-inbox.mjs")),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function workspaceAgyHook(startDir) {
+  if (!startDir) return false;
+  let dir = path.resolve(startDir);
+  for (let depth = 0; depth < 20; depth++) {
+    if (agyHooksHasInbox(path.join(dir, ".agents", "hooks.json"))) return true;
+    if (fs.existsSync(path.join(dir, ".git"))) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return false;
+}
+
+function sortJson(value) {
+  if (Array.isArray(value)) return value.map(sortJson);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = sortJson(value[key]);
+    return out;
+  }
+  return value;
+}
+
+// Codex's trust fingerprint for a PostToolUse command hook (`codex-rs/hooks/src/engine/discovery.rs`
+// `hook_hash` + `codex-rs/config/src/fingerprint.rs` `version_for_toml`).
+export function codexHookHash(group, handler) {
+  const command = process.platform === "win32" && typeof (handler?.commandWindows ?? handler?.command_windows) === "string"
+    ? (handler.commandWindows ?? handler.command_windows)
+    : handler?.command;
+  const timeout = typeof handler?.timeout === "number" && Number.isInteger(handler.timeout) ? Math.max(1, handler.timeout) : 600;
+  const normHandler = {
+    type: "command",
+    command,
+    timeout,
+    async: Boolean(handler?.async),
+    ...(typeof handler?.statusMessage === "string" ? { statusMessage: handler.statusMessage } : {}),
+    ...(handler?.onFailure != null ? { onFailure: handler.onFailure } : {}),
+    ...(handler?.includeWorkspaceRoots ? { includeWorkspaceRoots: true } : {}),
+    ...(typeof handler?.additionalContextLimit === "number" && Number.isInteger(handler.additionalContextLimit) && handler.additionalContextLimit !== 2500
+      ? { additionalContextLimit: handler.additionalContextLimit }
+      : {}),
+  };
+  const identity = {
+    event_name: "post_tool_use",
+    ...(typeof group?.matcher === "string" && group.matcher.length ? { matcher: group.matcher } : {}),
+    hooks: [normHandler],
+  };
+  return `sha256:${createHash("sha256").update(JSON.stringify(sortJson(identity))).digest("hex")}`;
+}
+
+function codexCleanEnvMissing(argv) {
+  if (!Array.isArray(argv) || !argv.includes("--clean-env")) return [];
+  const kept = new Set();
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--keep-env" && i + 1 < argv.length) kept.add(argv[++i]);
+    else if (argv[i].startsWith("--keep-env=")) kept.add(argv[i].slice("--keep-env=".length));
+  }
+  // HOME survives --clean-env. Keep the override that selects STATE_ROOT, if any.
+  const needed = ["AGENT_ORCH_RUN", "AGENT_ORCH_TASK"];
+  if (process.env.AGENT_ORCH_HOME) needed.push("AGENT_ORCH_HOME");
+  else if (process.env.XDG_STATE_HOME) needed.push("XDG_STATE_HOME");
+  return needed.filter((name) => !kept.has(name));
+}
+
+function tomlSectionBody(configText, header) {
+  const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`^[ \\t]*${escaped}[ \\t]*(?:#[^\\r\\n]*)?(?:\\r?\\n|$)`, "m").exec(configText);
+  if (!match) return null;
+  const tail = configText.slice(match.index + match[0].length);
+  const nextHeader = tail.search(/^[ \t]*\[/m);
+  return nextHeader < 0 ? tail : tail.slice(0, nextHeader);
+}
+
+// Whether Codex has an enabled, trusted PostToolUse orch-inbox hook in $CODEX_HOME/hooks.json +
+// $CODEX_HOME/config.toml whose trusted_hash matches the current hook definition (unless the task
+// runs with --ignore-user-config or --clean-env stripping the task's identity variables).
+function codexInboxHook(task) {
+  if (Array.isArray(task?.argv) && task.argv.includes("--ignore-user-config")) return { active: false, via: "ignored" };
+  const missingEnv = codexCleanEnvMissing(task?.argv);
+  if (missingEnv.length) return { active: false, via: "clean-env", missing: missingEnv };
+  const hooksFile = path.join(CODEX_HOME, "hooks.json");
+  const raw = memoText(hooksFile);
+  if (!raw.includes("orch-inbox.mjs")) return { active: false, via: null };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { active: false, via: null };
+  }
+  const groups = Array.isArray(parsed?.hooks?.PostToolUse) ? parsed.hooks.PostToolUse : [];
+  const matches = [];
+  for (let g = 0; g < groups.length; g++) {
+    const group = groups[g];
+    if (group?.matcher && !["*", ".*"].includes(String(group.matcher))) continue;
+    const handlers = Array.isArray(group?.hooks) ? group.hooks : [];
+    for (let h = 0; h < handlers.length; h++) {
+      const handler = handlers[h];
+      if (handler?.type !== "command" || handler.async) continue;
+      const cmd = process.platform === "win32" && typeof (handler.commandWindows ?? handler.command_windows) === "string"
+        ? (handler.commandWindows ?? handler.command_windows)
+        : handler.command;
+      if (typeof cmd === "string" && cmd.trim() && cmd.includes("orch-inbox.mjs")) {
+        matches.push({ g, h, expectedHash: codexHookHash(group, handler) });
+      }
+    }
+  }
+  if (!matches.length) return { active: false, via: null };
+  const configText = memoText(path.join(CODEX_HOME, "config.toml"));
+  const paths = [hooksFile];
+  try {
+    const real = fs.realpathSync(hooksFile);
+    if (real !== hooksFile) paths.push(real);
+  } catch {}
+  let sawDisabled = false;
+  let sawModified = false;
+  for (const { g, h, expectedHash } of matches) {
+    for (const p of paths) {
+      const body = tomlSectionBody(configText, `[hooks.state.${JSON.stringify(`${p}:post_tool_use:${g}:${h}`)}]`);
+      if (body === null) continue;
+      if (/^[ \t]*enabled[ \t]*=[ \t]*false[ \t]*(?:#[^\r\n]*)?$/m.test(body)) {
+        sawDisabled = true;
+        continue;
+      }
+      const hash = /^[ \t]*trusted_hash[ \t]*=[ \t]*"([^"]+)"[ \t]*(?:#[^\r\n]*)?$/m.exec(body)?.[1] || null;
+      if (hash === expectedHash) return { active: true, via: "trusted" };
+      if (hash !== null) sawModified = true;
+    }
+  }
+  if (sawDisabled) return { active: false, via: "disabled" };
+  if (sawModified) return { active: false, via: "modified" };
+  return { active: false, via: "untrusted" };
+}
+
+// Whether an automatic orch-inbox hook is active for this running attempt of `task`, and via which
+// configuration: { active, via }.
+export function inboxHookFor(task, run = null) {
+  if (task?.agent === "claude") {
+    if (task.outDir && memoText(path.join(task.outDir, "profile.json")).includes("orch-inbox.mjs")) return { active: true, via: "relay" };
+    if (inboxHookRegistered()) return { active: true, via: "settings" };
+    return { active: false, via: null };
+  }
+  if (task?.agent === "gemini") {
+    if (task.outDir && agyHooksHasInbox(path.join(task.outDir, ".agy-hooks", ".agents", "hooks.json"))) return { active: true, via: "relay" };
+    if (agyHooksHasInbox(path.join(HOME, ".gemini", "config", "hooks.json"))) return { active: true, via: "global" };
+    if (workspaceAgyHook(task.cd || run?.repo)) return { active: true, via: "workspace" };
+    return { active: false, via: null };
+  }
+  if (task?.agent === "codex") return codexInboxHook(task);
+  return { active: false, via: null };
+}
+
+export const UNCONFIRMED = "delivery unconfirmed (this task cannot acknowledge)";
+
+// Codex's read-only shell is always sandboxed. Gemini can still run inbox with
+// write access to state unless its terminal sandbox was explicitly enabled.
+export function cannotAcknowledge(task, hook) {
+  return task.readOnly && !hook.active && (task.agent === "codex" || task.sandboxed);
+}
 
 // When a task's agent reads the messages waiting for it, from its describe() row: { how, text } and,
 // where an interrupt delivers them now, `steer`, the command that does. `how` is `parked`,
 // `resuming` (an interrupt is resuming its session), `not-running`, `never`, `idle` (it ended its
 // turn and waits on a background command of its own), `shell` (in a foreground shell command),
-// `tool-call` (the orch-inbox hook adds them after its next tool call) or `inbox` (it runs `inbox`).
+// `tool-call` (an active orch-inbox hook delivers them on the next tool/model step) or `inbox` (no
+// hook active; depends on the agent running `inbox`), or `unconfirmed` (no way to record a read).
 export function readsWhen(run, task, row) {
   const steer = `node ${CLI_PATH} steer ${run.id} ${task.id}`;
   const quoted = (command) => `\`${String(command).replace(/\s+/g, " ").trim().slice(0, 80)}\``;
@@ -325,6 +507,8 @@ export function readsWhen(run, task, row) {
   if (row.interrupting) return { how: "resuming", text: "An interrupt is resuming its session with them now." };
   if (row.state !== "running") return { how: "not-running", text: "It is not running: they reach it only in the brief that resumes it." };
   if (task.agent === "command") return { how: "never", text: "A command task has no agent to read them." };
+  const hook = inboxHookFor(task, run);
+  if (cannotAcknowledge(task, hook)) return { how: "unconfirmed", text: UNCONFIRMED };
   // A publishing command is never stopped part-way, so an interrupt waits for it as the message
   // does: say so, and offer no interrupt that would be refused.
   const held = row.idle || row.shell ? heldBy(task) : null;
@@ -336,18 +520,28 @@ export function readsWhen(run, task, row) {
     return { how: "idle", text: `It ended its turn and waits on its own ${on}: it will not read them until that ends.${now}`, ...offer };
   }
   const resume = "stop it and resume it with a delta brief instead";
-  const noted = briefNoted(task.outDir);
-  if (POLLING_AGENTS.has(task.agent)) {
-    if (!noted) return { how: "never", text: `Its brief has no inbox note, so it will not read them; ${resume}.` };
-    return { how: "inbox", text: `It reads them the next time it runs \`inbox\`: after each gate run, and at least every 10 commands.${row.shell ? ` It is in the shell command ${quoted(row.shell)} now${held ? `.${waits}` : "; interrupt it to deliver them now."}` : ""}`, ...(row.shell ? offer : {}) };
-  }
-  if (inboxHookRegistered()) {
+  if (hook.active) {
     if (row.shell) return { how: "shell", text: `It reads them when its current shell command ends (${quoted(row.shell)}).${now}`, ...offer };
-    return { how: "tool-call", text: "It reads them after its next tool call." };
+    return { how: "tool-call", text: task.agent === "gemini" ? "It reads them before its next model call." : "It reads them after its next tool call." };
   }
-  if (task.readOnly) return { how: "never", text: `The orch-inbox hook is not registered, and a read-only agent has no shell to run \`inbox\`, so it will not read them; ${resume}.` };
-  if (!noted) return { how: "never", text: `The orch-inbox hook is not registered, and its brief has no inbox note, so it will not read them; ${resume}.` };
-  return { how: "inbox", text: "The orch-inbox hook is not registered, so it reads them the next time it runs `inbox`, at its next gate run." };
+  const noted = briefNoted(task.outDir);
+  if (task.agent === "claude" && task.readOnly) return { how: "never", text: `The orch-inbox hook is not registered, and a read-only agent has no shell to run \`inbox\`, so it will not read them; ${resume}.` };
+  if (!noted) {
+    const prefix = task.agent === "claude" ? "The orch-inbox hook is not registered, and its" : "No orch-inbox hook is active, and its";
+    return { how: "never", text: `${prefix} brief has no inbox note, so it will not read them; ${resume}.` };
+  }
+  const noHook = task.agent === "claude"
+    ? "The orch-inbox hook is not registered, so it reads them only if it runs `inbox` on its own (not guaranteed)."
+    : task.agent === "codex"
+      ? hook.via === "clean-env"
+        ? `This Codex task runs with --clean-env without keeping ${hook.missing.join(", ")}, so the orch-inbox hook cannot identify it; it reads them only if it runs \`inbox\` on its own (not guaranteed).`
+        : "No trusted orch-inbox hook is active, so it reads them only if it runs `inbox` on its own (not guaranteed)."
+      : "No orch-inbox hook is active, so it reads them only if it runs `inbox` on its own (not guaranteed).";
+  return {
+    how: "inbox",
+    text: `${noHook}${row.shell ? ` It is in the shell command ${quoted(row.shell)} now${held ? `.${waits}` : "; interrupt it to deliver them now."}` : ""}`,
+    ...(row.shell ? offer : {}),
+  };
 }
 
 // Who sent a message, as the dashboard's queue names it: "you" (the user, from the dashboard), the
@@ -418,14 +612,30 @@ export function inboxFields(run, task, row, { ended = () => false } = {}) {
   if (!sent) return question;
   const unread = messages.filter((m) => !m.read);
   const replies = readReplies(dir);
+  const delivery = unread.length ? readsWhen(run, task, row) : null;
+  const threshold = row.state === "running" && row.phase !== "parked" && task.agent !== "command"
+    && delivery?.how !== "unconfirmed" ? unreadAfterMs() : 0;
+  const now = Date.now();
+  const overdue = threshold > 0 && unread.length
+    ? unread
+        .map((m) => ({
+          id: m.id,
+          time: m.time,
+          ms: unreadAgeMs(m.time, now),
+          text: String(m.body ?? m.text).slice(0, 300),
+          from: m.from === "user" ? "user" : fromAgent(m) ? m.from : "orchestrator",
+        }))
+        .filter((m) => m.ms > threshold)
+    : [];
   return {
     ...question,
+    ...(overdue.length ? { unreadWaiting: { id: overdue[0].id, time: overdue[0].time, ms: overdue[0].ms, count: overdue.length, messages: overdue } } : {}),
     inbox: {
       unread: unread.length,
       read: messages.length - unread.length,
       lastSentAt: messages.at(-1)?.time || null,
       unreadMessages: unread.map((m) => ({ id: m.id, time: m.time, text: String(m.body ?? m.text).slice(0, 2000), from: m.from === "user" ? "user" : fromAgent(m) ? m.from : "orchestrator", sender: senderName(run, m), ...(m.images?.length ? { images: m.images.length } : {}) })),
-      ...(unread.length ? { delivery: readsWhen(run, task, row) } : {}),
+      ...(delivery ? { delivery } : {}),
       // The latest messages for the dashboard's details panel, oldest first.
       messages: messages.slice(-20).map((m) => {
         const answers = replies.filter((r) => r.to === m.id).map((r) => ({ time: r.time, text: r.text.slice(0, 2000) }));

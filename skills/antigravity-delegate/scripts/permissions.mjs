@@ -96,7 +96,7 @@ function savedPermissions() {
   }
 }
 
-export function settings(opts, root) {
+export function settings(opts, root, { hookDir = null } = {}) {
   const saved = savedPermissions();
   const sandbox = opts.sandbox === "enabled";
   const deny = new Set([...(saved.deny || []), ...opts.deny]);
@@ -116,6 +116,22 @@ export function settings(opts, root) {
   if (!opts.allow.includes("execute_url(*)")) deny.add("execute_url(*)");
   if (opts.readOnly) deny.add("write_file(*)");
   if (opts.noEdit && root) deny.add(`write_file(${root})`);
+  if (hookDir) {
+    const targets = new Set([hookDir]);
+    try { targets.add(fs.realpathSync(hookDir)); } catch {}
+    for (const target of targets) {
+      deny.add(`write_file(${target})`);
+      const esc = target.replace(/[*+?^${}()|[\]\\]/g, "\\$&").replaceAll(".", "[.]");
+      for (const rule of [
+        `command(regex:rm ${esc}(?:/.*)?)`,
+        `command(regex:rm -.+ ${esc}(?:/.*)?)`,
+        `command(regex:mv ${esc}(?:/.*)?)`,
+        `command(regex:mv -.+ ${esc}(?:/.*)?)`,
+        `command(regex:tee ${esc}/.*)`,
+        `command(regex:tee -a ${esc}/.*)`,
+      ]) deny.add(rule);
+    }
+  }
   if (sandbox) {
     deny.add("unsandboxed(*)");
     deny.add("mcp(*)");
