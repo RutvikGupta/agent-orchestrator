@@ -276,7 +276,7 @@ test('an accepted task, a read-only task and a task outside the plan need nothin
   await f.command(['result', run.id, 'impl'], { env: OWNER });
   await f.command(['result', run.id, 'reader'], { env: OWNER });
   assert.equal(await blocked(f), null, 'no plan lists them, so reading is the end of it');
-  await f.command(['accept', run.id, 'impl', '--note', 'checked'], { env: OWNER });
+  await f.command(['accept', run.id, 'impl', '--note', 'checked', '--unverified', 'test fixture'], { env: OWNER });
   assert.equal(await blocked(f), null);
 });
 

@@ -188,9 +188,9 @@ for (const action of ['result', 'accept', 'integrate', 'cleanup']) {
     const wt = await f.json(['worktree', run.id, 'worker', '--no-prep']);
     await f.start(run, 'worker'); await f.finished(run, 'worker');
     const other = await f.start(run, 'other', { config: { hold: true } }); await f.ready(other); scope.add(other.pid);
-    if (action === 'integrate') await f.command(['accept', run.id, 'worker'], { env: { AGENT_ORCH_RECLAIM: 'off' } });
+    if (action === 'integrate') await f.command(['accept', run.id, 'worker', '--unverified', 'test fixture'], { env: { AGENT_ORCH_RECLAIM: 'off' } });
     const proc = await daemon(t, f, scope, wt.path);
-    await f.command([action, run.id, ...(action === 'cleanup' ? [] : ['worker'])], { env: scope.env });
+    await f.command([action, run.id, ...(action === 'cleanup' ? [] : ['worker']), ...(action === 'accept' ? ['--unverified', 'test fixture'] : [])], { env: scope.env });
     await eventually(() => proc.exitCode !== null || proc.signalCode !== null, `${action} did not reclaim the daemon`);
     assert.equal((await f.json(['status', run.id])).tasks.find((r) => r.id === 'other').state, 'running');
   });

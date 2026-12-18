@@ -104,8 +104,8 @@ as a message.
    that higher branch (or a resume of its author), not to the agent on a lower one.
 5. **Start it now as an agent task.** Do not queue independent work behind yourself, a running
    agent, a review, a test run, or a pending merge, because a main session's queue is the slowest
-   path. "After X lands" applies only when the work truly needs X's result (a shared file can use a
-   separate worktree and resolve overlap at merge).
+   path. "After X lands" applies only when the work truly needs X's result or edits the same files
+   (`dependsOn` serializes overlapping `owns`, which `plan`, `dispatch` and `start` enforce).
 
 ## Tiers in the plan
 

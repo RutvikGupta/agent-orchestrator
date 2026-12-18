@@ -446,7 +446,7 @@ test("denials show in status/result, stop-dead becomes failed (not hanging/compl
   // Stats with no auto tasks omits byAuto and the auto mode heading.
   const plain = await f.start(run, "plain", { agent: "claude", flags: ["--tier", "light"] });
   await f.finished(run, "plain");
-  await f.command(["accept", run.id, "plain", "--note", "ok"]);
+  await f.command(["accept", run.id, "plain", "--note", "ok", "--unverified", "test fixture"]);
   const statsBefore = await f.command(["stats"]);
   assert.doesNotMatch(statsBefore.stdout, /Claude auto mode/);
   const statsBeforeJson = await f.json(["stats"]);
@@ -479,7 +479,7 @@ test("denials show in status/result, stop-dead becomes failed (not hanging/compl
   assert.equal(rec1.auto, true);
   assert.equal(rec1.permissionDenials, 1);
   assert.equal(rec1.attemptPermissionDenials["1"], 1);
-  await f.command(["accept", run.id, "ok-denied", "--note", "done despite refusal"]);
+  await f.command(["accept", run.id, "ok-denied", "--note", "done despite refusal", "--unverified", "test fixture"]);
 
   // 2. Auto task stopped dead by refusal (exit 0 from claude -p, outcome: "blocked", no decisions) -> failed!
   const denials2 = [
@@ -510,8 +510,9 @@ test("denials show in status/result, stop-dead becomes failed (not hanging/compl
   assert.equal(deadRow.health, "ok", "auto refusal must not be misclassified as a transient-error");
   assert.match(deadRow.autoBlocked, /auto mode refused 2 actions/);
   assert.equal(deadRow.permissionDenials.length, 2);
-  // `accept` must refuse a stopped-dead task.
+  // `accept` must refuse a stopped-dead task, even with --unverified.
   await f.command(["accept", run.id, "dead-stop", "--note", "should fail"], { code: 1 });
+  await f.command(["accept", run.id, "dead-stop", "--note", "should fail", "--unverified", "override must not bypass failed"], { code: 1 });
   const deadRes = await f.command(["result", run.id, "dead-stop"]);
   assert.match(deadRes.stdout, /auto mode refused 2 actions:/);
   assert.match(deadRes.stdout, /Bash git push --force origin main/);
@@ -544,7 +545,7 @@ test("denials show in status/result, stop-dead becomes failed (not hanging/compl
     config: { finalMessage: 'Fixed on try 2.\n\n```orch-result\n{"outcome":"done","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```' },
   });
   await f.finished(run, "two-try");
-  await f.command(["accept", run.id, "two-try", "--note", "accepted on attempt 2"]);
+  await f.command(["accept", run.id, "two-try", "--note", "accepted on attempt 2", "--unverified", "test fixture"]);
 
   const statsAfter = await f.command(["stats"]);
   assert.match(statsAfter.stdout, /Claude auto mode \(by tier\)/);
@@ -783,6 +784,8 @@ test("Finding 4: live reported turn blocked by auto mode is phase failed and acc
 
     const badAccept = await f.command(["accept", run.id, "live-blocked", "--note", "should be rejected"], { code: 1 });
     assert.match(badAccept.stderr, /blocked on its reported turn/);
+    const badUnverified = await f.command(["accept", run.id, "live-blocked", "--unverified", "override must not bypass auto-blocked"], { code: 1 });
+    assert.match(badUnverified.stderr, /blocked on its reported turn/);
     const saved = readJson(f.taskFile(run, "live-blocked"));
     assert.equal(saved.acceptedAt, undefined);
   } finally {
@@ -834,7 +837,7 @@ test("Finding 5: stats attributes mixed-mode retries per attempt and by applicab
     config: { permissionDenials: makeDenials("da2", 1), finalMessage: doneMsg },
   });
   await f.finished(run, "def-then-auto");
-  await f.command(["accept", run.id, "def-then-auto", "--note", "accepted under auto"]);
+  await f.command(["accept", run.id, "def-then-auto", "--note", "accepted under auto", "--unverified", "test fixture"]);
 
   // Case B: --auto attempt 1 (light, 2 denials, failed) -> --no-auto attempt 2 (standard, 3 denials, accepted).
   // Must appear under tier `light` with only attempt 1's 2 refusals (not 5), and accepted=0 (non-auto attempt won).
@@ -850,7 +853,7 @@ test("Finding 5: stats attributes mixed-mode retries per attempt and by applicab
     config: { permissionDenials: makeDenials("ad2", 3), finalMessage: doneMsg },
   });
   await f.finished(run, "auto-then-def");
-  await f.command(["accept", run.id, "auto-then-def", "--note", "accepted under default"]);
+  await f.command(["accept", run.id, "auto-then-def", "--note", "accepted under default", "--unverified", "test fixture"]);
 
   const stats = await f.json(["stats"]);
   const stdRow = stats.byAuto.find((r) => r.tier === "standard");

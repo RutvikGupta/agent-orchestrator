@@ -96,7 +96,8 @@ export function lifecycleFields(run, task, row) {
   // verifications.jsonl keep.
   const rounds = task.id ? reviewRoundsOf(run, task.id) : [];
   const verifications = task.id ? verificationsOf(run, task.id) : [];
-  const accepted = acceptedNow(task, row);
+  const rejected = rejectedNow(task);
+  const accepted = acceptedNow(task, row) && !rejected;
   return {
     ...(resolved ? {
       state,
@@ -112,8 +113,10 @@ export function lifecycleFields(run, task, row) {
       reviewer: r.reviewer, at: r.at, verifications: r.verifications || [],
     })),
     verifications: verifications.slice(-5).map(({ outputTail, ...v }) => v),
-    rejected: rejectedNow(task),
+    rejected,
     acceptNote: accepted ? task.acceptNote ?? null : null,
+    ...(accepted && task.unverifiedReason ? { unverifiedReason: task.unverifiedReason } : {}),
+    ...(accepted && task.allowScopeReason ? { allowScopeReason: task.allowScopeReason } : {}),
     acceptance: acceptanceOf(task),
   };
 }
@@ -129,6 +132,7 @@ function acceptanceOf(task) {
     ...(task.acceptedTurn != null ? { turn: task.acceptedTurn } : {}),
     commit: task.acceptedCommit || null, note: task.acceptNote ? shortText(task.acceptNote, 300) : null,
     checkoutGone: task.acceptedCheckoutGone || false, unverifiedReason: task.unverifiedReason || null,
+    ...(task.allowScopeReason ? { allowScopeReason: task.allowScopeReason } : {}),
   };
 }
 

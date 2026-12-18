@@ -187,7 +187,7 @@ test('accept uses the current reported turn and verifies its checks while the re
   append(task, check('first-check', false));
   const first = await f.json(['result', run.id, 'server']);
   assert.equal(first.report.checks[0].evidence.exitCode, 0);
-  await f.command(['accept', run.id, 'server']);
+  await f.command(['accept', run.id, 'server', '--unverified', 'test fixture']);
   assert.ok(alive(task.pid) && alive(child));
   append(task, check('next-check', true));
   assert.equal((await f.json(['wait', run.id, '--timeout', '1s'])).reported.length, 1);
@@ -208,7 +208,7 @@ test('integrate merges the accepted commit of a reported relay', async (t) => {
   await f.git(['-C', tree.path, 'add', 'new.txt']);
   await f.git(['-C', tree.path, 'commit', '-m', 'Add accepted change']);
   const head = await f.git(['-C', tree.path, 'rev-parse', 'HEAD']);
-  const accepted = await f.json(['accept', run.id, 'server']);
+  const accepted = await f.json(['accept', run.id, 'server', '--unverified', 'test fixture']);
   assert.equal(accepted.acceptedCommit, head);
   assert.ok(alive(task.pid) && alive(child));
   await f.command(['integrate', run.id, 'server', '--dry-run']);

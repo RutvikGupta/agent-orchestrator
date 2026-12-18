@@ -297,13 +297,15 @@ Usage: node orch.mjs <command> [args] [--json]
                                   first. --note adds your decisions on which findings to fix. --tier
                                   passes to start; --why defaults to a line naming the review and
                                   both tiers. Refuses when the review found nothing: accept TASK instead
-  accept RUN TASK [--commit SHA] [--note TEXT] [--unverified REASON]
+  accept RUN TASK [--commit SHA] [--note TEXT] [--unverified REASON] [--allow-scope REASON]
                                   After reviewing a completed task and committing its work, record
                                   it as accepted (its checkout must be clean); SHA defaults to HEAD.
-                                  When evidence is available, write tasks with passing checks require
-                                  no matched failed runs; other issues warn. --unverified
-                                  records why the result is accepted anyway.
-                                  --note records why; notes when no clean verdict is recorded
+                                  On a write task, refuses without --unverified REASON unless
+                                  orch-result is valid with a logged passing check (and no passing
+                                  check matched a failed run), another agent's review of the current
+                                  attempt ended clean, and any scope violations are explained with
+                                  --allow-scope REASON. Read-only, no-edit, research and command
+                                  tasks are unaffected. --note records why
   resolve RUN TASK --note TEXT    Mark a handed-back decision as handled, when you answered it
                                   without resuming the agent
   integrate RUN TASK [--into BRANCH] [--dry-run] [--already-merged [--pr N]]
@@ -519,7 +521,7 @@ const specs = {
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },
   dispatch: { value: ["max", "timeout"], bool: ["dry-run", "follow", "adopt"] },
-  accept: { value: ["commit", "note", "unverified"], bool: ["adopt"] },
+  accept: { value: ["commit", "note", "unverified", "allow-scope"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
   review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "validate", "no-validate", "whole", "force-round", "no-edit"] },

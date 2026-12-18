@@ -230,7 +230,7 @@ test('rework refuses a clean review and points to accept, which sees the clean v
   await f.finished(run, 'review-tidy');
   await commit(f, f.repo, 'Tidy');
 
-  const accepted = await f.json(['accept', run.id, 'tidy']);
+  const accepted = await f.json(['accept', run.id, 'tidy', '--unverified', 'test fixture']);
   assert.equal(accepted.cleanVerdict, true);
   assert.deepEqual(roundsOf(run, 'tidy').map((r) => [r.round, r.attempt, r.verdict, r.reviewer, r.note]), [[1, 1, 'clean', 'review-tidy', null]]);
   const refused = await f.command(['rework', run.id, 'tidy'], { code: 1 });
