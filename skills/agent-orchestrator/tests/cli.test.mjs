@@ -65,7 +65,8 @@ for (const agent of ['claude', 'codex', 'gemini']) {
     const brief = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
     assert.match(brief, /^Fixture task task\./);
     assert.match(brief, /## Decisions/);
-    assert.match(brief, /## How to work[\s\S]*Think before coding[\s\S]*Simplicity first[\s\S]*Surgical edits[\s\S]*Goal-driven[\s\S]*Pass checks honestly[\s\S]*## Decisions/);
+    assert.match(brief, /## How to work[\s\S]*Simplicity first[\s\S]*Surgical edits[\s\S]*Pass checks honestly[\s\S]*## Decisions[\s\S]*verifiable targets.*request clarification/);
+    assert.match(brief, /Check spending for yourself and your agents with `node .*orch\.mjs cost`/);
     assert.match(brief, /## Delegating further/);
     const row = await f.finished(run, 'task');
     assert.equal(row.state, 'completed');
@@ -100,7 +101,7 @@ for (const agent of ['claude', 'codex', 'gemini']) {
   });
 }
 
-test('a delegated write brief ends with the delegation note: split, lightest tier, pass it on, no commits', async (t) => {
+test('a delegated write brief covers splitting, tier choice, inherited constraints and commits before accept', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   const started = await f.start(run, 'writer');
@@ -108,26 +109,16 @@ test('a delegated write brief ends with the delegation note: split, lightest tie
   const note = brief.slice(brief.indexOf('## Delegating further'), brief.indexOf('## How to work'));
   const noteLength = delegationNoteLength(note);
   assert.ok(noteLength > 0 && noteLength < 2500, `the note stays short: ${noteLength} characters`);
-  // Delegate through the skill, rather than doing parts one after another.
-  assert.match(note, /Delegate only where an agent pays for its cost, through the agent-orchestrator skill \(`node .*orch\.mjs`; read its SKILL\.md first, above all "Delegate well", then `new` a run and `start` each agent\):/);
-  // A command, or a wait then fixed commands, is a command task; an agent that must judge after a wait parks.
-  assert.match(note, /Never start an agent to wait or to run a command: make it one command task \(`start <run> <task> --agent command .*until <check>; do sleep 30; done; <commands>'`\)\. To judge after a wait, park \(`park-until -- <check>`\)/);
-  assert.match(note, /Never forward your whole task to a single agent.*split it, or do it yourself.*say so with `node .*orch\.mjs ask/);
-  assert.match(note, /two or more independent parts, split it and start one agent per part/);
-  assert.match(note, /Delegate reviews, research and second opinions to agents/);
-  assert.match(note, /full suite, build or long gate.*node .*orch\.mjs start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>.*park.*PARKED:.*without polling or sleeping/);
-  // The lightest tier for each piece, with the deciding factor in --why.
-  assert.match(note, /Size each piece on its own: the lightest tier that does it as well as the top one/);
-  assert.match(note, /Reproducing a bug, lookups, and mechanical edits fit `light`; small well-specified changes, docs, and reviews of small diffs fit `standard`/);
-  assert.match(note, /Name the deciding factor in `--why`/);
-  // Pass it on, one sentence on the automatic notice, and the safety lines that stay.
-  assert.match(note, /tell it in its brief to delegate them the same way/);
-  assert.match(note, /You are notified when an agent you started finishes, so do not poll\./);
-  assert.match(note, /the agents you start never commit, push or publish; you do/);
-  assert.match(note, /Run at most 6 at a time/);
-  assert.match(note, /close them before you finish/);
-  assert.match(note, /`NEEDS DECISION:`/);
-  assert.match(note, /1 level below the user's session; agents 4 levels down cannot delegate/);
+  assert.match(note, /agent-orchestrator skill's SKILL\.md first.*Delegate well.*node .*orch\.mjs.*`new`.*`start`.*Never use host sub-agents/);
+  assert.match(note, /Split two or more independent parts, one agent per part.*Delegate reviews, research and second opinions.*Never forward your whole task/);
+  assert.match(note, /lightest equally capable tier per part.*deciding factor in `--why`.*Never use a stronger model.*through a script.*ask and keep working/);
+  assert.match(note, /full suite, build or long gate.*start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>.*park/);
+  assert.match(note, /command tasks for fixed commands and waits, never agents.*Park to judge after a wait.*Finish notices.*do not poll/);
+  assert.match(note, /Pass on every constraint and these delegation rules.*Review each result.*Before `accept`.*committed on the task branch.*Respect publication holds/);
+  assert.doesNotMatch(note, /never commit, push or publish/);
+  assert.match(note, /Integrate results, close agents before finishing and report their work/);
+  assert.match(note, /`NEEDS DECISION:`.*resume the same agent with the answer/);
+  assert.match(note, /Run at most 6 at a time.*1 level below the user's session\. Agents 4 levels down cannot delegate/);
   // Gone: the old "by default, hand ... anything that would otherwise make you wait" wording.
   assert.doesNotMatch(note, /Split the change itself across agents only/);
 });

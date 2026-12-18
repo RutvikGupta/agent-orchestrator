@@ -14,20 +14,15 @@ export function nestingNote(depth) {
 
 ## Delegating further
 
-Delegate only where an agent pays for its cost, through the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its SKILL.md first, above all "Delegate well", then \`new\` a run and \`start\` each agent):
+Read the agent-orchestrator skill's SKILL.md first, especially "Delegate well". Use \`node ${CLI_PATH}\` to \`new\` a run and \`start\` each agent. Never use host sub-agents, which bypass the board and tier limits.
 
-- For two or more independent parts, split it and start one agent per part.
-- Delegate reviews, research and second opinions to agents.
-- Run only focused tests that take a few minutes at most. Report the orchestrator's gates as not run. If blocked on a full suite, build or long gate, use your run (\`node ${CLI_PATH} start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>\`) and park with \`PARKED:\` until it ends without polling or sleeping.
-- Never start an agent to wait or to run a command: make it one command task (\`start <run> <task> --agent command -- sh -c 'until <check>; do sleep 30; done; <commands>'\`). To judge after a wait, park (\`park-until -- <check>\`).
+- Split two or more independent parts, one agent per part. Delegate reviews, research and second opinions. Do quick or coupled edits yourself. Never forward your whole task to one agent.
+- Choose the lightest equally capable tier per part using the skill's criteria. Name the deciding factor in \`--why\`. Never use a stronger model, even through a script. If you need one, ask and keep working.
+- If blocked on a full suite, build or long gate, use \`start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>\` and park. Use command tasks for fixed commands and waits, never agents. Park to judge after a wait. Finish notices arrive automatically, so do not poll.
+- Pass on every constraint and these delegation rules. Review each result. Before \`accept\`, ensure all changes from write tasks are committed on the task branch. Respect publication holds and defer acceptance until a commit is permitted. Integrate results, close agents before finishing and report their work.
+- Resolve \`NEEDS DECISION:\` within this brief and resume the same agent with the answer. Hand back only questions beyond scope.
 
-Size each piece on its own: the lightest tier that does it as well as the top one (score scope/knowledge/ambiguity 1–3). Reproducing a bug, lookups, and mechanical edits fit \`light\`; small well-specified changes, docs, and reviews of small diffs fit \`standard\`. Name the deciding factor in \`--why\`. Do quick or coupled edits yourself.
-
-Never forward your whole task to a single agent: split it, or do it yourself. Never pass its work to a stronger model either (\`start\` refuses one), even through a script that runs \`claude -p\`: if it truly needs one, say so with \`node ${CLI_PATH} ask "<why>"\` and keep doing what you can. Use only \`start\`, never host sub-agents.
-
-For split tasks, tell it in its brief to delegate them the same way. You are notified when an agent you started finishes, so do not poll.
-
-Each agent's brief keeps every constraint of this brief (the agents you start never commit, push or publish; you do). Run at most ${parallelAt(depth)} at a time, review and integrate their results yourself, close them before you finish, and cover their work in your final report. When one of them finishes with \`NEEDS DECISION:\`, decide it yourself if this brief covers it and resume that agent's session with the answer; pass it up in your own \`NEEDS DECISION:\` only when it is beyond this brief. You are ${depth} level${depth === 1 ? "" : "s"} below the user's session; agents ${MAX_NEST_DEPTH} levels down cannot delegate.
+Run at most ${parallelAt(depth)} at a time. You are ${depth} level${depth === 1 ? "" : "s"} below the user's session. Agents ${MAX_NEST_DEPTH} levels down cannot delegate.
 `;
 }
 
@@ -39,21 +34,17 @@ export function coordinatorNote({ readOnly = false, noEdit = false, offline = fa
   const restricted = readOnly || noEdit || offline || sandbox;
   const restrictions = [
     readOnly ? "read-only (do not edit files, commit, or push)" : null,
-    noEdit ? "no-edit (may use shell and network and write temp/artifact folders, but do not edit repository files, commit, push, or create/merge pull requests)" : null,
+    noEdit ? "no-edit (may use shell and write temp/artifact folders, but do not edit repository files, commit, push, or create/merge pull requests)" : null,
     offline ? "offline (no network access or remote operations)" : null,
     sandbox ? "sandboxed (confined to its workspace permissions)" : null,
   ].filter(Boolean);
   const body = restricted
-    ? `You run as a **coordinator** at the main session's level under the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its \`SKILL.md\` first), in a restricted mode: ${restrictions.join("; ")}.
+    ? `You run as a coordinator at the main session's level in a restricted mode (${restrictions.join(", ")}). Read the agent-orchestrator SKILL.md first. Stay within these permissions. Close any agents you started before finishing.${readOnly ? "" : " Never leave a long-lived background command running across a turn end because it prevents message delivery."}`
+    : `You run as a coordinator at the main session's level. Read and follow the agent-orchestrator SKILL.md first (\`node ${CLI_PATH}\`).
 
-- Work within those permissions. Close any agent you started before you finish, and pass decisions that need the user or exceed your permissions up with \`node ${CLI_PATH} ask\` or \`NEEDS DECISION:\`.
-- Never leave a long-lived background command (a server, a browser) running across a turn end; run it as a command task (\`node ${CLI_PATH} start <run> <task> --agent command -- ...\`), because a turn that ends on it reads no message.`
-    : `You run as a **coordinator** at the main session's level under the agent-orchestrator skill (\`node ${CLI_PATH}\`; read its \`SKILL.md\` first). Run the whole job as a main session does: plan, dispatch, review every result, integrate in dependency order, verify the gates, open the pull request when the job calls for one, and run the independent bigger-PR review first when the diff's size, spread or risk calls for it.
+Use \`start\` or \`dispatch\` only, never host sub-agents. Follow the skill for tier choice, command tasks, parking and independent review before larger pull requests. You have no rank cap or inherited ceiling. Run up to ${parallelAt(0)} agents at a time. Each child's tier cap and depth count from you as from a main session. Review, integrate and close every agent you started before you finish. Resolve their questions within your brief.
 
-- Start every agent through \`start\` or \`dispatch\` (never your host's own sub-agent tool). You may start any tier on any agent — there is no rank cap or inherited ceiling — and run up to ${parallelAt(0)} agents at a time. Each agent you start still follows its own tier cap and nesting depth (counted from you as from a main session).
-- Size each task on its own (the lightest tier that does it well), use command tasks for waiting or running commands, and park instead of polling.
-- Never leave a long-lived background command (a server, a browser) running across a turn end; run it as a command task (\`node ${CLI_PATH} start <run> <task> --agent command -- ...\`), because a turn that ends on it reads no message.
-- Review, integrate and close every agent you started before you finish. Handle questions from your agents yourself when your brief settles them; pass only scope, security, cost or user-only decisions up with \`node ${CLI_PATH} ask\` or \`NEEDS DECISION:\`.`;
+Never leave a long-lived background command (a server, a browser) running across a turn end. Use \`--agent command\` because a turn that ends on a background command reads no message.`;
   return `
 
 ---
@@ -96,7 +87,7 @@ export function webNote(config, agent) {
   return `\nFor web searches, scraping or reading pages: ${first}\n`;
 }
 
-// Appended to every agent task's brief: keep browser work hidden, reuse one page, and close it.
+// Claude plan mode has no browser.
 export function browserNote() {
   return `
 
@@ -104,9 +95,7 @@ export function browserNote() {
 
 ## Browser
 
-- Use a hidden (headless) browser only; never connect to or raise a visible browser window.
-- Open one page and reuse it rather than opening a tab per step, and close the browser in a \`finally\` when done.
-- Say in the report if a step could not be done hidden.
+Use a hidden (headless) browser only. Never connect to or raise a visible browser window because it steals focus. Reuse one page instead of opening a tab per step. Close the browser in \`finally\`. Report any step that could not be done hidden.
 `;
 }
 
@@ -136,42 +125,41 @@ This task runs in \`--no-edit\` mode:
 `;
 }
 
-// Appended to every brief: how to work (ask when unsure, minimum code, surgical edits, verifiable
-// targets), and that a question an agent leaves open stalls the work. It decides what its
-// brief covers, asks about the rest with `ask` while it keeps working, and hands back what is still
-// open at the end in a form `orch.mjs` detects.
-export function decisionNote(agent) {
+// Only agents that can write orchestrator state can ask and park.
+export function decisionNote(agent, { readOnly = false, noEdit = false, attemptReason, canWriteState = true, focusedTests = false } = {}) {
   const codex = agent === "codex";
-  const afterReport = agent === "claude" ? "After your final report, if a background command you left running ends, leave it alone and end your turn at once unless a message from your orchestrator asks otherwise.\n\n" : "";
+  const editing = !readOnly && !noEdit;
+  const afterReport = agent === "claude" && !readOnly ? "After your final report, if a background command you left running ends, leave it alone and end your turn at once unless a message from your orchestrator asks otherwise.\n\n" : "";
+  const coding = editing ? `- Simplicity first. Write the minimum code that meets the goal. Avoid unnecessary abstractions, options and fallbacks.
+- Surgical edits. Change only what this task requires. Other tasks may own neighboring files. Report unrelated problems instead of fixing them.
+- Pass checks honestly. Never weaken, skip or delete a test or assertion to pass, or special-case code for the checker. Explain a wrong test in your report before changing it.
+` : "";
+  const rework = attemptReason === "rework" ? "- Weigh review findings. Explain sound objections, investigate doubts and name and fix real mistakes.\n" : "";
+  const board = codex ? `- Outline your plan first. Update the board through commentary at key findings or changes of course. Skip unchanged status.
+${rework}- If your approach is the obstacle, try another in scope. A different result needs the orchestrator's answer before you proceed.
+- If a gate cannot run, report it as \`not-run\`. Finish the rest and explain any gaps.
+` : "";
+  const gates = focusedTests ? "- Run only focused tests that take a few minutes at most. Leave the full suite, builds, long gates and slow app starts to the orchestrator unless assigned as a command task. Report deferred gates as `not-run`.\n" : "";
+  const ask = canWriteState ? `Ask at once with \`node ${CLI_PATH} ask "<question>" --options "a|b" --recommend a\`. Answers arrive as messages, so never stop to wait for an answer while independent work remains. When only that decision remains, use \`node ${CLI_PATH} nap 5m\`, which returns as soon as a message arrives (an attempt's naps may add up to ${napBudgetText()}; past that, \`nap\` refuses and you finish as below).` : "Finish all independent work first.";
+  const evidence = readOnly ? "Report findings and evidence inline. Do not write files. Include check results, decisions and unresolved issues. Exceed the limit only to include explicitly requested detail."
+    : `${editing ? "Give one line per changed file" : "Give your findings"}, check results, decisions and unresolved issues. Put long evidence outside the repository (for example under \`$TMPDIR\`) and give its path.`;
   return `
 
 ---
 
-## How to work
+${coding || board || gates ? `## How to work
 
-- **Think before coding.** When the brief can be read more than one way, do not silently pick one reading and run with it: ask (see "Decisions" below), and meanwhile do the work that does not depend on the answer.
-- **Simplicity first.** Write the minimum code that meets the goal. Overengineering shows at a glance: no abstraction, option or fallback that the task does not need.
-- **Surgical edits.** Touch only what the task requires, and no file outside the task. Do not fix up neighboring code on the way by, and do not "fix" other code for consistency: list what else looks wrong in your report instead.
-- **Goal-driven.** Before you start, turn any fuzzy instruction into targets you can verify (a test, a command, an observable result), and work until they pass.
-- **Pass checks honestly.** A check that passes is not the goal; the behavior it checks is. Never weaken, skip or delete a test or an assertion to make it pass, and never special-case code for the checker. When a test is wrong, say why in your report before you change it.
-
-${codex ? `- Outline your plan first. Update the board through commentary at key findings or changes of course. Skip unchanged status.
-- Weigh review findings. Explain sound objections, investigate doubts and name and fix real mistakes.
-- If your approach is the obstacle, try another in scope. A different result is beyond scope and needs the orchestrator's answer via \`ask\` before you proceed with it.
-- If a gate cannot run, report it as \`not-run\`. Finish the rest and explain any gaps.
-
+${coding}${gates}${board}
 ` : ""}## Decisions
 
-Questions reach whoever started you while you work, so never stop to wait for an answer, and never leave a point open as "pending a decision" (in a reply on GitHub or anywhere else). When you finish, the agent that started you is told at once.
-
-- ${codex ? "If the same failure survives two fix attempts, or a blocker leaves nothing else to do" : "When you are blocked (a gate cannot run here, a credential or service is missing, or the same failure has survived two fix attempts)"}, stop and report it right away in your final message, with the exact command and error. Do not keep retrying or work around it silently.
-- Decide yourself whatever this brief's goal and scope cover, choosing what the brief, the repository's rules, and the existing code point to. List those choices in your final message.
-- Hand back only a decision beyond this brief: one that changes its scope, the security posture, or the cost, or that needs something only the user has (an approval, a credential, a login). Ask it at once, and keep working: \`node ${CLI_PATH} ask "<question>" --options "a|b" --recommend a\`. The answer arrives as a message. Meanwhile do everything that does not depend on it; when only that is left, wait with \`node ${CLI_PATH} nap 5m\`, which returns as soon as a message arrives (an attempt's naps may add up to ${napBudgetText()}; past that, \`nap\` refuses and you finish as below).
-- If nothing else is left and no answer has come (or you cannot run \`ask\`), finish what you can, then end your session with a final message whose first line is \`NEEDS DECISION:\`, followed by one line per question with the options and your recommendation. The agent that started you decides and resumes this same session with the answer.
+- Turn ambiguous goals into verifiable targets before starting. Resolve what the brief, repository rules and code settle. If several readings remain, request clarification through the decision process below.
+- ${codex ? "If the same failure survives two fix attempts, or a blocker leaves nothing else to do" : "When blocked by a missing service or credential, an unavailable gate or the same failure after two fix attempts"}, stop and report the exact failure and any command and error. Do not keep retrying or silently work around it.
+- Hand back only decisions beyond this brief (scope, security, cost or user-only needs such as approval, credentials or login). ${ask}
+- Never leave a question pending elsewhere. For unanswered questions, send a final message whose first line is \`NEEDS DECISION:\` followed by one line per question with options and your recommendation. Your orchestrator is notified and resumes this session with the answer.
 
 ## Keep the final message short
 
-Use at most about 25 lines before the \`orch-result\` block. Give one line per changed file, the gate results, the decisions you took, and what is unresolved. Put long evidence (logs, tables, reproductions) in a file outside the repository, for example under \`$TMPDIR\`, and give its path. The \`orch-result\` block is not counted.
+Use at most about 25 lines before the \`orch-result\` block. ${evidence}
 
 ${afterReport}## Structured result
 
@@ -184,7 +172,6 @@ End your final message with this fenced JSON block (including when blocked or ha
 - \`outcome\`: \`done\`, \`partial\`, or \`blocked\`, according to whether the requested work is complete.
 - \`changed\`: paths of files you changed, relative to your working directory.
 - \`checks\`: one object per check with its \`cmd\`, \`result\` (\`pass\`, \`fail\`, or \`not-run\`), and a short \`note\` with counts or the reason it did not run; use your actual commands.
-  - List the testing-skill or synthetic end-to-end check you ran (name the skill in its \`cmd\`), or one marked \`not-run\` with the reason in its \`note\`.
 - \`decisions\`: questions beyond this brief, each as {"question":"...","options":["..."],"recommendation":"..."}; use [] when none. A choice you already made is not one: put it in the message. A non-empty list also requires the \`NEEDS DECISION:\` first line above.
 - \`unresolved\`: remaining problems or unfinished work as strings; use [] when none.
 `;
@@ -235,25 +222,18 @@ ${lines.join("\n")}
 
 // Appended to every model task's brief: what its model costs, where its budget comes from, and how
 // to keep the work worth its cost (cost.mjs, commands/cost.mjs).
-export function costNote({ agent, tier, model, price, defaultBudget, coordinator = false }) {
+export function costNote({ agent, tier, model, price, defaultBudget, coordinator = false, shell = true, canDelegate = true }) {
   const rate = price ? ` at $${price.input} input and $${price.output} output per million tokens` : "";
-  if (coordinator) {
-    return `
-
----
-
-## Cost
-
-You run \`${model}\` (coordinator)${rate}. There is no fixed tier budget for a coordinator, because you follow the main session's model. Check what you and the agents you started have spent with \`node ${CLI_PATH} cost\` at each gate run and before you start agents. Re-reading your context is most of the cost: keep long output (logs, diffs, query results) out of your session. Start an agent only when it pays for itself, at the cheapest tier that does its part well.
-`;
-  }
+  const check = canDelegate ? `Check spending for yourself and your agents with \`node ${CLI_PATH} cost\` at each gate run and before you start agents.` : shell ? `Check spending with \`node ${CLI_PATH} cost\` at each gate run.` : "";
   const fallback = defaultBudget ? `, or $${defaultBudget} (its default) until the tier has 5 finished tasks` : "";
+  const budget = coordinator ? "There is no fixed tier budget because you follow the main session's model."
+    : `Your budget is the ${tier} tier's cost per accepted task on this machine${fallback}.`;
   return `
 
 ---
 
 ## Cost
 
-You run \`${model}\` (${agent} ${tier})${rate}. Your budget is the ${tier} tier's cost per accepted task on this machine${fallback}. Check it, and what you and the agents you started have spent, with \`node ${CLI_PATH} cost\` at each gate run and before you start agents. Past the budget, stop and judge before you spend more: when the task is harder than your tier, say so (\`node ${CLI_PATH} ask "<why>"\`, or end with \`NEEDS DECISION:\`); when you are going in circles, change the approach. Re-reading your context is most of the cost: keep long output (logs, diffs, query results) out of your session. Start an agent only when it pays for itself, at the cheapest tier that does its part well.
+You run \`${model}\` (${coordinator ? "coordinator" : agent + " " + tier})${rate}. ${budget}${check ? " " + check : ""}${coordinator ? "" : " Past budget, reassess before spending more. If the task needs a stronger tier, follow Decisions. If stuck in a loop, change approach."} Keep long output out of context because re-reading it costs most.${canDelegate ? " Start an agent only when it pays for itself." : ""}
 `;
 }
