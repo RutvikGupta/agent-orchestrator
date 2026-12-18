@@ -22,7 +22,7 @@ import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
-import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, taskDir, validTask } from "../runs.mjs";
+import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
@@ -174,7 +174,7 @@ function flagValue(argv, flag) {
   return null;
 }
 
-const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow-write", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
+const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow-write", "--auto-allow", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
 function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   const out = [];
   for (let i = 0; i < argv.length; i++) {
@@ -331,6 +331,7 @@ function prepareStart(args, extra = {}) {
   const effectiveArgs = isCoordinator ? { ...args, agent: "claude", coordinator: true } : args;
   extra = { ...extra, ...planChecks(run, id, effectiveArgs, previous, { note: true }) };
   const key = isCoordinator ? "claude" : (args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2));
+  if (args.auto && args["no-auto"]) refuse("cannot combine --auto and --no-auto", 2);
   if (key === COMMAND_AGENT) return () => startCommand(run, id, args, extra);
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
   const parsedScores = parseScoreFlags(args);
@@ -456,7 +457,14 @@ function prepareStart(args, extra = {}) {
   // A write task publishes (commits, pushes, writes to GitHub) unless the user said to review its
   // work first: --no-publish, which carries over to follow-up attempts.
   const noPublish = Boolean(args["no-publish"] || (prev.attempt && prev.noPublish));
-  const unsupported = unsupportedMode({ key, offline, confine, passthrough });
+  const hasSkipPerms = passthrough.some((a) => a === "--dangerously-skip-permissions");
+  const envAuto = process.env.AGENT_ORCH_CLAUDE_AUTO === "1";
+  let auto;
+  if (args["no-auto"]) auto = false;
+  else if (args.auto) auto = true;
+  else if (sameAgent && prev.auto !== undefined) auto = Boolean(prev.auto && !readOnly);
+  else auto = Boolean(envAuto && key === "claude" && !readOnly && !noEdit && !hasSkipPerms);
+  const unsupported = unsupportedMode({ key, offline, confine, auto, readOnly, relay, passthrough });
   if (unsupported) refuse(unsupported, 2);
   if (noEdit) {
     const checkoutErr = noEditCheckoutError(cd);
@@ -485,7 +493,8 @@ function prepareStart(args, extra = {}) {
   }
   // The relay's rules protect the credential folders of the environment it runs in, which
   // agent-env.json can change, as well as the orchestrator's own.
-  const net = relaySafetyArgs({ key, relay, cd, readOnly, noEdit, offline, sandbox, confine, publish: !noPublish, env: { ...process.env, ...agentEnv } });
+  const canDelegate = isCoordinator || (!readOnly && !noEdit && !offline && !sandbox && (dDepth + 1) < MAX_NEST_DEPTH);
+  const net = relaySafetyArgs({ key, relay, cd, readOnly, noEdit, offline, sandbox, confine, auto, canDelegate, publish: !noPublish, env: { ...process.env, ...agentEnv } });
 
   // The context window at which Claude Code compacts the session (compactWindow).
   const compact = key === "claude" ? compactWindow({ ...process.env, ...agentEnv }) : null;
@@ -630,8 +639,11 @@ function prepareStart(args, extra = {}) {
     const attemptScores = !isCoordinator && (priorAttemptScores || scores)
       ? { ...(priorAttemptScores || {}), ...(scores ? { [attempt]: scores } : {}) }
       : null;
+    const effectiveAuto = keep ? Boolean(prev.auto) : auto;
+    const priorDenials = prev.attempt ? syncDenialFields(run, prev, previousRow) : {};
     const task = {
       ...prev,
+      ...priorDenials,
       ...(isCoordinator ? { coordinator: true } : {}),
       ...(recordAttemptModels ? { attemptModels: { ...priorAttemptModels, [attempt]: launchModel } } : {}),
       ...(recordAttemptEfforts ? { attemptEfforts: { ...priorAttemptEfforts, [attempt]: launchEffort ?? null } } : {}),
@@ -643,6 +655,8 @@ function prepareStart(args, extra = {}) {
       model: launchModel,
       effort: launchEffort,
       ...(persistent ? { persistent: true } : prev.persistent ? { persistent: false } : {}),
+      ...(effectiveAuto ? { auto: true } : args["no-auto"] || prev.auto !== undefined ? { auto: false } : {}),
+      ...(effectiveAuto || prev.attemptAuto ? { attemptAuto: { ...(prev.attemptAuto || {}), [attempt]: effectiveAuto } } : {}),
       why,
       attemptAgents: { ...(prev.attemptAgents || {}), [attempt]: key },
       attemptTiers: { ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.tier])), [attempt]: tier },
@@ -755,7 +769,7 @@ function prepareStart(args, extra = {}) {
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
       : freshGemini ? "starting a fresh Antigravity session because the earlier Gemini conversation used a different relay" : null;
-    const modeLabel = task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write";
+    const modeLabel = `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.auto ? ", auto" : ""}`;
     const pubLabel = task.readOnly ? "" : task.noEdit ? (noPublish || net.sandboxed ? ", does not edit or publish" : ", does not edit") : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push";
     const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : key === "gemini" ? ", sandboxed, no terminal network" : ", sandboxed, offline") : ", no sandbox";
     const modeLine = task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "";
@@ -973,6 +987,7 @@ function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = 
 // claim its folder as a writer. Its environment links any agent it starts to the task.
 function startCommand(run, id, args, extra) {
   const prev = loadTask(run, id) || { id, createdAt: new Date().toISOString() };
+  if (args.auto) refuse("--auto applies to Claude tasks only (not command tasks)", 2);
   if (args.persistent) refuse(persistentRefusal(COMMAND_AGENT, null, loadPolicy(), "a command task"), 2);
   try {
     modelFor(COMMAND_AGENT, args); // refuses --tier, --model and --effort

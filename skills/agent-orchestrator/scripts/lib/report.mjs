@@ -547,6 +547,7 @@ export function evidenceWarning(check) {
 function health(task, row) {
   if (task.pid && row.state !== "running" && !row.result && !(task.outDir && fs.existsSync(path.join(task.outDir, "result.json")))) return "dead";
   if (row.state === "running") return !row.reported && !task.persistent && row.quietMs > QUIET_MS ? "silent" : "ok";
+  if (row.autoBlocked || row.result?.terminalReason === "blocking_limit") return "ok";
   if (!row.limitHit && !["prepared", "completed", "needs-decision", "stopped", "timeout"].includes(row.state)) {
     const eventError = task.outDir ? summarizeEvents(task.agent, path.join(task.outDir, "events.jsonl"), task.cd).error : null;
     const errors = [row.result?.error, row.result?.stderrTail, eventError]

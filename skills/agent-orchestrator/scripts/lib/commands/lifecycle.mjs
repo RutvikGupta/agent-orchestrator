@@ -15,7 +15,7 @@ import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from
 import { MAX_TASK_FILES, MAX_TASK_OWNS, SPLIT_HINT, briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
 import { POLICY_AGENTS, scoresProblem } from "../policy.mjs";
 import { guard, launcherLabel, ownershipOf, readOnlyMark, recordChange, touchOwner } from "../ownership.mjs";
-import { delegateDepth, describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, taskLastActivity, validTask } from "../runs.mjs";
+import { delegateDepth, describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, syncDenialFields, taskLastActivity, validTask } from "../runs.mjs";
 import { die, emit, git, parseDuration, writeJson } from "../util.mjs";
 import { retryTask } from "../retry.mjs";
 import { reviveParked } from "../park.mjs";
@@ -91,7 +91,7 @@ export function cmdPlan(args) {
   const listed = plan.tasks.map((t) => ({
     id: t.id,
     agent: `${t.agent}${t.tier ? ` ${t.tier}` : ""}`,
-    mode: t.readOnly ? "read-only" : t.noEdit ? "no-edit" : "write",
+    mode: `${t.readOnly ? "read-only" : t.noEdit ? "no-edit" : "write"}${t.auto ? "+auto" : ""}`,
     after: (t.dependsOn || []).join(", ") || "-",
   }));
   const readOnly = plan.tasks.filter((t) => t.readOnly).length;
@@ -309,7 +309,7 @@ function dispatchWave(args, until = null) {
         started.push({ id: entry.id, where: how.where });
         if (entry.agent !== "command") projectedAgents++;
         reserved.push(entry);
-        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.persistent ? ", persistent" : ""})` : ""}, ${how.where}`);
+        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.persistent ? ", persistent" : ""}${entry.auto ? ", auto" : ""})` : ""}, ${how.where}`);
         continue;
       }
       const { task, text, warnings = [] } = startTask(
@@ -319,6 +319,7 @@ function dispatchWave(args, until = null) {
           ...(entry.tier ? { tier: entry.tier } : {}),
           ...(entry.scores ? { scope: entry.scores.scope, knowledge: entry.scores.knowledge, ambiguity: entry.scores.ambiguity } : {}),
           ...(entry.persistent ? { persistent: true } : {}),
+          ...(entry.auto === true ? { auto: true } : entry.auto === false ? { "no-auto": true } : {}),
           why: entry.why,
           brief: briefPath(run.dir, entry.brief),
           cd: how.cd,
@@ -560,7 +561,7 @@ export function cmdAccept(args) {
     die(`task ${id} changed while checking its report; read its current result and accept again`);
   }
   const accepted = {
-    ...latest, acceptedAt: new Date().toISOString(), acceptedAttempt: attempt, acceptedCommit: commit, acceptedTurn: liveTurn,
+    ...latest, ...syncDenialFields(run, latest, row), acceptedAt: new Date().toISOString(), acceptedAttempt: attempt, acceptedCommit: commit, acceptedTurn: liveTurn,
     acceptedBy: "coordinator", acceptedActor: g.actor, acceptNote, acceptVerifications, unverifiedReason, acceptedCheckoutGone: !nonEditing && checkoutGone,
     // Accepting overrides an earlier `reject` of this attempt; reviews.jsonl keeps that round.
     ...(task.rejectedAt ? { rejectedAt: null, rejectedAttempt: null } : {}),

@@ -170,6 +170,16 @@ restricted tool surface, direct commit/push deny rules, and supported-platform s
 but direct file tools can cross normal permission boundaries. Use it only with the human's explicit
 acceptance.
 
+`--auto` opts into Claude's `auto` permission mode headlessly (`--permission-mode auto --permission-prompts none`,
+`autoMode.classifyAllShell: true`, `permissions.denyInsteadOfPrompting: true`, and
+`sandbox.autoAllowBashIfSandboxed: false` when sandboxed). It does not pre-approve bare `Bash` and
+does not pass `$HOME` in `--add-dir` (only `$TMPDIR`, plus `outDir` under `--no-edit`), while keeping
+all existing `permissions.deny` rules. Optional `--auto-allow <rule>` flags pass narrow per-run
+`autoMode.allow` entries alongside `"$defaults"` so built-in and user `autoMode` rules stay intact.
+Cannot be combined with `--read-only` or `--dangerously-skip-permissions`. Any permission denials
+emitted in the stream or final result are saved in `result.json` as `permissionDenials` (and
+`terminal_reason: "blocking_limit"` fails the run).
+
 ## Complementary to native Claude features
 
 Claude subagents, agent teams, and background sessions are useful when the current Claude environment

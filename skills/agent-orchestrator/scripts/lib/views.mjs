@@ -52,8 +52,17 @@ function statusRows(tasks) {
     elapsed: t.elapsed,
     steps: t.steps,
     tokens: t.tokensIn || t.tokensOut ? `${t.tokensExact ? "" : "~"}${compact(t.tokensIn)}/${compact(t.tokensOut)}` : noTokens(t),
-    now: shortText(`${stuckMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
+    now: shortText(`${refusalMarker(t)}${stuckMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
   }));
+}
+
+// "auto refused 2 · " before a task's activity when permission refusals occurred (unless `now`
+// already leads with the refusal summary).
+function refusalMarker(t) {
+  const n = t.permissionDenials?.length || 0;
+  if (!n) return "";
+  if (/^(?:auto mode|permissions) refused /i.test(String(t.now || ""))) return "";
+  return `${t.auto || t.result?.permissionMode === "auto" ? "auto refused" : "refused"} ${n} · `;
 }
 
 // A running Gemini task can still be waiting for its first step count.

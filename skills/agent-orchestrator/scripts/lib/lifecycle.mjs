@@ -4,7 +4,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { decisionsIn } from "./briefs.mjs";
+import { asksDecision, decisionsIn, lastReportBlock } from "./briefs.mjs";
+import { autoBlockedReason } from "./claude.mjs";
 import { agoText, shortText } from "./format.mjs";
 import { planProgress, readPlan } from "./plan.mjs";
 import { readJson } from "./util.mjs";
@@ -139,7 +140,23 @@ function recordedPhase(run, id) {
   if (!task.pid) return isClosedPreparation(task) ? "closed" : "prepared";
   const result = task.outDir ? readJson(path.join(task.outDir, "result.json")) : null;
   if (!result) return "running";
-  const state = result.status === "completed" && decisionsIn(result.finalMessage) ? "needs-decision" : result.status;
+  let state = result.status === "completed" && decisionsIn(result.finalMessage) ? "needs-decision" : result.status;
+  if (state === "completed") {
+    let report = null;
+    const raw = lastReportBlock(result.finalMessage);
+    if (raw !== undefined) {
+      try {
+        const parsed = JSON.parse(raw.trim());
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          report = { outcome: parsed.outcome ?? null, decisions: Array.isArray(parsed.decisions) ? parsed.decisions.filter(asksDecision) : [] };
+        }
+      } catch {
+        report = { invalid: true };
+      }
+    }
+    if (report?.decisions?.length) state = "needs-decision";
+    else if (autoBlockedReason(task, result, report, result.permissionDenials)) state = "failed";
+  }
   return lifecycleFields(run, task, { state, attempt: task.attempt || 0, result }).phase;
 }
 
