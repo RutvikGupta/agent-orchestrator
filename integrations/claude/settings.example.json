@@ -29,6 +29,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/block-destructive.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
             "command": "node $HOME/.agents/skills/agent-orchestrator/scripts/hooks/orch-resume-guard.mjs || true",
             "timeout": 10
           }

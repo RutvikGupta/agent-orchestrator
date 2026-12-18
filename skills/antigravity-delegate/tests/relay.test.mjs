@@ -564,6 +564,19 @@ test("untranslatable rules and invalid settings stop dispatch before agy", (t) =
   assert.equal(fs.existsSync(f.invocation), false);
 });
 
+test("known .env* prefix expands for Read/Write deny rules and refuses allow widening", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.cwd, ".env.staging.local"), "SECRET=1\n");
+  const envRun = f.run(["--deny", "Read(.env*)", "--deny", "Write(.env*)"]);
+  assert.equal(envRun.status, 0, envRun.stderr);
+  const envDeny = f.invocationData().settings.permissions.deny;
+  for (const name of [".env", ".env.local", ".env.production", ".envrc", ".env.staging.local"]) {
+    assert.ok(envDeny.includes(`read_file(${f.cwd}/${name})`), name);
+    assert.ok(envDeny.includes(`write_file(${f.cwd}/${name})`), name);
+  }
+  assert.equal(f.run(["--allow", "Read(.env*)"]).status, 2, "allow must not widen .env*");
+});
+
 test("tool steps, shell errors, refusals and usage normalize to stream-json", (t) => {
   const f = fixture(t);
   for (const mode of ["", "shell-error"]) {

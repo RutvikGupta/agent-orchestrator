@@ -39,7 +39,7 @@ function plannedTasksOf(run, plan, rows) {
   return plan.tasks.map((t) => {
     const type = t.type === undefined ? "implement" : TASK_TYPES.includes(t.type) ? t.type : "retired";
     const whole = typeof t.whole === "string" ? t.whole.trim() : "";
-    const base = { id: t.id, name: names.get(t.id) || null, goal: t.goal, type, agent: t.agent, tier: t.tier ?? null, readOnly: Boolean(t.readOnly), ...(t.noEdit ? { noEdit: true } : {}), dependsOn: t.dependsOn || [], ...(whole ? { whole } : {}) };
+    const base = { id: t.id, name: names.get(t.id) || null, goal: t.goal, type, agent: t.agent, tier: t.tier ?? null, readOnly: Boolean(t.readOnly), ...(t.noEdit ? { noEdit: true } : {}), ...(t.allowMerge ? { allowMerge: true } : {}), ...(t.denyEnv ? { denyEnv: true } : {}), dependsOn: t.dependsOn || [], ...(whole ? { whole } : {}) };
     if (waiting.has(t.id)) return { ...base, status: "waiting", waitsOn: waiting.get(t.id) };
     if (unbriefed.has(t.id)) return { ...base, status: "ready", briefProblem: unbriefed.get(t.id) };
     const phase = phases.get(t.id);

@@ -35,20 +35,33 @@ function commands(glob, deny) {
   return rules;
 }
 
+const DENY_PREFIX_EXPANSIONS = {
+  ".credentials*": { prefix: ".credentials", defaults: [".credentials", ".credentials.json"] },
+  ".env*": {
+    prefix: ".env",
+    defaults: [
+      ".env", ".env.local", ".env.development", ".env.development.local",
+      ".env.test", ".env.test.local", ".env.staging", ".env.production", ".env.production.local",
+      ".envrc",
+    ],
+  },
+};
+
 function files(target, cwd, deny) {
   if (["*", "**", "**/*"].includes(target)) return ["*"];
   if (/[?\[\]()]/.test(target)) return null;
   const absolute = path.resolve(cwd, target.replace(/^~\//, homedir() + "/").replace(/\/\*\*(?:\/\*)?$/, "/"));
   if (!absolute.includes("*")) return [absolute];
-  // File rules take a directory or literal name. Protect known credential
+  // File rules take a directory or literal name. Protect known credential and secret
   // names even before creation, without hiding other files in the directory.
   const parent = path.dirname(absolute);
-  if (!deny || path.basename(absolute) !== ".credentials*" || parent.includes("*")) return null;
+  const spec = DENY_PREFIX_EXPANSIONS[path.basename(absolute)];
+  if (!deny || !spec || parent.includes("*")) return null;
   let names = [];
   try { names = fs.readdirSync(parent); } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  return [".credentials", ".credentials.json", ...names.filter((name) => name.startsWith(".credentials"))]
+  return [...new Set([...spec.defaults, ...names.filter((name) => name.startsWith(spec.prefix))])]
     .map((name) => path.join(parent, name));
 }
 

@@ -11,6 +11,7 @@ import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
 import { ensureFinishWatcher, runById, startedByCaller, underLiveCoordinator, watchForFinish, watchHandedOver } from "../finish-notice.mjs";
 import { inboxNote, inboxWake } from "../inbox.mjs";
+import { recipeFor } from "../lessons.mjs";
 import { launcherClaudeModel } from "../native.mjs";
 import { claimParked, reviveParked } from "../park.mjs";
 import { liveClaudeSession, liveCodexSession, liveSessionReason, processExists, sessionIdPrefix } from "../session-guard.mjs";
@@ -89,7 +90,7 @@ export async function cmdStart(args) {
 const COMMAND_RELAY = path.join(SKILL_DIR, "scripts", "command-relay.mjs");
 // The options a command task has no use for: it has no brief or sandbox. The model
 // policy refuses --tier, --model and --effort for it (policy.mjs).
-const NOT_FOR_COMMANDS = ["brief", "no-edit", "sandbox", "confine", "offline", "no-publish"];
+const NOT_FOR_COMMANDS = ["brief", "no-edit", "sandbox", "confine", "offline", "no-publish", "allow-merge"];
 const DURATION = /^\d+(?:\.\d+)?(?:ms|s|m|h)?$/;
 
 // A command task's command and its options, checked: { argv, done, timeout, reused }. Started
@@ -455,15 +456,25 @@ function prepareStart(args, extra = {}) {
   const sandbox = Boolean(args.sandbox || (sameAgent && prev.sandboxRequested));
   const confine = Boolean(args.confine || (sameAgent && prev.confine));
   // A write task publishes (commits, pushes, writes to GitHub) unless the user said to review its
-  // work first: --no-publish, which carries over to follow-up attempts.
+  // work first: --no-publish, which carries over to follow-up attempts. PR merges stay denied by
+  // default unless --allow-merge (or plan allowMerge) opts this task in.
   const noPublish = Boolean(args["no-publish"] || (prev.attempt && prev.noPublish));
+  const requestedAllowMerge = Boolean(args["allow-merge"]);
+  const allowMerge = Boolean(requestedAllowMerge || (prev.attempt && prev.allowMerge && !readOnly && !noEdit && !noPublish && !sandbox && !offline));
+  const plan = readPlan(run.dir);
+  const planEntry = extra.plan || plan?.tasks?.find((t) => t.id === id) || null;
+  const recipe = recipeFor(run.repo);
+  if (recipe?.denyEnv !== undefined && typeof recipe.denyEnv !== "boolean") {
+    process.stderr.write(`orch: ignoring invalid "denyEnv" in ${recipe.file}: must be true or false\n`);
+  }
+  const denyEnv = Boolean(recipe?.denyEnv === true || plan?.denyEnv === true || planEntry?.denyEnv === true || (prev.attempt && prev.denyEnv));
   const envAuto = process.env.AGENT_ORCH_CLAUDE_AUTO === "1";
   let auto;
   if (args["no-auto"]) auto = false;
   else if (args.auto) auto = true;
   else if (sameAgent && prev.auto !== undefined) auto = Boolean(prev.auto && !readOnly);
   else auto = Boolean(envAuto && key === "claude" && !readOnly && !noEdit);
-  const unsupported = unsupportedMode({ key, offline, confine, auto, readOnly, relay, passthrough });
+  const unsupported = unsupportedMode({ key, offline, confine, auto, readOnly, noEdit, noPublish, sandbox, allowMerge: requestedAllowMerge || allowMerge, relay, passthrough });
   if (unsupported) refuse(unsupported, 2);
   if (noEdit) {
     const checkoutErr = noEditCheckoutError(cd);
@@ -493,7 +504,7 @@ function prepareStart(args, extra = {}) {
   // The relay's rules protect the credential folders of the environment it runs in, which
   // agent-env.json can change, as well as the orchestrator's own.
   const canDelegate = isCoordinator || (!readOnly && !noEdit && !offline && !sandbox && (dDepth + 1) < MAX_NEST_DEPTH);
-  const net = relaySafetyArgs({ key, relay, cd, readOnly, noEdit, offline, sandbox, confine, auto, canDelegate, publish: !noPublish, env: { ...process.env, ...agentEnv } });
+  const net = relaySafetyArgs({ key, relay, cd, repo: run.repo, readOnly, noEdit, offline, sandbox, confine, auto, canDelegate, publish: !noPublish, allowMerge, denyEnv, env: { ...process.env, ...agentEnv } });
 
   // The context window at which Claude Code compacts the session (compactWindow).
   const compact = key === "claude" ? compactWindow({ ...process.env, ...agentEnv }) : null;
@@ -646,6 +657,8 @@ function prepareStart(args, extra = {}) {
       ? { ...(priorAttemptScores || {}), ...(scores ? { [attempt]: scores } : {}) }
       : null;
     const effectiveAuto = keep ? Boolean(prev.auto) : auto;
+    const effectiveAllowMerge = keep ? Boolean(prev.allowMerge) : allowMerge;
+    const effectiveDenyEnv = keep ? Boolean(prev.denyEnv) : denyEnv;
     const priorAttemptAuto = prev.attemptAuto || (prev.attempt
       ? Object.fromEntries(Array.from({ length: prev.attempt }, (_, i) => [i + 1, Boolean(prev.auto)]))
       : null);
@@ -692,6 +705,8 @@ function prepareStart(args, extra = {}) {
       sandboxRequested: sandbox,
       confine,
       noPublish,
+      allowMerge: effectiveAllowMerge,
+      ...(effectiveDenyEnv ? { denyEnv: true } : {}),
       sandboxed: keep ? prev.sandboxed : net.sandboxed,
       closedAt: null,
       stoppedAt: null, // a start by hand opens a closed or stopped task again; a stop or close since its claim is kept below
@@ -738,6 +753,8 @@ function prepareStart(args, extra = {}) {
         attempt,
         clearCeilings: isCoordinator || callerIsCoordinator,
         clearEffortEnv: isCoordinator && !launchEffort,
+        allowMerge: effectiveAllowMerge,
+        denyEnv: effectiveDenyEnv,
       });
     } catch (error) {
       giveBack();
@@ -778,10 +795,11 @@ function prepareStart(args, extra = {}) {
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
       : freshGemini ? "starting a fresh Antigravity session because the earlier Gemini conversation used a different relay" : null;
-    const modeLabel = `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.auto ? ", auto" : ""}`;
-    const pubLabel = task.readOnly ? "" : task.noEdit ? (noPublish || net.sandboxed ? ", does not edit or publish" : ", does not edit") : noPublish || net.sandboxed ? ", does not publish" : ", may commit and push";
+    const modeLabel = `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.auto ? ", auto" : ""}${task.allowMerge ? ", allow-merge" : ""}`;
+    const pubLabel = task.readOnly ? "" : task.noEdit ? (noPublish || net.sandboxed ? ", does not edit or publish" : ", does not edit") : noPublish || net.sandboxed ? ", does not publish" : task.allowMerge ? ", may commit, push and merge" : ", may commit and push";
     const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : key === "gemini" ? ", sandboxed, no terminal network" : ", sandboxed, offline") : ", no sandbox";
-    const modeLine = task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "";
+    const modeLine = (task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "")
+      + (task.denyEnv ? "\n  secrets: .env* and secret files denied (denyEnv)" : "");
     const warningLines = warnings.map((w) => `\nwarning: ${w}`).join("");
     return {
       task,
@@ -959,7 +977,7 @@ function stripCeilings(env) {
 // application; detach.mjs), writing its output to the attempt's relay.log, with the variables that
 // link what it runs to the task. Returns { pid, launch }: its PID, and how it started, which the
 // task records for its attempt. Throws when it could not start.
-function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = false, attempt = null, clearCeilings = false, clearEffortEnv = false } = {}) {
+function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = false, attempt = null, clearCeilings = false, clearEffortEnv = false, allowMerge = false, denyEnv = false } = {}) {
   const log = path.join(outDir, "relay.log");
   const base = clearCeilings ? stripCeilings({ ...process.env }) : { ...process.env };
   let merged = { ...base, ...env };
@@ -971,6 +989,10 @@ function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = 
     AGENT_ORCH_RUN: run.id,
     AGENT_ORCH_TASK: id,
   };
+  if (allowMerge) childEnv.AGENT_ORCH_ALLOW_MERGE = "1";
+  else delete childEnv.AGENT_ORCH_ALLOW_MERGE;
+  if (denyEnv) childEnv.AGENT_ORCH_DENY_ENV = "1";
+  else delete childEnv.AGENT_ORCH_DENY_ENV;
   if (clearEffortEnv) delete childEnv.CLAUDE_CODE_EFFORT_LEVEL;
   if (coordinator) {
     childEnv.AGENT_ORCH_COORDINATOR = "1";

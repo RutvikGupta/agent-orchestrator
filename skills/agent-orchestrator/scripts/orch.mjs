@@ -84,7 +84,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   overwrite it without --force
   start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3]
         [--effort medium|high] [--persistent] [--cd DIR] [--read-only | --no-edit] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
-        [--no-publish] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
+        [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
                                   Launch the agent's relay in the background; returns at once.
                                   Machine agent count or critical memory refuses with exit 7.
                                   --wait [DUR] waits for room (default 10m), then starts or exits 7.
@@ -92,7 +92,14 @@ Usage: node orch.mjs <command> [args] [--json]
                                   does not bypass it or AGENT_ORCH_MIN_FREE_AGENT (default 1.5GB).
                                   Tasks run outside the agents' sandboxes by default, with full
                                   network and user access, and a write task may commit, push
-                                  without force, and write to GitHub. --no-edit keeps shell, network
+                                  without force, and write to GitHub. Uncommitted-work git commands
+                                  (git reset --hard, whole-tree checkout/restore, git clean -f,
+                                  git stash drop/clear), force pushes, package publishes, and PR
+                                  merges (gh pr merge, gh api merge) stay denied by default.
+                                  --allow-merge lifts only the non-admin PR merge deny for a write
+                                  task (refused with --read-only, --no-edit, --no-publish, --sandbox,
+                                  --offline, or --agent command) and shows in status/result.
+                                  --no-edit keeps shell, network
                                   and temp/artifact writes while denying repository edits, git
                                   commit/push, and gh pr create/merge (gh pr edit/comment and reads
                                   stay allowed unless --no-publish is also passed; refused with
@@ -144,7 +151,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   Later attempts skip plan checks; parked tasks and command tasks
                                   hold no plan reservation.
   start RUN TASK --coordinator --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
-        [--no-publish] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
+        [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
         [-- RELAY_ARGS...]
                                   Launch a main-level coordinator task on Claude, with no --agent or
                                   --tier. Reads the launching main Claude session's current model
@@ -478,7 +485,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
