@@ -211,7 +211,7 @@ a reply that says "pending". **Before you steer or message an agent, read `refer
 $ORCH result <run> <task-id>   # report, checks with their evidence, scope, health, session
 $ORCH review <run> <task-id>   # another agent reviews the work, read-only
 $ORCH rework <run> <task-id>   # resume the author with the review's findings
-$ORCH accept <run> <task-id> --note "<why>"   # refuses a passing check whose latest run failed
+$ORCH accept <run> <task-id> --note "<why>"   # gates write tasks on logged passing check, peer clean review, and scope (--allow-scope / --unverified)
 ```
 
 **Before you review a result, read `references/review.md`.** Read each `result`, its checks and the

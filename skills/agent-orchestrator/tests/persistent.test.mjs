@@ -671,7 +671,7 @@ test('persistent tasks do not feed codex complex measured budget or pick record,
     });
     await f.finished(run, id);
     writeJson(f.taskFile(run, id), { ...readJson(f.taskFile(run, id)), plan: { type: 'implement' } });
-    await f.command(['accept', run.id, id, '--note', 'accepted persistent task']);
+    await f.command(['accept', run.id, id, '--note', 'accepted persistent task', '--unverified', 'test fixture']);
   }
 
   await f.start(run, 'ordinary', {
@@ -684,7 +684,7 @@ test('persistent tasks do not feed codex complex measured budget or pick record,
   });
   await f.finished(run, 'ordinary');
   writeJson(f.taskFile(run, 'ordinary'), { ...readJson(f.taskFile(run, 'ordinary')), plan: { type: 'implement' } });
-  await f.command(['accept', run.id, 'ordinary', '--note', 'accepted ordinary task']);
+  await f.command(['accept', run.id, 'ordinary', '--note', 'accepted ordinary task', '--unverified', 'test fixture']);
 
   // cost tier table counts only the 1 ordinary complex task (< 5 needed -> default budget, not $400+).
   const costTable = await f.json(['cost']);

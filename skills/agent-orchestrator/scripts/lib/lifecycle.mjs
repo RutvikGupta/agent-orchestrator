@@ -113,6 +113,8 @@ export function lifecycleFields(run, task, row) {
     verifications: verifications.slice(-5).map(({ outputTail, ...v }) => v),
     rejected: rejectedNow(task),
     acceptNote: accepted ? task.acceptNote ?? null : null,
+    ...(accepted && task.unverifiedReason ? { unverifiedReason: task.unverifiedReason } : {}),
+    ...(accepted && task.allowScopeReason ? { allowScopeReason: task.allowScopeReason } : {}),
     acceptance: acceptanceOf(task),
   };
 }
@@ -128,6 +130,7 @@ function acceptanceOf(task) {
     ...(task.acceptedTurn != null ? { turn: task.acceptedTurn } : {}),
     commit: task.acceptedCommit || null, note: task.acceptNote ? shortText(task.acceptNote, 300) : null,
     checkoutGone: task.acceptedCheckoutGone || false, unverifiedReason: task.unverifiedReason || null,
+    ...(task.allowScopeReason ? { allowScopeReason: task.allowScopeReason } : {}),
   };
 }
 

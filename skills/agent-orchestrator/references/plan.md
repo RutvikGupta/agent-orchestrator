@@ -106,8 +106,8 @@ as a message.
 5. **Start it now, as a task for an agent.** Do not add it to your own to-do list behind what you
    are doing: a main session's own queue is the slowest one. Independent work never waits for
    something it does not depend on: a running agent, a review, a test run or a merge you have pending. "After X lands"
-   is right only when the new work needs X's result. A shared file or a line limit is not a
-   dependency: work in a separate worktree and resolve the overlap when you merge. Before you tell
+   is right only when the new work needs X's result or edits the same files (`dependsOn` serializes
+   overlapping `owns`, which `plan`, `dispatch` and `start` enforce). Before you tell
    the user that something will happen "after" another step, name what it needs from that step;
    if you cannot, start it in the same turn.
 

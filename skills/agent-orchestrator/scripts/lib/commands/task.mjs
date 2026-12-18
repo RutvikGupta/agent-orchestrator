@@ -102,7 +102,12 @@ function reviewText(run, row, humanNotes = []) {
       lines.push(`  ${v.id} (attempt ${v.attempt ?? "?"}): ${passed ? "pass" : "FAIL"}, ${end}${v.timedOut ? " (timed out)" : ""} · ${formatElapsed(v.durationMs)} · ${tree} · ${shortText(v.cmd, 100)}`);
     }
   }
-  if (row.acceptNote) lines.push("", `accepted: ${row.acceptNote}`);
+  const acceptLines = [
+    row.acceptNote ? `accepted: ${row.acceptNote}` : null,
+    row.unverifiedReason ? `accepted unverified: ${row.unverifiedReason}` : null,
+    row.allowScopeReason ? `scope allowed: ${row.allowScopeReason}` : null,
+  ].filter(Boolean);
+  if (acceptLines.length) lines.push("", ...acceptLines);
   return lines.length ? lines.join("\n") : null;
 }
 

@@ -17,7 +17,7 @@ function entry(f, id, extra = {}, config = {}) {
 async function accept(f, run, id) {
   await f.command(['verify', run.id, id, '--', process.execPath, '-e', 'process.exit(0)']);
   await f.command(['verdict', run.id, id, 'clean', '--note', 'Reviewed fixture change']);
-  await f.command(['accept', run.id, id, '--note', 'Reviewed and verified fixture']);
+  await f.command(['accept', run.id, id, '--note', 'Reviewed and verified fixture', '--unverified', 'test fixture']);
 }
 
 async function commit(f, cd, file) {
