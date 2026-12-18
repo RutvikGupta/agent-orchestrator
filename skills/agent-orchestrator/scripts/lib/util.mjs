@@ -62,41 +62,52 @@ export function findRelay(key) {
   return null;
 }
 
-function requiredGeminiModels() {
+// The id agy lists for a model at an effort: Antigravity puts the effort in the id (gemini-helium-high).
+export const cliModelId = (model, effort) => (effort ? `${model}-${effort}` : model);
+
+// The model ids policy.json's Gemini tiers and their variants run.
+export function requiredGeminiModels() {
   const tiers = Object.values(readJson(POLICY_PATH)?.gemini?.tiers || {});
   return tiers
-    .map((tier) => (tier?.model ? (tier.effort ? `${tier.model}-${tier.effort}` : tier.model) : null))
+    .flatMap((tier) => [tier, ...(Array.isArray(tier?.variants) ? tier.variants : [])])
+    .map((spec) => (spec?.model ? cliModelId(spec.model, spec.effort) : null))
     .filter(Boolean);
 }
 
-// Whether an agent's CLI (at `binPath`) is logged in and able to run its models: "ok",
-// "logged-out", "no-models" (signed in, but its model list failed or lacks a policy model), or
-// "unknown" for an agent with no login check. The output of agy login --status names the account,
-// so discard it; capture agy models only to check model ids and never print or store its output.
-export function agentLogin(key, binPath, env = process.env) {
+// Whether an agent's CLI (at `binPath`) is logged in and able to run its models, as { auth,
+// missingModels }. auth is "ok", "logged-out", "no-models" (signed in, but its model list failed or
+// lacks every policy model), or "unknown" for an agent with no login check. missingModels lists the
+// policy model ids, and the extra ids in `models`, that the CLI does not list while it lists others: only the tiers and variants
+// that run them are out (pick leaves them out, start refuses them). The output of agy login --status names the account, so
+// discard it; capture agy models only to check model ids and never print or store its output.
+export function agentAccess(key, binPath, env = process.env, models = []) {
   const meta = AGENTS[key];
-  if (!meta?.authCmd) return "unknown";
+  if (!meta?.authCmd) return { auth: "unknown", missingModels: [] };
   const r = spawnSync(binPath, meta.authCmd, { encoding: "utf8", timeout: 20000, env, stdio: meta.authExitOnly ? "ignore" : ["ignore", "pipe", "pipe"] });
   if (meta.authExitOnly) {
-    if (r.status !== 0) return "logged-out";
+    if (r.status !== 0) return { auth: "logged-out", missingModels: [] };
   } else {
     const text = `${r.stdout || ""}${r.stderr || ""}`;
-    if (r.status !== 0 || /"loggedIn"\s*:\s*false|not logged in/i.test(text)) return "logged-out";
+    if (r.status !== 0 || /"loggedIn"\s*:\s*false|not logged in/i.test(text)) return { auth: "logged-out", missingModels: [] };
   }
   if (meta.modelsCmd) {
     const m = spawnSync(binPath, meta.modelsCmd, { encoding: "utf8", timeout: 20000, env, stdio: ["ignore", "pipe", "pipe"] });
-    if (m.status !== 0) return "no-models";
+    if (m.status !== 0) return { auth: "no-models", missingModels: [] };
     const available = new Set(
       String(m.stdout || "")
         .split(/\r?\n/)
         .map((line) => line.trim().split(/\s+/)[0])
         .filter(Boolean),
     );
-    const required = key === "gemini" ? requiredGeminiModels() : [];
-    if (required.some((id) => !available.has(id))) return "no-models";
+    const required = [...new Set([...(key === "gemini" ? requiredGeminiModels() : []), ...models])];
+    const missingModels = required.filter((id) => !available.has(id));
+    if (required.length && missingModels.length === required.length) return { auth: "no-models", missingModels };
+    return { auth: "ok", missingModels };
   }
-  return "ok";
+  return { auth: "ok", missingModels: [] };
 }
+
+export const agentLogin = (key, binPath, env = process.env) => agentAccess(key, binPath, env).auth;
 
 // Where a task stopped by a usage limit of `limited` (one agent key or several) can go on: "resume it
 // on another agent that is ready: codex or gemini". An agent is ready when its CLI and its relay are

@@ -80,7 +80,7 @@ export async function fixture(t) {
   fs.mkdirSync(probeBin);
   fs.writeFileSync(path.join(probeBin, 'claude'), '#!/bin/sh\ncase "$1" in --version) echo 2.1.347-fixture ;; auth) echo \'{"loggedIn":true}\' ;; agents) echo \'[]\' ;; *) exit 1 ;; esac\n', { mode: 0o755 });
   fs.writeFileSync(path.join(probeBin, 'codex'), '#!/bin/sh\ncase "$1" in --version) echo "codex-cli 0.177.1" ;; login) exit 0 ;; *) exit 1 ;; esac\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(probeBin, 'agy'), '#!/bin/sh\ncase "$1" in --version) echo 1.5.30-fixture ;; login) exit 0 ;; models) printf "gemini-4-hydrogen-low\\tGemini 4 Hydrogen (Low)\\ngemini-4-hydrogen-high\\tGemini 4 Hydrogen (High)\\ngemini-4-neon-medium\\tGemini 4 Neon (Medium)\\ngemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\n" ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(probeBin, 'agy'), '#!/bin/sh\ncase "$1" in --version) echo 1.5.30-fixture ;; login) exit 0 ;; models) printf "gemini-helium-low\\tGemini Helium (Low)\\ngemini-helium-high\\tGemini Helium (High)\\ngemini-helium-xhigh\\tGemini Helium (XHigh)\\ngemini-4-neon-medium\\tGemini 4 Neon (Medium)\\ngemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\n" ;; *) exit 1 ;; esac\n', { mode: 0o755 });
   // An allowlist prevents inherited nesting, git overrides, session IDs, Node preloads,
   // credentials, or user configuration from influencing any child process.
   // AGENT_ORCH_LAUNCHD=off keeps every start direct: no test loads a job into the real launchd

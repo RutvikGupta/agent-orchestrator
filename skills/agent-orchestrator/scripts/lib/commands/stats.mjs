@@ -1,7 +1,7 @@
 // `stats`: historical evidence about delegated tasks, grouped independently by agent and type.
 import { usdText } from "../cost.mjs";
 import { compact, formatElapsed, table } from "../format.mjs";
-import { loadPolicy, modelLabel } from "../policy.mjs";
+import { loadPolicy, modelLabel, variantOf } from "../policy.mjs";
 import { listRuns, loadRun } from "../runs.mjs";
 import { sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
 import { die, emit } from "../util.mjs";
@@ -14,7 +14,8 @@ export function cmdStats(args) {
   const policy = loadPolicy();
   const groups = taskStats(runs, { policy });
   for (const row of [...groups.byAgent, ...groups.byAgentTierType]) {
-    const spec = policy[row.agent]?.tiers[row.tier];
+    const tierSpec = policy[row.agent]?.tiers[row.tier];
+    const spec = row.variant ? variantOf(tierSpec, row.variant) : tierSpec;
     if (spec && (!row.modelLabel || row.modelLabel === modelLabel(spec))) Object.assign(row, tierTime(row, spec));
   }
   const costCell = (usd, partial) => (usd === null || usd === undefined ? "-" : `${usdText(usd)}${partial ? "+" : ""}`);
@@ -48,7 +49,7 @@ export function cmdStats(args) {
   const text = groups.byAgent.length ? [
     "By agent and model", table(rows(groups.byAgent, (g) => `${g.agent} ${g.modelLabel}${g.tier && g.tier !== "unknown" ? ` (${g.tier})` : ""}`), columns),
     "By task type", table(rows(groups.byType, (g) => g.type), columns),
-    "By agent, tier and task type", table(rows(groups.byAgentTierType, (g) => `${g.agent} ${g.tier} ${g.type}${g.modelLabel ? ` (${g.modelLabel})` : ""}`), columns),
+    "By agent, tier and task type", table(rows(groups.byAgentTierType, (g) => `${g.agent} ${g.tier}${g.variant ? ` --variant ${g.variant}` : ""} ${g.type}${g.modelLabel ? ` (${g.modelLabel})` : ""}`), columns),
     ...(groups.byScores?.length ? ["By task scores", table(scoreRows(groups.byScores), scoreColumns)] : []),
     ...(groups.byAuto?.length ? ["Claude auto mode (by tier)", table(autoRows(groups.byAuto), autoColumns)] : []),
   ].join("\n") : "no tasks in range";

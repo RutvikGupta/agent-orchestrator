@@ -129,29 +129,28 @@
     }
   },
   "gemini": {
-    "note": "Gemini 4 only, through Antigravity's agy CLI (the antigravity-delegate relay). Tiers are listed lightest first. Hydrogen is the fast, cheap model; Neon is the coding model: first on public agentic-coding indexes. Antigravity puts the effort in the model id (gemini-4-neon-xhigh). xhigh is used at complex only, where costly or subtle mistakes make two index points (62 vs 60) outweigh the extra time (20.8 vs 11.6 min per index task) and higher token spend ($6.44 vs $3.74; verbose output, ~56s first token vs ~25s); strong stays at Neon medium, and Hydrogen xhigh takes no tier because Neon medium scores higher, runs faster and costs less.",
+    "note": "Through Antigravity's agy CLI (the antigravity-delegate relay). Tiers are listed lightest first. Gemini 4 Neon remains the main Gemini model (strong at medium, complex at xhigh), first on public agentic-coding indexes; Gemini Helium replaces Hydrogen as the fast, cheap model (light at low, standard at high). Antigravity puts the effort in the model id (gemini-helium-high, gemini-4-neon-xhigh). xhigh is used at complex only, where costly or subtle mistakes make two index points (62 vs 60) outweigh the extra time (20.8 vs 11.6 min per index task) and higher token spend ($6.44 vs $3.74; verbose output, ~56s first token vs ~25s); strong stays at Neon medium. strong also offers Gemini Helium at xhigh as its own candidate (variants: start --variant helium-xhigh), with strong's rank and budget.",
     "tiers": {
       "light": {
-        "model": "gemini-4-hydrogen",
+        "model": "gemini-helium",
         "rank": 1,
         "effort": "low",
         "use": "mechanical steps with nothing to judge: inventories and summaries, mechanical edits",
         "budget": 1,
-        "timePerTask": 1.3,
+        "timePerTask": 1.1,
         "capability": {
-          "general": 27
+          "general": 25
         }
       },
       "standard": {
-        "model": "gemini-4-hydrogen",
+        "model": "gemini-helium",
         "rank": 2,
         "effort": "high",
         "use": "well-specified, bounded coding: small changes with clear done criteria in 1 to 5 files, tests for existing behavior, lint or type fixes, follow-on fixes",
         "budget": 3,
-        "timePerTask": 7.8,
+        "timePerTask": 6.4,
         "capability": {
-          "general": 51,
-          "coding": 52.3
+          "general": 50
         }
       },
       "strong": {
@@ -164,7 +163,19 @@
         "capability": {
           "general": 55,
           "coding": 58.6
-        }
+        },
+        "variants": [
+          {
+            "id": "helium-xhigh",
+            "model": "gemini-helium",
+            "effort": "xhigh",
+            "use": "the same work as Gemini strong, on a second model: Gemini Helium at xhigh effort, with strong's rank and budget",
+            "timePerTask": 11.0,
+            "capability": {
+              "general": 55
+            }
+          }
+        ]
       },
       "complex": {
         "model": "gemini-4-neon",
@@ -184,20 +195,27 @@
     "gpt-6.2-astra": "gpt-6.3-astra",
     "gpt-6.2-sol": "gpt-6.3-astra",
     "gpt-6.1-terra": "gpt-6.3-astra",
-    "gpt-6-luna": "gpt-6.3-astra"
+    "gpt-6-luna": "gpt-6.3-astra",
+    "gemini-4-hydrogen": "gemini-helium"
   },
   "retiredNote": "retired maps retired model ids to their replacement: no tier may name a retired model, and any resume, rework, retry, park wake, interrupt or inherited ceiling replaces a retired id with its tier's current model and effort (or the mapped replacement when no tier applies). Finished tasks keep their recorded model for history and pricing.",
   "prefer": "capability",
+  "tierFirst": [
+    { "agent": "gemini", "share": 50, "tiers": ["standard"] },
+    { "agent": "gemini", "share": 40, "tiers": ["strong"] },
+    { "agent": "gemini", "variant": "helium-xhigh", "share": 25, "tiers": ["strong"] },
+    { "agent": "claude", "share": 20, "tiers": ["strong"] }
+  ],
+  "tierFirstNote": "The user's choice (2026-12-18): for every task type where Gemini is a candidate, pick ranks Gemini first at standard (Helium high, 50%; Claude Sonnet and Codex astra split the remaining 50% by score) and at strong (2026-12-18): Neon medium 40%, Gemini Helium at xhigh (the helium-xhigh variant) 25%, Claude Opus high 20%, and Codex astra the remaining 15%, in that order. Helium xhigh scores 55 on the Intelligence Index v5.1 (read 2026-12-18) against 51 for Neon medium, 48 for Opus high and 54 for Opus xhigh, and costs $3.80 per index task against $4.17 for Opus high. Pinned shares hold when a pinned candidate is missing; the others scale to 100%. Remove tierFirst to rank by score alone.",
   "codingFirst": [
     { "agent": "codex", "share": 45, "tiers": ["complex"] },
-    { "agent": "gemini", "share": 40, "tiers": ["complex"] },
-    { "agent": "gemini", "share": 60, "tiers": ["strong"] }
+    { "agent": "gemini", "share": 40, "tiers": ["complex"] }
   ],
-  "codingFirstNote": "The user's choice (2026-12-11): for coding work (implement, debug, review) at complex, pick ranks Codex astra (high) first with 45% of the tasks, Gemini Neon second with 40%, and Claude Opus takes the remaining 15%; at strong, Gemini Neon stays first with 60% and the others (Claude Opus high, Codex astra medium) split 40% by score (25% and 15%). Remove codingFirst to rank by score alone.",
+  "codingFirstNote": "The user's choice (2026-12-11): for coding work (implement, debug, review) at complex, pick ranks Codex astra (high) first with 45% of the tasks, Gemini Neon second with 40%, and Claude Opus takes the remaining 15%. Remove codingFirst to rank by score alone.",
   "rotationWindow": 20,
   "rotationWindowNote": "rotationWindow: number of most recent tasks of a tier and task type (across the candidate agents) counted when deciding whose turn it is to hold the shares going forward (default 20).",
-  "capabilityNote": "All general scores are the Artificial Analysis Intelligence Index v5.0.2 at each tier's effort, read 2026-12-11 (2026-12-14 for Gemini complex). Coding scores are the Coding Agent Index v2.1, read 2026-11-26 at max or xhigh with each vendor's harness (none for Hydrogen low; Neon xhigh read 2026-12-14 with the Antigravity CLI). Astra's coding scores come from the Models table on Artificial Analysis's Codex vs. Claude Code page, read 2026-12-11 at each tier's effort. For implement, debug and review, pick uses coding when every candidate has it. Otherwise it uses general. With prefer set to capability, pick blends that score with first-try acceptance on this machine (over the full record window) and shares work by rank (50%, 30%, 20%) subject to codingFirst, deciding whose turn it is over only the last rotationWindow tasks of that tier and type so shares hold going forward. With cost, pick minimizes dollars per accepted task times minutes per accepted task. The same product breaks capability ties.",
-  "timeNote": "timePerTask is Artificial Analysis's estimated weighted-average minutes per Intelligence Index task, read 2026-12-11 (2026-12-14 for Gemini complex). Each benchmark's answer and reasoning tokens per task are divided by API output speed and weighted as in the index. This is an estimate, not a timed run. An index task is different from one of our tasks. Astra has no published time at max or persistent effort.",
+  "capabilityNote": "General scores are the Artificial Analysis Intelligence Index v5.0.2 at each tier's effort, read 2026-12-11 (2026-12-14 for Gemini complex), except the Gemini Helium rows (light, standard and the strong helium-xhigh variant), which are Intelligence Index v5.1, read 2026-12-18. Coding scores are the Coding Agent Index v2.1, read 2026-11-26 at max or xhigh with each vendor's harness (none published yet for Gemini Helium, so a strong pick uses general scores while the helium-xhigh variant is a candidate; Neon xhigh read 2026-12-14 with the Antigravity CLI). Astra's coding scores come from the Models table on Artificial Analysis's Codex vs. Claude Code page, read 2026-12-11 at each tier's effort. For implement, debug and review, pick uses coding when every candidate has it. Otherwise it uses general. With prefer set to capability, pick blends that score with first-try acceptance on this machine (over the full record window) and shares work by rank (50%, 30%, 20%) subject to tierFirst and codingFirst, deciding whose turn it is over only the last rotationWindow tasks of that tier and type so shares hold going forward. With cost, pick minimizes dollars per accepted task times minutes per accepted task. The same product breaks capability ties.",
+  "timeNote": "timePerTask is Artificial Analysis's estimated weighted-average minutes per Intelligence Index task, read 2026-12-11 (2026-12-14 for Gemini complex, 2026-12-18 for Gemini Helium, including the strong helium-xhigh variant). Each benchmark's answer and reasoning tokens per task are divided by API output speed and weighted as in the index. This is an estimate, not a timed run. An index task is different from one of our tasks. Astra has no published time at max or persistent effort.",
   "rankNote": "rank is how strong a tier's model is, on one scale for every agent. A delegated task may start tasks at its own rank or lower, never higher (start refuses it).",
   "budgetNote": "budget: a tier's default cost budget per task in US dollars, used until the tier has 5 finished tasks on this machine; after that the budget is the tier's measured cost per accepted task (orch.mjs cost)."
 }

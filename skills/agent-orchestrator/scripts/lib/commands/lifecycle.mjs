@@ -325,7 +325,7 @@ function dispatchWave(args, until = null) {
         started.push({ id: entry.id, where: how.where });
         if (entry.agent !== "command") projectedAgents++;
         reserved.push(entry);
-        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.persistent ? ", persistent" : ""}${entry.auto ? ", auto" : ""}${entry.allowMerge ? ", allow-merge" : ""})` : ""}, ${how.where}`);
+        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.variant ? `, variant ${entry.variant}` : ""}${entry.persistent ? ", persistent" : ""}${entry.auto ? ", auto" : ""}${entry.allowMerge ? ", allow-merge" : ""})` : ""}, ${how.where}`);
         continue;
       }
       const { task, text, warnings = [] } = startTask(
@@ -333,6 +333,7 @@ function dispatchWave(args, until = null) {
           _: [run.dir, entry.id],
           agent: entry.agent,
           ...(entry.tier ? { tier: entry.tier } : {}),
+          ...(entry.variant !== undefined ? { variant: entry.variant } : {}),
           ...(entry.scores ? { scope: entry.scores.scope, knowledge: entry.scores.knowledge, ambiguity: entry.scores.ambiguity } : {}),
           ...(entry.persistent ? { persistent: true } : {}),
           ...(entry.auto === true ? { auto: true } : entry.auto === false ? { "no-auto": true } : {}),

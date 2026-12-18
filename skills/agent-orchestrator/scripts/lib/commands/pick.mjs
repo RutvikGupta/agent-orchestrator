@@ -2,11 +2,11 @@
 // and model"), and print a ready `--why` line.
 import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
-import { SCORE_NAMES, codingFirstFor, loadPolicy, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierForScores, tierText, validScores } from "../policy.mjs";
+import { SCORE_NAMES, codingFirstFor, loadPolicy, lowerEffort, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierFirstFor, tierForScores, tierText, validScores } from "../policy.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
-import { listRuns } from "../runs.mjs";
+import { isCoordinatorCaller, listRuns } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
-import { die, emit } from "../util.mjs";
+import { cliModelId, die, emit } from "../util.mjs";
 
 const CODING_TYPES = new Set(["implement", "debug", "review"]);
 const GEMINI_CODING_TIERS = new Set(["strong", "complex"]);
@@ -39,6 +39,9 @@ export function availableTiers(policy) {
   return [...seen.entries()].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0])).map(([name]) => name);
 }
 
+// A candidate's name: its agent, or "agent/variant" for a tier variant (policy.json `variants`).
+const nameOf = ({ agent, variant }) => (variant ? `${agent}/${variant}` : agent);
+
 function pctText(pct) {
   return pct === null || pct === undefined ? "-" : `${pct}%`;
 }
@@ -60,9 +63,34 @@ function byCostAndTime(a, b) {
   return left * (a.timePerAcceptedMs / 60000) - right * (b.timePerAcceptedMs / 60000);
 }
 
-// Pure decision rule: given { type, tier, scores, needs, policy, byAgentTierType, tasks, readiness },
-// returns either { ok: true, result } or { ok: false, error }.
-export function chooseAgent({ type, tier, scores = null, needs = [], policy, byAgentTierType = [], tasks = null, readiness = null }) {
+// The effort ceiling a start from this process applies (AGENT_ORCH_MAX_EFFORT), as start applies it:
+// none for a coordinator's starts.
+export const effortCeiling = () => (isCoordinatorCaller() ? null : process.env.AGENT_ORCH_MAX_EFFORT || null);
+
+// The runs of `agent`'s `tier` it can start: the tier's own model, then each of its variants
+// (policy.json `variants`). A model the agent's CLI does not list (`status.missingModels`) leaves out
+// only the tier or variant that runs it. A variant whose effort is above the effort ceiling is left
+// out too: it runs its own model and effort, so start refuses to lower it, as it lowers a tier's.
+// Returns { runs, left } with each run left out and why.
+export function tierRuns(policy, agent, tier, status = null, maxEffort = null) {
+  const spec = policy[agent].tiers[tier];
+  const unlisted = new Set(status?.missingModels || []);
+  const runs = [];
+  const left = [];
+  for (const [variant, run] of [[null, spec], ...(Array.isArray(spec.variants) ? spec.variants.map((v) => [v.id, v]) : [])]) {
+    const id = cliModelId(run.model, run.effort);
+    const reason = unlisted.has(id) ? `${AGENTS[agent].bin} does not list ${id}`
+      : variant && run.effort && lowerEffort(run.effort, maxEffort) !== run.effort ? `effort ${run.effort} is above AGENT_ORCH_MAX_EFFORT=${maxEffort}`
+        : null;
+    if (reason) left.push({ agent: nameOf({ agent, variant }), reason });
+    else runs.push({ agent, variant, spec: run, tierSpec: spec });
+  }
+  return { runs, left };
+}
+
+// Pure decision rule: given { type, tier, scores, needs, policy, byAgentTierType, tasks, readiness,
+// maxEffort }, returns either { ok: true, result } or { ok: false, error }.
+export function chooseAgent({ type, tier, scores = null, needs = [], policy, byAgentTierType = [], tasks = null, readiness = null, maxEffort = null }) {
   const allTiers = availableTiers(policy);
   let normalizedScores = null;
   let derivedTier = null;
@@ -118,27 +146,39 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
       remaining.push(agent);
     }
   }
-  if (!remaining.length) {
+  // Each ready agent's tier, then each of the tier's variants: a variant is a candidate of its own,
+  // with its own record and share (tierRuns).
+  const runs = [];
+  for (const agent of remaining) {
+    const own = tierRuns(policy, agent, tier, readiness?.[agent], maxEffort);
+    runs.push(...own.runs);
+    for (const { agent: name, reason } of own.left) {
+      excluded.push({ agent: name, reason: reason.startsWith("effort ") ? reason : `not ready: ${reason}` });
+      notReady.push({ agent: name, reason, hint: `no (${reason})` });
+    }
+  }
+  if (!remaining.length || !runs.length) {
     const reasons = notReady.map((e) => `${e.agent}: ${e.hint}`).join("; ");
     return { ok: false, error: `no agent is ready for tier "${tier}"${uniqueNeeds.length ? ` with --needs ${uniqueNeeds.join(", ")}` : ""} (${reasons})` };
   }
 
   // One kind of score per comparison, so models are ranked like for like: the coding score for
   // coding work when every candidate has one, else the general score.
-  const hasCoding = (agent) => capabilityFor(policy[agent].tiers[tier].capability, "coding") !== null;
-  const kind = CODING_TYPES.has(type) && remaining.every(hasCoding) ? "coding" : "general";
-  const records = remaining.map((agent) => {
-    const spec = policy[agent].tiers[tier];
-    const row = byAgentTierType.find((g) => g.agent === agent && g.tier === tier && g.type === type);
+  const hasCoding = ({ spec }) => capabilityFor(spec.capability, "coding") !== null;
+  const kind = CODING_TYPES.has(type) && runs.every(hasCoding) ? "coding" : "general";
+  const records = runs.map(({ agent, variant, spec, tierSpec }) => {
+    const row = byAgentTierType.find((g) => g.agent === agent && g.tier === tier && g.type === type && (g.variant || null) === variant);
     const firstTryPct = row && row.firstAttemptAcceptance !== null && row.firstAttemptAcceptance !== undefined
       ? Math.round(row.firstAttemptAcceptance * 100) : null;
     const costPerAccepted = row?.costPerAccepted ?? null;
     return {
       agent,
+      ...(variant ? { variant } : {}),
       tier,
       model: spec.model,
       effort: spec.effort || null,
-      budget: typeof spec.budget === "number" ? spec.budget : Infinity,
+      // A variant takes its tier's budget.
+      budget: typeof tierSpec.budget === "number" ? tierSpec.budget : Infinity,
       capability: capabilityFor(spec.capability, kind),
       finished: row?.tasks ?? 0,
       judged: firstTryPct === null ? 0 : row?.accepted ?? row?.tasks ?? 0,
@@ -162,12 +202,12 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     : DEFAULT_ROTATION_WINDOW;
   let recentCounts = null;
   if (Array.isArray(tasks)) {
-    const candidateSet = new Set(remaining);
+    const candidateSet = new Set(records.map(nameOf));
     const matching = tasks
-      .filter((t) => t.tier === tier && t.type === type && candidateSet.has(t.agent))
+      .filter((t) => t.tier === tier && t.type === type && candidateSet.has(nameOf(t)))
       .map((t, index) => {
         const ms = typeof t.startedMs === "number" ? t.startedMs : Date.parse(t.startedAt || "");
-        return { agent: t.agent, startedMs: Number.isFinite(ms) ? ms : 0, index };
+        return { agent: nameOf(t), startedMs: Number.isFinite(ms) ? ms : 0, index };
       })
       .sort((a, b) => a.startedMs - b.startedMs || a.index - b.index)
       .slice(-rotationWindow);
@@ -176,6 +216,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
   }
   let shared = null;
   let pinned = null;
+  let pinnedScope = null;
   if (policy.prefer === "capability" && records.length > 1 && records.every((c) => c.capability !== null)) {
     const top = Math.max(...records.map((c) => c.capability));
     // The score is an expected first-try acceptance, in percent. The public score sets where an agent
@@ -193,20 +234,24 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     const ranked = scored.sort((a, b) => b.score - a.score
       || b.capability - a.capability
       || byCostAndTime(a, b)
-      || a.agent.localeCompare(b.agent));
-    // policy.json `codingFirst` (the user's choice): for coding work, each pinned agent for this
-    // tier ranks first in order with its stated weight; unpinned agents present split 100 minus the
-    // weights of all agents pinned at this tier (present or not) in the usual proportions, and
-    // everything scales to 100%.
-    const pinnedEntries = CODING_TYPES.has(type) ? codingFirstFor(policy, tier) : [];
+      || nameOf(a).localeCompare(nameOf(b)));
+    // policy.json `tierFirst` (all task types) and `codingFirst` (coding work) (the user's choice):
+    // each pinned agent (or tier variant) for this tier ranks first in order with its stated weight;
+    // unpinned candidates present split 100 minus the weights of all candidates pinned at this tier
+    // (present or not) in the usual proportions, and everything scales to 100%.
+    const pinnedEntries = [
+      ...tierFirstFor(policy, tier).map((entry) => ({ ...entry, scope: "all" })),
+      ...(CODING_TYPES.has(type) ? codingFirstFor(policy, tier).map((entry) => ({ ...entry, scope: "coding" })) : []),
+    ];
     const pinnedWeight = pinnedEntries.reduce((n, entry) => n + entry.share, 0);
     const presentPinned = [];
     for (const entry of pinnedEntries) {
-      const at = ranked.findIndex((c) => c.agent === entry.agent);
-      if (at >= 0) presentPinned.push({ candidate: ranked.splice(at, 1)[0], share: entry.share });
+      const at = ranked.findIndex((c) => nameOf(c) === nameOf(entry));
+      if (at >= 0) presentPinned.push({ candidate: ranked.splice(at, 1)[0], share: entry.share, scope: entry.scope });
     }
     if (presentPinned.length) ranked.unshift(...presentPinned.map((p) => p.candidate));
-    pinned = presentPinned.map((p) => p.candidate.agent);
+    pinned = presentPinned.map((p) => nameOf(p.candidate));
+    pinnedScope = presentPinned.some((p) => p.scope === "all") ? "all" : "coding";
     const rest = ranked.slice(presentPinned.length).map((_, i) => SHARES[Math.min(i, SHARES.length - 1)]);
     const restTotal = rest.reduce((a, b) => a + b, 0);
     const restShare = 100 - pinnedWeight;
@@ -217,7 +262,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     const total = weights.reduce((a, b) => a + b, 0);
     const windowed = recentCounts !== null;
     shared = ranked.map((c, i) => {
-      const recent = windowed ? (recentCounts.get(c.agent) || 0) : null;
+      const recent = windowed ? (recentCounts.get(nameOf(c)) || 0) : null;
       const count = windowed ? recent : c.finished;
       return { ...c, ...(windowed ? { recent } : {}), sharePct: Math.round((weights[i] / total) * 100), behind: count / weights[i], order: i };
     });
@@ -232,9 +277,9 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
   let why;
   if (byCapability) {
     const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
-    winner = records.find((c) => c.agent === next.agent);
-    const list = shared.map((c) => `${c.agent} ${c.sharePct}% (${windowed ? `${c.recent} of last ${rotationWindow}; ` : ""}score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
-    why = `${winner.agent} ${tier}: its turn${windowed ? ` over the last ${rotationWindow} tasks` : ""} among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first for coding, by the user's choice)` : ""}: ${list}`;
+    winner = records.find((c) => nameOf(c) === nameOf(next));
+    const list = shared.map((c) => `${nameOf(c)} ${c.sharePct}% (${windowed ? `${c.recent} of last ${rotationWindow}; ` : ""}score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
+    why = `${nameOf(winner)} ${tier}: its turn${windowed ? ` over the last ${rotationWindow} tasks` : ""} among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first${pinnedScope === "coding" ? " for coding" : ""}, by the user's choice)` : ""}: ${list}`;
   } else if (alternate) {
     const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;
@@ -244,16 +289,16 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
         if (ga !== gb) return ga - gb;
       }
       if (a.budget !== b.budget) return a.budget - b.budget;
-      return a.agent.localeCompare(b.agent);
+      return nameOf(a).localeCompare(nameOf(b));
     });
     winner = sorted[0];
     if (records.length === 1) {
       const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : notReady.length ? "only ready candidate" : `only agent with ${tier} tier`;
-      why = `${winner.agent} ${tier}: only candidate (${note})`;
+      why = `${nameOf(winner)} ${tier}: only candidate (${note})`;
     } else if (preferGemini && winner.agent === "gemini") {
-      why = `${winner.agent} ${tier}: Gemini's first coding tasks of this kind (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
+      why = `${nameOf(winner)} ${tier}: Gemini's first coding tasks of this kind (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
     } else {
-      why = `${winner.agent} ${tier}: alternating while building records (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
+      why = `${nameOf(winner)} ${tier}: alternating while building records (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
     }
   } else {
     // Without benchmark scores, capability puts first-try acceptance first.
@@ -264,32 +309,32 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     const sorted = [...contenders].sort((a, b) => {
       for (const cmp of order) { const d = cmp(a, b); if (d) return d; }
       if (a.budget !== b.budget) return a.budget - b.budget;
-      return a.agent.localeCompare(b.agent);
+      return nameOf(a).localeCompare(nameOf(b));
     });
     winner = sorted[0];
-    const others = records.filter((c) => c.agent !== winner.agent);
+    const others = records.filter((c) => nameOf(c) !== nameOf(winner));
     if (!others.length) {
       const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : notReady.length ? "only ready candidate" : `only agent with ${tier} tier`;
-      why = `${winner.agent} ${tier}: only candidate (${note}; ${pctText(winner.firstTryPct)} first try, ${usdText(winner.costPerAccepted)} per accepted)`;
+      why = `${nameOf(winner)} ${tier}: only candidate (${note}; ${pctText(winner.firstTryPct)} first try, ${usdText(winner.costPerAccepted)} per accepted)`;
     } else {
       const duration = (c) => c.timePerAcceptedMs == null ? "" : ` × ${(c.timePerAcceptedMs / 60000).toFixed(2)} min`;
-      const vs = others.map((o) => `${o.agent} ${usdText(o.costPerAccepted)}${duration(o)} (${pctText(o.firstTryPct)})`).join(", ");
-      why = `${winner.agent} ${tier}: ${usdText(winner.costPerAccepted)}${duration(winner)} per accepted, ${pctText(winner.firstTryPct)} first try vs ${vs}`;
+      const vs = others.map((o) => `${nameOf(o)} ${usdText(o.costPerAccepted)}${duration(o)} (${pctText(o.firstTryPct)})`).join(", ");
+      why = `${nameOf(winner)} ${tier}: ${usdText(winner.costPerAccepted)}${duration(winner)} per accepted, ${pctText(winner.firstTryPct)} first try vs ${vs}`;
     }
   }
   if (notReady.length) {
     why += `; ${notReady.map((e) => `${e.agent} left out: ${e.reason}`).join("; ")}`;
   }
   if (normalizedScores) {
-    const prefix = `${winner.agent} ${tier}: `;
+    const prefix = `${nameOf(winner)} ${tier}: `;
     const tag = `scores ${scoresLabel(normalizedScores)}`;
     why = why.startsWith(prefix) ? `${prefix}${tag}; ${why.slice(prefix.length)}` : `${why}; ${tag}`;
   }
 
   const ordered = shared || records;
-  const candidates = ordered.map(({ agent, tier: t, model, finished, recent, firstTryPct, costPerAccepted,
+  const candidates = ordered.map(({ agent, variant, tier: t, model, effort, finished, recent, firstTryPct, costPerAccepted,
     timePerAcceptedMs, publicTimePerTaskMinutes, capability, score, sharePct }) => ({
-    agent, tier: t, model, finished, firstTryPct, costPerAccepted, ...(capability !== null ? { capability } : {}),
+    agent, ...(variant ? { variant } : {}), tier: t, model, ...(variant ? { effort } : {}), finished, firstTryPct, costPerAccepted, ...(capability !== null ? { capability } : {}),
     ...(publicTimePerTaskMinutes !== undefined ? { publicTimePerTaskMinutes } : { timePerAcceptedMs }),
     ...(score !== undefined ? { score, sharePct, ...(windowed ? { recent } : {}) } : {}),
   }));
@@ -297,6 +342,8 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     ok: true,
     result: {
       agent: winner.agent,
+      // A tier variant: `start --variant <id>` runs its model and effort.
+      ...(winner.variant ? { variant: winner.variant } : {}),
       tier: winner.tier,
       model: winner.model,
       effort: winner.effort,
@@ -349,10 +396,11 @@ export function cmdPick(args) {
     byAgentTierType,
     tasks,
     readiness,
+    maxEffort: effortCeiling(),
   });
   if (!choice.ok) die(choice.error, 2);
   const res = choice.result;
-  const labels = res.candidates.map((c) => tierText(c.agent, c.tier));
+  const labels = res.candidates.map((c) => tierText(c.agent, c.tier, c.variant));
   const width = Math.max(...labels.map((s) => s.length));
   const scoreHeader = !scores
     ? []
@@ -361,10 +409,11 @@ export function cmdPick(args) {
       : res.derivedTier !== res.tier
         ? [`note: --tier ${res.tier} differs from score-derived tier ${res.derivedTier} (scores ${scoresLabel(scores)}: ${res.scoreReason})`]
         : [];
-  const whyLine = scores ? `${res.scoreFlags} --why "${res.why}"` : `--why "${res.why}"`;
+  // Ready-to-paste start flags: a tier variant's --variant, the scores, then --why.
+  const whyLine = `${res.variant ? `--variant ${res.variant} ` : ""}${scores ? `${res.scoreFlags} ` : ""}--why "${res.why}"`;
   const lines = [
     ...scoreHeader,
-    `pick: ${tierText(res.agent, res.tier)}`,
+    `pick: ${tierText(res.agent, res.tier, res.variant)}`,
     ...res.candidates.map((c, i) => `  ${labels[i].padEnd(width)}  ${c.finished} finished, ${pctText(c.firstTryPct)} first try, ${usdText(c.costPerAccepted)} per accepted, ${timeText(c)}${c.capability !== undefined ? `, benchmark ${c.capability}` : ""}${c.score !== undefined ? `, score ${c.score}, share ${c.sharePct}%${c.recent !== undefined ? ` (${c.recent} of last ${res.rotationWindow})` : ""}` : ""}`),
     ...(res.excluded.length ? [`  excluded: ${res.excluded.map((e) => `${e.agent} (${e.reason})`).join("; ")}`] : []),
     whyLine,

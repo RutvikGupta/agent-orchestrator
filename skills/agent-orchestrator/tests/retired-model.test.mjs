@@ -445,7 +445,9 @@ test('tier records (agents, cost budget, pick) count only the tier\'s current mo
   fs.copyFileSync(fileURLToPath(new URL('../prices.json', import.meta.url)), path.join(copy, 'prices.json'));
   const shiftedPolicy = structuredClone(loadPolicy());
   shiftedPolicy.claude.tiers.light = { ...shiftedPolicy.claude.tiers.light, model: 'claude-sonnet-5-5', effort: 'low', budget: 4 };
-  shiftedPolicy.gemini.tiers.light = { ...shiftedPolicy.gemini.tiers.light, model: 'gemini-4-neon', effort: 'low', budget: 5 };
+  // A model the fixture's fake agy lists (gemini-4-neon-medium): readiness checks each policy model id,
+  // and one it does not list would leave Gemini light out of pick.
+  shiftedPolicy.gemini.tiers.light = { ...shiftedPolicy.gemini.tiers.light, model: 'gemini-4-neon', effort: 'medium', budget: 5 };
   writeJson(path.join(copy, 'policy.json'), shiftedPolicy);
   const shiftedCli = path.join(copy, 'scripts', 'orch.mjs');
   const shiftedJson = (argv) => {
@@ -466,7 +468,7 @@ test('tier records (agents, cost budget, pick) count only the tier\'s current mo
   }
   const shiftedStats = shiftedJson(['stats']);
   assert.ok(shiftedStats.byAgent.some((g) => g.agent === 'claude' && g.modelLabel.includes('haiku-5-5') && g.tasks === 5));
-  assert.ok(shiftedStats.byAgent.some((g) => g.agent === 'gemini' && g.modelLabel.includes('4-hydrogen') && g.tasks === 5));
+  assert.ok(shiftedStats.byAgent.some((g) => g.agent === 'gemini' && g.modelLabel.includes('helium') && g.tasks === 5));
 });
 
 test('attemptModel preserves task.model for a running or crashed old-model attempt without attemptModels or result.json', async (t) => {
@@ -709,4 +711,80 @@ test('two-attempt gpt-6-luna task with resultless attempt 1 keeps luna pricing i
   assert.equal(cost.tiers.find((r) => r.agent === 'codex' && r.tier === 'light').tasks, 0);
   const pick = await f.json(['pick', '--type', 'implement', '--tier', 'light']);
   assert.equal(pick.candidates.find((c) => c.agent === 'codex').finished, 0);
+});
+
+test('a retired gemini-4-hydrogen task resumes on gemini-helium at its tier effort (resume, park wake, and env)', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const policy = loadPolicy();
+
+  assert.equal(resolveModel('gemini-4-hydrogen', policy), 'gemini-helium');
+  assert.equal(
+    resolveRetiredEnv({ AGENT_ORCH_MAX_MODEL_GEMINI: 'gemini-4-hydrogen', OTHER: 'gemini-4-hydrogen' }, policy).AGENT_ORCH_MAX_MODEL_GEMINI,
+    'gemini-helium',
+  );
+  assert.equal(modelExceedsCeiling('gemini', 'gemini-4-hydrogen', 'light', policy, 'high'), true);
+  assert.equal(modelExceedsCeiling('gemini', 'gemini-4-hydrogen', 'light', policy, 'low'), false);
+
+  // 1. Plain resume at light (low) and standard (high).
+  for (const [tier, expectedEffort] of [['light', 'low'], ['standard', 'high']]) {
+    const id = `hydro-${tier}`;
+    await f.start(run, id, { agent: 'gemini', flags: ['--tier', tier] });
+    await f.finished(run, id);
+    const file = f.taskFile(run, id);
+    const rec = readJson(file);
+    const argv = (rec.argv || []).map((w) => (w === 'gemini-helium' ? 'gemini-4-hydrogen' : w));
+    writeJson(file, { ...rec, model: 'gemini-4-hydrogen', effort: expectedEffort, argv });
+    const resFile = path.join(rec.outDir, 'result.json');
+    writeJson(resFile, { ...readJson(resFile), model: 'gemini-4-hydrogen', effort: expectedEffort });
+
+    const resumed = await f.json(['start', run.id, id, '--agent', 'gemini', '--brief', f.brief(`${id}-next`), '--', '--session', 'fixture-gemini']);
+    await f.finished(run, id);
+    assert.equal(resumed.model, 'gemini-helium');
+    assert.equal(resumed.effort, expectedEffort);
+    assert.deepEqual(resumed.attemptModels, { 1: 'gemini-4-hydrogen', 2: 'gemini-helium' });
+    const invoked = readJson(path.join(resumed.outDir, 'invocation.json')).argv;
+    assert.equal(valueOf(invoked, '--model'), 'gemini-helium');
+    assert.equal(valueOf(invoked, '--effort'), expectedEffort);
+  }
+
+  // 2. Park wake (`relayFrom`) replaces retired gemini-4-hydrogen and restores the tier's effort.
+  const PARKED = 'PARKED: waiting on hydrogen wake flag\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+  const flag = path.join(f.root, 'hydro-wake');
+  const parked = await f.start(run, 'hydro-parked', { agent: 'gemini', flags: ['--tier', 'standard'], config: { hold: true, finalMessage: PARKED } });
+  await f.ready(parked);
+  await f.command(['park-until', '--every', '30s', '--why', 'wake', '--', process.execPath, '-e', `process.exit(require("node:fs").existsSync(${JSON.stringify(flag)}) ? 0 : 1)`], {
+    env: { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'hydro-parked' },
+  });
+  const condFile = path.join(parked.outDir, 'park-until.json');
+  writeJson(condFile, { ...readJson(condFile), every: 500 });
+  f.release(parked);
+  await eventually(async () => {
+    const row = await rowOf(f, run, 'hydro-parked');
+    return row?.phase === 'parked' && row.parked.watcher === 'alive' ? row : null;
+  }, 'hydro-parked did not park with a live watcher', 20_000);
+
+  // Stamp attempt 1 as retired gemini-4-hydrogen with a stale effort before waking.
+  const pfile = f.taskFile(run, 'hydro-parked');
+  const prec = readJson(pfile);
+  const pargv = (prec.argv || []).map((w, i, list) =>
+    w === 'gemini-helium' ? 'gemini-4-hydrogen'
+    : list[i - 1] === '--effort' ? 'medium'
+    : w);
+  writeJson(pfile, { ...prec, model: 'gemini-4-hydrogen', effort: 'medium', argv: pargv });
+  const presFile = path.join(prec.outDir, 'result.json');
+  writeJson(presFile, { ...readJson(presFile), model: 'gemini-4-hydrogen', effort: 'medium' });
+  fs.writeFileSync(flag, 'go');
+
+  const woke = await eventually(async () => {
+    const row = await rowOf(f, run, 'hydro-parked');
+    return row?.attempt === 2 && row.state === 'completed' ? row : null;
+  }, 'hydro-parked did not wake and complete on attempt 2', 20_000);
+  assert.equal(woke.model, 'gemini-helium');
+  const wokeTask = readJson(f.taskFile(run, 'hydro-parked'));
+  assert.equal(wokeTask.effort, 'high');
+  assert.deepEqual(wokeTask.attemptModels, { 1: 'gemini-4-hydrogen', 2: 'gemini-helium' });
+  const wokeArgv = readJson(path.join(wokeTask.outDir, 'invocation.json')).argv;
+  assert.equal(valueOf(wokeArgv, '--model'), 'gemini-helium');
+  assert.equal(valueOf(wokeArgv, '--effort'), 'high');
 });

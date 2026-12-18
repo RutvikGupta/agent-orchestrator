@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Added tier variants: a tier in `policy.json` may list `variants`, second models with their own
+  model, effort, use, scores and time, and the tier's rank and budget. `pick` ranks each as its own
+  candidate (`gemini/helium-xhigh`) with its own record and share, and prints `--variant <id>` for
+  `start`, which records the variant and keeps it on every later attempt at the same agent and tier
+  (resume, rework, retry, park wake, interrupt). Plans take `"variant"` per task, and `tierFirst` and
+  `codingFirst` entries may pin one. Gemini `strong` offers Gemini Helium at `xhigh`
+  (`helium-xhigh`); `tierFirst` at `strong` is now Neon 40%, Helium `xhigh` 25%, Claude 20%, with
+  Codex taking the remaining 15%. Gemini readiness now leaves out only the tiers and variants whose
+  model `agy models` does not list (`agents` shows them), and is `no-models` only when the command
+  fails or lists none of the policy's models. `start` refuses a model its CLI does not list on every
+  path (dispatch, resume, rework, retry, park wake, review). Under `AGENT_ORCH_MAX_EFFORT` below a
+  variant's effort, `pick` leaves the variant out and `start --variant` refuses it. Review
+  validation falls back to the author's or reviewer's agent when the third agent cannot run its
+  standard model, and starts the variant it picks. `stats` keeps a variant apart in its model table.
+
+- Routed Gemini `light` (`low`) and `standard` (`high`) to `gemini-helium` (keeping `gemini-4-neon`
+  at `strong` and `complex`), priced `gemini-helium` in `prices.json` while keeping
+  `gemini-4-hydrogen` for finished-task pricing, and retired `gemini-4-hydrogen` to `gemini-helium`
+  so resumes, reworks, retries, park wakes and ceilings move to Helium. Added `tierFirst` in
+  `policy.json` (validated alongside `codingFirst`) so Gemini ranks first for every task type where
+  it is a candidate at `standard` (50% share) and `strong` (60% share), while `complex` remains
+  coding-only in `codingFirst`.
+
 - Gemini readiness (`agents`, `pick`, and usage-limit hand-over text) now also runs `agy models`
   after `agy login --status` passes, marking Gemini not ready (`no-models`) when the command fails
   or lacks a policy tier's `<model>-<effort>` id, with a generic hint for application-default

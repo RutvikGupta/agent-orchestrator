@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { AGENTS, TASK_ID, agentName } from "./config.mjs";
-import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec, scoresProblem } from "./policy.mjs";
+import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec, scoresProblem, variantOf } from "./policy.mjs";
 import { normalizeProtectGlob, validateAllowDomain } from "./sandbox.mjs";
 import { readJson } from "./util.mjs";
 
@@ -79,6 +79,17 @@ export function tierProblem(task, policy = loadPolicy()) {
   return task.tier == null || task.tier === ""
     ? `a ${label} task needs a tier (${orList(names)}): the lightest that does the task as well as the top one`
     : `tier ${JSON.stringify(task.tier)} is not a ${label} tier (${orList(names)})`;
+}
+
+// What is wrong with a planned task's variant (`start --variant`), or null: it must name one of the
+// variants its agent's tier lists in policy.json.
+export function variantProblem(task, policy = loadPolicy()) {
+  if (task?.variant === undefined) return null;
+  if (!POLICY_AGENTS.includes(task.agent) || tierProblem(task, policy)) return "variant needs an agent tier that lists it in policy.json";
+  const spec = policy[task.agent].tiers[task.tier];
+  if (variantOf(spec, task.variant)) return null;
+  const ids = (spec.variants || []).map((v) => v.id);
+  return `variant ${JSON.stringify(task.variant)} is not a variant of ${agentName(task.agent)} ${task.tier} (${ids.length ? orList(ids) : "it has none"})`;
 }
 
 // Check a parsed plan. Returns the problems with its fields and graph (errors), and the pairs of
@@ -173,6 +184,11 @@ export function validatePlan(plan, held = new Map()) {
       const refusal = persistentRefusal(task.agent, task.tier, policy)
         || persistentCliRefusal(task.agent, persistentTierSpec(task.agent, task.tier, policy));
       if (refusal) bad(refusal);
+    }
+    if (task.variant !== undefined) {
+      const problem = variantProblem(task, policy);
+      if (problem) bad(problem);
+      else if (task.persistent === true) bad(`variant ${task.variant} runs its own model and effort, so it cannot run in Persistent mode`);
     }
     if (task.readOnly && task.noEdit) bad("cannot set both readOnly and noEdit: use readOnly for read-only inspection or noEdit for shell and network without editing the repository");
     const nonEditing = Boolean(task.readOnly || task.noEdit);

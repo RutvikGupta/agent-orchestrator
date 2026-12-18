@@ -29,6 +29,8 @@ export function cmdAgents(args) {
       relay: r.relay || "-",
       auth: r.auth,
       ready: r.ready,
+      // Policy model ids the CLI does not list while it lists others: the tiers and variants that run them are out.
+      ...(r.missingModels ? { missingModels: r.missingModels } : {}),
     });
   }
   const policy = loadPolicy();
@@ -39,8 +41,12 @@ export function cmdAgents(args) {
   // numbers are left out when they cannot be read.
   const evidence = tierEvidence(policy);
   // Only Codex keeps a list of the models this account may use.
-  const lines = POLICY_AGENTS.flatMap((agent) => Object.entries(policy[agent]?.tiers || {}).map(([t, v]) =>
-    `${agent} --tier ${t.padEnd(8)} → ${v.model}, ${effortText(v)}${evidenceNote(evidence, agent, t)}: ${v.use || ""}${agent === "codex" ? flag(v.model) : ""}`));
+  // A tier's variants (start --variant) follow it, one line each.
+  const lines = POLICY_AGENTS.flatMap((agent) => Object.entries(policy[agent]?.tiers || {}).flatMap(([t, v]) => [
+    `${agent} --tier ${t.padEnd(8)} → ${v.model}, ${effortText(v)}${evidenceNote(evidence, agent, t)}: ${v.use || ""}${agent === "codex" ? flag(v.model) : ""}`,
+    ...(Array.isArray(v.variants) ? v.variants : []).map((x) =>
+      `${agent} --tier ${t} --variant ${x.id} → ${x.model}, ${effortText(x)}: ${x.use || ""}${agent === "codex" ? flag(x.model) : ""}`),
+  ]));
 
   const installed = new Set(rows.filter((r) => r.bin !== "-").map((r) => r.key));
   const claudeBin = rows.find((r) => r.key === "claude" && r.bin !== "-")?.bin || null;

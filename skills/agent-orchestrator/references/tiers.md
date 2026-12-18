@@ -213,22 +213,47 @@ task type":
 4. Write the deciding numbers in `--why`; `$ORCH pick` skips unready agents and prints the choice
    and omitted reasons.
 
-**Pinned coding shares (`codingFirst`).** For coding work (implementation, debugging, code review),
-`codingFirst` in `../policy.json` pins per-tier agent shares by user choice; when a candidate is
-unavailable (not ready or `--offline`), remaining weights scale to 100%. Remove `codingFirst` to
-rank by score alone. Research (`--type research`) ranks all ready agents by `general` score without
-`codingFirst` pinning. Gemini is excluded from `frontier` and `--offline`. There is no default agent
-because past task mixes vary heavily across agents; building per-type records compares like with
-like (`references/agents.md`, "Practical notes").
+**Pinned shares (`tierFirst`, `codingFirst`).** `tierFirst` in `../policy.json` pins per-tier agent
+shares across every task type by user choice. At `standard`, Gemini gets 50%. At `strong`, Gemini
+Neon gets 40%, Gemini Helium at `xhigh` (the `helium-xhigh` variant, below) 25% and Claude 20%, in
+that order; Codex takes the remaining 15%. `codingFirst` pins per-tier agent shares for coding work
+(implementation, debugging, code review) at `complex`. When a candidate is unavailable (not ready,
+`--offline`, or a model its CLI does not list), the remaining weights scale to 100%: without Gemini
+at `strong`, Claude gets 57% and Codex 43%. Remove `tierFirst` or `codingFirst` to rank by score alone. Research (`--type research`) ranks
+all ready agents by `general` score without `codingFirst` pinning (`tierFirst` still applies at
+`standard` and `strong`). Gemini is excluded from `frontier` and `--offline`. There is no default
+agent because past task mixes vary heavily across agents; building per-type records compares like
+with like (`references/agents.md`, "Practical notes").
+
+### Tier variants
+
+A tier may list `variants` in `../policy.json`: a second model for the same work,
+with its own `model`, `effort`, `use`, `capability` and `timePerTask`, and the tier's rank and
+budget. `pick` ranks each variant as a candidate of its own, named `<agent>/<id>`, with its own
+record, share and turns; when it picks one, its `pick:` line and flags line carry `--variant <id>`.
+`start --tier <tier> --variant <id>` runs it and records it on the task. Every later attempt that
+keeps the agent and tier keeps it (resume, rework, retry, park wake, interrupt); another tier or
+agent drops it. A plan entry takes `"variant": "<id>"`, and a `tierFirst` or `codingFirst` entry pins
+a variant the same way. A variant takes no `--effort` and cannot run in Persistent mode. Ceilings
+treat it as its tier. Under `AGENT_ORCH_MAX_EFFORT` below a variant's effort, `pick` leaves the
+variant out and `start --variant` refuses it, because a lowered effort would not count toward its
+record. Readiness checks every model id: a model the agent's CLI does not list leaves out only the
+tiers and variants that run it, and `start` refuses to launch it on every path (dispatch, resume,
+rework, retry, park wake, review). Gemini `strong` has one variant, `helium-xhigh`. Helium
+has no coding score, so while it is a candidate `strong` compares general scores for every task type.
 
 ## Why Gemini 4 Neon for coding
 
-By user choice, Gemini tiers use Gemini 4 only (`../policy.json` holds exact models, efforts, scores,
-budgets, and `timePerTask`): Neon takes `strong` (`medium`) and `complex` (`xhigh`, where higher
-coding/intelligence scores outweigh slower first-token latency and extra verbosity on costly work),
-while Hydrogen takes `light` (`low`) and `standard` (`high`); Carbon and Argon are unused because
-Neon scores higher and runs faster or cheaper. Check `$ORCH stats` and `$ORCH cost` for measured
-first-try acceptance, dollars, and run time on your actual work.
+By user choice, Gemini 4 Neon remains the main Gemini model and Gemini Helium replaces Hydrogen as
+the fast model (`../policy.json` holds exact models, efforts, scores, budgets, and `timePerTask`):
+Neon takes `strong` (`medium`) and `complex` (`xhigh`, where higher coding/intelligence scores
+outweigh slower first-token latency and extra verbosity on costly work), while Helium takes `light`
+(`low`) and `standard` (`high`); Carbon and Argon are unused because Neon scores higher and runs
+faster or cheaper. At `strong`, Helium at `xhigh` is also a candidate of its own (the `helium-xhigh`
+variant), ranked above Claude by user choice: on the Intelligence Index v5.1 (read 2026-12-18) it
+scores 55, against 51 for Neon `medium`, 48 for Opus `high` and 54 for Opus `xhigh`, and costs
+$3.80 per index task against $4.17 for Opus `high`. Check `$ORCH stats` and `$ORCH cost` for measured first-try acceptance, dollars,
+and run time on your actual work.
 
 ## Why `frontier`
 

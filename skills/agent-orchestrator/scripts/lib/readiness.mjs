@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AGENTS, STATE_ROOT, relayFolder } from "./config.mjs";
-import { agentLogin, findRelay, readJson, which, writeJson } from "./util.mjs";
+import { agentAccess, findRelay, readJson, requiredGeminiModels, which, writeJson } from "./util.mjs";
 
 export const READINESS_TTL_MS = 5 * 60 * 1000;
 const CACHE_DIR = () => path.join(STATE_ROOT, "cache", "readiness");
@@ -36,12 +36,15 @@ export function effectiveAgentEnv(baseEnv = process.env) {
   return merged;
 }
 
-function envFingerprint(key, env = process.env) {
+function envFingerprint(key, env = process.env, models = []) {
   const agentRe = AGENT_ENV[key];
   const entries = Object.entries(env)
     .filter(([k, v]) => v !== undefined && (COMMON_ENV.test(k) || (agentRe && agentRe.test(k))))
     .sort(([a], [b]) => a.localeCompare(b));
-  return createHash("sha256").update(JSON.stringify(entries)).digest("hex").slice(0, 16);
+  const payload = key === "gemini"
+    ? { env: entries, models: [...new Set([...requiredGeminiModels(), ...models])].sort() }
+    : entries;
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
 }
 
 function isExecutable(file) {
@@ -53,9 +56,12 @@ function isExecutable(file) {
   }
 }
 
-function formatStatus(key, { bin, relay, auth, probed }) {
+function formatStatus(key, { bin, relay, auth, probed, missingModels = [] }) {
   const meta = AGENTS[key];
   const ok = Boolean(bin && relay && (auth === "ok" || auth === "unknown"));
+  // A CLI that lists some of the policy's models but not all: ready, except for the tiers and
+  // variants that run the missing ones (pick leaves those out).
+  const partial = ok && missingModels.length ? missingModels : [];
   const authMissing = auth === "logged-out"
     ? "log in"
     : auth === "no-models"
@@ -80,8 +86,9 @@ function formatStatus(key, { bin, relay, auth, probed }) {
     auth,
     ok,
     missing,
-    ready: ok ? "yes" : `no (${missing})`,
+    ready: ok ? (partial.length ? `yes, except ${partial.join(", ")} (not listed by ${meta.bin})` : "yes") : `no (${missing})`,
     reason,
+    ...(partial.length ? { missingModels: partial } : {}),
     probed,
   };
 }
@@ -108,24 +115,25 @@ function writeAgentEntry(file, entry, refresh) {
   }
 }
 
-export function agentReadiness(keys = Object.keys(AGENTS), { refresh = false, env = process.env } = {}) {
+// `models`: model ids to check besides policy.json's, such as the one a start is about to run.
+export function agentReadiness(keys = Object.keys(AGENTS), { refresh = false, env = process.env, models = [] } = {}) {
   const now = Date.now();
   const out = {};
   for (const key of keys) {
     if (!Object.hasOwn(AGENTS, key)) continue;
     const relay = findRelay(key);
-    const file = path.join(CACHE_DIR(), `${key}-${envFingerprint(key, env)}.json`);
+    const file = path.join(CACHE_DIR(), `${key}-${envFingerprint(key, env, models)}.json`);
     const cached = !refresh ? readJson(file) : null;
     if (isFresh(cached, relay, now)) {
-      out[key] = formatStatus(key, { bin: cached.bin, relay, auth: cached.auth, probed: false });
+      out[key] = formatStatus(key, { bin: cached.bin, relay, auth: cached.auth, probed: false, missingModels: Array.isArray(cached.missingModels) ? cached.missingModels : [] });
       continue;
     }
     const startedAt = Date.now();
     const bin = which(AGENTS[key].bin, env);
-    const auth = bin ? agentLogin(key, bin, env) : "-";
+    const { auth, missingModels } = bin ? agentAccess(key, bin, env, models) : { auth: "-", missingModels: [] };
     const checkedAt = Date.now();
-    writeAgentEntry(file, { startedAt, checkedAt, bin: bin || null, relay: relay || null, auth }, refresh);
-    out[key] = formatStatus(key, { bin, relay, auth, probed: true });
+    writeAgentEntry(file, { startedAt, checkedAt, bin: bin || null, relay: relay || null, auth, ...(missingModels.length ? { missingModels } : {}) }, refresh);
+    out[key] = formatStatus(key, { bin, relay, auth, probed: true, missingModels });
   }
   return out;
 }
