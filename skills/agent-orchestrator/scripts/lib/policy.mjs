@@ -126,6 +126,17 @@ export function scoreTierReason(scores) {
   return `${threes.join(" and ")} ${threes.length === 1 ? "is" : "are"} 3`;
 }
 
+// The fields a tier variant may have: a second model a tier offers as its own `pick` candidate. It
+// takes its tier's rank (for ceilings) and budget.
+const VARIANT_FIELDS = ["id", "model", "effort", "use", "capability", "timePerTask"];
+const SLUG = /^[a-z][a-z0-9-]*$/;
+
+// A tier's variant by id (policy.json `variants`), or null.
+export function variantOf(tierSpec, id) {
+  if (typeof id !== "string" || !Array.isArray(tierSpec?.variants)) return null;
+  return tierSpec.variants.find((v) => v?.id === id) || null;
+}
+
 // What is wrong with a parsed policy.json, one entry per problem; [] when it is valid.
 export function policyProblems(policy) {
   if (!isObject(policy)) return ["it must be a JSON object"];
@@ -148,6 +159,28 @@ export function policyProblems(policy) {
       }
     }
   }
+  // The fields a tier and its variants share: the model and effort they run, when to use them, and
+  // their public scores.
+  const runProblems = (at, spec) => {
+    if (typeof spec.model !== "string" || !MODEL_NAME.test(spec.model)) problems.push(`${at}.model must be a model name`);
+    else if (retiredMap && Object.hasOwn(retiredMap, spec.model)) {
+      problems.push(`${at}.model "${spec.model}" is retired (use "${retiredMap[spec.model]}")`);
+    }
+    if (spec.effort !== undefined && (typeof spec.effort !== "string" || !EFFORT.test(spec.effort))) {
+      problems.push(`${at}.effort must be a level such as "high", or left out for the CLI's default`);
+    }
+    if (spec.use !== undefined && typeof spec.use !== "string") problems.push(`${at}.use must be a string`);
+    if (spec.timePerTask !== undefined && !(Number.isFinite(spec.timePerTask) && spec.timePerTask > 0)) {
+      problems.push(`${at}.timePerTask must be a positive number of minutes`);
+    }
+    // A public capability score of the model at its effort (policy.json's capabilityNote names the index).
+    // Either one number, or { general, coding }: coding ranks implement, debug and review tasks.
+    const score = (v) => typeof v === "number" && v > 0;
+    const cap = spec.capability;
+    if (cap !== undefined && !(score(cap) || (isObject(cap) && Object.keys(cap).length > 0 && Object.entries(cap).every(([k, v]) => ["general", "coding"].includes(k) && score(v))))) {
+      problems.push(`${at}.capability must be a positive number, or { general, coding } with positive numbers`);
+    }
+  };
   for (const key of policyAgents(policy)) {
     const tiers = policy[key]?.tiers;
     if (!isObject(tiers) || !Object.keys(tiers).length) {
@@ -156,18 +189,12 @@ export function policyProblems(policy) {
     }
     for (const [name, tier] of Object.entries(tiers)) {
       const at = `${key}.tiers.${name}`;
-      if (!/^[a-z][a-z0-9-]*$/.test(name)) problems.push(`${at}: a tier name is one lowercase word`);
+      if (!SLUG.test(name)) problems.push(`${at}: a tier name is one lowercase word`);
       if (!isObject(tier)) {
         problems.push(`${at} must be an object with a model`);
         continue;
       }
-      if (typeof tier.model !== "string" || !MODEL_NAME.test(tier.model)) problems.push(`${at}.model must be a model name`);
-      else if (retiredMap && Object.hasOwn(retiredMap, tier.model)) {
-        problems.push(`${at}.model "${tier.model}" is retired (use "${retiredMap[tier.model]}")`);
-      }
-      if (tier.effort !== undefined && (typeof tier.effort !== "string" || !EFFORT.test(tier.effort))) {
-        problems.push(`${at}.effort must be a level such as "high", or left out for the CLI's default`);
-      }
+      runProblems(at, tier);
       if (tier.efforts !== undefined) {
         // The effort levels `start --effort` may choose for this tier; the tier's own effort is one of them.
         if (!Array.isArray(tier.efforts) || !tier.efforts.length || tier.efforts.some((e) => typeof e !== "string" || !EFFORT.test(e))) {
@@ -177,7 +204,6 @@ export function policyProblems(policy) {
         }
       }
       if (tier.rank !== undefined && !(Number.isInteger(tier.rank) && tier.rank > 0)) problems.push(`${at}.rank must be a positive whole number`);
-      if (tier.use !== undefined && typeof tier.use !== "string") problems.push(`${at}.use must be a string`);
       if (tier.budget !== undefined && !(typeof tier.budget === "number" && tier.budget > 0)) problems.push(`${at}.budget must be a positive number of US dollars`);
       if (tier.persistent !== undefined) {
         if (key !== "codex") problems.push(`${at}.persistent is only supported on codex tiers`);
@@ -185,15 +211,22 @@ export function policyProblems(policy) {
           problems.push(`${at}.persistent must be { minCli: "X.Y.Z" }`);
         }
       }
-      if (tier.timePerTask !== undefined && !(Number.isFinite(tier.timePerTask) && tier.timePerTask > 0)) {
-        problems.push(`${at}.timePerTask must be a positive number of minutes`);
-      }
-      // A public capability score of the tier's model at its effort (policy.json's capabilityNote names the index).
-      // Either one number, or { general, coding }: coding ranks implement, debug and review tasks.
-      const score = (v) => typeof v === "number" && v > 0;
-      const cap = tier.capability;
-      if (cap !== undefined && !(score(cap) || (isObject(cap) && Object.keys(cap).length > 0 && Object.entries(cap).every(([k, v]) => ["general", "coding"].includes(k) && score(v))))) {
-        problems.push(`${at}.capability must be a positive number, or { general, coding } with positive numbers`);
+      if (tier.variants !== undefined) {
+        if (!Array.isArray(tier.variants) || !tier.variants.length) {
+          problems.push(`${at}.variants must be a non-empty list of { id, model, effort, use?, capability?, timePerTask? }`);
+          continue;
+        }
+        const ids = new Set();
+        tier.variants.forEach((variant, i) => {
+          const vat = `${at}.variants[${i}]`;
+          if (!isObject(variant)) return problems.push(`${vat} must be an object with an id and a model`);
+          const extra = Object.keys(variant).filter((k) => !VARIANT_FIELDS.includes(k));
+          if (extra.length) problems.push(`${vat} has unknown field${extra.length === 1 ? "" : "s"} ${extra.join(", ")} (a variant has ${VARIANT_FIELDS.join(", ")}, and takes its tier's rank and budget)`);
+          if (typeof variant.id !== "string" || !SLUG.test(variant.id)) problems.push(`${vat}.id must be one lowercase word, such as "helium-xhigh"`);
+          else if (ids.has(variant.id)) problems.push(`${at}.variants names "${variant.id}" more than once`);
+          else ids.add(variant.id);
+          runProblems(vat, variant);
+        });
       }
     }
     if (key === "claude" && !tiers[CLAUDE_DEFAULT_TIER]) {
@@ -225,10 +258,26 @@ export function policyProblems(policy) {
         }
       }
       const tiers = entry.tiers ?? defaultTiers;
+      // An entry may pin one of the agent's tier variants instead of the tier's own model. An agent
+      // without a policy block is never a candidate, and one without tiers is already reported, so
+      // their pins are not checked against them.
+      if (entry.variant !== undefined && typeof entry.variant !== "string") {
+        problems.push(`${at}.variant must be the id of one of ${entry.agent}'s tier variants`);
+        continue;
+      }
+      const agentTiers = policy[entry.agent]?.tiers;
+      if (entry.variant !== undefined && isObject(agentTiers) && Object.keys(agentTiers).length) {
+        const missing = tiers.filter((t) => !variantOf(policy[entry.agent]?.tiers?.[t], entry.variant));
+        if (missing.length) {
+          problems.push(`${at}.variant ${JSON.stringify(entry.variant)} is not a variant of ${entry.agent} at tier${missing.length === 1 ? "" : "s"} ${missing.map((t) => `"${t}"`).join(", ")}`);
+          continue;
+        }
+      }
+      const id = entry.variant !== undefined ? `${entry.agent}/${entry.variant}` : entry.agent;
       for (const t of tiers) {
         const state = byTier.get(t) || { agents: new Set(), total: 0 };
-        if (state.agents.has(entry.agent)) problems.push(`${key} pins ${entry.agent} more than once at tier "${t}"`);
-        state.agents.add(entry.agent);
+        if (state.agents.has(id)) problems.push(`${key} pins ${id} more than once at tier "${t}"`);
+        state.agents.add(id);
         state.total += entry.share;
         byTier.set(t, state);
       }
@@ -288,24 +337,27 @@ export function resolveRetiredEnv(env, policy = loadPolicy()) {
   return out;
 }
 
-// Pinned coding-first entries that apply to `tier`, in order: [{ agent, share }].
+// A pinned entry as pick uses it: { agent, share }, and { variant } when it pins a tier variant.
+const pinOf = ({ agent, share, variant }) => ({ agent, share, ...(variant !== undefined ? { variant } : {}) });
+
+// Pinned coding-first entries that apply to `tier`, in order: [{ agent, share, variant? }].
 export function codingFirstFor(policy, tier) {
   const first = policy?.codingFirst;
   if (!first) return [];
   const entries = Array.isArray(first) ? first : isObject(first) ? [first] : [];
   return entries
     .filter((entry) => (Array.isArray(entry?.tiers) ? entry.tiers : DEFAULT_CODING_FIRST_TIERS).includes(tier))
-    .map(({ agent, share }) => ({ agent, share }));
+    .map(pinOf);
 }
 
-// Pinned all-type entries that apply to `tier`, in order: [{ agent, share }].
+// Pinned all-type entries that apply to `tier`, in order: [{ agent, share, variant? }].
 export function tierFirstFor(policy, tier) {
   const first = policy?.tierFirst;
   if (!first) return [];
   const entries = Array.isArray(first) ? first : isObject(first) ? [first] : [];
   return entries
     .filter((entry) => !Array.isArray(entry?.tiers) || entry.tiers.includes(tier))
-    .map(({ agent, share }) => ({ agent, share }));
+    .map(pinOf);
 }
 
 // An agent's tier names, lightest first; none for an agent the policy has no block for.
@@ -375,6 +427,21 @@ function effortFor(key, name, tier, wanted) {
   return wanted;
 }
 
+// What tier `name` runs: its own model and effort, or with --variant (args.variant) one of the tier's
+// variants, which runs its own model at its own effort (--effort is refused).
+function runFor(key, name, tier, args) {
+  if (args.variant === undefined || args.variant === null) return { tier: name, model: tier.model, effort: effortFor(key, name, tier, args.effort) };
+  const variant = variantOf(tier, args.variant);
+  if (!variant) {
+    const ids = (Array.isArray(tier.variants) ? tier.variants : []).map((v) => v.id);
+    refuse(`unknown --variant "${args.variant}" for the ${key} ${name} tier (${ids.length ? `choose: ${ids.join(", ")}` : "it has no variants"})`, 2);
+  }
+  if (args.effort !== undefined && args.effort !== null) {
+    refuse(`--effort does not apply to a variant: the ${key} ${name} tier's ${variant.id} variant runs at ${variant.effort || "the CLI's default effort"} only`, 2);
+  }
+  return { tier: name, variant: variant.id, model: variant.model, effort: variant.effort || null };
+}
+
 // The tier, model and effort (null: the CLI's default) a task runs. `previousTier` is the tier of
 // the task's earlier attempt by the same agent: a Claude follow-up keeps it unless --tier is given.
 // A new task needs --tier, for every agent; a follow-up by the same agent keeps its tier (start passes
@@ -383,7 +450,7 @@ function effortFor(key, name, tier, wanted) {
 export function modelFor(key, args, previousTier = null) {
   // The words after `--` are the command itself, so a `--model` there is the command's own.
   if (key === COMMAND_AGENT) {
-    const given = ["tier", "model", "effort", ...SCORE_NAMES].filter((name) => args[name] !== undefined && args[name] !== null);
+    const given = ["tier", "variant", "model", "effort", ...SCORE_NAMES].filter((name) => args[name] !== undefined && args[name] !== null);
     if (given.length) refuse(`a command task runs no model: drop ${given.map((name) => `--${name}`).join(", ")}`, 2);
     return { tier: null, model: null, effort: null };
   }
@@ -404,7 +471,7 @@ export function modelFor(key, args, previousTier = null) {
       refuse(`--tier is required for a new Claude task: ${tierList(tiers)}. Choose the lightest tier that does the task as well as the top one (see SKILL.md, "Choose the agent and model")${tierUses(key, policy)}`, 2);
     }
     const tier = tierOf(tiers, name) || refuse(`unknown --tier "${args.tier}" for Claude (choose: ${tierList(tiers)})`, 2);
-    return { tier: name, model: tier.model, effort: effortFor(key, name, tier, args.effort) };
+    return runFor(key, name, tier, args);
   }
   // Codex and Gemini: --tier, or the follow-up's previous tier, which start passes as args.tier.
   const names = Object.keys(tiers);
@@ -412,7 +479,7 @@ export function modelFor(key, args, previousTier = null) {
   if (override !== null) refuse(`choose the ${name} model with --tier (${names.join(" | ")}), not --model/--effort`, 2);
   if (!args.tier) refuse(`--tier is required for ${name}: ${tierList(tiers)} (see SKILL.md, "Choose the agent and model")${tierUses(key, policy)}`, 2);
   const tier = tierOf(tiers, args.tier) || refuse(`unknown --tier "${args.tier}" (choose: ${names.join(", ")})`, 2);
-  return { tier: args.tier, model: tier.model, effort: effortFor(key, args.tier, tier, args.effort) };
+  return runFor(key, args.tier, tier, args);
 }
 
 export function modelLabel(task) {
@@ -503,8 +570,11 @@ export function sharedModelEffort(agent, model, effort, policy = null) {
 }
 
 // "codex strong (gpt-6.3-astra medium)": a tier with its model (and effort when tiers share it).
-export function tierText(key, name) {
+// With a variant: "gemini strong --variant helium-xhigh (gemini-helium xhigh)", the flags that start it.
+export function tierText(key, name, variant = null) {
   const tiers = loadPolicy()[key]?.tiers || {};
+  const spec = variant ? variantOf(tierOf(tiers, name), variant) : null;
+  if (spec) return `${key} ${name} --variant ${variant} (${spec.effort ? `${spec.model} ${spec.effort}` : spec.model})`;
   const label = tierModelLabel(tiers, name);
   return `${key} ${name}${label ? ` (${label})` : ""}`;
 }
@@ -572,8 +642,10 @@ export function modelExceedsCeiling(agent, model, maxTier, policy = loadPolicy()
   if (!policy[agent]) return false;
   const resolved = resolveModel(model, policy);
   const tiers = policy[agent].tiers || {};
-  const matching = Object.keys(tiers).filter((tier) => tiers[tier].model === resolved);
-  const name = (effort && matching.find((tier) => tiers[tier].effort === effort)) || matching[0] || null;
+  // Each tier's own model, then its variants (which take the tier's rank).
+  const matching = Object.keys(tiers).flatMap((tier) => [tiers[tier], ...(Array.isArray(tiers[tier].variants) ? tiers[tier].variants : [])]
+    .filter((spec) => spec.model === resolved).map((spec) => ({ tier, effort: spec.effort })));
+  const name = ((effort && matching.find((m) => m.effort === effort)) || matching[0])?.tier || null;
   return Boolean(name && rankOf(policy, agent, name) > (typeof maxTier === "object" ? maxTier : ceilingFor(maxTier, policy)).rank);
 }
 

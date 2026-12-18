@@ -28,8 +28,10 @@ const prices = readJson(new URL('../prices.json', import.meta.url));
 const callCost = (model) => (100 * prices[model].input + 20 * prices[model].cacheRead + 30 * prices[model].output) / 1e6;
 
 // The login and models probes must discard account output and trust only exit codes and model ids.
-const POLICY_AGY_MODELS = Object.values(tiers)
-  .map((t) => `${t.effort ? `${t.model}-${t.effort}` : t.model}\tFixture ${t.model}`)
+// The ids each tier and each tier variant (policy.json `variants`) runs.
+const agyId = (t) => `${t.effort ? `${t.model}-${t.effort}` : t.model}`;
+const POLICY_AGY_MODELS = Object.values(tiers).flatMap((t) => [t, ...(t.variants || [])])
+  .map((t) => `${agyId(t)}\tFixture ${t.model}`)
   .join('\\n');
 const FAKE_AGY = `const args = process.argv.slice(2);
 if (args.join(' ') === '--version') console.log('1.5.30-fixture');
@@ -77,8 +79,12 @@ test('agents lists gemini: its CLI version and login, the antigravity-delegate r
 
   const text = (await f.command(['agents'], { env })).stdout;
   assert.match(text, /^gemini\s+Google via Antigravity\s+1\.5\.30-fixture\s+ok\s+yes$/m);
-  const lines = text.split('\n').filter((line) => line.startsWith('  gemini --tier'));
+  const lines = text.split('\n').filter((line) => line.startsWith('  gemini --tier') && !line.includes(' --variant '));
   assert.equal(lines.length, 4);
+  // Each tier variant follows its tier, with the flags that start it.
+  const variantLines = text.split('\n').filter((line) => line.startsWith('  gemini --tier') && line.includes(' --variant '));
+  const variant = tiers.strong.variants[0];
+  assert.deepEqual(variantLines, [`  gemini --tier strong --variant ${variant.id} → ${variant.model}, effort ${variant.effort}: ${variant.use}`]);
   for (const [i, [tier, choice]] of Object.entries(tiers).entries()) {
     assert.ok(lines[i].startsWith(`  gemini --tier ${tier.padEnd(8)} → ${choice.model}, effort ${choice.effort} [last 30d: too few tasks`), lines[i]);
     assert.ok(lines[i].endsWith(`: ${choice.use}`), lines[i]);
@@ -90,8 +96,9 @@ test('agents lists gemini: its CLI version and login, the antigravity-delegate r
     const out = (await f.json(['agents'], { env: { ...env, FAKE_AGY_EXIT: String(status) } })).agents.find((r) => r.key === 'gemini');
     assert.deepEqual([out.auth, out.ready], ['logged-out', 'no (log in)']);
   }
-  // When login --status passes but `agy models` fails or omits a policy model, Gemini is not ready
-  // with auth=no-models and the ADC/agy login hint, while Claude and Codex rows stay unchanged.
+  // When login --status passes but `agy models` fails or lists none of the policy's models, Gemini is
+  // not ready with auth=no-models and the ADC/agy login hint, while Claude and Codex rows stay unchanged.
+  // When it lists some of them, Gemini is ready except for the tiers and variants that run the others.
   const peers = pathWith(f, 'peers', {
     agy: FAKE_AGY,
     claude: 'const a = process.argv.slice(2); if (a[0] === "--version") console.log("2.1.347-fixture"); else if (a[0] === "auth") console.log(\'{"loggedIn":true}\'); else process.exit(1);',
@@ -108,11 +115,17 @@ test('agents lists gemini: its CLI version and login, the antigravity-delegate r
     okRows.filter((r) => r.key !== 'gemini'),
   );
   const partialModels = Object.values(tiers).slice(0, -1)
-    .map((t) => `${t.effort ? `${t.model}-${t.effort}` : t.model}\tFixture ${t.model}`)
+    .map((t) => `${agyId(t)}\tFixture ${t.model}`)
     .join('\n');
   const modelsIncomplete = (await f.json(['agents'], { env: { ...peers, FAKE_AGY_MODELS: partialModels } })).agents.find((r) => r.key === 'gemini');
-  assert.equal(modelsIncomplete.auth, 'no-models');
-  assert.match(modelsIncomplete.ready, /^no \(.*gcloud auth application-default set-quota-project <project>.*agy login.*\)$/);
+  const unlisted = [agyId(tiers.strong.variants[0]), agyId(tiers.complex)].sort();
+  assert.equal(modelsIncomplete.auth, 'ok');
+  assert.deepEqual([...modelsIncomplete.missingModels].sort(), unlisted);
+  assert.match(modelsIncomplete.ready, /^yes, except gemini-\S+, gemini-\S+ \(not listed by agy\)$/);
+  const modelsNone = (await f.json(['agents'], { env: { ...peers, FAKE_AGY_MODELS: 'private-extra-model\tPrivate Extra Label' } })).agents.find((r) => r.key === 'gemini');
+  assert.equal(modelsNone.auth, 'no-models');
+  assert.match(modelsNone.ready, /^no \(.*gcloud auth application-default set-quota-project <project>.*agy login.*\)$/);
+  assert.equal('missingModels' in modelsNone, false);
 
   const bare = (await f.json(['agents'], { env: pathWith(f, 'bare') })).agents.find((r) => r.key === 'gemini');
   assert.deepEqual([bare.bin, bare.version, bare.auth, bare.ready], ['-', '-', '-', 'no (install agy)']);

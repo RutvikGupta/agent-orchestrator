@@ -445,7 +445,9 @@ test('tier records (agents, cost budget, pick) count only the tier\'s current mo
   fs.copyFileSync(fileURLToPath(new URL('../prices.json', import.meta.url)), path.join(copy, 'prices.json'));
   const shiftedPolicy = structuredClone(loadPolicy());
   shiftedPolicy.claude.tiers.light = { ...shiftedPolicy.claude.tiers.light, model: 'claude-sonnet-5-5', effort: 'low', budget: 4 };
-  shiftedPolicy.gemini.tiers.light = { ...shiftedPolicy.gemini.tiers.light, model: 'gemini-4-neon', effort: 'low', budget: 5 };
+  // A model the fixture's fake agy lists (gemini-4-neon-medium): readiness checks each policy model id,
+  // and one it does not list would leave Gemini light out of pick.
+  shiftedPolicy.gemini.tiers.light = { ...shiftedPolicy.gemini.tiers.light, model: 'gemini-4-neon', effort: 'medium', budget: 5 };
   writeJson(path.join(copy, 'policy.json'), shiftedPolicy);
   const shiftedCli = path.join(copy, 'scripts', 'orch.mjs');
   const shiftedJson = (argv) => {

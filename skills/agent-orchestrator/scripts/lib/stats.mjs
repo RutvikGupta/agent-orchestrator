@@ -9,7 +9,7 @@ import { summarizeEvents } from "./events.mjs";
 import { compact, formatElapsed } from "./format.mjs";
 import { phaseOf } from "./lifecycle.mjs";
 import { TASK_TYPES } from "./plan.mjs";
-import { COMMAND_AGENT, POLICY_AGENTS, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores } from "./policy.mjs";
+import { COMMAND_AGENT, POLICY_AGENTS, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores, variantOf } from "./policy.mjs";
 import { parseReport, reportFields } from "./report.mjs";
 import { attemptAgent, describe, relayAlive } from "./runs.mjs";
 import { die, readJson, writeJson } from "./util.mjs";
@@ -249,18 +249,19 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
   // current tier's record. Pick counts running and parked tasks toward each share.
   const tierItems = [];
   for (const item of items) {
-    const matched = matchedTier(policy, item.first);
+    const variant = matchedVariant(policy, item.first);
+    const matched = variant ? item.first.tier : matchedTier(policy, item.first);
     if (currentTierOnly && !matched) continue;
     const historical = !matched && item.first?.model ? modelLabel(item.first) : null;
-    tierItems.push({ ...item, agent: item.first?.agent || item.agent, tier: matched || item.tier, historical });
+    tierItems.push({ ...item, agent: item.first?.agent || item.agent, tier: matched || item.tier, ...(variant ? { variant } : {}), historical });
   }
-  const byAgentTierType = group(tierItems, ({ agent, tier, type, historical }) =>
-    ({ agent, tier, type, ...(historical ? { modelLabel: historical } : {}) }));
+  const byAgentTierType = group(tierItems, ({ agent, tier, variant, type, historical }) =>
+    ({ agent, tier, ...(variant ? { variant } : {}), type, ...(historical ? { modelLabel: historical } : {}) }));
   byAgentTierType.sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
-    || rank(a) - rank(b) || a.tier.localeCompare(b.tier));
+    || rank(a) - rank(b) || a.tier.localeCompare(b.tier) || (a.variant || "").localeCompare(b.variant || ""));
   const tasks = currentTierOnly
     ? tierItems
-      .map(({ agent, tier, type, startedMs, scores }) => ({ agent, tier, type, startedMs, ...(scores ? { scores } : {}) }))
+      .map(({ agent, tier, variant, type, startedMs, scores }) => ({ agent, tier, ...(variant ? { variant } : {}), type, startedMs, ...(scores ? { scores } : {}) }))
       .sort((a, b) => a.startedMs - b.startedMs)
     : undefined;
   const tierOrder = { light: 1, standard: 2, strong: 3, complex: 4, frontier: 5 };
@@ -377,10 +378,23 @@ function tierRunning(policy, agent, model, effort, recordedTier = null) {
   return null;
 }
 
+// The tier whose own model and effort a first attempt ran; null for a variant's attempt, which counts
+// toward its variant (matchedVariant), not its tier's record or budget.
 function matchedTier(policy, first) {
-  if (!first) return null;
+  if (!first || first.variant) return null;
   if (first.model) return tierRunning(policy, first.agent, first.model, first.effort, first.tier);
   return first.tier && Object.hasOwn(policy[first.agent]?.tiers || {}, first.tier) ? first.tier : null;
+}
+
+// The variant a first attempt ran, when policy.json still lists it at that tier with the same model
+// and effort; else null (the task then counts as an older model, as for a tier whose model changed).
+function matchedVariant(policy, first) {
+  if (!first?.variant) return null;
+  const spec = variantOf(policy[first.agent]?.tiers?.[first.tier], first.variant);
+  if (!spec) return null;
+  const sameModel = !first.model || first.model === spec.model;
+  const sameEffort = first.effort == null || first.effort === (spec.effort ?? null);
+  return sameModel && sameEffort ? first.variant : null;
 }
 
 // One entry per policy tier, in policy order (claude, codex, then gemini, lightest first), from the
@@ -493,7 +507,9 @@ function firstAttempt(task, firstResult, firstSummary, policy = null) {
       || null;
   }
   ({ model, effort } = normalizeModelEffort(agent, model, effort, policy));
-  return { agent, model, effort, tier: recordedTier };
+  // A tier variant (start --variant) gets its own record, apart from its tier's own model.
+  const variant = typeof task.attemptVariants?.[1] === "string" && task.attemptVariants[1] ? task.attemptVariants[1] : null;
+  return { agent, model, effort, tier: recordedTier, ...(variant ? { variant } : {}) };
 }
 
 // The tier summary reads far less of a task than `stats` does: its verdict, how its first attempt

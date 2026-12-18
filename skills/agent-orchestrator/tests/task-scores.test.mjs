@@ -71,10 +71,11 @@ test('pick derives the tier from scores, notes disagreement with --tier, validat
   assert.match(missingTier.stderr, /--tier is required/);
 
   // Without --tier: derives tier for each branch, picks the same agent as `--tier <derived>`,
-  // prints tier + reason + ready-to-paste flags + scores in --why.
+  // prints tier + reason + ready-to-paste flags + scores in --why. Standard and strong rank Gemini
+  // first by the user's choice (policy.json tierFirst).
   for (const [s, k, a, tier, agent] of [
     ['1', '1', '1', 'light', 'codex'],
-    ['2', '1', '1', 'standard', 'claude'],
+    ['2', '1', '1', 'standard', 'gemini'],
     ['2', '1', '2', 'strong', 'gemini'],
     ['3', '1', '2', 'complex', 'codex'],
     ['3', '1', '3', 'frontier', 'claude'],

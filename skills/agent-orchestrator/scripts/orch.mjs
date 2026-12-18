@@ -82,7 +82,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   unless the plan says otherwise. Writes the plan's brief path
                                   (default <run-dir>/briefs/TASK.md) or --out, and refuses to
                                   overwrite it without --force
-  start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3]
+  start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--variant ID] [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3]
         [--effort medium|high] [--persistent] [--cd DIR] [--read-only | --no-edit] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--allow-domain HOST]... [--strict-allowlist] [--scrub-env | --no-scrub-env] [--untrusted] [--protect GLOB]... [--verify-on-stop CMD]
         [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
@@ -143,6 +143,10 @@ Usage: node orch.mjs <command> [args] [--json]
                                   light|standard|strong|complex, Gemini light|standard|strong|complex
                                   (Gemini Helium and Gemini 4 Neon, run through Antigravity's agy CLI).
                                   Only frontier takes --effort (medium or high).
+                                  --variant ID runs one of the tier's variants (a second model
+                                  policy.json lists under the tier, which pick prints) at its own
+                                  model and effort, with the tier's rank and budget. Later attempts
+                                  that keep the agent and tier keep the variant.
                                   --persistent opts a Codex complex task into Persistent mode
                                   (passes --effort persistent to the relay; refused elsewhere and
                                   on older Codex CLIs; never flagged silent or held while alive).
@@ -502,7 +506,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "variant", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
