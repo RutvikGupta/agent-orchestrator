@@ -713,6 +713,7 @@ function prepareStart(args, extra = {}) {
       const relayEnv = {
         ...agentEnv,
         AGENT_ORCH_FIRECRAWL: JSON.stringify(policy?.firecrawl ?? null),
+        AGENT_ORCH_INBOX_HOOK: path.join(SKILL_DIR, "scripts", "hooks", "orch-inbox.mjs"),
         ...(net.httpsGit ? gitHttpsEnv(process.env) : {}),
         ...(compact?.env || {}),
         ...(isCoordinator && launchEffort ? { CLAUDE_CODE_EFFORT_LEVEL: launchEffort } : {}),

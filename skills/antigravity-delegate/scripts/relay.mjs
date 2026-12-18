@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { constants, tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import { readOnlyVerdict, snapshotReadOnly } from "./tripwire.mjs";
 import { settings, translateRule } from "./permissions.mjs";
 
@@ -128,12 +129,12 @@ function gitOptions(cwd) {
   return { cwd, encoding: "utf8", timeout: 5000, windowsHide: true };
 }
 
-function gitExcludes(root, artifacts) {
+function gitExcludes(root, dir, artifacts) {
   if (!root) return [];
   // Git may canonicalize the checkout (for example, /var to /private/var on macOS).
-  const realDir = fs.realpathSync(path.dirname(artifacts[0]));
+  const realDir = fs.realpathSync(dir);
   return artifacts
-    .map((file) => path.relative(root, path.join(realDir, path.basename(file))))
+    .map((file) => path.relative(root, path.join(realDir, path.relative(dir, file))))
     .filter((file) => file && file !== ".." && !file.startsWith(".." + path.sep) && !path.isAbsolute(file))
     .map((file) => `:(top,exclude,literal)${file}`);
 }
@@ -347,9 +348,30 @@ function failureText(message) {
   return message;
 }
 
+function prepareInboxHooks(dir) {
+  if (!process.env.AGENT_ORCH_RUN || !process.env.AGENT_ORCH_TASK) return null;
+  const candidate = process.env.AGENT_ORCH_INBOX_HOOK
+    || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
+  if (!candidate || !fs.existsSync(candidate)) return null;
+  const hookDir = path.join(dir, ".agy-hooks");
+  const hookFile = path.join(hookDir, ".agents", "hooks.json");
+  fs.mkdirSync(path.dirname(hookFile), { recursive: true, mode: 0o700 });
+  const quote = (value) => (process.platform === "win32"
+    ? `"${value.replaceAll('"', '\\"')}"`
+    : `'${value.replaceAll("'", "'\\''")}'`);
+  const command = `${quote(process.execPath)} ${quote(candidate)} PreInvocation`;
+  fs.writeFileSync(hookFile, JSON.stringify({
+    "agent-orchestrator-relay-inbox": {
+      PreInvocation: [{ type: "command", command, timeout: 10 }],
+    },
+  }, null, 2) + "\n", { mode: 0o600 });
+  return { hookDir, hookFile };
+}
+
 async function relay(opts, brief) {
   const dir = opts.outDir || fs.mkdtempSync(path.join(tmpdir(), "antigravity-relay-"));
   fs.mkdirSync(dir, { recursive: true });
+  const inboxHooks = prepareInboxHooks(dir);
   const files = {
     eventsPath: path.join(dir, "events.jsonl"),
     agyEventsPath: path.join(dir, "agy-events.jsonl"),
@@ -358,7 +380,7 @@ async function relay(opts, brief) {
   };
   const resultPath = path.join(dir, "result.json");
   const tempResult = `${resultPath}.${process.pid}.tmp`;
-  const artifacts = [...Object.values(files), resultPath, tempResult];
+  const artifacts = [...Object.values(files), resultPath, tempResult, ...(inboxHooks ? [inboxHooks.hookFile] : [])];
   fs.rmSync(resultPath, { force: true });
   for (const file of Object.values(files)) fs.writeFileSync(file, "", { mode: 0o600 });
 
@@ -389,7 +411,7 @@ async function relay(opts, brief) {
 
   const gitChecked = inspectGitRoot(opts.cd);
   const root = gitChecked.ok ? gitChecked.root : null;
-  const excludes = gitExcludes(root, artifacts);
+  const excludes = gitExcludes(root, dir, artifacts);
   const tripwire = Boolean(opts.readOnly || opts.noEdit);
   const before = tripwire ? gitStatus(opts.cd, root, excludes) : null;
   const beforeSnapshot = tripwire ? snapshotReadOnly(root, excludes) : null;
@@ -421,7 +443,8 @@ async function relay(opts, brief) {
     const env = process.env;
     const args = ["--input-format", "stream-json", "--disable-slash-commands",
       "--output-format", "stream-json", "--mode", "accept-edits",
-      "--settings", JSON.stringify(settings(opts, root))];
+      "--settings", JSON.stringify(settings(opts, root, { hookDir: inboxHooks?.hookDir }))];
+    if (inboxHooks) args.push("--add-dir", inboxHooks.hookDir);
     if (agyModel) args.push("--model", agyModel);
     if (opts.session) args.push("--conversation", opts.session);
     if (opts.sandbox === "enabled") args.push("--sandbox");

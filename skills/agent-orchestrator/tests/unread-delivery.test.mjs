@@ -1,0 +1,225 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fixture, jsonl, writeJson } from './helpers.mjs';
+
+const claudeRelay = fileURLToPath(new URL('../../claude-delegate/scripts/relay.mjs', import.meta.url));
+const inboxHook = fileURLToPath(new URL('../scripts/hooks/orch-inbox.mjs', import.meta.url));
+
+async function running(f, run, id, agent = 'claude', extra = {}) {
+  const task = await f.start(run, id, { agent, config: { hold: true }, ...extra });
+  await f.ready(task);
+  return task;
+}
+
+test('claude-delegate relay writes per-run PostToolUse and PostToolUseFailure orch-inbox hooks into profile.json', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'claude-inbox-hook-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, 'bin');
+  const repo = path.join(root, 'repo');
+  const out = path.join(root, 'out');
+  const state = path.join(root, 'state');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(repo, { recursive: true });
+  // Fake claude binary that answers --version and emits a valid stream-json result.
+  const fakeClaude = path.join(bin, 'claude');
+  fs.writeFileSync(fakeClaude, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('2.1.350-fake'); process.exit(0); }
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-sess', permissionMode: 'plan' }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', session_id: 'fake-sess', is_error: false, result: 'ok', total_cost_usd: 0.001 }));
+`, { mode: 0o700 });
+
+  const env = {
+    ...process.env,
+    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    HOME: root,
+    CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
+    AGENT_ORCH_HOME: state,
+    AGENT_ORCH_RUN: 'run-demo',
+    AGENT_ORCH_TASK: 'reader',
+    AGENT_ORCH_INBOX_HOOK: inboxHook,
+  };
+  const r = spawnSync(process.execPath, [claudeRelay, '--cd', repo, '--out-dir', out, '--read-only'], {
+    env, input: 'Read the repo and summarize.\n', encoding: 'utf8', timeout: 15_000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const profile = JSON.parse(fs.readFileSync(path.join(out, 'profile.json'), 'utf8'));
+  assert.equal(profile.hooks.PostToolUse.length, 1);
+  assert.equal(profile.hooks.PostToolUse[0].matcher, '*');
+  assert.equal(profile.hooks.PostToolUseFailure.length, 1);
+  assert.equal(profile.hooks.PostToolUseFailure[0].matcher, '*');
+  const cmd = profile.hooks.PostToolUse[0].hooks[0].command;
+  assert.ok(cmd.includes('orch-inbox.mjs'));
+
+  // Executing the generated command delivers an unread message and marks it read.
+  const taskDir = path.join(state, 'runs', 'run-demo', 'tasks', 'reader');
+  fs.mkdirSync(taskDir, { recursive: true });
+  jsonl(path.join(taskDir, 'inbox.jsonl'), [{ id: '11223344', time: new Date().toISOString(), attempt: 1, text: 'Avoid touching api.ts.', logOffset: 0 }]);
+  const hookRun = spawnSync('/bin/sh', ['-c', cmd], {
+    env, input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read' }), encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(hookRun.status, 0, hookRun.stderr);
+  const outJson = JSON.parse(hookRun.stdout);
+  assert.equal(outJson.hookSpecificOutput.hookEventName, 'PostToolUse');
+  assert.match(outJson.hookSpecificOutput.additionalContext, /Avoid touching api\.ts\./);
+
+  // Standalone runs (without AGENT_ORCH_RUN/TASK) do not add inbox hooks.
+  const outStandalone = path.join(root, 'out-standalone');
+  const { AGENT_ORCH_RUN: _r, AGENT_ORCH_TASK: _t, ...standaloneEnv } = env;
+  const r2 = spawnSync(process.execPath, [claudeRelay, '--cd', repo, '--out-dir', outStandalone, '--read-only'], {
+    env: standaloneEnv, input: 'Standalone brief.\n', encoding: 'utf8', timeout: 15_000,
+  });
+  assert.equal(r2.status, 0, r2.stderr);
+  const standaloneProfile = JSON.parse(fs.readFileSync(path.join(outStandalone, 'profile.json'), 'utf8'));
+  assert.equal(standaloneProfile.hooks, undefined);
+});
+
+test('send delivery reports per-host hook truth for Claude, Gemini, and Codex', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+
+  // Claude: per-run profile.json activates hook even without user settings.json.
+  const c = await running(f, run, 'claude-ro', 'claude', { flags: ['--read-only'] });
+  const unhookedRo = await f.json(['send', run.id, 'claude-ro', 'Note 1']);
+  assert.match(unhookedRo.delivery, /will not read it/);
+  writeJson(path.join(c.outDir, 'profile.json'), { hooks: { PostToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node ${inboxHook}` }] }] } });
+  const hookedRo = await f.json(['send', run.id, 'claude-ro', 'Note 2']);
+  assert.equal(hookedRo.delivery, "the orch-inbox hook adds it to Claude's context after its next tool call");
+
+  // Gemini: checks per-run .agy-hooks, global ~/.gemini/config/hooks.json, and workspace .agents/hooks.json (honoring enabled: false).
+  const g = await running(f, run, 'gem-task', 'gemini');
+  const gNone = await f.json(['send', run.id, 'gem-task', 'Msg 1']);
+  assert.match(gNone.delivery, /^no orch-inbox hook is active for Gemini; Gemini only reads it if it runs `inbox` on its own \(not guaranteed\)/);
+  // Disabled workspace hook does not count as active.
+  const wsHooks = path.join(f.repo, '.agents', 'hooks.json');
+  writeJson(wsHooks, { 'agent-orchestrator-inbox': { enabled: false, PreInvocation: [{ type: 'command', command: 'node orch-inbox.mjs PreInvocation' }] } });
+  const gDisabled = await f.json(['send', run.id, 'gem-task', 'Msg 2']);
+  assert.match(gDisabled.delivery, /^no orch-inbox hook is active for Gemini/);
+  // Enabled workspace hook counts as active.
+  writeJson(wsHooks, { 'agent-orchestrator-inbox': { PreInvocation: [{ type: 'command', command: 'node orch-inbox.mjs PreInvocation' }] } });
+  const gWs = await f.json(['send', run.id, 'gem-task', 'Msg 3']);
+  assert.equal(gWs.delivery, "the orch-inbox PreInvocation hook injects it before Gemini's next model call");
+  fs.rmSync(wsHooks);
+  // Global ~/.gemini/config/hooks.json counts as active.
+  const globalHooks = path.join(f.env.HOME, '.gemini', 'config', 'hooks.json');
+  writeJson(globalHooks, { 'agent-orchestrator-inbox': { PreInvocation: [{ type: 'command', command: 'node orch-inbox.mjs PreInvocation' }] } });
+  const gGlobal = await f.json(['send', run.id, 'gem-task', 'Msg 4']);
+  assert.equal(gGlobal.delivery, "the orch-inbox PreInvocation hook injects it before Gemini's next model call");
+
+  // Codex: distinguishes missing, untrusted, trusted, and --ignore-user-config.
+  const x = await running(f, run, 'codex-a', 'codex', { flags: ['--force'] });
+  const xMissing = await f.json(['send', run.id, 'codex-a', 'Msg 1']);
+  assert.match(xMissing.delivery, /^no trusted orch-inbox hook is active for Codex; Codex only reads it if it runs `inbox` on its own \(not guaranteed\)/);
+
+  const codexHooks = path.join(f.codex, 'hooks.json');
+  writeJson(codexHooks, { hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: `node ${inboxHook}` }] }] } });
+  const xUntrusted = await f.json(['send', run.id, 'codex-a', 'Msg 2']);
+  assert.match(xUntrusted.delivery, /^the orch-inbox hook in Codex hooks\.json is not trusted in config\.toml; Codex only reads it if it runs `inbox` on its own/);
+
+  fs.writeFileSync(path.join(f.codex, 'config.toml'), `[hooks.state]\n[hooks.state.${JSON.stringify(`${codexHooks}:post_tool_use:0:0`)}]\ntrusted_hash = "sha256:0123456789abcdef"\n`);
+  const xTrusted = await f.json(['send', run.id, 'codex-a', 'Msg 3']);
+  assert.equal(xTrusted.delivery, "the orch-inbox hook adds it to Codex's context after its next tool call");
+  const xRow = (await f.json(['status', run.id])).tasks.find((task) => task.id === 'codex-a');
+  assert.deepEqual(xRow.inbox.delivery, { how: 'tool-call', text: 'It reads them after its next tool call.' });
+
+  // A Codex task started with --ignore-user-config does not load trusted user hooks.
+  const xIgnored = await running(f, run, 'codex-ign', 'codex', { flags: ['--force', '--', '--ignore-user-config'] });
+  const xIgnRes = await f.json(['send', run.id, 'codex-ign', 'Msg 1']);
+  assert.match(xIgnRes.delivery, /^this Codex task ignores user config, so no orch-inbox hook is active/);
+
+  f.release(c); f.release(g); f.release(x); f.release(xIgnored);
+  await Promise.all(['claude-ro', 'gem-task', 'codex-a', 'codex-ign'].map((id) => f.finished(run, id)));
+});
+
+test('status marks overdue unread messages with age and wait exits 5 once per message with stop/resume guidance', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await running(f, run, 'worker', 'gemini');
+  const inboxPath = path.join(run.dir, 'tasks', 'worker', 'inbox.jsonl');
+
+  // Fresh message (under 5m default) is not marked in status and does not wake wait.
+  await f.command(['send', run.id, 'worker', 'Fresh constraint.']);
+  const freshText = (await f.command(['status', run.id])).stdout;
+  assert.doesNotMatch(freshText, /unread (?:msg|\d+ msgs)/);
+  const freshJson = (await f.json(['status', run.id])).tasks[0];
+  assert.equal(freshJson.unreadWaiting, undefined);
+  await f.command(['wait', run.id, '--timeout', '50ms'], { code: 3 });
+
+  // Backdate the message well past 5m (2 days ago, so even a recent host sleep leaves > 1 day awake).
+  const oldTime = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+  jsonl(inboxPath, [{ id: 'deadbeef', time: oldTime, attempt: 1, text: 'Another task now owns widget.ts; do not edit it.', logOffset: 0 }]);
+
+  // `send` prints how long the earlier unread message has waited.
+  const second = await f.command(['send', run.id, 'worker', 'Second follow-up.']);
+  assert.match(second.stdout, /\[deadbeef\] waiting \S+: "Another task now owns widget\.ts; do not edit it\."/);
+
+  // `status` marks the running task with the overdue unread message's age.
+  const st = (await f.command(['status', run.id])).stdout;
+  assert.match(st, /unread msg \S+ · /);
+  const stJson = (await f.json(['status', run.id])).tasks[0];
+  assert.equal(stJson.unreadWaiting.id, 'deadbeef');
+  assert.equal(stJson.unreadWaiting.count, 1);
+  assert.ok(stJson.unreadWaiting.ms > 5 * 60_000);
+
+  // AGENT_ORCH_UNREAD_MINUTES=0 turns off both status marking and wait exit 5.
+  assert.doesNotMatch((await f.command(['status', run.id], { env: { AGENT_ORCH_UNREAD_MINUTES: '0' } })).stdout, /unread msg/);
+  assert.equal((await f.json(['status', run.id], { env: { AGENT_ORCH_UNREAD_MINUTES: '0' } })).tasks[0].unreadWaiting, undefined);
+  await f.command(['wait', run.id, '--timeout', '50ms'], { code: 3, env: { AGENT_ORCH_UNREAD_MINUTES: '0' } });
+
+  // `wait` exits 5 once for `deadbeef`, printing stop + resume-with-delta-brief instructions.
+  const woke = await f.command(['wait', run.id, '--timeout', '5s'], { code: 5 });
+  assert.match(woke.stdout, /worker has not read message deadbeef after \S+: "Another task now owns widget\.ts; do not edit it\."/);
+  assert.match(woke.stdout, new RegExp(`Stop it \\(\`node .*orch\\.mjs stop ${run.id} worker\`\\)`));
+  assert.match(woke.stdout, new RegExp(`resume it with the message as a delta brief \\(\`node .*orch\\.mjs start ${run.id} worker --agent gemini --tier standard --brief <delta> -- --session fixture-gemini\`\\)`));
+  assert.match(woke.stdout, /\(worker has unread messages waiting\)/);
+
+  // A repeated `wait` does not exit 5 again for the same message.
+  await f.command(['wait', run.id, '--timeout', '50ms'], { code: 3 });
+
+  // A second overdue message wakes `wait` once for the new message id (and status shows `unread 2 msgs`).
+  const older2 = new Date(Date.now() - 47 * 3600 * 1000).toISOString();
+  jsonl(inboxPath, [
+    { id: 'deadbeef', time: oldTime, attempt: 1, text: 'Another task now owns widget.ts; do not edit it.', logOffset: 0 },
+    { id: 'cafebabe', time: older2, attempt: 1, text: 'Also keep the API signature.', logOffset: 0 },
+  ]);
+  assert.match((await f.command(['status', run.id])).stdout, /unread 2 msgs \S+ · /);
+  const woke2 = await f.json(['wait', run.id, '--timeout', '5s'], { code: 5 });
+  assert.deepEqual(woke2.unreadMessages.map((m) => m.id), ['cafebabe']);
+  assert.equal(woke2.unreadMessages[0].task, 'worker');
+  // Does not repeat on the next wait.
+  await f.command(['wait', run.id, '--timeout', '50ms'], { code: 3 });
+
+  // Marking the messages read clears the status marker immediately.
+  await f.command(['inbox', run.id, 'worker', '--ack']);
+  assert.doesNotMatch((await f.command(['status', run.id])).stdout, /unread (?:msg|\d+ msgs)/);
+
+  // A finished task is never marked even if an old unread message remains.
+  jsonl(inboxPath, [{ id: 'f00dbabe', time: oldTime, attempt: 1, text: 'Late message.', logOffset: 0 }]);
+  f.release(task);
+  await f.finished(run, 'worker');
+  assert.doesNotMatch((await f.command(['status', run.id])).stdout, /unread msg/);
+  assert.equal((await f.json(['status', run.id])).tasks[0].unreadWaiting, undefined);
+});
+
+test('wait wakes dynamically via waitAfterPoll when an unread message crosses AGENT_ORCH_UNREAD_MINUTES', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await running(f, run, 'slow', 'codex');
+  const inboxPath = path.join(run.dir, 'tasks', 'slow', 'inbox.jsonl');
+  const oldTime = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+
+  const woke = await f.waitAfterPoll(
+    [run.id, '--timeout', '10s'],
+    () => jsonl(inboxPath, [{ id: 'a1b2c3d4', time: oldTime, attempt: 1, text: 'Stop now.', logOffset: 0 }]),
+    { code: 5 },
+  );
+  assert.match(woke.stdout, /slow has not read message a1b2c3d4 after \S+: "Stop now\."/);
+
+  f.release(task);
+  await f.finished(run, 'slow');
+});

@@ -105,10 +105,15 @@ found:
 $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
 ```
 
-- A Claude agent gets the message as context after its next tool call, through the user's
-  `PostToolUse` hook. A Gemini agent gets it before its next model call when the workspace registers
-  `orch-inbox.mjs PreInvocation` (`integrations/agy/hooks.example.json`). Otherwise a Codex or
-  Gemini agent reads it with `$ORCH inbox <run> <task-id> --ack` at each gate, as its brief tells it.
+- A Claude agent gets the message as context after its next tool call, through the `PostToolUse`
+  hook in its relay's per-run `--settings` (`profile.json`, or `~/.claude/settings.json`). A Gemini
+  agent gets it as a system message before its next model call, through the `PreInvocation` hook
+  that its relay passes via `--add-dir` (or workspace `.agents/hooks.json` /
+  `~/.gemini/config/hooks.json`). A Codex agent gets it after its next tool call (`Bash` or
+  `apply_patch`) when `orch-inbox.mjs` is registered and trusted in `~/.codex/hooks.json` and
+  `~/.codex/config.toml` (and `--ignore-user-config` is not set). Without an active hook, delivery
+  is not guaranteed: the agent reads it only if it runs `$ORCH inbox <run> <task-id> --ack` on its
+  own, so `send` says so and offers `--steer` or a stop-and-resume with a delta brief.
 - Every brief tells agents to wait with `$ORCH nap <duration>` or `wait` for a few
   minutes at most. They return as soon as a message arrives. A longer wait parks
   (`references/monitor.md`, "Parked tasks"), and every brief ends its messages section with a
@@ -131,7 +136,8 @@ $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
   in parallel: the running agent reads messages only between steps, so everything queued on it
   waits behind its current work while other slots sit free. This holds even when the new work is on
   the branch that agent is writing (`references/plan.md`, "New work that arrives mid-run"). When
-  `send` finds earlier messages still unread, it prints a note with the count.
+  `send` finds earlier messages still unread, it prints a note with the count and how long each one
+  has waited.
 
 ### The interrupt
 
@@ -226,11 +232,12 @@ Codex agent that is not in a shell command resumes its thread the same way.
 
 `$ORCH inbox <run> <task-id>` (without `--ack` or `--all`), run by anyone but the agent itself,
 prints one line above the unread
-messages that says when the agent will read them: after its next tool call; when its current shell
-command ends; not until its background work ends (idle); when its watcher wakes it (parked);
-or at its next `inbox` (Codex and Gemini without the `PreInvocation` hook). Where an interrupt would deliver them now, a second line gives the
-command. The dashboard shows the same line above its message box. In `status --json`, a task row's
-`inbox.delivery` holds it as `{ how, text, steer }`.
+messages that says when the agent will read them: after its next tool call (Claude, or Codex with a
+trusted `PostToolUse` hook); before its next model call (Gemini with its `PreInvocation` hook); when
+its current shell command ends; not until its background work ends (idle); when its watcher wakes it
+(parked); or only if it runs `inbox` on its own when no hook is active. Where an interrupt would
+deliver them now, a second line gives the command. The dashboard shows the same line above its
+message box. In `status --json`, a task row's `inbox.delivery` holds it as `{ how, text, steer }`.
 
 ## Reaching another session
 

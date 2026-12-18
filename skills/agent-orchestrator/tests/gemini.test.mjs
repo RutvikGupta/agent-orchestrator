@@ -458,7 +458,7 @@ test('review gives gemini work to Codex; --agent gemini reviews with a brief wri
   assert.match(refused.stderr, /--agent must name the reviewing agent: claude, codex, gemini/);
 });
 
-test('a running gemini task reads its messages with inbox, as a Codex task does', async (t) => {
+test('a running gemini task reports honest delivery with and without its PreInvocation hook', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   const task = await f.start(run, 'worker', { agent: 'gemini', config: { hold: true } });
@@ -467,10 +467,22 @@ test('a running gemini task reads its messages with inbox, as a Codex task does'
   assert.match(brief, /inbox \S+ worker --ack/);
   assert.match(brief, /start it with `&`/);
   assert.doesNotMatch(brief, /run_in_background/);
+  // Fake relay writes no hook file, so send tells the truth instead of promising an enforced cadence.
   const sent = await f.command(['send', run.id, 'worker', 'Use the v2 API.']);
-  assert.match(sent.stdout, /^delivery: Gemini reads it the next time it runs `inbox`: after each gate run, and at least every 10 commands$/m);
+  assert.match(sent.stdout, /^delivery: no orch-inbox hook is active for Gemini; Gemini only reads it if it runs `inbox` on its own \(not guaranteed\) — use --steer or stop it and resume it with a delta brief instead$/m);
   const row = (await f.json(['status', run.id])).tasks[0];
-  assert.match(row.inbox.delivery.text, /^It reads them the next time it runs `inbox`/);
+  assert.match(row.inbox.delivery.text, /^No orch-inbox hook is active, so it reads them only if it runs `inbox` on its own/);
+
+  // Once the relay's per-run PreInvocation hook file is present, delivery reports PreInvocation.
+  const hookFile = path.join(task.outDir, '.agy-hooks', '.agents', 'hooks.json');
+  fs.mkdirSync(path.dirname(hookFile), { recursive: true });
+  fs.writeFileSync(hookFile, JSON.stringify({
+    'agent-orchestrator-relay-inbox': { PreInvocation: [{ type: 'command', command: 'node orch-inbox.mjs PreInvocation' }] },
+  }));
+  const hooked = await f.command(['send', run.id, 'worker', 'Also update docs.']);
+  assert.match(hooked.stdout, /^delivery: the orch-inbox PreInvocation hook injects it before Gemini's next model call$/m);
+  const hookedRow = (await f.json(['status', run.id])).tasks[0];
+  assert.deepEqual(hookedRow.inbox.delivery, { how: 'tool-call', text: 'It reads them before its next model call.' });
   f.release(task);
   await f.finished(run, 'worker');
 });

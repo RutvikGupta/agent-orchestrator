@@ -96,7 +96,7 @@ function savedPermissions() {
   }
 }
 
-export function settings(opts, root) {
+export function settings(opts, root, { hookDir = null } = {}) {
   const saved = savedPermissions();
   const sandbox = opts.sandbox === "enabled";
   const deny = new Set([...(saved.deny || []), ...opts.deny]);
@@ -116,6 +116,13 @@ export function settings(opts, root) {
   if (!opts.allow.includes("execute_url(*)")) deny.add("execute_url(*)");
   if (opts.readOnly) deny.add("write_file(*)");
   if (opts.noEdit && root) deny.add(`write_file(${root})`);
+  if (hookDir) {
+    deny.add(`write_file(${hookDir})`);
+    try {
+      const real = fs.realpathSync(hookDir);
+      if (real !== hookDir) deny.add(`write_file(${real})`);
+    } catch {}
+  }
   if (sandbox) {
     deny.add("unsandboxed(*)");
     deny.add("mcp(*)");

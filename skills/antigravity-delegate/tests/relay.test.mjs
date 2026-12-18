@@ -103,6 +103,9 @@ function fixture(t, isolated = false) {
       setTimeout(() => {}, 8000);
     `,
   };
+  delete env.AGENT_ORCH_RUN;
+  delete env.AGENT_ORCH_TASK;
+  delete env.AGENT_ORCH_INBOX_HOOK;
   const relayPath = isolated ? path.join(root, "antigravity-delegate/scripts/relay.mjs") : relay;
   if (isolated) fs.cpSync(path.dirname(relay), path.dirname(relayPath), { recursive: true });
   const args = (...extra) => [relayPath, "--out-dir", out, "--cd", cwd, ...extra];
@@ -603,4 +606,50 @@ test("web permissions approve only configured reads and preserve user restrictio
     assert.deepEqual(allow, server ? ["mcp(pages/firecrawl_search)", "mcp(pages/firecrawl_scrape)"] : []);
     assert.ok(deny.includes("mcp(pages/firecrawl_scrape)") && deny.includes("write_file(*)"));
   }
+});
+
+test("orchestrated runs pass a per-run PreInvocation orch-inbox hook via --add-dir and deny edits to it", (t) => {
+  const f = fixture(t);
+  const hookScript = fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
+  const taskEnv = { AGENT_ORCH_RUN: "run-1", AGENT_ORCH_TASK: "worker", AGENT_ORCH_INBOX_HOOK: hookScript };
+  const run = f.run(["--model", "gemini-4-hydrogen", "--effort", "low"], { env: taskEnv });
+  assert.equal(run.status, 0, run.stderr);
+  const { args, settings } = f.invocationData();
+  const addDirIdx = args.indexOf("--add-dir");
+  assert.ok(addDirIdx >= 0, "expected --add-dir in agy args");
+  const hookDir = args[addDirIdx + 1];
+  assert.equal(hookDir, path.join(f.out, ".agy-hooks"));
+  assert.ok(settings.permissions.deny.includes(`write_file(${hookDir})`));
+  const hooksFile = path.join(hookDir, ".agents", "hooks.json");
+  const config = JSON.parse(fs.readFileSync(hooksFile, "utf8"));
+  const handlers = config["agent-orchestrator-relay-inbox"]?.PreInvocation;
+  assert.ok(Array.isArray(handlers) && handlers.length === 1);
+  assert.equal(handlers[0].type, "command");
+  assert.ok(handlers[0].command.includes("orch-inbox.mjs"));
+  assert.ok(handlers[0].command.includes("PreInvocation"));
+
+  // Execute the generated hook command against a real unread message in the isolated state root.
+  const taskDir = path.join(f.env.AGENT_ORCH_HOME, "runs", "run-1", "tasks", "worker");
+  fs.mkdirSync(taskDir, { recursive: true });
+  fs.writeFileSync(path.join(taskDir, "inbox.jsonl"), `${JSON.stringify({ id: "aaaa1111", time: new Date().toISOString(), attempt: 1, text: "Stop editing that file.", logOffset: 0 })}\n`);
+  const exec = spawnSync("/bin/sh", ["-c", handlers[0].command], {
+    env: { ...f.env, ...taskEnv },
+    input: JSON.stringify({ hookEventName: "PreInvocation", invocationNum: 2 }),
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.equal(exec.status, 0, exec.stderr);
+  const injected = JSON.parse(exec.stdout);
+  assert.match(injected.injectSteps[0].systemMessage.systemMessage, /Stop editing that file\./);
+
+  // When outDir sits inside the git repo under --read-only, the hook file does not trip readOnlyViolation.
+  const innerOut = path.join(f.cwd, "inner-out");
+  const ro = spawnSync(process.execPath, [relay, "--out-dir", innerOut, "--cd", f.cwd, "--read-only"], {
+    env: { ...f.env, ...taskEnv },
+    input: "read-only brief\n",
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.equal(ro.status, 0, ro.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(innerOut, "result.json"), "utf8")).readOnlyViolation, false);
 });

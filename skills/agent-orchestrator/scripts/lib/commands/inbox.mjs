@@ -7,9 +7,9 @@ import path from "node:path";
 import { CLI_PATH, agentName, napBudgetMs } from "../config.mjs";
 import { ORCHESTRATOR, mainSession, sessionGone } from "../addressee.mjs";
 import { callerTask, runById } from "../finish-notice.mjs";
-import { durationText } from "../format.mjs";
+import { durationText, formatElapsed, shortText } from "../format.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
-import { CLAUDE_SETTINGS, POLLING_AGENTS, REPLY_PREFIX, USER_FIRST, appendMessage, appendReply, briefNoted, childHint, fromAgent, inboxHookRegistered, inboxWake, markRead, markSteered, openQuestions, readInbox, readQuestions, readReplies, recordAnswers, replyHint, senderLabel, steeredNote } from "../inbox.mjs";
+import { CLAUDE_SETTINGS, REPLY_PREFIX, USER_FIRST, appendMessage, appendReply, briefNoted, childHint, fromAgent, inboxHookFor, inboxWake, markRead, markSteered, openQuestions, readInbox, readQuestions, readReplies, recordAnswers, replyHint, senderLabel, steeredNote, unreadAgeMs } from "../inbox.mjs";
 import { actorLabel, guard, recordChange } from "../ownership.mjs";
 import { PARK_CHECK_FILE, attemptAgent, describe, interruptHeld, isParked, loadRun, loadTask, relayAlive, taskDir, validTask } from "../runs.mjs";
 import { adoptResume, awaitInterrupt, claimResume, heldBy, launchInterrupt, planSteer, shorten, stopCommand } from "../steer.mjs";
@@ -29,19 +29,31 @@ function delivery(run, task, row = null) {
       : `Deliver it now with \`node ${CLI_PATH} steer ${run.id} ${task.id}\`; next time, send with --steer: \`node ${CLI_PATH} send ${run.id} ${task.id} "<message>" --steer\``;
     return { delivery: `the agent ended its turn and waits on its own ${on}, so it does not read this message until that wait ends. ${how}`, reaches: true };
   }
-  const noted = briefNoted(task.outDir);
   const will = (text) => ({ delivery: text, reaches: !text.includes("will not read it") });
-  if (POLLING_AGENTS.has(task.agent)) {
-    const name = agentName(task.agent);
-    return will(noted
-      ? `${name} reads it the next time it runs \`inbox\`: after each gate run, and at least every 10 commands`
-      : `this attempt's brief has no inbox note, so ${name} will not read it; ${resume}`);
+  const name = agentName(task.agent);
+  const hook = inboxHookFor(task, run);
+  if (hook.active) {
+    if (task.agent === "gemini") return will("the orch-inbox PreInvocation hook injects it before Gemini's next model call");
+    return will(`the orch-inbox hook adds it to ${name}'s context after its next tool call`);
   }
-  if (inboxHookRegistered()) return will("the orch-inbox hook adds it to Claude's context after its next tool call");
-  const unhooked = `the orch-inbox hook is not registered in ${CLAUDE_SETTINGS}`;
-  if (task.readOnly) return will(`${unhooked}, and a read-only Claude agent has no shell to run \`inbox\`, so it will not read it; ${resume}`);
-  if (!noted) return will(`${unhooked}, and this attempt's brief has no inbox note, so Claude will not read it; ${resume}`);
-  return will(`${unhooked}, so Claude reads it the next time it runs \`inbox\`, at its next gate run`);
+  const noted = briefNoted(task.outDir);
+  if (task.agent === "claude") {
+    const unhooked = `the orch-inbox hook is not registered in ${CLAUDE_SETTINGS}`;
+    if (task.readOnly) return will(`${unhooked}, and a read-only Claude agent has no shell to run \`inbox\`, so it will not read it; ${resume}`);
+    if (!noted) return will(`${unhooked}, and this attempt's brief has no inbox note, so Claude will not read it; ${resume}`);
+    return will(`${unhooked}; Claude only reads it if it runs \`inbox\` on its own (not guaranteed) — use --steer or ${resume}`);
+  }
+  if (task.agent === "codex") {
+    const reason = hook.via === "ignored"
+      ? "this Codex task ignores user config, so no orch-inbox hook is active"
+      : hook.via === "untrusted"
+        ? "the orch-inbox hook in Codex hooks.json is not trusted in config.toml"
+        : "no trusted orch-inbox hook is active for Codex";
+    if (!noted) return will(`${reason}, and this attempt's brief has no inbox note, so Codex will not read it; ${resume}`);
+    return will(`${reason}; Codex only reads it if it runs \`inbox\` on its own (not guaranteed) — use --steer or ${resume}`);
+  }
+  if (!noted) return will(`no orch-inbox hook is active and this attempt's brief has no inbox note, so ${name} will not read it; ${resume}`);
+  return will(`no orch-inbox hook is active for ${name}; ${name} only reads it if it runs \`inbox\` on its own (not guaranteed) — use --steer or ${resume}`);
 }
 
 // Why a parked task's watcher cannot resume it, from its latest check (park.mjs records the refused
@@ -296,8 +308,13 @@ export function cmdSend(args) {
   if (!text.trim()) die("missing MESSAGE (or --file FILE): the message is empty", 2);
   // A message is open to anyone; stopping the agent's command to deliver it is the owner's call.
   if (args.steer) guard(run, `steer task ${id} of run ${run.id} (send without --steer is open to anyone)`, { adopt: args.adopt, refused: [id] });
-  // Messages already waiting unread: a sign that work is being queued onto one agent.
-  const waiting = readInbox(taskDir(run, id)).filter((m) => !m.read && !fromAgent(m)).length;
+  // Messages already waiting unread: a sign that work is being queued onto one agent, or that the
+  // agent is not reading its inbox. Show how long each earlier message has waited.
+  const now = Date.now();
+  const earlier = readInbox(taskDir(run, id))
+    .filter((m) => !m.read && !fromAgent(m))
+    .map((m) => ({ id: m.id, time: m.time, waitedMs: unreadAgeMs(m.time, now), text: shortText(String(m.body ?? m.text), 80) }));
+  const waiting = earlier.length;
   let sent;
   try {
     sent = deliverMessage(run, id, text, { steer: Boolean(args.steer) });
@@ -312,8 +329,9 @@ export function cmdSend(args) {
       : steer?.waiting ? `\nnot steered: ${steer.waiting}` : "";
   const queuedLine = waiting
     ? `\nnote: ${waiting} earlier message${waiting === 1 ? "" : "s"} to ${id} ${waiting === 1 ? "is" : "are"} still unread. \`send\` steers or answers a running task; independent new work is a new task, run in parallel (references/messages.md, "Steering a running agent").`
+      + earlier.map((m) => `\n  [${m.id}] waiting ${formatElapsed(m.waitedMs)}: "${m.text}"`).join("")
     : "";
-  emit(args, { run: run.id, task: id, ...message, delivery: how, ...(steer ? { steer } : {}), ...(waiting ? { unreadBefore: waiting } : {}) }, `sent message ${message.id} to ${id} (attempt ${message.attempt})\ndelivery: ${how}${steerLine}${queuedLine}`);
+  emit(args, { run: run.id, task: id, ...message, delivery: how, ...(steer ? { steer } : {}), ...(waiting ? { unreadBefore: waiting, unreadEarlier: earlier.map(({ id: mid, time, waitedMs }) => ({ id: mid, time, waitedMs })) } : {}) }, `sent message ${message.id} to ${id} (attempt ${message.attempt})\ndelivery: ${how}${steerLine}${queuedLine}`);
 }
 
 // The agent answers the user's message, by default the latest one it has read; the dashboard shows

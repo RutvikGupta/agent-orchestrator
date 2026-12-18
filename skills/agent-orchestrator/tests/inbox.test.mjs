@@ -60,7 +60,7 @@ test('send and inbox round trip, including --file, from the agent\'s own directo
   await running(f, run, 'steer');
   const sent = await f.command(['send', run.id, 'steer', 'Use', 'the v2 API']);
   const [, first] = /^sent message ([0-9a-f]{8}) to steer \(attempt 1\)$/m.exec(sent.stdout);
-  assert.match(sent.stdout, /^delivery: the orch-inbox hook is not registered in .*settings\.json, so Claude reads it the next time it runs `inbox`, at its next gate run$/m);
+  assert.match(sent.stdout, /^delivery: the orch-inbox hook is not registered in .*settings\.json; Claude only reads it if it runs `inbox` on its own \(not guaranteed\) — use --steer or stop it and resume it with a delta brief instead$/m);
   const file = path.join(f.root, 'message.md');
   fs.writeFileSync(file, 'The schema changed:\n  column `b` is now `c`.\n\n');
   // Once the hook is registered in the user's settings, delivery says so.
@@ -97,12 +97,12 @@ test('send says how a Codex agent and an agent without the inbox note get the me
   const run = await f.newRun();
   const task = await running(f, run, 'codex-task', 'codex');
   const sent = await f.command(['send', run.id, 'codex-task', 'Stop editing docs']);
-  assert.match(sent.stdout, /^delivery: Codex reads it the next time it runs `inbox`: after each gate run, and at least every 10 commands$/m);
+  assert.match(sent.stdout, /^delivery: no trusted orch-inbox hook is active for Codex; Codex only reads it if it runs `inbox` on its own \(not guaranteed\) — use --steer or stop it and resume it with a delta brief instead$/m);
   // An attempt started before messages existed has no note in its brief.
   const brief = path.join(task.outDir, 'orch-brief.md');
   fs.writeFileSync(brief, fs.readFileSync(brief, 'utf8').replace('## Messages from your orchestrator', ''));
   const old = await f.command(['send', run.id, 'codex-task', 'Stop editing docs']);
-  assert.match(old.stdout, /^delivery: this attempt's brief has no inbox note, so Codex will not read it; stop it and resume it with a delta brief instead$/m);
+  assert.match(old.stdout, /^delivery: no trusted orch-inbox hook is active for Codex, and this attempt's brief has no inbox note, so Codex will not read it; stop it and resume it with a delta brief instead$/m);
 });
 
 test('inbox --ack marks the printed messages read, and --all shows read ones too', async (t) => {
@@ -255,7 +255,7 @@ test('status rows count a task\'s messages', async (t) => {
       { id: a.id, time: a.time, text: 'first', from: 'orchestrator', sender: 'the launching session' },
       { id: b.id, time: b.time, text: 'x'.repeat(800), from: 'orchestrator', sender: 'the launching session' },
     ],
-    delivery: { how: 'inbox', text: 'The orch-inbox hook is not registered, so it reads them the next time it runs `inbox`, at its next gate run.' },
+    delivery: { how: 'inbox', text: 'The orch-inbox hook is not registered, so it reads them only if it runs `inbox` on its own (not guaranteed).' },
     messages: listed(false),
   });
   await f.command(['inbox', run.id, 'steer', '--ack']);
@@ -273,6 +273,9 @@ test('send notes earlier unread messages: new independent work is a new task, no
   assert.doesNotMatch(first.stdout, /still unread/);
   const second = await f.command(['send', run.id, 'busy', 'Also fix the footer']);
   assert.match(second.stdout, /note: 1 earlier message to busy is still unread\. `send` steers or answers a running task; independent new work is a new task/);
+  assert.match(second.stdout, /\[[0-9a-f]{8}\] waiting \S+: "Use the v2 API"/);
   const third = await f.json(['send', run.id, 'busy', 'And count the tests']);
   assert.equal(third.unreadBefore, 2);
+  assert.equal(third.unreadEarlier.length, 2);
+  assert.ok(third.unreadEarlier.every((m) => Number.isFinite(m.waitedMs) && m.waitedMs >= 0));
 });

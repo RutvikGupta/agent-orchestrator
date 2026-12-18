@@ -590,12 +590,26 @@ function mcpGuard(allowed) {
   return { PreToolUse: [{ matcher: "^mcp__", hooks: [{ type: "command", command }] }] };
 }
 
+function inboxHooks() {
+  if (!process.env.AGENT_ORCH_RUN || !process.env.AGENT_ORCH_TASK) return null;
+  const candidate = process.env.AGENT_ORCH_INBOX_HOOK
+    || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
+  if (!candidate || !existsSync(candidate)) return null;
+  const quote = (value) => (process.platform === "win32"
+    ? `"${value.replaceAll('"', '\\"')}"`
+    : `'${value.replaceAll("'", "'\\''")}'`);
+  const base = `${quote(process.execPath)} ${quote(candidate)}`;
+  const entry = (suffix = "") => [{ matcher: "*", hooks: [{ type: "command", command: `${base}${suffix}`, timeout: 10 }] }];
+  return { PostToolUse: entry(), PostToolUseFailure: entry(" PostToolUseFailure") };
+}
+
 function profileSettings(opts, mcp) {
   const shell = shellTool();
   const shellSandboxEnabled = !opts.readOnly && process.platform !== "win32" && !opts.noSandbox;
+  const hooks = { ...(mcp ? mcpGuard(mcp.allowed) : {}), ...(inboxHooks() || {}) };
   return {
     disableClaudeAiConnectors: true,
-    ...(mcp ? { hooks: mcpGuard(mcp.allowed) } : {}),
+    ...(Object.keys(hooks).length ? { hooks } : {}),
     ...(process.platform === "win32"
       ? { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: "1" } }
       : {}),
