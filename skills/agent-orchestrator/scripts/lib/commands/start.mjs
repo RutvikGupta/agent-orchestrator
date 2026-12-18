@@ -180,6 +180,10 @@ function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i];
     if (word === "--resume-last" || word.startsWith("--session=")) continue;
+    if (word.startsWith("--out-dir=")) {
+      out.push("--out-dir", outDir);
+      continue;
+    }
     if (override && (word.startsWith("--model=") || word.startsWith("--effort="))) continue;
     if (word.startsWith("--model=")) {
       out.push(`--model=${resolveModel(word.slice("--model=".length), policy)}`);
@@ -332,6 +336,9 @@ function prepareStart(args, extra = {}) {
   extra = { ...extra, ...planChecks(run, id, effectiveArgs, previous, { note: true }) };
   const key = isCoordinator ? "claude" : (args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2));
   if (key === COMMAND_AGENT) return () => startCommand(run, id, args, extra);
+  if (passthrough.some((arg) => arg === "--out-dir" || arg.startsWith("--out-dir="))) {
+    refuse("--out-dir cannot be passed after --: the orchestrator sets each attempt's output folder", 2);
+  }
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
   const parsedScores = parseScoreFlags(args);
   if (!parsedScores.ok) refuse(parsedScores.error, 2);

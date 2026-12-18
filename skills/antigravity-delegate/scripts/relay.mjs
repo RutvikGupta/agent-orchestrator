@@ -348,28 +348,74 @@ function failureText(message) {
   return message;
 }
 
+function assertNoSymlinkDir(dir) {
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+    throw new Error(`refusing to write hook config through symlink or non-directory: ${dir}`);
+  }
+}
+
+function ensureSafeDir(base, segments) {
+  assertNoSymlinkDir(base);
+  fs.mkdirSync(base, { recursive: true });
+  const baseStat = fs.lstatSync(base);
+  if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
+    throw new Error(`refusing to write hook config through symlink or non-directory: ${base}`);
+  }
+  let cur = base;
+  for (const segment of segments) {
+    cur = path.join(cur, segment);
+    assertNoSymlinkDir(cur);
+    try {
+      fs.mkdirSync(cur, { mode: 0o700 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    const st = fs.lstatSync(cur);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`refusing to write hook config through symlink or non-directory: ${cur}`);
+    }
+  }
+  return cur;
+}
+
+function writeFileNoFollow(file, content, mode = 0o600) {
+  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw new Error(`refusing to write hook config through symlink or non-file: ${file}`);
+  }
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(file, flags, mode);
+  try {
+    fs.writeFileSync(fd, content, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function prepareInboxHooks(dir) {
   if (!process.env.AGENT_ORCH_RUN || !process.env.AGENT_ORCH_TASK) return null;
   const candidate = process.env.AGENT_ORCH_INBOX_HOOK
     || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
   if (!candidate || !fs.existsSync(candidate)) return null;
+  const agentsDir = ensureSafeDir(dir, [".agy-hooks", ".agents"]);
   const hookDir = path.join(dir, ".agy-hooks");
-  const hookFile = path.join(hookDir, ".agents", "hooks.json");
-  fs.mkdirSync(path.dirname(hookFile), { recursive: true, mode: 0o700 });
+  const hookFile = path.join(agentsDir, "hooks.json");
   const quote = (value) => (process.platform === "win32"
     ? `"${value.replaceAll('"', '\\"')}"`
     : `'${value.replaceAll("'", "'\\''")}'`);
   const command = `${quote(process.execPath)} ${quote(candidate)} PreInvocation`;
-  fs.writeFileSync(hookFile, JSON.stringify({
+  writeFileNoFollow(hookFile, JSON.stringify({
     "agent-orchestrator-relay-inbox": {
       PreInvocation: [{ type: "command", command, timeout: 10 }],
     },
-  }, null, 2) + "\n", { mode: 0o600 });
+  }, null, 2) + "\n", 0o600);
   return { hookDir, hookFile };
 }
 
 async function relay(opts, brief) {
   const dir = opts.outDir || fs.mkdtempSync(path.join(tmpdir(), "antigravity-relay-"));
+  assertNoSymlinkDir(dir);
   fs.mkdirSync(dir, { recursive: true });
   const inboxHooks = prepareInboxHooks(dir);
   const files = {

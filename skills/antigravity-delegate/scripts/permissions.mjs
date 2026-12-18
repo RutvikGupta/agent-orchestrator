@@ -117,11 +117,20 @@ export function settings(opts, root, { hookDir = null } = {}) {
   if (opts.readOnly) deny.add("write_file(*)");
   if (opts.noEdit && root) deny.add(`write_file(${root})`);
   if (hookDir) {
-    deny.add(`write_file(${hookDir})`);
-    try {
-      const real = fs.realpathSync(hookDir);
-      if (real !== hookDir) deny.add(`write_file(${real})`);
-    } catch {}
+    const targets = new Set([hookDir]);
+    try { targets.add(fs.realpathSync(hookDir)); } catch {}
+    for (const target of targets) {
+      deny.add(`write_file(${target})`);
+      const esc = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      for (const rule of [
+        `command(regex:rm ${esc}(?:/.*)?)`,
+        `command(regex:rm -[^ ]+ ${esc}(?:/.*)?)`,
+        `command(regex:mv ${esc}(?:/.*)?)`,
+        `command(regex:mv -[^ ]+ ${esc}(?:/.*)?)`,
+        `command(regex:tee ${esc}/.*)`,
+        `command(regex:tee -a ${esc}/.*)`,
+      ]) deny.add(rule);
+    }
   }
   if (sandbox) {
     deny.add("unsandboxed(*)");

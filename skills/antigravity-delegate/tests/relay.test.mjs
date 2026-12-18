@@ -620,6 +620,7 @@ test("orchestrated runs pass a per-run PreInvocation orch-inbox hook via --add-d
   const hookDir = args[addDirIdx + 1];
   assert.equal(hookDir, path.join(f.out, ".agy-hooks"));
   assert.ok(settings.permissions.deny.includes(`write_file(${hookDir})`));
+  assert.ok(settings.permissions.deny.some((rule) => rule.startsWith("command(regex:rm ") && rule.includes(".agy-hooks")));
   const hooksFile = path.join(hookDir, ".agents", "hooks.json");
   const config = JSON.parse(fs.readFileSync(hooksFile, "utf8"));
   const handlers = config["agent-orchestrator-relay-inbox"]?.PreInvocation;
@@ -652,4 +653,56 @@ test("orchestrated runs pass a per-run PreInvocation orch-inbox hook via --add-d
   });
   assert.equal(ro.status, 0, ro.stderr);
   assert.equal(JSON.parse(fs.readFileSync(path.join(innerOut, "result.json"), "utf8")).readOnlyViolation, false);
+});
+
+test("prepareInboxHooks refuses to follow symlinks at outDir, .agy-hooks, .agents, or hooks.json", (t) => {
+  const f = fixture(t);
+  const hookScript = fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
+  const taskEnv = { AGENT_ORCH_RUN: "run-1", AGENT_ORCH_TASK: "worker", AGENT_ORCH_INBOX_HOOK: hookScript };
+  const outsideDir = path.join(f.root, "outside");
+  const outsideFile = path.join(f.root, "outside-hooks.json");
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(outsideFile, "untouched\n");
+
+  // 1. Symlink at .agy-hooks/.agents pointing outside.
+  const out1 = path.join(f.root, "out-sym-agents");
+  fs.mkdirSync(path.join(out1, ".agy-hooks"), { recursive: true });
+  fs.symlinkSync(outsideDir, path.join(out1, ".agy-hooks", ".agents"));
+  const r1 = spawnSync(process.execPath, [relay, "--out-dir", out1, "--cd", f.cwd], {
+    env: { ...f.env, ...taskEnv }, input: "brief\n", encoding: "utf8", timeout: 10000,
+  });
+  assert.notEqual(r1.status, 0);
+  assert.match(r1.stderr, /symlink/i);
+  assert.equal(fs.existsSync(path.join(outsideDir, "hooks.json")), false);
+
+  // 2. Symlink at .agy-hooks itself.
+  const out2 = path.join(f.root, "out-sym-hookdir");
+  fs.mkdirSync(out2, { recursive: true });
+  fs.symlinkSync(outsideDir, path.join(out2, ".agy-hooks"));
+  const r2 = spawnSync(process.execPath, [relay, "--out-dir", out2, "--cd", f.cwd], {
+    env: { ...f.env, ...taskEnv }, input: "brief\n", encoding: "utf8", timeout: 10000,
+  });
+  assert.notEqual(r2.status, 0);
+  assert.match(r2.stderr, /symlink/i);
+
+  // 3. Symlink at .agy-hooks/.agents/hooks.json pointing to an outside file.
+  const out3 = path.join(f.root, "out-sym-file");
+  fs.mkdirSync(path.join(out3, ".agy-hooks", ".agents"), { recursive: true });
+  fs.symlinkSync(outsideFile, path.join(out3, ".agy-hooks", ".agents", "hooks.json"));
+  const r3 = spawnSync(process.execPath, [relay, "--out-dir", out3, "--cd", f.cwd], {
+    env: { ...f.env, ...taskEnv }, input: "brief\n", encoding: "utf8", timeout: 10000,
+  });
+  assert.notEqual(r3.status, 0);
+  assert.match(r3.stderr, /symlink/i);
+  assert.equal(fs.readFileSync(outsideFile, "utf8"), "untouched\n");
+
+  // 4. Symlink at outDir itself.
+  const out4 = path.join(f.root, "out-sym-root");
+  fs.symlinkSync(outsideDir, out4);
+  const r4 = spawnSync(process.execPath, [relay, "--out-dir", out4, "--cd", f.cwd], {
+    env: { ...f.env, ...taskEnv }, input: "brief\n", encoding: "utf8", timeout: 10000,
+  });
+  assert.notEqual(r4.status, 0);
+  assert.match(r4.stderr, /symlink/i);
+  assert.equal(fs.existsSync(path.join(outsideDir, ".agy-hooks")), false);
 });

@@ -603,10 +603,24 @@ function inboxHooks() {
   return { PostToolUse: entry(), PostToolUseFailure: entry(" PostToolUseFailure") };
 }
 
-function profileSettings(opts, mcp) {
+function profileSettings(opts, mcp, settingsPath = null) {
   const shell = shellTool();
   const shellSandboxEnabled = !opts.readOnly && process.platform !== "win32" && !opts.noSandbox;
   const hooks = { ...(mcp ? mcpGuard(mcp.allowed) : {}), ...(inboxHooks() || {}) };
+  const profilePaths = [];
+  if (settingsPath) {
+    profilePaths.push(settingsPath);
+    try {
+      const realDir = realpathSync(dirname(settingsPath));
+      const realPath = join(realDir, basename(settingsPath));
+      if (realPath !== settingsPath) profilePaths.push(realPath);
+    } catch {}
+  }
+  const profileDeny = profilePaths.flatMap((p) => {
+    const norm = `//${p.replaceAll("\\", "/").replace(/^\/+/, "")}`;
+    return [`Edit(${norm})`, `Write(${norm})`, `${shell}(*${p}*)`];
+  });
+  const sandboxDenyWrite = [...new Set([...(mcp ? mcp.dirs : []), ...profilePaths])];
   return {
     disableClaudeAiConnectors: true,
     ...(Object.keys(hooks).length ? { hooks } : {}),
@@ -617,6 +631,7 @@ function profileSettings(opts, mcp) {
       deny: [
         ...(mcp ? mcp.dirs.flatMap(dir => ["Read", "Edit", "Write"].map(tool =>
           `${tool}(//${dir.replaceAll("\\", "/").replace(/^\/+/, "")}/**)`)) : []),
+        ...profileDeny,
         ...CREDENTIAL_PATHS.flatMap((p) => ["Read", "Edit", "Write"].map((tool) => `${tool}(${p})`)),
         // Git wildcard forms cover `git -C <dir> push` too. Match relay execution,
         // rather than a skill directory name, so shell reads remain allowed.
@@ -639,7 +654,8 @@ function profileSettings(opts, mcp) {
             excludedCommands: [],
             filesystem: {
               disabled: false,
-              ...(mcp ? { denyRead: mcp.dirs, denyWrite: mcp.dirs } : {}),
+              ...(mcp ? { denyRead: mcp.dirs } : {}),
+              ...(sandboxDenyWrite.length ? { denyWrite: sandboxDenyWrite } : {}),
               ...(opts.allowWrite.length ? { allowWrite: [...new Set(opts.allowWrite)] } : {}),
             },
             // This block replaces any sandbox settings from the user or project, so a
@@ -664,7 +680,15 @@ function prepareRun(opts, brief) {
   const outDir =
     opts.outDir ||
     join(tmpdir(), "delegate-relay", `${basename(opts.cd) || "repo"}-${timestamp()}-${process.pid}`);
+  const existingOut = lstatSync(outDir, { throwIfNoEntry: false });
+  if (existingOut && (existingOut.isSymbolicLink() || !existingOut.isDirectory())) {
+    throw new Error(`refusing to write profile through symlink or non-directory: ${outDir}`);
+  }
   mkdirSync(outDir, { recursive: true });
+  const outStat = lstatSync(outDir);
+  if (outStat.isSymbolicLink() || !outStat.isDirectory()) {
+    throw new Error(`refusing to write profile through symlink or non-directory: ${outDir}`);
+  }
   const run = {
     web, mcp,
     startedAt: new Date().toISOString(),
@@ -680,7 +704,17 @@ function prepareRun(opts, brief) {
   writeFileSync(run.eventsPath, "", "utf8");
   writeFileSync(run.finalPath, "", "utf8");
   writeFileSync(run.stderrPath, "", "utf8");
-  writeFileSync(run.settingsPath, `${JSON.stringify(profileSettings(opts, mcp), null, 2)}\n`, "utf8");
+  const existingSettings = lstatSync(run.settingsPath, { throwIfNoEntry: false });
+  if (existingSettings && (existingSettings.isSymbolicLink() || !existingSettings.isFile())) {
+    throw new Error(`refusing to write profile through symlink or non-file: ${run.settingsPath}`);
+  }
+  const settingsFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW || 0);
+  const settingsFd = openSync(run.settingsPath, settingsFlags, 0o600);
+  try {
+    writeFileSync(settingsFd, `${JSON.stringify(profileSettings(opts, mcp, run.settingsPath), null, 2)}\n`, "utf8");
+  } finally {
+    closeSync(settingsFd);
+  }
   return run;
 }
 

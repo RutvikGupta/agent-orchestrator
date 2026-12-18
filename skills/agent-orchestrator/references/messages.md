@@ -110,10 +110,16 @@ $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
   agent gets it as a system message before its next model call, through the `PreInvocation` hook
   that its relay passes via `--add-dir` (or workspace `.agents/hooks.json` /
   `~/.gemini/config/hooks.json`). A Codex agent gets it after its next tool call (`Bash` or
-  `apply_patch`) when `orch-inbox.mjs` is registered and trusted in `~/.codex/hooks.json` and
-  `~/.codex/config.toml` (and `--ignore-user-config` is not set). Without an active hook, delivery
+  `apply_patch`) when `orch-inbox.mjs` is registered in `~/.codex/hooks.json`, enabled with a
+  matching `trusted_hash` in `~/.codex/config.toml`, and neither `--ignore-user-config` nor
+  `--clean-env` (without keeping `AGENT_ORCH_RUN`, `AGENT_ORCH_TASK`, and `AGENT_ORCH_HOME` when
+  set) disables it. Under `--sandbox`, per-run hook config (`profile.json` and `.agy-hooks/`) sits
+  outside the writable area; without `--sandbox`, file-tool and shell deny rules are best effort
+  because an unsandboxed task can always write through its shell. Without an active hook, delivery
   is not guaranteed: the agent reads it only if it runs `$ORCH inbox <run> <task-id> --ack` on its
-  own, so `send` says so and offers `--steer` or a stop-and-resume with a delta brief.
+  own (or `$ORCH inbox <run> <task-id>` for read-only Codex; any message a task fetches through its
+  own `inbox` command counts as read), so `send` says so and offers `--steer` or a stop-and-resume
+  with a delta brief.
 - Every brief tells agents to wait with `$ORCH nap <duration>` or `wait` for a few
   minutes at most. They return as soon as a message arrives. A longer wait parks
   (`references/monitor.md`, "Parked tasks"), and every brief ends its messages section with a

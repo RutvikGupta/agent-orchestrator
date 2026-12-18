@@ -682,3 +682,124 @@ export function commandRuns(agent, file) {
   });
   return entry.state.runs.filter((run) => !run.denied);
 }
+
+// Whether a shell command invokes `orch.mjs inbox <runId> <task>` for one of `taskNames`.
+function isSelfInboxCommand(cmd, runId, taskNames) {
+  if (!cmd || !cmd.includes("inbox")) return false;
+  const { commands } = parseShell(unwrapShell(String(cmd)));
+  for (const { words } of commands) {
+    const args = orchArgs(commandWords(words));
+    if (!args || args[0] !== "inbox") continue;
+    const rest = args.slice(1);
+    if (rest.includes("--help") || rest.includes("-h")) continue;
+    const pos = [];
+    let literal = false;
+    for (const token of rest) {
+      if (!literal && token === "--") { literal = true; continue; }
+      if (!literal && token.startsWith("-")) continue;
+      pos.push(token);
+    }
+    if (pos.length >= 2 && pos[0] === runId && taskNames.has(pos[1])) return true;
+  }
+  return false;
+}
+
+// The latest completed, exit-0 `orch.mjs inbox <runId> <task>` call recorded in an attempt's
+// events.jsonl, as { offset, atMs }, where `offset` is the byte offset where the call began
+// (or completed when no start event exists). Lets read-only sandboxed tasks (which cannot write
+// inbox-read.jsonl) have messages they already fetched through `inbox` counted as read.
+const inboxFetchCache = new Map(); // events path -> { ino, offset, rest, pending, fetches }
+export function lastInboxFetch(agent, file, runId, taskNames) {
+  const stat = fileStat(file);
+  if (!stat || stat.size === 0) {
+    inboxFetchCache.delete(file);
+    return null;
+  }
+  let entry = inboxFetchCache.get(file);
+  if (!entry || entry.ino !== stat.ino || stat.size < entry.offset) {
+    entry = { ino: stat.ino, offset: 0, rest: Buffer.alloc(0), pending: new Map(), fetches: [] };
+    inboxFetchCache.set(file, entry);
+  }
+  if (stat.size > entry.offset) {
+    let fd;
+    try {
+      fd = fs.openSync(file, "r");
+      const codex = eventShape(agent) === "codex";
+      const bufSize = Math.min(16 << 20, stat.size - entry.offset);
+      const chunk = Buffer.alloc(bufSize);
+      while (entry.offset < stat.size) {
+        let n;
+        try {
+          n = fs.readSync(fd, chunk, 0, Math.min(chunk.length, stat.size - entry.offset), entry.offset);
+        } catch {
+          break;
+        }
+        if (n <= 0) break;
+        const chunkStart = entry.offset;
+        entry.offset += n;
+        const combined = entry.rest.length ? Buffer.concat([entry.rest, chunk.subarray(0, n)]) : chunk.subarray(0, n);
+        let lineStart = chunkStart - entry.rest.length;
+        let pos = 0;
+        for (;;) {
+          const nl = combined.indexOf(10, pos);
+          if (nl < 0) break;
+          const line = combined.subarray(pos, nl).toString("utf8");
+          if (line && COMMAND_LINE.test(line)) {
+            try {
+              const e = JSON.parse(line);
+              if (codex) {
+                if (e.item?.type === "command_execution") {
+                  if (e.type === "item.started" && e.item.id) {
+                    const cmd = String(e.item.command ?? "");
+                    if (cmd.includes("inbox")) entry.pending.set(e.item.id, { cmd, offset: lineStart });
+                  } else if (e.type === "item.completed") {
+                    const started = e.item.id ? entry.pending.get(e.item.id) : null;
+                    if (e.item.id) entry.pending.delete(e.item.id);
+                    const cmd = started?.cmd ?? String(e.item.command ?? "");
+                    const ok = e.item.status !== "declined" && e.item.status !== "failed"
+                      && (e.item.exit_code === 0 || (e.item.exit_code === undefined && e.item.status === "completed"));
+                    if (ok && cmd.includes("inbox")) {
+                      entry.fetches.push({ cmd, offset: started ? started.offset : lineStart, atMs: Date.parse(e.timestamp || "") || null });
+                    }
+                  }
+                }
+              } else if (e.type === "assistant" && Array.isArray(e.message?.content)) {
+                for (const block of e.message.content) {
+                  if (block?.type === "tool_use" && block.name === "Bash" && block.id) {
+                    const cmd = String(block.input?.command ?? "");
+                    if (cmd.includes("inbox")) entry.pending.set(block.id, { cmd, offset: lineStart });
+                  }
+                }
+              } else if (e.type === "user" && Array.isArray(e.message?.content)) {
+                for (const block of e.message.content) {
+                  if (block?.type === "tool_result" && block.tool_use_id && entry.pending.has(block.tool_use_id)) {
+                    const started = entry.pending.get(block.tool_use_id);
+                    entry.pending.delete(block.tool_use_id);
+                    if (!block.is_error) {
+                      entry.fetches.push({ cmd: started.cmd, offset: started.offset, atMs: Date.parse(e.timestamp || "") || null });
+                    }
+                  }
+                }
+              }
+            } catch {
+              // Ignore a malformed line.
+            }
+          }
+          lineStart += (nl - pos) + 1;
+          pos = nl + 1;
+        }
+        entry.rest = Buffer.from(combined.subarray(pos));
+      }
+    } catch {
+      // Ignore transient read failure.
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
+  for (let i = entry.fetches.length - 1; i >= 0; i--) {
+    if (isSelfInboxCommand(entry.fetches[i].cmd, runId, taskNames)) {
+      return { offset: entry.fetches[i].offset, atMs: entry.fetches[i].atMs };
+    }
+  }
+  return null;
+}

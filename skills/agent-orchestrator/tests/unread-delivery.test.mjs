@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixture, jsonl, writeJson } from './helpers.mjs';
+import { codexHookHash } from '../scripts/lib/inbox.mjs';
+
+const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
 
 const claudeRelay = fileURLToPath(new URL('../../claude-delegate/scripts/relay.mjs', import.meta.url));
 const inboxHook = fileURLToPath(new URL('../scripts/hooks/orch-inbox.mjs', import.meta.url));
@@ -53,8 +57,35 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', session_id: 'fa
   assert.equal(profile.hooks.PostToolUse[0].matcher, '*');
   assert.equal(profile.hooks.PostToolUseFailure.length, 1);
   assert.equal(profile.hooks.PostToolUseFailure[0].matcher, '*');
+  assert.ok(profile.permissions.deny.some((rule) => rule.startsWith('Write(//') && rule.endsWith('/profile.json)')));
+  assert.ok(profile.permissions.deny.some((rule) => rule.startsWith('Edit(//') && rule.endsWith('/profile.json)')));
+  assert.ok(profile.permissions.deny.some((rule) => rule.includes('profile.json') && /^(Bash|PowerShell)\(/.test(rule)));
   const cmd = profile.hooks.PostToolUse[0].hooks[0].command;
   assert.ok(cmd.includes('orch-inbox.mjs'));
+
+  // Refuses to follow a pre-existing symlink at outDir or profile.json.
+  const outsideFile = path.join(root, 'outside-profile.json');
+  fs.writeFileSync(outsideFile, 'untouched\n');
+  const symOut = path.join(root, 'out-sym-profile');
+  fs.mkdirSync(symOut, { recursive: true });
+  fs.symlinkSync(outsideFile, path.join(symOut, 'profile.json'));
+  const rSym = spawnSync(process.execPath, [claudeRelay, '--cd', repo, '--out-dir', symOut, '--read-only'], {
+    env, input: 'Read the repo.\n', encoding: 'utf8', timeout: 15_000,
+  });
+  assert.notEqual(rSym.status, 0);
+  assert.match(rSym.stderr, /symlink/i);
+  assert.equal(fs.readFileSync(outsideFile, 'utf8'), 'untouched\n');
+
+  const outsideDir = path.join(root, 'outside-dir');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const symOutDir = path.join(root, 'out-sym-dir');
+  fs.symlinkSync(outsideDir, symOutDir);
+  const rSymDir = spawnSync(process.execPath, [claudeRelay, '--cd', repo, '--out-dir', symOutDir, '--read-only'], {
+    env, input: 'Read the repo.\n', encoding: 'utf8', timeout: 15_000,
+  });
+  assert.notEqual(rSymDir.status, 0);
+  assert.match(rSymDir.stderr, /symlink/i);
+  assert.equal(fs.existsSync(path.join(outsideDir, 'profile.json')), false);
 
   // Executing the generated command delivers an unread message and marks it read.
   const taskDir = path.join(state, 'runs', 'run-demo', 'tasks', 'reader');
@@ -111,29 +142,158 @@ test('send delivery reports per-host hook truth for Claude, Gemini, and Codex', 
   const gGlobal = await f.json(['send', run.id, 'gem-task', 'Msg 4']);
   assert.equal(gGlobal.delivery, "the orch-inbox PreInvocation hook injects it before Gemini's next model call");
 
-  // Codex: distinguishes missing, untrusted, trusted, and --ignore-user-config.
+  // Codex: distinguishes missing, untrusted, bogus/stale hash, disabled, trusted, --ignore-user-config, and --clean-env.
   const x = await running(f, run, 'codex-a', 'codex', { flags: ['--force'] });
   const xMissing = await f.json(['send', run.id, 'codex-a', 'Msg 1']);
   assert.match(xMissing.delivery, /^no trusted orch-inbox hook is active for Codex; Codex only reads it if it runs `inbox` on its own \(not guaranteed\)/);
 
   const codexHooks = path.join(f.codex, 'hooks.json');
-  writeJson(codexHooks, { hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: `node ${inboxHook}` }] }] } });
+  const codexConfig = path.join(f.codex, 'config.toml');
+  const hookDef = { type: 'command', command: `node ${inboxHook}`, timeout: 10 };
+  const hookGroup = { hooks: [hookDef] };
+  writeJson(codexHooks, { hooks: { PostToolUse: [hookGroup] } });
   const xUntrusted = await f.json(['send', run.id, 'codex-a', 'Msg 2']);
   assert.match(xUntrusted.delivery, /^the orch-inbox hook in Codex hooks\.json is not trusted in config\.toml; Codex only reads it if it runs `inbox` on its own/);
 
-  fs.writeFileSync(path.join(f.codex, 'config.toml'), `[hooks.state]\n[hooks.state.${JSON.stringify(`${codexHooks}:post_tool_use:0:0`)}]\ntrusted_hash = "sha256:0123456789abcdef"\n`);
+  // Independent SHA-256 check of Codex's normalized identity JSON matches codexHookHash().
+  const independentHash = `sha256:${createHash('sha256').update(JSON.stringify({
+    event_name: 'post_tool_use',
+    hooks: [{ async: false, command: hookDef.command, timeout: 10, type: 'command' }],
+  })).digest('hex')}`;
+  const expectedHash = codexHookHash(hookGroup, hookDef);
+  assert.equal(expectedHash, independentHash);
+
+  // Bogus / short hash (e.g. sha256:0) does NOT count as trusted.
+  fs.writeFileSync(codexConfig, `[hooks.state]\n[hooks.state.${JSON.stringify(`${codexHooks}:post_tool_use:0:0`)}]\ntrusted_hash = "sha256:0"\n`);
+  const xBogus = await f.json(['send', run.id, 'codex-a', 'Msg 2b']);
+  assert.match(xBogus.delivery, /^the orch-inbox hook in Codex hooks\.json does not match its trusted_hash in config\.toml/);
+
+  // Exact matching trusted_hash activates delivery.
+  fs.writeFileSync(codexConfig, `[hooks.state]\n[hooks.state.${JSON.stringify(`${codexHooks}:post_tool_use:0:0`)}]\ntrusted_hash = "${expectedHash}"\n`);
   const xTrusted = await f.json(['send', run.id, 'codex-a', 'Msg 3']);
   assert.equal(xTrusted.delivery, "the orch-inbox hook adds it to Codex's context after its next tool call");
   const xRow = (await f.json(['status', run.id])).tasks.find((task) => task.id === 'codex-a');
   assert.deepEqual(xRow.inbox.delivery, { how: 'tool-call', text: 'It reads them after its next tool call.' });
+
+  // Modifying the hook command while leaving the old hash in place marks delivery unconfirmed again.
+  writeJson(codexHooks, { hooks: { PostToolUse: [{ hooks: [{ ...hookDef, command: `node ${inboxHook} # edited` }] }] } });
+  const xStale = await f.json(['send', run.id, 'codex-a', 'Msg 3b']);
+  assert.match(xStale.delivery, /^the orch-inbox hook in Codex hooks\.json does not match its trusted_hash in config\.toml/);
+  // Restore original definition, then disable it with enabled = false.
+  writeJson(codexHooks, { hooks: { PostToolUse: [hookGroup] } });
+  fs.writeFileSync(codexConfig, `[hooks.state]\n[hooks.state.${JSON.stringify(`${codexHooks}:post_tool_use:0:0`)}]\nenabled = false\ntrusted_hash = "${expectedHash}"\n`);
+  const xDisabled = await f.json(['send', run.id, 'codex-a', 'Msg 3c']);
+  assert.match(xDisabled.delivery, /^the orch-inbox hook in Codex hooks\.json is disabled in config\.toml/);
+  // Re-enable for --ignore-user-config and --clean-env checks below.
+  fs.writeFileSync(codexConfig, `[hooks.state]\n[hooks.state.${JSON.stringify(`${codexHooks}:post_tool_use:0:0`)}]\ntrusted_hash = "${expectedHash}"\n`);
 
   // A Codex task started with --ignore-user-config does not load trusted user hooks.
   const xIgnored = await running(f, run, 'codex-ign', 'codex', { flags: ['--force', '--', '--ignore-user-config'] });
   const xIgnRes = await f.json(['send', run.id, 'codex-ign', 'Msg 1']);
   assert.match(xIgnRes.delivery, /^this Codex task ignores user config, so no orch-inbox hook is active/);
 
-  f.release(c); f.release(g); f.release(x); f.release(xIgnored);
-  await Promise.all(['claude-ro', 'gem-task', 'codex-a', 'codex-ign'].map((id) => f.finished(run, id)));
+  // A Codex task started with --clean-env strips AGENT_ORCH_RUN/AGENT_ORCH_TASK (and AGENT_ORCH_HOME) unless kept via --keep-env.
+  const xClean = await running(f, run, 'codex-clean', 'codex', { flags: ['--force', '--', '--clean-env'] });
+  const xCleanRes = await f.json(['send', run.id, 'codex-clean', 'Msg 1']);
+  assert.match(xCleanRes.delivery, /^this Codex task runs with --clean-env without keeping .*AGENT_ORCH_RUN.*AGENT_ORCH_TASK/);
+  const xCleanRow = (await f.json(['status', run.id])).tasks.find((task) => task.id === 'codex-clean');
+  assert.equal(xCleanRow.inbox.delivery.how, 'inbox');
+
+  const xPartial = await running(f, run, 'codex-part', 'codex', { flags: ['--force', '--', '--clean-env', '--keep-env', 'AGENT_ORCH_RUN'] });
+  const xPartRes = await f.json(['send', run.id, 'codex-part', 'Msg 1']);
+  assert.match(xPartRes.delivery, /^this Codex task runs with --clean-env without keeping .*AGENT_ORCH_TASK/);
+
+  const xKept = await running(f, run, 'codex-kept', 'codex', {
+    flags: ['--force', '--', '--clean-env', '--keep-env', 'AGENT_ORCH_RUN', '--keep-env', 'AGENT_ORCH_TASK', '--keep-env', 'AGENT_ORCH_HOME'],
+  });
+  const xKeptRes = await f.json(['send', run.id, 'codex-kept', 'Msg 1']);
+  assert.equal(xKeptRes.delivery, "the orch-inbox hook adds it to Codex's context after its next tool call");
+
+  f.release(c); f.release(g); f.release(x); f.release(xIgnored); f.release(xClean); f.release(xPartial); f.release(xKept);
+  await Promise.all(['claude-ro', 'gem-task', 'codex-a', 'codex-ign', 'codex-clean', 'codex-part', 'codex-kept'].map((id) => f.finished(run, id)));
+});
+
+test('start refuses --out-dir passthrough overrides that could redirect relay hook files outside the attempt folder', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const brief = f.brief('out-override', 'Inspect files.');
+  for (const agent of ['gemini', 'claude', 'codex']) {
+    for (const extra of [['--out-dir', '.'], ['--out-dir=.']]) {
+      const r = await f.command(['start', run.id, `t-${agent}`, '--agent', agent, '--tier', 'standard', '--why', 'test', '--brief', brief, '--', ...extra], { code: 2 });
+      assert.match(r.stderr, /--out-dir cannot be passed after --/);
+    }
+  }
+  assert.equal(fs.existsSync(path.join(f.repo, '.agy-hooks')), false);
+  assert.equal(fs.existsSync(path.join(f.repo, 'profile.json')), false);
+});
+
+test('read-only Codex messages fetched through the task own inbox command count as read and do not trigger false overdue alerts', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const task = await running(f, run, 'ro-codex', 'codex', { flags: ['--read-only', '--force'] });
+  const taskDir = path.join(run.dir, 'tasks', 'ro-codex');
+  const inboxPath = path.join(taskDir, 'inbox.jsonl');
+  const readPath = path.join(taskDir, 'inbox-read.jsonl');
+  const eventsPath = path.join(task.outDir, 'events.jsonl');
+  const oldTime = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+
+  // Confirm brief tells read-only Codex to run `inbox` without `--ack`.
+  const briefText = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
+  assert.ok(briefText.includes(`inbox ${run.id} ro-codex\``));
+  assert.ok(!briefText.includes(`inbox ${run.id} ro-codex --ack`));
+
+  const initialOffset = fs.statSync(eventsPath).size;
+  jsonl(inboxPath, [{ id: '1111aaaa', time: oldTime, attempt: 1, text: 'Skip the docs.', logOffset: initialOffset }]);
+
+  // Before the task runs `inbox`, it is overdue in status.
+  assert.equal((await f.json(['status', run.id])).tasks[0].unreadWaiting.id, '1111aaaa');
+
+  // A failed `inbox` command or an `inbox` command for a different task does NOT count as read.
+  fs.appendFileSync(eventsPath, `${JSON.stringify({
+    type: 'item.completed',
+    item: { id: 'cmd_fail', type: 'command_execution', command: `/bin/zsh -lc 'node ${cli} inbox ${run.id} ro-codex'`, exit_code: 1, status: 'failed' },
+  })}\n${JSON.stringify({
+    type: 'item.completed',
+    item: { id: 'cmd_other', type: 'command_execution', command: `/bin/zsh -lc 'node ${cli} inbox ${run.id} other-task'`, exit_code: 0, status: 'completed' },
+  })}\n`);
+  assert.equal((await f.json(['status', run.id])).tasks[0].unreadWaiting.id, '1111aaaa');
+
+  // When the task runs its own `inbox` command inside a read-only sandbox (so inbox-read.jsonl is
+  // never created), the host sees the completed exit-0 command in events.jsonl and counts m1 as read.
+  fs.appendFileSync(eventsPath, `${JSON.stringify({
+    type: 'item.started',
+    item: { id: 'cmd_ok', type: 'command_execution', command: `/bin/zsh -lc 'node ${cli} inbox ${run.id} ro-codex'` },
+  })}\n${JSON.stringify({
+    type: 'item.completed',
+    item: { id: 'cmd_ok', type: 'command_execution', command: `/bin/zsh -lc 'node ${cli} inbox ${run.id} ro-codex'`, exit_code: 0, status: 'completed' },
+  })}\n`);
+  assert.equal(fs.existsSync(readPath), false);
+  const afterFetch = (await f.json(['status', run.id])).tasks[0];
+  assert.equal(afterFetch.unreadWaiting, undefined);
+  assert.equal(afterFetch.inbox.unread, 0);
+  await f.command(['wait', run.id, '--timeout', '50ms'], { code: 3 });
+
+  // A newer message sent AFTER that inbox command still shows as unread and wakes wait with exit 5.
+  const laterOffset = fs.statSync(eventsPath).size;
+  fs.appendFileSync(inboxPath, `${JSON.stringify({ id: '2222bbbb', time: oldTime, attempt: 1, text: 'Focus on parser.mjs.', logOffset: laterOffset })}\n`);
+  const afterSecond = (await f.json(['status', run.id])).tasks[0];
+  assert.equal(afterSecond.unreadWaiting.id, '2222bbbb');
+  const woke = await f.json(['wait', run.id, '--timeout', '5s'], { code: 5 });
+  assert.deepEqual(woke.unreadMessages.map((m) => m.id), ['2222bbbb']);
+
+  // Running `orch.mjs inbox <run> <task>` directly as the task itself (without --ack) when state is
+  // writable also marks the printed messages read without extra stdout noise.
+  const selfRead = await f.command(['inbox', run.id, 'ro-codex'], {
+    env: { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'ro-codex' },
+  });
+  assert.match(selfRead.stdout, /Focus on parser\.mjs\./);
+  assert.doesNotMatch(selfRead.stdout, /marked/);
+  const afterSelf = (await f.json(['status', run.id])).tasks[0];
+  assert.equal(afterSelf.unreadWaiting, undefined);
+  assert.equal(afterSelf.inbox.unread, 0);
+
+  f.release(task);
+  await f.finished(run, 'ro-codex');
 });
 
 test('status marks overdue unread messages with age and wait exits 5 once per message with stop/resume guidance', async (t) => {

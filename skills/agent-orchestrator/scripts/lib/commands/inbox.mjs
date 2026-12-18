@@ -46,9 +46,15 @@ function delivery(run, task, row = null) {
   if (task.agent === "codex") {
     const reason = hook.via === "ignored"
       ? "this Codex task ignores user config, so no orch-inbox hook is active"
-      : hook.via === "untrusted"
-        ? "the orch-inbox hook in Codex hooks.json is not trusted in config.toml"
-        : "no trusted orch-inbox hook is active for Codex";
+      : hook.via === "clean-env"
+        ? `this Codex task runs with --clean-env without keeping ${hook.missing.join(", ")}, so the orch-inbox hook cannot identify it`
+        : hook.via === "disabled"
+          ? "the orch-inbox hook in Codex hooks.json is disabled in config.toml"
+          : hook.via === "modified"
+            ? "the orch-inbox hook in Codex hooks.json does not match its trusted_hash in config.toml"
+            : hook.via === "untrusted"
+              ? "the orch-inbox hook in Codex hooks.json is not trusted in config.toml"
+              : "no trusted orch-inbox hook is active for Codex";
     if (!noted) return will(`${reason}, and this attempt's brief has no inbox note, so Codex will not read it; ${resume}`);
     return will(`${reason}; Codex only reads it if it runs \`inbox\` on its own (not guaranteed) — use --steer or ${resume}`);
   }
@@ -419,12 +425,13 @@ export function cmdInbox(args) {
   const self = process.env.AGENT_ORCH_RUN === run.id && process.env.AGENT_ORCH_TASK === id;
   const waiting = unread.length && !self && !args.ack && !args.all ? describe(run, task).inbox?.delivery || null : null;
   // A sandboxed agent may be unable to write the state folder; it still gets its messages.
+  // When the task itself fetches its inbox, mark the printed messages read silently even without --ack.
   let ackError = null;
-  if (args.ack) {
+  if ((args.ack || self) && unread.length) {
     try {
       markRead(dir, unread, { attempt: loadTask(run, id)?.attempt || null });
     } catch (error) {
-      ackError = error.message;
+      if (args.ack) ackError = error.message;
     }
   }
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;

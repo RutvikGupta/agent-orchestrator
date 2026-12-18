@@ -13,11 +13,12 @@
 // and the id of the inbox message that answered it (recordAnswers). Both files are only ever
 // appended to; readQuestions joins them by question id.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { awakeSinceMs } from "./awake-clock.mjs";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, HOME, RUNS_DIR, napBudgetMs, unreadAfterMs } from "./config.mjs";
+import { lastInboxFetch } from "./events.mjs";
 import { heldBy } from "./steer.mjs";
 
 export const INBOX_FILE = "inbox.jsonl";
@@ -54,6 +55,31 @@ function readLines(file) {
   return out;
 }
 
+// Latest successful `orch.mjs inbox <run> <task>` command the task itself ran, recorded in its
+// attempt event stream(s), or null. Covers read-only sandboxed tasks that cannot write READ_FILE.
+function inboxFetchWatermark(dir, messages) {
+  let task;
+  try {
+    const raw = memoText(path.join(dir, "task.json"));
+    task = raw ? JSON.parse(raw) : null;
+  } catch {
+    task = null;
+  }
+  if (!task || typeof task !== "object") return null;
+  const taskId = typeof task.id === "string" && task.id ? task.id : path.basename(dir);
+  const runId = path.basename(path.dirname(path.dirname(dir)));
+  const taskNames = new Set([taskId, ...(typeof task.name === "string" && task.name ? [task.name] : [])]);
+  const unread = messages.filter((m) => !m.read);
+  const minAttempt = Math.max(1, Math.min(...unread.map((m) => (Number.isInteger(m.attempt) ? m.attempt : 1))));
+  const maxAttempt = Math.max(Number(task.attempt) || 0, ...unread.map((m) => (Number.isInteger(m.attempt) ? m.attempt : 0)));
+  for (let n = maxAttempt; n >= minAttempt; n--) {
+    const agent = task.attemptAgents?.[n] || task.agent || "claude";
+    const hit = lastInboxFetch(agent, path.join(dir, `attempt-${n}`, "events.jsonl"), runId, taskNames);
+    if (hit) return { attempt: n, offset: hit.offset, time: hit.atMs ? new Date(hit.atMs).toISOString() : null };
+  }
+  return null;
+}
+
 // Every message sent to the task folder `dir`, oldest first, each with `read` (and, once read,
 // `readAt` and `readOffset`).
 export function readInbox(dir) {
@@ -61,13 +87,25 @@ export function readInbox(dir) {
   for (const r of readLines(path.join(dir, READ_FILE))) if (typeof r?.id === "string" && !read.has(r.id)) read.set(r.id, r);
   const steered = new Map();
   for (const r of readLines(path.join(dir, STEERED_FILE))) if (typeof r?.id === "string" && typeof r.command === "string") steered.set(r.id, r.command);
-  return readLines(path.join(dir, INBOX_FILE))
+  const messages = readLines(path.join(dir, INBOX_FILE))
     .filter((m) => typeof m?.id === "string" && typeof m.text === "string")
     .map((m) => {
       const r = read.get(m.id);
       const pushed = !m.steered && steered.get(m.id);
       return { ...m, ...(pushed ? { steered: pushed } : {}), read: Boolean(r), ...(r ? { readAt: r.time, ...(Number.isInteger(r.logOffset) ? { readOffset: r.logOffset } : {}) } : {}) };
     });
+  if (!messages.some((m) => !m.read)) return messages;
+  const watermark = inboxFetchWatermark(dir, messages);
+  if (!watermark) return messages;
+  return messages.map((m) => {
+    if (m.read) return m;
+    const mAttempt = Number.isInteger(m.attempt) ? m.attempt : 0;
+    const mOffset = Number.isInteger(m.logOffset) ? m.logOffset : 0;
+    if (mAttempt < watermark.attempt || (mAttempt === watermark.attempt && mOffset <= watermark.offset)) {
+      return { ...m, read: true, ...(watermark.time ? { readAt: watermark.time } : {}), readOffset: watermark.offset };
+    }
+    return m;
+  });
 }
 
 export function markSteered(dir, ids, command, by = null) {
@@ -348,10 +386,70 @@ function workspaceAgyHook(startDir) {
   return false;
 }
 
+function sortJson(value) {
+  if (Array.isArray(value)) return value.map(sortJson);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = sortJson(value[key]);
+    return out;
+  }
+  return value;
+}
+
+// Codex's trust fingerprint for a PostToolUse command hook (`codex-rs/hooks/src/engine/discovery.rs`
+// `hook_hash` + `codex-rs/config/src/fingerprint.rs` `version_for_toml`).
+export function codexHookHash(group, handler) {
+  const command = process.platform === "win32" && typeof (handler?.commandWindows ?? handler?.command_windows) === "string"
+    ? (handler.commandWindows ?? handler.command_windows)
+    : handler?.command;
+  const timeout = typeof handler?.timeout === "number" && Number.isInteger(handler.timeout) ? Math.max(1, handler.timeout) : 600;
+  const normHandler = {
+    type: "command",
+    command,
+    timeout,
+    async: Boolean(handler?.async),
+    ...(typeof handler?.statusMessage === "string" ? { statusMessage: handler.statusMessage } : {}),
+    ...(handler?.onFailure != null ? { onFailure: handler.onFailure } : {}),
+    ...(handler?.includeWorkspaceRoots ? { includeWorkspaceRoots: true } : {}),
+    ...(typeof handler?.additionalContextLimit === "number" && Number.isInteger(handler.additionalContextLimit) && handler.additionalContextLimit !== 2500
+      ? { additionalContextLimit: handler.additionalContextLimit }
+      : {}),
+  };
+  const identity = {
+    event_name: "post_tool_use",
+    ...(typeof group?.matcher === "string" && group.matcher.length ? { matcher: group.matcher } : {}),
+    hooks: [normHandler],
+  };
+  return `sha256:${createHash("sha256").update(JSON.stringify(sortJson(identity))).digest("hex")}`;
+}
+
+function codexCleanEnvMissing(argv) {
+  if (!Array.isArray(argv) || !argv.includes("--clean-env")) return [];
+  const kept = new Set();
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--keep-env" && i + 1 < argv.length) kept.add(argv[++i]);
+    else if (argv[i].startsWith("--keep-env=")) kept.add(argv[i].slice("--keep-env=".length));
+  }
+  const needed = ["AGENT_ORCH_RUN", "AGENT_ORCH_TASK", ...(process.env.AGENT_ORCH_HOME ? ["AGENT_ORCH_HOME"] : [])];
+  return needed.filter((name) => !kept.has(name));
+}
+
+function tomlSectionBody(configText, header) {
+  const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`^[ \\t]*${escaped}[ \\t]*(?:#[^\\r\\n]*)?(?:\\r?\\n|$)`, "m").exec(configText);
+  if (!match) return null;
+  const tail = configText.slice(match.index + match[0].length);
+  const nextHeader = tail.search(/^[ \t]*\[/m);
+  return nextHeader < 0 ? tail : tail.slice(0, nextHeader);
+}
+
 // Whether Codex has an enabled, trusted PostToolUse orch-inbox hook in $CODEX_HOME/hooks.json +
-// $CODEX_HOME/config.toml (unless the task runs with --ignore-user-config).
+// $CODEX_HOME/config.toml whose trusted_hash matches the current hook definition (unless the task
+// runs with --ignore-user-config or --clean-env stripping the task's identity variables).
 function codexInboxHook(task) {
   if (Array.isArray(task?.argv) && task.argv.includes("--ignore-user-config")) return { active: false, via: "ignored" };
+  const missingEnv = codexCleanEnvMissing(task?.argv);
+  if (missingEnv.length) return { active: false, via: "clean-env", missing: missingEnv };
   const hooksFile = path.join(CODEX_HOME, "hooks.json");
   const raw = memoText(hooksFile);
   if (!raw.includes("orch-inbox.mjs")) return { active: false, via: null };
@@ -368,7 +466,14 @@ function codexInboxHook(task) {
     if (group?.matcher && !["*", ".*"].includes(String(group.matcher))) continue;
     const handlers = Array.isArray(group?.hooks) ? group.hooks : [];
     for (let h = 0; h < handlers.length; h++) {
-      if (typeof handlers[h]?.command === "string" && handlers[h].command.includes("orch-inbox.mjs")) matches.push([g, h]);
+      const handler = handlers[h];
+      if (handler?.type !== "command" || handler.async) continue;
+      const cmd = process.platform === "win32" && typeof (handler.commandWindows ?? handler.command_windows) === "string"
+        ? (handler.commandWindows ?? handler.command_windows)
+        : handler.command;
+      if (typeof cmd === "string" && cmd.trim() && cmd.includes("orch-inbox.mjs")) {
+        matches.push({ g, h, expectedHash: codexHookHash(group, handler) });
+      }
     }
   }
   if (!matches.length) return { active: false, via: null };
@@ -378,17 +483,23 @@ function codexInboxHook(task) {
     const real = fs.realpathSync(hooksFile);
     if (real !== hooksFile) paths.push(real);
   } catch {}
-  for (const [g, h] of matches) {
+  let sawDisabled = false;
+  let sawModified = false;
+  for (const { g, h, expectedHash } of matches) {
     for (const p of paths) {
-      const header = `[hooks.state.${JSON.stringify(`${p}:post_tool_use:${g}:${h}`)}]`;
-      const at = configText.indexOf(header);
-      if (at < 0) continue;
-      const tail = configText.slice(at + header.length);
-      const nextHeader = tail.search(/\r?\n\[/);
-      const body = nextHeader < 0 ? tail : tail.slice(0, nextHeader);
-      if (/^\s*trusted_hash\s*=\s*"sha256:[0-9a-f]+"/m.test(body)) return { active: true, via: "trusted" };
+      const body = tomlSectionBody(configText, `[hooks.state.${JSON.stringify(`${p}:post_tool_use:${g}:${h}`)}]`);
+      if (body === null) continue;
+      if (/^[ \t]*enabled[ \t]*=[ \t]*false[ \t]*(?:#[^\r\n]*)?$/m.test(body)) {
+        sawDisabled = true;
+        continue;
+      }
+      const hash = /^[ \t]*trusted_hash[ \t]*=[ \t]*"([^"]+)"[ \t]*(?:#[^\r\n]*)?$/m.exec(body)?.[1] || null;
+      if (hash === expectedHash) return { active: true, via: "trusted" };
+      if (hash !== null) sawModified = true;
     }
   }
+  if (sawDisabled) return { active: false, via: "disabled" };
+  if (sawModified) return { active: false, via: "modified" };
   return { active: false, via: "untrusted" };
 }
 
@@ -448,7 +559,9 @@ export function readsWhen(run, task, row) {
   const noHook = task.agent === "claude"
     ? "The orch-inbox hook is not registered, so it reads them only if it runs `inbox` on its own (not guaranteed)."
     : task.agent === "codex"
-      ? "No trusted orch-inbox hook is active, so it reads them only if it runs `inbox` on its own (not guaranteed)."
+      ? hook.via === "clean-env"
+        ? `This Codex task runs with --clean-env without keeping ${hook.missing.join(", ")}, so the orch-inbox hook cannot identify it; it reads them only if it runs \`inbox\` on its own (not guaranteed).`
+        : "No trusted orch-inbox hook is active, so it reads them only if it runs `inbox` on its own (not guaranteed)."
       : "No orch-inbox hook is active, so it reads them only if it runs `inbox` on its own (not guaranteed).";
   return {
     how: "inbox",
