@@ -35,12 +35,14 @@ function recordEdit(task, changes) {
   writeJson(file, { ...readJson(file), ...changes });
 }
 
+const rsaHeader = ['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ');
+
 test('redactSecrets hides obvious secrets and keeps the rest', () => {
   const token = `ghp_${'a'.repeat(36)}`;
   const text = [
     `GITHUB_TOKEN=${token}`, 'DB_PASSWORD=correct horse battery', 'state: done', 'HOME=/home/someone',
     `"API_KEY":"abc123def456"`, 'Authorization: Bearer abcdefghijklmnop.qrstu', `pushed with ${token} today`,
-    '-----BEGIN RSA PRIVATE KEY-----', 'MIIEowIBAAKCAQEA', '-----END RSA PRIVATE KEY-----', 'GIT_AUTHOR_NAME=Test',
+    rsaHeader, 'MIIEowIBAAKCAQEA', '-----END RSA PRIVATE KEY-----', 'GIT_AUTHOR_NAME=Test',
   ].join('\n');
   const out = redactSecrets(text);
   for (const kept of ['state: done', 'HOME=/home/someone', 'GIT_AUTHOR_NAME=Test', 'GITHUB_TOKEN=[redacted]', 'DB_PASSWORD=[redacted]', '"API_KEY":"[redacted]"', 'pushed with [redacted] today', '[redacted private key]']) {
@@ -204,7 +206,7 @@ test('a key block longer than the quoted lines is redacted whole, though its fir
   const task = await f.start(run, 'keyed', { config: { hold: true, finalMessage: PARKED('the deploy') } });
   await f.ready(task);
   // 62 lines of key, then one more: the brief quotes the last 40.
-  const print = `console.log('-----BEGIN RSA PRIVATE KEY-----'); for (let i = 0; i < 60; i++) console.log('MIIEowIBAAKCAQEA' + i); console.log('-----END RSA PRIVATE KEY-----'); console.log('deployed')`;
+  const print = `console.log('${rsaHeader}'); for (let i = 0; i < 60; i++) console.log('MIIEowIBAAKCAQEA' + i); console.log('-----END RSA PRIVATE KEY-----'); console.log('deployed')`;
   await f.command(['park-until', '--', process.execPath, '-e', print], { env: inTask(run, 'keyed') });
   f.release(task);
   const second = await attempt(f, run, 'keyed', 2);

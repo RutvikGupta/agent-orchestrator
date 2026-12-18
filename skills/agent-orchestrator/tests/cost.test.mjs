@@ -71,7 +71,7 @@ test('a task brief carries its model, price and budget, and `cost` reports its s
   const brief = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
   const section = brief.slice(brief.indexOf('## Cost'));
   assert.match(section, /^## Cost\n\nYou run `claude-opus-5-5` \(claude complex\) at \$4 input and \$20 output per million tokens\. Your budget is the complex tier's cost per accepted task on this machine, or \$50 \(its default\) until the tier has 5 finished tasks\./);
-  assert.match(section, /Check it, and what you and the agents you started have spent, with `node .*orch\.mjs cost`/);
+  assert.doesNotMatch(section, /orch\.mjs cost|agents you started|Start an agent/);
   assert.match(brief, /## Messages[\s\S]*$/, 'the inbox note stays last');
   assert.ok(brief.indexOf('## Cost') < brief.lastIndexOf('---'));
   await f.finished(run, 'lead');

@@ -208,7 +208,7 @@ test('brief carries checkpoint for every write-mode type without interpolating p
   const tellCmd = buildText.match(/`node [^`]+ tell [^`]+`/);
   assert.ok(tellCmd, 'brief contains tell command');
   assert.doesNotMatch(tellCmd[0], /\$TARGET|\$\(uname\)/);
-  assert.match(buildText, /full suite is the orchestrator.s command task[\s\S]*Leave builds, long gates and slow app starts to the orchestrator\. Only if you need the result to\s+finish, start a command task .*--agent command.*in your own run and park until it ends/);
+  assert.match(buildText, /## Gates[\s\S]*project's real short test and lint commands/);
   assert.doesNotMatch(buildText, /\{\{checkpoint\}\}/);
 
   for (const [id, cp] of [['write-review', 'review patch committed'], ['write-research', 'notes table committed']]) {
@@ -225,7 +225,7 @@ test('brief carries checkpoint for every write-mode type without interpolating p
   const task = await f.start(run, 'other', { flags: ['--unplanned'] });
   await f.finished(run, 'other');
   const sent = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
-  assert.match(sent, /## Delegating further[\s\S]*Run only focused tests that take a few minutes at most\./);
+  assert.match(sent, /## Delegating further[\s\S]*Run only focused tests that take a few minutes at most\. Leave the full suite, builds, long gates and slow app starts to the orchestrator/);
 });
 
 test('held flag omits field when unheld, wakes once per attempt (including under concurrency), clears on old-dated commit, and re-flags when tip ages', async (t) => {

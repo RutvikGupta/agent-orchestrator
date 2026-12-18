@@ -1,10 +1,10 @@
 # Reviewing, accepting and reworking a result (step 6)
 
-Read this before you check a finished task. Under `agent-orchestrator`, the independent reviewer
-(`$ORCH review`) owns reading the diff and checking test edits and scope, gates rerun as a command
-task (`$ORCH start ... --agent command`), and you read the author's `result`, its checks and the
-verdict. Any `references/review-and-land.md` in a delegate skill is that reviewer's checklist (or for
-standalone single-task delegation, never for reading diffs or running gates inline here).
+Read this before checking a finished task. Under `agent-orchestrator`, `$ORCH review` owns diff,
+scope, and test-edit review, command tasks (`$ORCH start ... --agent command`) own gate reruns, and
+you read `result`, checks, and verdicts rather than reading diffs or fixing code inline (which
+stalls parallel runs and makes the author grade their own work). Any `references/review-and-land.md`
+in a delegate skill is for that reviewer or standalone single-task delegation.
 
 ## The review loop
 
@@ -15,22 +15,18 @@ $ORCH rework <run> <task-id>   # the review found defects: the author fixes them
 $ORCH accept <run> <task-id> --note "<why>"   # the review found none
 ```
 
-- Start with `result` to read the report, its checks and evidence ("Check it"). Tasks that change
+- Start with `result` to inspect the report, checks, and evidence ("Check it"). Tasks that change
   nothing (read-only, research, command tasks) need no `review`: once checked, go to `accept`.
-- Every write task's diff gets `review` by an agent other than its author before `accept`: a fast
-  pass for ordinary work (one reviewer, about 15 minutes, at most 5 behavior-breaking defects, one
-  round; human reviewers carry the rest) and `--full` for a real risk (changes an interface, spans
-  many files, or touches a risk from the `complex` tier list in `SKILL.md`, "Choose the agent and
-  model"). Start `review` right after `result`.
-- Never review an agent's work or fix an agent's diff yourself, however small: `review` puts
-  another agent on it, and `rework` sends the findings to the author.
-- When the review finishes, read its result and verdict (`result <run> <review-task>`, using the
-  reviewer id returned by `review` or `wait` — `review-<task-id>` on round 1, `review-<task-id>-2`
-  and on for later rounds): `rework` if it found defects and `accept` if it is clean.
-- **One review round is the default.** After a `rework` finishes, read its `result`, check the fix
-  against the reviewer's failing input and gates with a command task (`$ORCH start ... --agent
-  command`), and start a second `review` only when the fix is large (more than about 50 changed
-  lines) or touches a new risk; otherwise go to `accept`.
+- Every write task's diff gets `review` by another agent right after `result`, before `accept`: fast
+  pass by default, or `--full` for a real risk (shared interfaces, many files, or any `complex`-tier
+  risk in `SKILL.md`, "Choose the agent and model" — see "Review with the other model").
+- When the review finishes, read `result <run> <review-task>` (using the reviewer id returned by
+  `review` or `wait`: `review-<task-id>` on round 1, `review-<task-id>-2` and on for later rounds):
+  `rework` if it found defects and `accept` if clean.
+- **One review round is the default.** After `rework` finishes, read its `result` and verify the fix
+  and gates via a command task (`$ORCH start ... --agent command`); start a second `review` only
+  when the fix is large (>~50 changed lines) or touches a new risk (further rounds require
+  `--force-round`; see "Review with the other model"), otherwise go to `accept`.
 
 ## Read the result
 
@@ -44,10 +40,8 @@ claims to check.
 
 ## Check it
 
-- Do not read the diff or review the code yourself while managing work: `$ORCH review` has another
-  agent check the whole diff against the brief, scope, and edits to existing tests (weakened,
-  skipped or deleted assertions). When a log is large, have a `light` or `standard` task summarize
-  it: every later call of yours re-reads what you read.
+- Summarize large logs with a `light` or `standard` task instead of reading them directly, because
+  every later call re-reads your context.
 - Reject scope creep: if `result` or `review` flags an unwanted scope violation, send it to
   `rework` (or `verdict changes`) for the author to drop, or keep it only for a reason you can state.
 - Check each reported check against its evidence. `result` and `accept` match each check's `cmd` to
@@ -59,15 +53,11 @@ claims to check.
   - `no events log; evidence unavailable`.
 
   A check reported `pass` whose evidence is not `ran, exit 0` also prints a `WARNING`.
-- The latest matching run decides: a gate that failed and then passed is a pass. Only the current
-  attempt's log counts, plus the attempts that an automatic retry continued.
-- A run matches a reported command when the two are the same command, ignoring whitespace outside
-  quotes, a leading `cd` into the task's folder, `VAR=value` prefixes, `env` and `timeout`
-  wrappers, output redirects, and a final pipe to `grep`, `tail` or `head`. Options that choose what
-  runs or change what it checks (`-k`, `--lf`, `--check`, `--fix`, `--dry-run`) must be equal;
-  other options are ignored. One command of an agent's `a && b` or `a; b` can match too, but its
-  exit code may be unknown.
-- `verify` runs are not part of this match. `result` lists them apart, under "Verifications".
+- The latest matching run decides (covering the current attempt plus automatic retries); matching
+  normalizes whitespace, leading `cd`, env/timeout wrappers, redirects, and trailing
+  `grep`/`tail`/`head` pipes while requiring scope-changing flags (`-k`, `--lf`, `--check`, `--fix`,
+  `--dry-run`) to match (`scripts/lib/report.mjs`).
+- `verify` runs are listed separately under "Verifications", not matched against reported checks.
 - When a gate needs rerunning (for example a `WARNING` or a gate the worktree could not run), start
   a command task (`$ORCH start ... --agent command`) while agents run, never inline; when nothing
   else is running or queued, `$ORCH verify <run> <task-id> -- <command>` records the exit code,
@@ -94,7 +84,7 @@ write task's peer-review note on `accept`. `review` records its own reviewer's r
 ## Review with the other model
 
 ```bash
-$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--no-edit] [--timeout <dur>]
+$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--whole] [--force-round] [--no-edit] [--timeout <dur>]
 ```
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
@@ -105,6 +95,18 @@ with `result <run> <review-task>` (the reviewer id `review` or `wait` returned, 
 `review-<task-id>` or `review-<task-id>-2`), and check its findings against the brief and report
 before you act on them.
 
+- **Risky paths.** The first CODEOWNERS file in `.github/`, the root or `docs/` on the default
+  branch supplies owners. The last matching rule wins. Catch-all rules such as `*` and `/**`
+  supply owners but do not trigger a full review. Your repository recipe can also list
+  `"riskyPaths": ["checks/**", "src/**/auth.js"]`. A match on either side of a rename or any
+  other changed path selects a full review at `complex`, overriding `--tier`. The brief and
+  the author's `result` list the paths and owners. Use `--fast` to override this once.
+- **Second check.** Full reviews validate findings by default. Use `--validate` on a fast pass
+  or `--no-validate` to opt out. For structured findings, `result` or `status` starts a fresh
+  `standard` session, preferring a third provider. Prose-only findings go straight to rework.
+  Wait for the validation task when present, then read the author's
+  `result`. Only confirmed findings go to `rework`. The same round keeps the others under
+  “Not confirmed” with evidence. An incomplete check blocks rework until you resume the validator.
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
 - **Fast pass by default.** Without `--full`, `review` runs a fast pass before a human reviews:
@@ -116,7 +118,15 @@ before you act on them.
 - **`--full`** keeps the thorough brief (no defect cap, no default timeout, full checklist, and the
   user's review method file when it exists), for a risky change or when the user asks. `--timeout`
   overrides the time limit in either mode.
-- **Brief.** The author's brief, the diff of all the author's work since it started (commits,
+- **Re-review.** After `rework`, both modes review only changes since the commit the reviewer saw.
+  Use `--whole` for the original scope. If that commit is unknown or no longer an ancestor,
+  the review covers the whole change. Only completed reviews with a verdict count toward the
+  limit. After two such rounds, accept the work, ask the user, or
+  escalate with `--full --force-round`. Any extra round requires `--force-round`.
+- **Repository rules.** Both modes include `REVIEW.md` from the remote default branch when present
+  (`origin`, or the sole remote). One fetch of remote HEAD has a five-second timeout and leaves
+  tracking refs alone. If it fails, the brief identifies the cached or local default ref used.
+- **Brief.** The author's brief, the diff since the starting or last reviewed commit (commits,
   uncommitted changes and new files), then the author's final report, which the reviewer must check
   and not trust. It also gets the repository's testing skills and lessons, and the report to
   write: only defects it reproduced or can show from the code, each with its file and line,
@@ -276,45 +286,39 @@ $ORCH accept <run> <task-id> --note "<why>" [--commit <sha>] [--unverified "<rea
 
 ## Reviewing a bigger pull request
 
-A bigger pull request gets a fast independent review on the combined diff before you report its
-link. **You decide whether it warrants one; never ask the user.** Run it for more than about 400
-changed lines or 8 files, or a real risk (security or authentication, data migration or schema,
-billing, concurrency); below that, each write task's own `review` before `accept` is enough. Say in
-your report which you chose and why, in one line.
+A bigger pull request gets one fast independent review on the combined diff before you report its
+link. Decide yourself whether it warrants one rather than asking the user, because pre-PR quality
+review is part of shipping the work: run it for more than ~400 changed lines or 8 files, or any
+real risk listed under "The review loop" (below that, per-task reviews before `accept` suffice).
+State in one line in your report which you chose and why.
 
 The user's review method file (`AGENT_ORCH_REVIEW_METHOD`, or `~/.agents/code-review/METHOD.md`)
-governs a full review of someone else's pull request, and `$ORCH review --full`; it does not govern
-the fast pass. `$ORCH review --full` names the file in the reviewer's brief; put it in the brief of
-any full reviewer you start another way.
+governs full reviews (`$ORCH review --full` names it automatically; include it in any hand-started
+full review), not fast-pass reviews.
 
 Run the review once per pull request:
 
-1. **Prepare.** Record the head, the base and the merge base so the reviewer reads the right
-   commits.
-2. **One fast-pass reviewer, in parallel with the local test run.** Start `$ORCH review <run> <task>`
-   read-only on another agent while your local tests run (about 15 minutes, 20-minute timeout, at
-   most 5 behavior-breaking defects). Do not add extra single-focus reviewers unless `--full` is
-   warranted (one of the risks above, or the user asks; see `references/patterns.md`). Give facts,
-   not verdicts, and do not tell a reviewer what you already decided is fine.
-3. **Validate and fix.** Check each reported defect against the brief and report (above, "Check it");
-   drop one only with a stated reason. `$ORCH rework <run> <task>` sends only the defects to the
-   author, not the "For the human reviewer" notes. Have a command task (or a delta review) verify
-   that the failing input passes after the fix.
-4. **Re-review only when the fix is large or risky.** Run a second reviewer round only when the fix
-   is large (more than about 50 changed lines) or touches a new risk, and then on the delta only;
-   never a third.
-5. **Pass notes to the human reviewer.** Paste the "For the human reviewer" notes (shown by
-   `$ORCH result <run> <task>`) into the pull request description under that heading, unfixed. Do
-   not hold the pull request for them.
-6. **Full gates before merge.** Before merging any branch into the base, run the repository's full
-   gates once as a command task on the merged result, however small the change:
-   related tests alone have missed breaks.
-7. **Reflect (at most three lines).** Before you report, write at most three lines in your report to
-   the user: what the review caught, what you dropped or could not check, and any recurring mistake
-   captured with `$ORCH lesson`.
+1. **Prepare.** Record the head, base, and merge base so the reviewer reads the right commits.
+2. **One fast-pass reviewer in parallel with local tests.** Start `$ORCH review <run> <task>`
+   read-only on another agent (default fast-pass limits above); add extra single-focus reviewers
+   only when `--full` is warranted or requested (`references/patterns.md`). Give facts, not
+   verdicts, and do not tell a reviewer what you already decided is fine.
+3. **Validate, fix, and re-review only if large/risky.** Check each defect against the brief and
+   report ("Check it"); drop one only with a stated reason. `$ORCH rework <run> <task>` sends only
+   defects (not "For the human reviewer" notes) to the author. Verify the failing input passes via a
+   command task, and run a delta re-review only under the round-2 rule above (extra rounds require
+   `--force-round`).
+4. **Pass notes to the human reviewer.** Paste the "For the human reviewer" notes from `$ORCH
+   result <run> <task>` into the PR description unfixed without holding the PR for them.
+5. **Full gates before merge.** Before merging any branch into the base, run the repository's full
+   gates once as a command task on the merged result, however small the change, because focused
+   tests alone have missed breaks.
+6. **Reflect (at most three lines).** State in your report what the review caught, what you dropped
+   or could not check, and any recurring mistake captured with `$ORCH lesson`.
 
-Post findings on the pull request only when the user asks. Never watch the pull request afterwards,
-and never ask anyone else for a review unless the user names them.
+Post findings on the pull request only when the user asks, because internal review notes clutter
+public PR threads. Do not watch the pull request afterwards or request reviewers unless the user
+names them, because review cadence and reviewer selection belong to the user.
 
 ## Lessons
 

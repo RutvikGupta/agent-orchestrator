@@ -41,39 +41,14 @@
 
 ## Gates
 
-Run only permitted focused tests that take a few minutes at most. The full suite is the orchestrator's command task unless this brief assigns you that command task.
-
 <fill in: the commands that reproduce the symptom and run the relevant tests>
 
 If you fix the bug, add a test that fails on the code before your fix and passes after it. Run it
 both ways and report both results.
 
-If this brief has a "Testing skills" section, use the skill from it that applies to reproduce the
-symptom with synthetic data or an end-to-end run, and to test any fix, as that section says.
-Report it as a check.
-
 ## Report contract
 
-Use at most about 25 lines before the `orch-result` block; that block is not counted. Give one
-line per changed file, the gate results, the decisions you took, and what is unresolved. Put long
-evidence (logs, tables, reproductions) in a file outside the repository, for example under
-`$TMPDIR`, and give its path.
-
-End with a final message that starts with the verdict on the hypothesis: `confirmed`, `falsified`,
-or `inconclusive`. Then give the evidence (the experiment, the commands, and their output), the
-cause in one or two sentences, and the fix you made or propose.
-
-Finish the message with this block, filled in:
-
-```orch-result
-{"outcome": "done | partial | blocked",
- "changed": ["path", "..."],
- "checks": [{"cmd": "...", "result": "pass | fail | not-run", "note": "..."}],
- "decisions": [{"question": "...", "options": ["..."], "recommendation": "..."}],
- "unresolved": ["..."]}
-```
-
-`outcome` is `done` when the hypothesis is confirmed or falsified (and any fix passes the gates),
-and `partial` when it is inconclusive. `changed` lists every file you changed; it is empty in
-read-only mode. `decisions` lists only the questions you hand back (see "Decisions" below).
-`unresolved` lists anything left open.
+Start with the verdict on the hypothesis, `confirmed`, `falsified`,
+or `inconclusive`. Give the experiment, commands and output, the cause in one or two sentences,
+and the fix made or proposed. Use `done` when confirmed or falsified and any fix passes the gates.
+Use `partial` for an inconclusive result.

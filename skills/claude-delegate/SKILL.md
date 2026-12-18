@@ -15,8 +15,6 @@ metadata:
 
 # Claude Delegate
 
-In web briefs, include this rule. For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. The relay blocks unlisted MCP tools.
-
 You are the **orchestrator**. Delegate one bounded coding task to a separate **implementer** — a Claude
 Code CLI session — then review what it produced and land it yourself. You write the brief and own the
 judgment; the separate Claude session edits the working tree; you verify and commit.
@@ -61,14 +59,6 @@ Template and details: [references/writing-the-brief.md](references/writing-the-b
 
 ### 2. Dispatch
 
-For **Codex orchestration of background work**, install and configure the separate
-**codex-background** support utility first. If its MCP tools or registry are missing, stop and
-report the setup requirement; do not silently fall back to model-driven polling. Then invoke its
-registered `delegate_run` MCP tool once in place of the shell example below.
-Follow that skill for structured common arguments, unchanged provider flags and reattachment by
-runId. Keep the request pending until completion, then continue this skill's review and landing
-steps. Other orchestrators keep the shell workflow below.
-
 ```bash
 node "<skill-dir>/scripts/relay.mjs" --brief brief.txt --cd /path/to/repo
 # review/diagnosis only:                 add --read-only
@@ -86,12 +76,7 @@ The relay runs `claude -p --output-format stream-json --verbose`, sends the brie
 writes artifacts under the system temp directory by default. It never uses `--bg` or `--bare`, and it
 never commits. See [references/dispatch-and-poll.md](references/dispatch-and-poll.md).
 
-`--autocompact <auto|tokens>` passes Claude Code's auto-compact window setting on every new or resumed invocation, and needs Claude Code `2.1.221` or newer — older builds fail the dispatch with `unknown option '--autocompact'`. The installed CLI owns the accepted range (`auto`, or 100k–1M tokens); the relay records the requested value but does not claim that Claude applied or enforced it.
-
 ### 3. Wait
-
-Codex using codex-background keeps the original MCP request pending: no model-driven sleep,
-status or log polling. Use `delegate_wait` only to reattach after an interrupted request.
 
 The relay blocks until Claude exits. Use the orchestrator's background-command facility, or run it in
 the foreground and wait. Completion means the process exited and `result.json` exists.
@@ -111,7 +96,6 @@ Treat the implementer's report and gate outcomes as claims:
 - Re-run the project's actual gates yourself.
 - Read the complete diff against the brief, starting with `touchedFiles`.
 - Inspect untracked and staged content as well as the ordinary diff.
-- Run relevant guard skills if installed.
 
 Full checklist: [references/review-and-land.md](references/review-and-land.md).
 
@@ -129,70 +113,32 @@ Review a resumed run exactly like the first run.
 
 ## Permission profiles
 
-The normal profile is deliberately explicit:
+- **Normal write profile:** `acceptEdits` with Read, Glob, Grep, Edit, Write, and shell; macOS,
+  Linux, and WSL2 enable Claude's strict shell sandbox (`failIfUnavailable`, no unsandboxed retry),
+  while native Windows pre-approves PowerShell without OS sandboxing. File tools deny credential
+  paths (unsandboxed shells can still read them); only the configured Firecrawl MCP server loads on
+  networked runs; skills, slash commands, and Agent subagents stay disabled; string rules block
+  direct `git commit`/`git push`/nested `claude`/`relay.mjs` calls as a speed bump.
+- **`--auto`** runs headlessly with `--permission-mode auto --permission-prompts none`. It keeps
+  deny rules, classifies all shell calls, disables sandbox auto-approval and omits `$HOME` from
+  `--add-dir`. Each `--auto-allow <rule>` adds a per-run exception and retains `$defaults` only
+  when effective settings do. Incompatible with `--read-only` and `--dangerously-skip-permissions`.
+  The relay records `permissionDenials` in `result.json` and fails on `blocking_limit`.
+- **`--read-only`:** `plan` mode with Read, Glob, and Grep only (no edit, write, shell, web, or
+  MCP), plus a Git-visible `readOnlyViolation` reporting tripwire (not an OS boundary; ignored paths
+  and local hooks remain outside it).
+- **`--dangerously-skip-permissions`:** opts into `bypassPermissions`, allowing file tools across
+  normal permission boundaries while keeping tool/MCP restrictions and the shell sandbox; use only
+  with the user's explicit acceptance because it weakens file permission checks.
 
-- `acceptEdits` permission mode.
-- Built-in tools restricted to Read, Glob, Grep, Edit, Write, and the platform shell.
-- With `--no-sandbox`, file tools can read and write home and the agent's `$TMPDIR`. Read-only
-  tasks can read those folders. `--confine` keeps file tools in the working directory instead.
-  Sandboxed write tasks retain their existing file confinement. Read, Edit and Write always deny
-  SSH, AWS, gcloud and Claude credentials, Docker login config, netrc, git credentials, Codex auth
-  and the orchestrator dashboard token, plus GitHub/Graphite/Copilot config, boto, kube, fly, GPG,
-  npmrc and `.claude.json`. The orchestrator also denies resolved credential paths when their
-  directories move. An unsandboxed shell can still read these files.
-- On macOS, Linux, and WSL2, Claude's shell sandbox is enabled with startup failure on missing
-  dependencies and no unsandboxed retry. Commands that stay sandboxed are auto-approved so ordinary
-  gates can run headlessly. The sandbox governs shell processes and their children only; merged
-  local or managed sandbox settings can add effective paths or exclusions.
-- Only the configured Firecrawl server loads on networked runs. Claude.ai connectors,
-  skills, commands, and Claude's Agent tool are unavailable to the child. Project `CLAUDE.md`, hooks,
-  normal authentication, session persistence, and other local settings still load.
-- String rules deny common direct shell forms of `git commit`, `git push`, and nested `claude`, plus
-  node commands invoking either delegate's `relay.mjs`. Aliases, scripts, and wrappers can bypass
-  them, so they are only a speed bump; the brief's no-commit instruction and orchestrator review remain the boundary.
-
-Native Windows does not support Claude's shell sandbox. The relay restricts the tool surface and
-pre-approves PowerShell so the run remains non-interactive, but that shell is not OS-isolated. Native
-`claude.exe` and npm `claude.cmd` launch paths are implemented. The `claude.cmd` path has a recorded
-native Windows run (see the README's Verification status); a directly spawned `claude.exe` is not yet
-verified.
-
-`--read-only` uses `plan` mode with only Read, Glob, and Grep. It removes edit, write, and shell paths,
-then compares parsed git porcelain and fingerprints the working-tree identity and index entries of
-Git-visible paths that were already dirty.
-`readOnlyViolation` is `true` when either signal proves a change, `false` when coverage is complete and
-detects none, and `null` when coverage is incomplete. This is a reporting tripwire, not an OS boundary:
-ignored paths and perfect restores are outside it, local hooks can write, and concurrent changes cannot
-be attributed to Claude.
-
-`--dangerously-skip-permissions` is an explicit opt-in to Claude's `bypassPermissions` mode. The
-restricted tool surface, direct commit/push deny rules, and supported-platform shell sandbox remain,
-but direct file tools can cross normal permission boundaries. Use it only with the human's explicit
-acceptance.
-
-`--auto` opts into Claude's `auto` permission mode headlessly (`--permission-mode auto --permission-prompts none`,
-`autoMode.classifyAllShell: true`, `permissions.denyInsteadOfPrompting: true`, and
-`sandbox.autoAllowBashIfSandboxed: false` when sandboxed). It does not pre-approve bare `Bash` and
-does not pass `$HOME` in `--add-dir` (only `$TMPDIR`, plus `outDir` under `--no-edit`), while keeping
-all existing `permissions.deny` rules. Optional `--auto-allow <rule>` flags pass narrow per-run
-`autoMode.allow` entries (including `"$defaults"` only when the user's effective `autoMode.allow` retains defaults) so built-in and user `autoMode` rules stay intact.
-Cannot be combined with `--read-only` or `--dangerously-skip-permissions`. Any permission denials
-emitted in the stream or final result are saved in `result.json` as `permissionDenials` (and
-`terminal_reason: "blocking_limit"` fails the run).
-
-## Complementary to native Claude features
-
-Claude subagents, agent teams, and background sessions are useful when the current Claude environment
-is already the orchestrator and native coordination is the goal. This skill is complementary: it
-provides a cross-orchestrator contract — self-contained brief → dispatch → artifacts → review → land
-— and keeps the commit with the orchestrator.
+Full profile details and Windows launch notes: [references/dispatch-and-poll.md](references/dispatch-and-poll.md).
 
 ## Reporting a bug in this skill
 
 When you find a bug in this skill or its relay, or a change that would clearly save real work,
-report it to the session that maintains the skills, and do not edit the skill yourself. The
-agent-orchestrator skill's `references/troubleshooting.md`, "Report a bug in this skill", says who
-that is and what to send.
+report it to the session that maintains the skills rather than editing live skill files yourself,
+because edits reach every running session immediately. The agent-orchestrator skill's
+`references/troubleshooting.md`, "Report a bug in this skill", says who that is and what to send.
 
 ## References
 

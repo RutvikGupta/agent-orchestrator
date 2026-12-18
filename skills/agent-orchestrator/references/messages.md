@@ -53,36 +53,10 @@ $ORCH questions <run> [<task-id>] [--all] [--json]
 
 ### The answer record
 
-A task's questions and their answers live in two files in its folder, `tasks/<task-id>/` in the
-run's folder. Both are only ever appended to; no line is ever rewritten.
-
-- `questions.jsonl` holds one line per question, as `ask` wrote it.
-- `answers.jsonl` holds one line per answer: `question` (the question's id), `answeredAt` (when the
-  answering message was sent, ISO 8601) and `answerMessage` (that message's id in the task's
-  `inbox.jsonl`).
-
-A question with no line in `answers.jsonl` has not been answered, unless it was answered before
-answers were recorded (see the end of this section). If two lines name the same question, the
-first counts. `questions`, `wait`, the dashboard, `send` and the Stop hook all
-join the two files by question id, through `readQuestions` in `scripts/lib/inbox.mjs`.
-
-The answer is the first message sent to the asking task after the question, in the same attempt,
-by the question's own side:
-
-- for a question to the user, a message from the dashboard's box;
-- for one to the launching session, a `send`, or the user's reply when the question was shown to
-  the user because the session was gone;
-- for one to the parent task, a `send` (the parent answers that way).
-
-A notice the orchestrator writes itself (a finish notice, a child's question or note, an attention
-or owner notice) never answers. `send` and the dashboard's box append the answer line as they
-deliver the message.
-
-- `ask` writes the question before its notice reaches the parent, so the parent's answer always
-  comes after it. It also records any answer sent while it was writing the question.
-- A question asked before answers were recorded gets its line when it is answered from now on.
-- A question answered before answers were recorded has no line. Its answer is still found from the
-  task's messages by the rule above, and `questions --all` shows it.
+Questions and answers are stored append-only per task in `questions.jsonl` and `answers.jsonl`
+(`readQuestions` in `scripts/lib/inbox.mjs`). A question is answered by the first message sent in the
+same attempt from its own addressee (dashboard box for user items, `send` for parent/session items,
+or a user reply when a launching session is gone); orchestrator notices never answer it.
 
 ## Notes
 
@@ -109,20 +83,9 @@ $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
   `PostToolUse` hook. A Gemini agent gets it before its next model call when the workspace registers
   `orch-inbox.mjs PreInvocation` (`integrations/agy/hooks.example.json`). Otherwise a Codex or
   Gemini agent reads it with `$ORCH inbox <run> <task-id> --ack` at each gate, as its brief tells it.
-- Every brief tells agents to wait with `$ORCH nap <duration>` or `wait` for a few
-  minutes at most. They return as soon as a message arrives. A longer wait parks
-  (`references/monitor.md`, "Parked tasks"), and every brief ends its messages section with a
-  paragraph that says so:
-  - Never wait in the session for more than a few minutes: no sleep, nap or polling loops.
-  - To wait for CI, a DAG run, a deploy or a command task, run `$ORCH park-until` (passing `--pid
-    PID`, repeatable, when parking on a process it started) and end the turn with `PARKED:`.
-  - To wait for tasks it started, nothing needs recording.
-- **The nap budget.** Inside a Claude, Codex or Gemini task, each `nap` adds its duration to a total for
-  the attempt (`naps.json` in the attempt's folder). Once the total would pass
-  `AGENT_ORCH_NAP_BUDGET` (default `10m`), `nap` refuses with exit 2 and a message that says to park
-  with `park-until`. Outside a task, and in a command task, `nap` is unchanged. The decisions note
-  of every brief says that naps may add up to the budget, after which the agent finishes with
-  `NEEDS DECISION:`.
+- Briefs tell agents to wait at most a few minutes with `$ORCH nap` or `wait` (both wake as soon as
+  a message arrives; `nap` enforces `AGENT_ORCH_NAP_BUDGET`, default `10m`, inside tasks) and to
+  park longer waits with `$ORCH park-until` and `PARKED:` (`references/monitor.md`, "Parked tasks").
 - Send only what the agent needs. A change of goal or scope still goes through a resume with a delta
   brief (`references/review.md`, "Rework").
 - **`send` steers or answers; it never adds work.** A message to a running agent is a constraint, a
@@ -147,39 +110,21 @@ once, whatever the agent is doing, and says which of these it did:
   its next prompt.
 - **Idle:** the same resume (see below).
 
-A resume keeps the task's agent, tier, mode, worktree and brief, and every relay option of the
-attempt it replaces: model and effort, timeout, sandbox, network, permission rules, and what was
-passed after `--`. Only the session and the prompt change. It is recorded as a new attempt with the
-reason `interrupt`; the stopped attempt shows as `interrupted`, and it is neither a counted failure
-nor a rework round. The task stays `running` for `wait`, the parallel limit and the plan, also in the
-moment between the two relays. The stopped attempt sends its parent no finish notice when the
-resume succeeds; the resumed one reports to the same parent at the same depth. If the interrupt
-helper dies without starting a replacement relay, the stopped attempt sends its finish notice
-after all. If it already started a relay, the notice stays suppressed until that relay is adopted
-and the adopted attempt ends. The resumed prompt says the session was
-interrupted to deliver a message, and that its background commands were stopped with it, so the
-agent can start again what it still needs. The messages follow as they were written: no text of a
-message is ever read as part of the brief.
+A resume keeps the task's agent, tier, mode, worktree, brief, and relay options, recording a new
+attempt with reason `interrupt` (the stopped attempt reads `interrupted` and counts as neither a
+failure nor a rework round, and the task stays `running` during the handoff). The stopped attempt
+sends no finish notice when the resume succeeds. If the interrupt helper dies without starting a
+replacement relay, the stopped attempt sends its finish notice after all. If it already started a
+relay, the notice stays suppressed until that relay is adopted and the adopted attempt ends. The
+resumed prompt tells the agent its background commands were stopped with the session and appends the
+unread messages verbatim.
 
-Before it stops anything, the interrupt checks the resume with every check `start` makes. When one
-fails (the task's folder is gone, say), it says why and the session runs on. Just before it stops
-the session it looks at the agent's commands once more. If a publishing command has started
-meanwhile, the session runs on and the message waits. If another shell command has started, that
-command is stopped instead, unless it belongs to a sub-agent while the parent is idle: then it is
-background work and the parent session is resumed. A command the agent starts in the instant
-between that look and the stop can still be ended with the session: nothing outside the agent can
-hold it back from starting one.
-
-Every way of resuming a task (`start`, a retry, a rework, an interrupt) first claims the attempt it
-replaces, so two of them never both start the next attempt. When two senders interrupt at once, one
-resumes the session and the other only adds its message, which that resume or the hook delivers.
-A `start` while an interrupt resumes the task is refused. `stop` and `close` end an interrupt that is
-between its two relays: the task ends stopped or closed, and is not resumed. A stop or close that
-comes after a resume claimed the task always wins, for a parked task's watcher too.
-
-If a resume ends unexpectedly after it started its relay and before it saved the task, that relay is
-not left alone. The next `start`, interrupt, `stop` or `close` adopts it as the task's next attempt:
-`start` then starts nothing new, and `stop` and `close` stop it.
+Before stopping anything, `--steer` runs `start`'s preconditions and rechecks for publishing
+commands (if one started meanwhile, the message waits; if another non-publishing foreground command
+started, that command is stopped instead). All resume paths claim the replaced attempt so concurrent
+interrupts never double-start, `stop` and `close` always win over an in-flight resume, and any
+orphaned replacement relay is adopted by the next `start`, interrupt, `stop`, or `close` (see
+`scripts/lib/steer.mjs`).
 
 A resume is refused, with the reason, and nothing changes, for:
 
@@ -240,8 +185,8 @@ sessions take no messages from other sessions, so ask the user to pass a request
 A Claude session's name, the one `SendMessage` and `ListAgents` use, changes when it restarts (`/restart`), so
 a name that was reachable a minute ago may not be. When a name is unreachable, find the session by its
 id in `ListAgents` or `claude agents --json`: a session that is still listed with a live `pid` is
-running under its new name. Never resume a session that is still running: a second process on it
-writes the same transcript and leaves the first one unseen. The hook `scripts/hooks/orch-resume-guard.mjs`
+running under its new name. Do not resume a session that is still running, because a second process
+writes the same transcript and leaves the first one unseen: `scripts/hooks/orch-resume-guard.mjs`
 refuses such a `claude --resume` or `codex resume`, and `start ... -- --session <id>` refuses it too.
 Resume a session only when it truly ended, the way it was started, and tell the user.
 

@@ -10,7 +10,9 @@ import { decisionNote } from '../scripts/lib/briefs.mjs';
 test('Codex gets board, review and partial blocker guidance only in its own brief', () => {
   for (const agent of ['codex', 'claude', 'gemini']) {
     const note = decisionNote(agent);
-    for (const phrase of ['Outline your plan', 'Weigh review findings', 'try another in scope',
+    assert.doesNotMatch(note, /Weigh review findings/);
+    assert.equal(decisionNote(agent, { attemptReason: 'rework' }).includes('Weigh review findings'), agent === 'codex');
+    for (const phrase of ['Outline your plan', 'try another in scope',
       "needs the orchestrator's answer", 'Finish the rest', 'report it as `not-run`',
       'same failure survives two fix attempts', 'a blocker leaves nothing else to do']) {
       assert.equal(note.includes(phrase), agent === 'codex', agent + ' / ' + phrase);
@@ -19,7 +21,7 @@ test('Codex gets board, review and partial blocker guidance only in its own brie
 });
 
 const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
-const WRITE_ROLE = 'You are a delegated implementer working in this directory. Commit your work on this branch as you go, following the repository\'s commit rules; push it, or open a pull request, when your task calls for it. Stay inside the files listed under Scope. You may hand parts of the task to other agents as "Delegating further" below describes.';
+const WRITE_ROLE = 'You are a delegated implementer working in this directory. Commit your work on this branch as you go, following the repository\'s commit rules; push it, or open a pull request, when your task calls for it. Stay inside the files listed under Scope. Delegate only if this brief includes "Delegating further".';
 const markers = (text) => text.split('<fill in:').length - 1;
 
 function task(id, fields = {}) {
@@ -38,6 +40,26 @@ async function commitFiles(f, files) {
   await f.git(['add', '-A']);
   await f.git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'House rules']);
 }
+
+test('brief uses the plan check as a done criterion', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('criteria');
+  const checks = [['command', 'node --test parser.test.mjs'], ['prose', 'Reject trailing commas.']];
+  const other = ['debug', 'review', 'research'];
+  plan(run, [...checks.map(([id, check]) => task(id, { check })),
+    ...other.map(type => task(type, { type, check: 'Compare outputs.' }))]);
+  for (const type of other) {
+    const out = await f.json(['brief', run.id, type]);
+    assert.ok(fs.readFileSync(out.path, 'utf8').includes('Done when:\n\n- Compare outputs.'));
+  }
+  for (const [id, check] of checks) {
+    const out = await f.json(['brief', run.id, id]);
+    assert.ok(fs.readFileSync(out.path, 'utf8').includes(`Done when:\n\n- ${check}
+- <fill in: each condition that must hold at the end, stated so that a test or a command can check it>
+- For a bug fix: a test that fails on the code before your fix and passes after it. Run it both ways and report both results.
+`));
+  }
+});
 
 test('brief fills an implement draft from plan.json and lists the house-rule files', async (t) => {
   const f = await fixture(t);
@@ -77,7 +99,7 @@ test('brief fills an implement draft from plan.json and lists the house-rule fil
   assert.match(text, /- `CLAUDE\.md`: the same file as `AGENTS\.md`/);
   assert.match(text, /- `src\/parser\/sub\/AGENTS\.md` \(1 line\): no headings/);
   assert.doesNotMatch(text, /not a heading|other\/AGENTS\.md/);
-  assert.match(text, /## Report contract[\s\S]*```orch-result\n\{"outcome": "done \| partial \| blocked",/);
+  assert.match(text, /## Report contract[\s\S]*`done` only when every done criterion holds/);
   assert.doesNotMatch(text, /\{\{/);
   assert.equal(out.markers, markers(text));
   assert.ok(out.markers > 0);
@@ -91,6 +113,7 @@ test('brief refuses to overwrite without --force and writes to --out', async (t)
   assert.match(first.stdout, new RegExp(`^wrote ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n`));
   assert.match(first.stdout, /not in a plan: fill in its goal and scope/);
   const draft = fs.readFileSync(file, 'utf8');
+  assert.match(draft, /Done when:\n\n- <fill in: each condition/);
   assert.match(draft, /<fill in: one sentence with a verifiable outcome>/);
   assert.match(draft, /<fill in: the files and directories this task may change>/);
   assert.match(draft, /<fill in: the repository has no AGENTS\.md or CLAUDE\.md/);
@@ -133,13 +156,14 @@ test('brief role lines and sections follow the type and read-only mode', async (
     task('review-a', { type: 'review', owns: ['src/'], readOnly: true }),
     task('research-a', { type: 'research', agent: 'codex', tier: 'standard', readOnly: undefined }),
     task('debug-ro', { type: 'debug', agent: 'codex', tier: 'complex', readOnly: true }),
+    task('temp-debug', { type: 'debug', noEdit: true }),
     task('debug-w', { type: 'debug', owns: ['src/'] }),
   ]);
   const draft = async (id, extra = []) => {
     const out = await f.json(['brief', run.id, id, ...extra]);
     return { ...out, text: fs.readFileSync(out.path, 'utf8') };
   };
-  const readOnlyRole = (who) => `You are a delegated ${who} working in this directory. Do not modify any file, commit, push, open pull requests, or start other agents. Report your findings in your final message.`;
+  const readOnlyRole = (who) => `You are a delegated ${who} working in this directory. Do not commit, push, open pull requests, or start other agents.`;
 
   const review = await draft('review-a');
   assert.equal(review.readOnly, true);
@@ -155,7 +179,7 @@ test('brief role lines and sections follow the type and read-only mode', async (
 
   const debugRo = await draft('debug-ro');
   assert.equal(debugRo.text.split('\n')[0], readOnlyRole('investigator'));
-  assert.match(debugRo.text, /4\. Do not fix it, and run only experiments that change no file\./);
+  assert.match(debugRo.text, /4\. Do not fix it\. Describe the fix you would make\./);
   assert.match(debugRo.text, /`confirmed`, `falsified`,\nor `inconclusive`/);
 
   const debugW = await draft('debug-w');
@@ -166,6 +190,10 @@ test('brief role lines and sections follow the type and read-only mode', async (
   // Outside the plan: --read-only and the type decide, and a review gets the generic diff marker.
   const adhocDebug = await draft('adhoc-debug', ['--type', 'debug', '--read-only']);
   assert.equal(adhocDebug.readOnly, true);
+  assert.match(debugRo.text, /Change no file\./);
+  const tempDebug = await draft('temp-debug');
+  assert.match(tempDebug.text, /Change no repository file\./);
+  assert.doesNotMatch(tempDebug.text, /Change no file|Do not modify any file/);
   const adhocReview = await draft('adhoc-review', ['--type', 'review']);
   assert.equal(adhocReview.readOnly, true);
   assert.match(adhocReview.text, /<fill in: how to see the change: `git diff <base>\.\.\.<branch>`/);
@@ -181,7 +209,8 @@ test('every template renders, and a generated brief dispatches through start', a
     const text = fs.readFileSync(out.path, 'utf8');
     assert.doesNotMatch(text, /\{\{|\}\}/, type);
     assert.match(text, /## House rules\n/, type);
-    assert.match(text, /```orch-result\n[\s\S]*"unresolved": \["\.\.\."\]\}\n```\n/, type);
+    assert.match(text, /## Report contract\n\n.+/, type);
+    assert.doesNotMatch(text, /```orch-result|25 lines|\$TMPDIR|Firecrawl MCP/, type);
     assert.ok(text.endsWith('\n') && !text.endsWith('\n\n'), type);
   }
   const brief = path.join(run.dir, 'briefs', 'adhoc-implement.md');
@@ -192,7 +221,9 @@ test('every template renders, and a generated brief dispatches through start', a
   const started = await f.json(['start', run.id, 'adhoc-implement', '--agent', 'claude', '--tier', 'standard', '--why', 'Dispatches a generated brief', '--brief', brief]);
   const sent = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
   assert.ok(sent.startsWith(`${WRITE_ROLE}\n`));
-  assert.match(sent, /```orch-result[\s\S]*## Decisions/);
+  assert.match(sent, /## Decisions[\s\S]*```orch-result\n\{"outcome":"done","changed":\[\],"checks":.*"decisions":\[\],"unresolved":\[\]\}\n```/);
+  assert.equal(sent.match(/```orch-result/g).length, 1);
+  assert.equal(sent.match(/25 lines/g).length, 1);
   assert.equal((await f.finished(run, 'adhoc-implement')).state, 'completed');
 });
 

@@ -252,7 +252,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   reviews.jsonl, with the verifications since the last round.
                                   changes: the next attempt is a rework; reject: close the task
                                   as rejected
-  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full] [--no-edit] [--timeout DUR]
+  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full|--fast] [--validate|--no-validate] [--whole] [--force-round] [--no-edit] [--timeout DUR]
                                   Start another model (Codex on Claude's or Gemini's work, Claude
                                   on Codex's; --agent names another) as a read-only reviewer (or a
                                   --no-edit reviewer when it must run tests or commands) of a
@@ -260,6 +260,9 @@ Usage: node orch.mjs <command> [args] [--json]
                                   rounds), with a brief
                                   built from the task's brief, its diff since its work started
                                   (uncommitted changes and new files included) and its final report.
+                                  After rework, review only changes since the reviewed commit.
+                                  --whole restores the entire diff. After two rounds another
+                                  review requires --force-round, even with --full.
                                   Defaults to a fast pass (~15m, 20m default --timeout, at most 5
                                   behavior-breaking defects, at most 5 one-line notes under "For
                                   the human reviewer", no review method file). --full runs the
@@ -512,7 +515,7 @@ const specs = {
   accept: { value: ["commit", "note", "unverified"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
-  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "no-edit"] },
+  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "validate", "no-validate", "whole", "force-round", "no-edit"] },
   rework: { value: ["from", "note", "tier", "why"], bool: ["adopt"] },
   resolve: { value: ["note"], bool: ["adopt"] },
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },

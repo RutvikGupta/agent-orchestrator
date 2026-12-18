@@ -35,10 +35,9 @@ conditions below say when it usually does.
   - A command can tell a right result from a wrong one, such as a failing test that must pass or an
     eval with a threshold, and every attempt runs it. Without one, choosing among attempts costs a
     review each and gains little: use one attempt one tier up instead.
-  - The N attempts together cost less than one attempt at the tier above, by each tier's median cost
-    per task (`$ORCH cost`). In November 2026 three Codex `standard` attempts cost about $0.45 against
-    about $5.30 for one Opus attempt, and pass; three Sonnet attempts (about $5.25) save nothing over
-    one Opus attempt, and do not.
+  - The N attempts together cost less than one attempt at the tier above, checked against live
+    per-tier costs in `$ORCH cost` (for illustration, three cheap Codex `standard` attempts can beat
+    one Claude `complex` attempt, whereas three attempts priced near `complex` save nothing).
   - The task is hard enough that one attempt often fails: its tier's first-try acceptance for this
     kind of task is under about 60%. A task one attempt usually gets right needs one attempt.
 
@@ -51,9 +50,8 @@ conditions below say when it usually does.
   checklist. Use it only when `--full` is warranted — a diff touching security or authentication,
   data migrations or schemas, billing, or concurrency, or when the user asks; any other diff gets
   one fast-pass reviewer (`$ORCH review`). Run each at the cheapest tier that reviews its focus
-  well: in November 2026 a reviewed diff cost about $0.24 on Codex `standard`, $0.93 on `strong`
-  and $3.68 on Claude `complex`, so a team of three Codex `standard` reviewers costs less than one
-  Opus review. `review` starts one reviewer per task, so start the team by hand
+  well, checking live per-tier costs with `$ORCH cost` so the team stays cheaper than one
+  higher-tier generalist review. `review` starts one reviewer per task, so start the team by hand
   (`references/review.md`, "A reviewer started by hand"): one `brief --type review` per focus, the
   focus first in each brief. Merge their findings, check each against the brief and report, drop
   duplicates, and record one verdict (`verdict --reviewer` with the reviewer whose findings decided it).
