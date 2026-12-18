@@ -22,7 +22,9 @@ import { die, emit, parseDuration, readJson, writeJson } from "../util.mjs";
 function delivery(run, task, row = null) {
   const resume = "stop it and resume it with a delta brief instead";
   const hook = inboxHookFor(task, run);
-  if (cannotAcknowledge(task, hook)) return { delivery: UNCONFIRMED, reaches: briefNoted(task.outDir) };
+  // Only a live send has a row. The reachability check for `ask` still needs
+  // the specific reason an older attempt without an inbox note cannot take it.
+  if (row && cannotAcknowledge(task, hook)) return { delivery: UNCONFIRMED, reaches: briefNoted(task.outDir) };
   if (row?.idle && run) {
     const on = row.idle.background ? `background command \`${shorten(row.idle.background)}\`` : "background work";
     const held = heldBy(task);
