@@ -6,7 +6,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { readOnlyVerdict, snapshotReadOnly } from "./tripwire.mjs";
-import { settings, translateRule } from "./permissions.mjs";
+import { checkWriteAllows, settings, translateRule } from "./permissions.mjs";
 
 const HELP = `Usage: node relay.mjs [options]
 
@@ -19,6 +19,8 @@ const HELP = `Usage: node relay.mjs [options]
   --read-only                    Deny file writes and check git status.
   --no-edit                      Keep shell access, deny repo file writes and check git status.
   --sandbox enabled|disabled     Set Antigravity's terminal sandbox mode.
+  --strict-allowlist             Under --sandbox enabled, deny read_url(*) unless explicit WebFetch allows are given.
+  --untrusted                    Enable terminal sandbox, drop inherited user allow rules, and enforce strict allowlist.
   --allow RULE                   Add a permission allow rule (repeatable).
   --deny RULE                    Add a permission deny rule (repeatable).
   --timeout DUR                  Stop the run after a duration such as 1h30m or 45s.
@@ -26,7 +28,7 @@ const HELP = `Usage: node relay.mjs [options]
 `;
 
 function parseArgs(argv) {
-  const opts = { cd: process.cwd(), allow: [], deny: [] };
+  const opts = { cd: null, allow: [], deny: [] };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const next = () => {
@@ -38,20 +40,29 @@ function parseArgs(argv) {
       case "-h":
       case "--help": opts.help = true; break;
       case "--brief": opts.brief = next(); break;
-      case "--cd": opts.cd = path.resolve(next()); break;
-      case "--out-dir": opts.outDir = path.resolve(next()); break;
+      case "--cd":
+        if (opts.cd) throw new Error("duplicate --cd");
+        opts.cd = path.resolve(next());
+        break;
+      case "--out-dir":
+        if (opts.outDir) throw new Error("duplicate --out-dir");
+        opts.outDir = path.resolve(next());
+        break;
       case "--model": opts.model = next(); break;
       case "--effort": opts.effort = next(); break;
       case "--session": opts.session = next(); break;
       case "--read-only": opts.readOnly = true; break;
       case "--no-edit": opts.noEdit = true; break;
       case "--sandbox": opts.sandbox = next(); break;
+      case "--strict-allowlist": opts.strictAllowlist = true; break;
+      case "--untrusted": opts.untrusted = true; break;
       case "--allow": opts.allow.push(next()); break;
       case "--deny": opts.deny.push(next()); break;
       case "--timeout": opts.timeout = next(); break;
       default: throw new Error(`unknown option: ${flag}`);
     }
   }
+  opts.cd ??= process.cwd();
   if (opts.noEdit && process.platform === "win32") {
     throw new Error("--no-edit is not supported on Windows yet");
   }
@@ -61,11 +72,31 @@ function parseArgs(argv) {
   if (opts.sandbox && !["enabled", "disabled"].includes(opts.sandbox)) {
     throw new Error("--sandbox must be enabled or disabled");
   }
+  if (opts.untrusted) {
+    if (opts.sandbox === "disabled") throw new Error("--untrusted cannot be combined with --sandbox disabled");
+    opts.sandbox = "enabled";
+  }
+  if (opts.strictAllowlist && opts.sandbox !== "enabled") {
+    throw new Error("--strict-allowlist requires --sandbox enabled");
+  }
   if (opts.model && !/^[\w][\w.:/@,=\[\]-]*$/.test(opts.model)) throw new Error("invalid --model");
   if (opts.effort && !/^[\w][\w-]*$/.test(opts.effort)) throw new Error("invalid --effort");
   if (opts.session && !/^[\w][\w.:-]*$/.test(opts.session)) throw new Error("invalid --session");
   opts.allow = opts.allow.flatMap((rule) => translateRule(rule, opts.cd, false));
   opts.deny = opts.deny.flatMap((rule) => translateRule(rule, opts.cd, true));
+  const strict = Boolean(opts.strictAllowlist || opts.untrusted);
+  if (strict && opts.allow.includes("read_url(*)")) {
+    throw new Error("--strict-allowlist and --untrusted forbid WebFetch(*)");
+  }
+  if (strict && opts.allow.includes("execute_url(*)")) {
+    throw new Error("--strict-allowlist and --untrusted forbid execute_url(*)");
+  }
+  if (strict && opts.allow.some((rule) => rule.startsWith("mcp("))) {
+    throw new Error("--strict-allowlist and --untrusted forbid Mcp allow rules");
+  }
+  if (opts.untrusted && opts.allow.some((rule) => !rule.startsWith("read_url(") || rule === "read_url(*)")) {
+    throw new Error("--untrusted permits only specific WebFetch(<host>) allow rules");
+  }
   if (opts.timeout) {
     const match = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?$/.exec(opts.timeout);
     const [, hours, minutes, seconds, millis] = match || [];
@@ -413,7 +444,7 @@ function prepareInboxHooks(dir) {
   return { hookDir, hookFile };
 }
 
-async function relay(opts, brief) {
+async function relay(opts, brief, gitChecked) {
   const dir = opts.outDir || fs.mkdtempSync(path.join(tmpdir(), "antigravity-relay-"));
   assertNoSymlinkDir(dir);
   fs.mkdirSync(dir, { recursive: true });
@@ -437,6 +468,8 @@ async function relay(opts, brief) {
     schema: "delegate-relay.result.v1",
     tool: "antigravity", workdir: opts.cd, startedAt, model: opts.model ?? null, agyModel: agyModel ?? null, effort: opts.effort ?? null,
     noEdit: Boolean(opts.noEdit), readOnly: Boolean(opts.readOnly), sandbox: opts.sandbox || "disabled",
+    ...(opts.strictAllowlist || opts.untrusted ? { strictAllowlist: true } : {}),
+    ...(opts.untrusted ? { untrusted: true } : {}),
     session: opts.session ?? null, resumed: Boolean(opts.session), sessionId: opts.session ?? null,
     agentVersion: null, finalMessage: "", usage: null, usageEstimate: null, projectConfigPaths: [], ...files,
   };
@@ -455,7 +488,6 @@ async function relay(opts, brief) {
   signals.forEach((signal, i) => process.on(signal, handlers[i]));
   const setStop = (stop) => { stopChild = stop; };
 
-  const gitChecked = inspectGitRoot(opts.cd);
   const root = gitChecked.ok ? gitChecked.root : null;
   const excludes = gitExcludes(root, dir, artifacts);
   const tripwire = Boolean(opts.readOnly || opts.noEdit);
@@ -605,12 +637,15 @@ async function relay(opts, brief) {
 
 let opts;
 let brief;
+let gitChecked;
 try {
   opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     process.stdout.write(HELP);
     process.exit(0);
   }
+  gitChecked = inspectGitRoot(opts.cd);
+  checkWriteAllows(opts, gitChecked.root);
   brief = fs.readFileSync(opts.brief ?? 0, "utf8");
   if (!brief.trim()) throw new Error("empty brief (pass --brief FILE or pipe the brief on stdin)");
 } catch (error) {
@@ -619,7 +654,7 @@ try {
 }
 
 try {
-  process.exitCode = await relay(opts, brief);
+  process.exitCode = await relay(opts, brief, gitChecked);
 } catch (error) {
   console.error(`antigravity relay: ${error.message}`);
   process.exitCode = 1;

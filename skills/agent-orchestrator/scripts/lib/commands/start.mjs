@@ -22,6 +22,7 @@ import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
+import { normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
 import { die, emit, findRelay, parseDuration } from "../util.mjs";
@@ -90,7 +91,7 @@ export async function cmdStart(args) {
 const COMMAND_RELAY = path.join(SKILL_DIR, "scripts", "command-relay.mjs");
 // The options a command task has no use for: it has no brief or sandbox. The model
 // policy refuses --tier, --model and --effort for it (policy.mjs).
-const NOT_FOR_COMMANDS = ["brief", "no-edit", "sandbox", "confine", "offline", "no-publish", "allow-merge"];
+const NOT_FOR_COMMANDS = ["brief", "no-edit", "sandbox", "confine", "offline", "no-publish", "allow-merge", "allow-domain", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "protect", "verify-on-stop"];
 const DURATION = /^\d+(?:\.\d+)?(?:ms|s|m|h)?$/;
 
 // A command task's command and its options, checked: { argv, done, timeout, reused }. Started
@@ -175,12 +176,12 @@ function flagValue(argv, flag) {
   return null;
 }
 
-const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow-write", "--auto-allow", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
+const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow", "--allow-write", "--auto-allow", "--deny-env", "--deny-write", "--deny-read", "--protect", "--stop-hook", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
 function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   const out = [];
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i];
-    if (word === "--resume-last" || word.startsWith("--session=")) continue;
+    if (word === "--resume-last" || word.startsWith("--session=") || word.startsWith("--stop-hook=")) continue;
     if (word.startsWith("--out-dir=")) {
       out.push("--out-dir", outDir);
       continue;
@@ -199,7 +200,7 @@ function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
       continue;
     }
     const value = argv[++i];
-    if (word === "--session") continue;
+    if (word === "--session" || word === "--stop-hook") continue;
     if (override && (word === "--model" || word === "--effort")) continue;
     const nextValue = word === "--brief" ? brief
       : word === "--out-dir" ? outDir
@@ -341,6 +342,9 @@ function prepareStart(args, extra = {}) {
   if (passthrough.some((arg) => arg === "--out-dir" || arg.startsWith("--out-dir="))) {
     refuse("--out-dir cannot be passed after --: the orchestrator sets each attempt's output folder", 2);
   }
+  if (passthrough.some((arg) => arg === "--cd" || arg.startsWith("--cd="))) {
+    refuse("--cd cannot be passed after --: set the task directory before --", 2);
+  }
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
   const parsedScores = parseScoreFlags(args);
   if (!parsedScores.ok) refuse(parsedScores.error, 2);
@@ -457,31 +461,62 @@ function prepareStart(args, extra = {}) {
   // The orchestrator chooses the agent and tier by assessing the task; record why. A follow-up
   // attempt with the same agent and tier keeps the earlier reason unless a new one is given.
   const keepsChoice = isCoordinator ? Boolean(sameAgent && prev.coordinator) : sameAgent && prevTier === tier;
-  // --offline carries over to follow-up attempts by the same agent.
-  const offline = Boolean(args.offline || (sameAgent && prev.offline));
-  // --sandbox carries over to follow-up attempts by the same agent.
-  const sandbox = Boolean(args.sandbox || (sameAgent && prev.sandboxRequested));
+  // --offline, --sandbox, --untrusted, --strict-allowlist, --allow-domain, --scrub-env, and
+  // --protect are task-level security settings: carry them over across every later attempt and
+  // agent change unless the manager explicitly changes them.
+  const planDoc = readPlan(run.dir);
+  const planEntry = extra.plan || planDoc?.tasks?.find((t) => t.id === id) || null;
+  const hasPrev = Boolean(prev.attempt);
+  const offline = Boolean(args.offline || (hasPrev && prev.offline));
+  const untrusted = Boolean(args.untrusted || (hasPrev && prev.untrusted));
+  const sandbox = Boolean(args.sandbox || untrusted || (hasPrev && prev.sandboxRequested));
+  const strictAllowlist = Boolean(args["strict-allowlist"] || untrusted || (hasPrev && prev.strictAllowlist));
+  const allowDomains = Array.isArray(args["allow-domain"]) && args["allow-domain"].length
+    ? [...new Set(args["allow-domain"])]
+    : (hasPrev && Array.isArray(prev.allowDomains) ? prev.allowDomains : []);
+  const scrubEnv = args["no-scrub-env"]
+    ? false
+    : args["scrub-env"] || untrusted
+      ? true
+      : hasPrev && prev.scrubEnv !== undefined
+        ? Boolean(prev.scrubEnv || args.sandbox || args.offline)
+        : Boolean(sandbox || offline);
+  const rawProtect = [
+    ...(Array.isArray(planDoc?.protect) ? planDoc.protect : []),
+    ...(Array.isArray(planEntry?.protect) ? planEntry.protect : []),
+    ...(hasPrev && Array.isArray(prev.protect) ? prev.protect : []),
+    ...(Array.isArray(args.protect) ? args.protect : []),
+  ];
+  const parsedProtect = normalizeProtectList(rawProtect);
+  if (!parsedProtect.ok) refuse(parsedProtect.error, 2);
+  const protect = parsedProtect.patterns;
+  const verifyOnStop = args["verify-on-stop"] !== undefined
+    ? String(args["verify-on-stop"]).trim()
+    : (sameAgent && prev.verifyOnStop ? prev.verifyOnStop : null);
   const confine = Boolean(args.confine || (sameAgent && prev.confine));
   // A write task publishes (commits, pushes, writes to GitHub) unless the user said to review its
-  // work first: --no-publish, which carries over to follow-up attempts. PR merges stay denied by
-  // default unless --allow-merge (or plan allowMerge) opts this task in.
-  const noPublish = Boolean(args["no-publish"] || (prev.attempt && prev.noPublish));
+  // work first: --no-publish (or --untrusted), which carries over to follow-up attempts.
+  const noPublish = Boolean(args["no-publish"] || untrusted || (hasPrev && prev.noPublish));
   const requestedAllowMerge = Boolean(args["allow-merge"]);
-  const allowMerge = Boolean(requestedAllowMerge || (prev.attempt && prev.allowMerge && !readOnly && !noEdit && !noPublish && !sandbox && !offline));
-  const plan = readPlan(run.dir);
-  const planEntry = extra.plan || plan?.tasks?.find((t) => t.id === id) || null;
+  const allowMerge = Boolean(requestedAllowMerge || (hasPrev && prev.allowMerge && !readOnly && !noEdit && !noPublish && !sandbox && !offline));
   const recipe = recipeFor(run.repo);
   if (recipe?.denyEnv !== undefined && typeof recipe.denyEnv !== "boolean") {
     process.stderr.write(`orch: ignoring invalid "denyEnv" in ${recipe.file}: must be true or false\n`);
   }
-  const denyEnv = Boolean(recipe?.denyEnv === true || plan?.denyEnv === true || planEntry?.denyEnv === true || (prev.attempt && prev.denyEnv));
+  const denyEnv = Boolean(recipe?.denyEnv === true || planDoc?.denyEnv === true || planEntry?.denyEnv === true || (hasPrev && prev.denyEnv));
   const envAuto = process.env.AGENT_ORCH_CLAUDE_AUTO === "1";
   let auto;
   if (args["no-auto"]) auto = false;
   else if (args.auto) auto = true;
   else if (sameAgent && prev.auto !== undefined) auto = Boolean(prev.auto && !readOnly);
   else auto = Boolean(envAuto && key === "claude" && !readOnly && !noEdit);
-  const unsupported = unsupportedMode({ key, offline, confine, auto, readOnly, noEdit, noPublish, sandbox, allowMerge: requestedAllowMerge || allowMerge, relay, passthrough });
+  const unsupported = unsupportedMode({
+    key, offline, confine, auto, readOnly, noEdit, noPublish, allowMerge, sandbox, untrusted,
+    strictAllowlist, allowDomains, protect,
+    scrubEnv: Boolean(args["scrub-env"]), noScrubEnv: Boolean(args["no-scrub-env"]), effectiveScrubEnv: scrubEnv,
+    verifyOnStop: args["verify-on-stop"] !== undefined ? args["verify-on-stop"] : verifyOnStop,
+    cd, relay, passthrough,
+  });
   if (unsupported) refuse(unsupported, 2);
   if (noEdit) {
     const checkoutErr = noEditCheckoutError(cd);
@@ -510,8 +545,17 @@ function prepareStart(args, extra = {}) {
   }
   // The relay's rules protect the credential folders of the environment it runs in, which
   // agent-env.json can change, as well as the orchestrator's own.
-  const canDelegate = isCoordinator || (!readOnly && !noEdit && !offline && !sandbox && (dDepth + 1) < MAX_NEST_DEPTH);
-  const net = relaySafetyArgs({ key, relay, cd, repo: run.repo, readOnly, noEdit, offline, sandbox, confine, auto, canDelegate, publish: !noPublish, allowMerge, denyEnv, env: { ...process.env, ...agentEnv } });
+  const canDelegate = isCoordinator || (!readOnly && !noEdit && !offline && !sandbox && !untrusted && (dDepth + 1) < MAX_NEST_DEPTH);
+  const combinedEnv = { ...process.env, ...agentEnv };
+  const scrubbed = scrubEnv ? scrubSecretEnv(combinedEnv, { agent: key }) : null;
+  const net = relaySafetyArgs({
+    key, relay, cd, readOnly, noEdit, offline, sandbox, untrusted, strictAllowlist, allowDomains,
+    scrubEnv, subprocessDeny: scrubbed?.subprocessDeny || [], protect, confine, auto, canDelegate,
+    repo: run.repo, publish: !noPublish, allowMerge, denyEnv, env: combinedEnv,
+  });
+  const verifyOnStopSkipped = verifyOnStop && (net.sandboxed || sandbox || offline || untrusted)
+    ? "skipped under --sandbox: agent Stop hooks run outside the sandbox and cannot run the check command inside it"
+    : null;
 
   // The context window at which Claude Code compacts the session (compactWindow).
   const compact = key === "claude" ? compactWindow({ ...process.env, ...agentEnv }) : null;
@@ -604,8 +648,11 @@ function prepareStart(args, extra = {}) {
       const network = readOnly && key === "codex" && !offline ? "\nThe shell is offline. Use only available hosted tools for web access.\n" : "";
       const decisions = decisionNote(key, { readOnly, noEdit, attemptReason, canWriteState, shell, focusedTests: shell && !isCoordinator });
       const children = waitingChildrenNote(childrenWaitingOn(run, id), { canWriteState });
+      const protectionText = protectionBriefNote({
+        protect, untrusted, strictAllowlist, allowDomains, scrubEnv, verifyOnStop, verifyOnStopSkipped,
+      });
       // The inbox note stays last: agents and tests find it at the end of the brief.
-      fs.appendFileSync(brief, decisions + network + web + (shell ? browserNote() : "") + costText + children + inboxNote(run, id, key, { readOnly, shell, canWriteState }));
+      fs.appendFileSync(brief, decisions + network + web + (shell ? browserNote() : "") + protectionText + costText + children + inboxNote(run, id, key, { readOnly, shell, canWriteState }));
       // Files the brief points to, such as the messages a parked task's watcher delivers in full.
       for (const [name, text] of Object.entries(args.attemptFiles || {})) fs.writeFileSync(path.join(outDir, path.basename(name)), text);
     } catch (error) {
@@ -613,6 +660,9 @@ function prepareStart(args, extra = {}) {
       throw error;
     }
 
+    const stopHookCmd = verifyOnStop && !verifyOnStopSkipped
+      ? writeVerifyOnStopConfig({ outDir, cmd: verifyOnStop, cwd: cd, agent: key })
+      : null;
     const relayArgs = keep
       ? rebaseRelayArgs(args.relayFrom, brief, outDir, isCoordinator || rawRetired || launchModel !== rawModel ? { model: launchModel, effort: launchEffort } : null, policy)
       : ["--brief", brief, "--cd", cd, "--out-dir", outDir];
@@ -624,8 +674,9 @@ function prepareStart(args, extra = {}) {
       relayArgs.push("--model", launchModel, ...(launchEffort ? ["--effort", launchEffort] : []));
       relayArgs.push(...net.args);
     }
-    // Hosted search also works in the read-only shell sandbox.
-    if (key === "codex" && !offline && prefersFirecrawl(policy?.firecrawl) &&
+    if (stopHookCmd) relayArgs.push("--stop-hook", stopHookCmd);
+    // Hosted search also works in the read-only shell sandbox, except when strict/untrusted/domain allowlist blocks it.
+    if (key === "codex" && !offline && !strictAllowlist && !untrusted && !(allowDomains.length && !allowDomains.includes("*")) && prefersFirecrawl(policy?.firecrawl) &&
         !relayArgs.includes("--web-search") && !passthrough.includes("--web-search")) {
       relayArgs.push("--web-search", "live");
     }
@@ -636,6 +687,11 @@ function prepareStart(args, extra = {}) {
       relayArgs.push("--session", returned.session);
     }
     relayArgs.push(...passthrough);
+    // Codex does not carry the default workspace sandbox over to a resumed session.
+    if (key === "codex" && net.sandboxed && (sessionOf(relayArgs) || relayArgs.includes("--resume-last")) &&
+        !relayArgs.some((arg) => arg === "--read-only" || arg === "--sandbox" || arg.startsWith("--sandbox="))) {
+      relayArgs.push("--sandbox", "workspace-write");
+    }
     if (automatic?.tier) {
       const sessionAt = relayArgs.indexOf("--session");
       const hasSession = relayArgs.includes("--resume-last") || (sessionAt >= 0 && Boolean(relayArgs[sessionAt + 1])) || relayArgs.some((a) => a.startsWith("--session=") && a.length > "--session=".length);
@@ -710,6 +766,13 @@ function prepareStart(args, extra = {}) {
       noEdit,
       offline,
       sandboxRequested: sandbox,
+      ...(untrusted ? { untrusted: true } : prev.untrusted ? { untrusted: false } : {}),
+      ...(strictAllowlist ? { strictAllowlist: true } : prev.strictAllowlist ? { strictAllowlist: false } : {}),
+      ...(allowDomains.length ? { allowDomains } : prev.allowDomains ? { allowDomains: [] } : {}),
+      ...(scrubEnv ? { scrubEnv: true, scrubbedEnvCount: scrubbed?.scrubbed.length ?? 0 } : args["no-scrub-env"] || prev.scrubEnv !== undefined ? { scrubEnv: false, scrubbedEnvCount: 0 } : {}),
+      ...(protect.length ? { protect } : {}),
+      ...(verifyOnStop ? { verifyOnStop } : prev.verifyOnStop ? { verifyOnStop: null } : {}),
+      ...(verifyOnStopSkipped ? { verifyOnStopSkipped } : prev.verifyOnStopSkipped ? { verifyOnStopSkipped: null } : {}),
       confine,
       noPublish,
       allowMerge: effectiveAllowMerge,
@@ -761,6 +824,7 @@ function prepareStart(args, extra = {}) {
         attempt,
         clearCeilings: isCoordinator || callerIsCoordinator,
         clearEffortEnv: isCoordinator && !launchEffort,
+        scrubAgent: scrubEnv ? key : null,
         allowMerge: effectiveAllowMerge,
         denyEnv: effectiveDenyEnv,
       });
@@ -803,16 +867,23 @@ function prepareStart(args, extra = {}) {
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
       : freshGemini ? "starting a fresh Antigravity session because the earlier Gemini conversation used a different relay" : null;
-    const modeLabel = `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.auto ? ", auto" : ""}${task.allowMerge ? ", allow-merge" : ""}`;
+    const modeLabel = `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.auto ? ", auto" : ""}${untrusted ? ", untrusted" : ""}${task.allowMerge ? ", allow-merge" : ""}`;
     const pubLabel = task.readOnly ? "" : task.noEdit ? (noPublish || net.sandboxed ? ", does not edit or publish" : ", does not edit") : noPublish || net.sandboxed ? ", does not publish" : task.allowMerge ? ", may commit, push and merge" : ", may commit and push";
-    const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? ", sandboxed, network on" : key === "gemini" ? ", sandboxed, no terminal network" : ", sandboxed, offline") : ", no sandbox";
+    const netLabel = strictAllowlist ? (allowDomains.length ? `, strict allowlist (${allowDomains.join(", ")})` : ", strict allowlist (network off)") : allowDomains.length ? `, allowlist (${allowDomains.join(", ")})` : "";
+    const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? `, sandboxed${netLabel || ", network on"}` : key === "gemini" ? `, sandboxed${netLabel || ", no terminal network"}` : `, sandboxed${netLabel || ", offline"}`) : ", no sandbox";
     const modeLine = (task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "")
       + (task.denyEnv ? "\n  secrets: .env* and secret files denied (denyEnv)" : "");
+    const extraNotes = [
+      net.note ? `\nnote: ${net.note}` : "",
+      verifyOnStopSkipped ? `\nnote: --verify-on-stop ${verifyOnStopSkipped}` : "",
+      escalation ? `\nnote: ${escalation}` : "",
+      returnNote ? `\nnote: ${returnNote}` : "",
+    ].join("");
     const warningLines = warnings.map((w) => `\nwarning: ${w}`).join("");
     return {
       task,
       warnings,
-      text: `started ${id} → ${isCoordinator ? "coordinator" : key} ${launchModel} (${launchEffort ? `effort ${launchEffort}` : "default effort"}${isCoordinator ? ", coordinator" : tier ? `, ${tier} tier` : ""}, ${modeLabel}${pubLabel}${sandboxLabel}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${modeLine}${warn}${net.note ? `\nnote: ${net.note}` : ""}${escalation ? `\nnote: ${escalation}` : ""}${returnNote ? `\nnote: ${returnNote}` : ""}${warningLines}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
+      text: `started ${id} → ${isCoordinator ? "coordinator" : key} ${launchModel} (${launchEffort ? `effort ${launchEffort}` : "default effort"}${isCoordinator ? ", coordinator" : tier ? `, ${tier} tier` : ""}, ${modeLabel}${pubLabel}${sandboxLabel}) pid ${started.pid}, attempt ${attempt}\n  why: ${why}\n  cd:  ${cd}\n  out: ${outDir}${modeLine}${warn}${extraNotes}${warningLines}\nnext: node ${path.join(SKILL_DIR, "scripts", "orch.mjs")} wait ${run.id}`,
     };
   };
   // A new start never runs uncounted because another start holds the lock: it waits up to 30 seconds,
@@ -985,11 +1056,12 @@ function stripCeilings(env) {
 // application; detach.mjs), writing its output to the attempt's relay.log, with the variables that
 // link what it runs to the task. Returns { pid, launch }: its PID, and how it started, which the
 // task records for its attempt. Throws when it could not start.
-function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = false, attempt = null, clearCeilings = false, clearEffortEnv = false, allowMerge = false, denyEnv = false } = {}) {
+function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = false, attempt = null, clearCeilings = false, clearEffortEnv = false, allowMerge = false, denyEnv = false, scrubAgent = null } = {}) {
   const log = path.join(outDir, "relay.log");
   const base = clearCeilings ? stripCeilings({ ...process.env }) : { ...process.env };
   let merged = { ...base, ...env };
   try { merged = resolveRetiredEnv(merged, readPolicy()); } catch {}
+  if (scrubAgent) merged = scrubSecretEnv(merged, { agent: scrubAgent }).env;
   const childEnv = {
     ...merged,
     AGENT_ORCH_HEAVY_ACTIVE: undefined, // A new agent needs its own heavy admissions.

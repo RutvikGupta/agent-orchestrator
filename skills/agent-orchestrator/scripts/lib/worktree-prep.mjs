@@ -210,6 +210,7 @@ export async function prepareWorktree(run, task, { onProgress = () => {}, signal
 }
 
 export async function teardownWorktree(run, task) {
+  if (task?.untrusted) return [];
   const prep = task.worktree.prep;
   if (!prep) return [];
   const results = [];

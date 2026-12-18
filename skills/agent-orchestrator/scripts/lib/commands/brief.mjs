@@ -209,7 +209,9 @@ function scopeSection(plan, entry, readOnly, noEdit) {
   const owns = entry?.owns?.length ? entry.owns.map((p) => `- ${code(p)}`).join("\n") : `- ${fill("the files and directories this task may change")}`;
   const others = (plan?.tasks || []).filter((t) => t && t.id !== entry?.id && !t.readOnly && !t.noEdit && t.owns?.length);
   const taken = others.length ? ` Other tasks own: ${others.map((t) => `${codes(t.owns)} (${t.id})`).join("; ")}.` : "";
-  return `Change only these paths:\n\n${owns}\n\nLeave everything else alone.${taken}`;
+  const protectedPaths = [...new Set([...(plan?.protect || []), ...(entry?.protect || [])])];
+  const protectedNote = protectedPaths.length ? `\n\nProtected paths (do not edit): ${codes(protectedPaths)}.` : "";
+  return `Change only these paths:\n\n${owns}\n\nLeave everything else alone.${taken}${protectedNote}`;
 }
 
 function diffSection(entry, readOnly) {

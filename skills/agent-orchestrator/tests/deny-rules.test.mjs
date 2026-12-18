@@ -420,6 +420,7 @@ test("start --allow-merge, plan allowMerge, status/result reporting, child non-i
     ["--no-edit", "--allow-merge"],
     ["--no-publish", "--allow-merge"],
     ["--sandbox", "--allow-merge"],
+    ["--untrusted", "--allow-merge"],
     ["--offline", "--allow-merge"],
   ]) {
     const res = await f.command(
@@ -458,6 +459,13 @@ test("start --allow-merge, plan allowMerge, status/result reporting, child non-i
   });
   const planned = await f.command(["plan", planRun.id, goodPlan]);
   assert.match(planned.stdout, /write\+allow-merge/);
+  for (const mode of ["sandbox", "untrusted"]) {
+    const plan = readJson(goodPlan);
+    plan.tasks[0][mode] = true;
+    writeJson(badPlan, plan);
+    const invalid = await f.command(["plan", planRun.id, badPlan, "--check"], { code: 1 });
+    assert.match(invalid.stderr, /cannot set allowMerge on a sandboxed or untrusted task/);
+  }
   const dry = await f.command(["dispatch", planRun.id, "--dry-run"]);
   assert.match(dry.stdout, /allow-merge/);
   await f.command(["dispatch", planRun.id]);
@@ -468,6 +476,33 @@ test("start --allow-merge, plan allowMerge, status/result reporting, child non-i
   assert.equal(dispatchedInv.allowMerge, "1");
   assert.ok(!denyFlags(dispatchedInv.argv).includes("Bash(gh pr merge)"));
   assert.ok(denyFlags(dispatchedInv.argv).includes("Bash(gh pr merge --admin)"));
+});
+
+test("untrusted tasks keep the deny hook, secret-file rules and protected paths together", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun("sandbox-deny");
+  const plan = path.join(f.root, "plan.json");
+  writeJson(plan, {
+    goal: "Combine deny and sandbox settings", denyEnv: true, protect: ["gate.js"],
+    tasks: [{ id: "guarded", goal: "Edit app", agent: "claude", tier: "standard", why: "Small edit",
+      owns: ["app.js"], files: 1, brief: "briefs/guarded.md", untrusted: true }],
+  });
+  await f.command(["plan", run.id, plan]);
+  const task = await f.start(run, "guarded", { flags: ["--untrusted"], env: { GITHUB_TOKEN: "synthetic" } });
+  await f.finished(run, "guarded");
+  const inv = invocationOf(task);
+  assert.equal(inv.denyEnv, "1");
+  assert.equal(inv.allowMerge, null);
+  assert.ok(!inv.envKeys.includes("GITHUB_TOKEN"));
+  const args = inv.argv.slice(inv.argv.indexOf("--out-dir") + 2);
+  const profile = buildClaudeProfile(t, args, { cd: f.repo, home: f.env.HOME, tmp: f.env.TMPDIR });
+  assert.ok(profile.sandbox.network.strictAllowlist);
+  assert.ok(profile.sandbox.filesystem.denyWrite.includes(path.join(f.repo, "gate.js")));
+  assert.ok(profile.permissions.deny.includes("Read(.env*)"));
+  assert.ok(profile.permissions.deny.includes("Bash(gh pr merge)"));
+  assert.ok(profile.hooks.PostToolUse);
+  assert.ok(claudeProfileDenied(profile, "npm --workspace pkg publish"));
+  assert.equal(claudeProfileDenied(profile, "npm --workspace pkg test"), false);
 });
 
 test("D3 denyEnv is off by default and denies .env* and similar secret files when enabled in recipe or plan across Claude, Gemini, and Codex", async (t) => {

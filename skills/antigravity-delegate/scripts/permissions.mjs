@@ -84,7 +84,10 @@ export function translateRule(rule, cwd, deny) {
     const action = type === "Read" ? "read_file" : "write_file";
     rules = files(target, cwd, deny)?.map((file) => `${action}(${file})`);
   }
-  if (type === "WebFetch" && /^(?:\*|[\w.-]+(?::\d+)?)$/.test(target)) rules = [`read_url(${target})`];
+  if (type === "WebFetch") {
+    if (/^(?:\*|[\w.-]+(?::\d+)?)$/.test(target)) rules = [`read_url(${target})`];
+    else if (/^\*\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(target)) rules = [`read_url(${target.slice(2)})`];
+  }
   if (type === "Mcp") {
     const name = target.replace(":", "/");
     if (name === "*" || name === "*/*") rules = ["mcp(*)"];
@@ -115,11 +118,47 @@ function savedPermissions() {
   }
 }
 
+function resolvedPath(file) {
+  let parent = file;
+  while (!fs.existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+  return path.resolve(fs.realpathSync(parent), path.relative(parent, file));
+}
+
+export function checkWriteAllows(opts, root) {
+  const denied = opts.deny.filter((rule) => rule.startsWith("write_file(")).map((rule) => rule.slice(11, -1));
+  if (opts.noEdit && root) denied.push(root);
+  for (const rule of opts.allow) {
+    if (!rule.startsWith("write_file(")) continue;
+    const target = rule.slice(11, -1);
+    if (opts.readOnly || denied.some((file) => {
+      if (file === "*" || target === "*") return true;
+      const a = resolvedPath(file);
+      const b = resolvedPath(target);
+      return a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep) ||
+        a === path.parse(b).root || b === path.parse(a).root;
+    })) throw new Error("write restrictions forbid Write allow rules overlapping a protected path");
+  }
+}
+
 export function settings(opts, root, { hookDir = null } = {}) {
   const saved = savedPermissions();
   const sandbox = opts.sandbox === "enabled";
+  const strict = Boolean(opts.strictAllowlist || opts.untrusted);
+  if (strict && opts.allow.includes("read_url(*)")) {
+    throw new Error("--strict-allowlist and --untrusted forbid WebFetch(*)");
+  }
+  if (strict && opts.allow.includes("execute_url(*)")) {
+    throw new Error("--strict-allowlist and --untrusted forbid execute_url(*)");
+  }
+  if (strict && opts.allow.some((rule) => rule.startsWith("mcp("))) {
+    throw new Error("--strict-allowlist and --untrusted forbid Mcp allow rules");
+  }
+  if (opts.untrusted && opts.allow.some((rule) => !rule.startsWith("read_url(") || rule === "read_url(*)")) {
+    throw new Error("--untrusted permits only specific WebFetch(<host>) allow rules");
+  }
+  checkWriteAllows(opts, root);
   const deny = new Set([...(saved.deny || []), ...opts.deny]);
-  const allow = new Set([...(saved.allow || []), ...opts.allow]);
+  const allow = new Set([...(opts.untrusted ? [] : (saved.allow || [])), ...opts.allow]);
   if (!sandbox) {
     try {
       const { server, tools } = process.env.AGENT_ORCH_FIRECRAWL !== undefined
@@ -158,6 +197,9 @@ export function settings(opts, root, { hookDir = null } = {}) {
     // An inherited allow may authorize a sandbox escape or network access.
     for (const rule of saved.allow || []) {
       if (/^(command|unsandboxed|read_url)\(/.test(rule) && !opts.allow.includes(rule)) allow.delete(rule);
+    }
+    if (strict && !opts.allow.some((rule) => rule.startsWith("read_url("))) {
+      deny.add("read_url(*)");
     }
   }
   return {

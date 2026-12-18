@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR } from "./config.mjs";
+import { expandProtectedPattern, isSecretEnvVar, matchesProtected, validateAllowDomain } from "./sandbox.mjs";
 import { REPO_SECRET_EXTENSIONS, REPO_SECRET_LITERAL_FILES, isSecretFilePath } from "./deny-guard.mjs";
 
 // Network access for one task. Delegated agents get the network by default, as sub-agents inside
@@ -51,6 +52,10 @@ export function relayHasNetworkPatch(relay) {
 
 export function relayHasAutoPatch(relay) {
   return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--auto"'));
+}
+
+export function relayHasHardenedSandbox(relay) {
+  return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--strict-allowlist"'));
 }
 
 // Narrow per-run autoMode.allow exception so the auto-mode classifier does not refuse the
@@ -170,16 +175,44 @@ function writeDirArgs(dirs) {
   return dirs.filter((d) => fs.existsSync(d)).flatMap((d) => ["--allow-write", d]);
 }
 
-function networkRelayArgs(key, relay, readOnly, offline) {
+function networkRelayArgs(key, relay, readOnly, offline, { allowDomains = [], strictAllowlist = false, untrusted = false } = {}) {
+  const strict = Boolean(strictAllowlist || untrusted);
+  const domains = [...new Set(allowDomains)];
   if (offline) {
-    const caches = key === "claude" && !readOnly && relayHasNetworkPatch(relay) ? writeDirArgs(TOOL_WRITE_DIRS) : [];
-    return { network: "off", args: caches, note: null };
+    const caches = key === "claude" && !readOnly && !untrusted && relayHasNetworkPatch(relay) ? writeDirArgs(TOOL_WRITE_DIRS) : [];
+    const extra = key === "claude" && untrusted ? ["--untrusted"] : key === "codex" && untrusted ? ["--untrusted"] : [];
+    return { network: "off", args: [...caches, ...extra], note: null };
   }
   if (key === "codex") {
-    if (readOnly) return { network: "off", args: [], note: "Codex keeps its read-only sandbox offline; for network access without editing the repository, start the task with --no-edit" };
+    if (readOnly) {
+      return {
+        network: "off",
+        args: untrusted ? ["--untrusted"] : [],
+        note: "Codex keeps its read-only sandbox offline; for network access without editing the repository, start the task with --no-edit",
+      };
+    }
+    if (domains.length) {
+      const wildcard = domains.includes("*");
+      const args = [
+        ...(wildcard ? ["--network-access"] : []),
+        ...domains.flatMap((h) => ["--allow-domain", h]),
+        ...(untrusted ? ["--untrusted"] : strict ? ["--strict-allowlist"] : []),
+      ];
+      const note = !wildcard
+        ? "Codex enforces --allow-domain through its experimental network_proxy for shell commands; hosted web_search is disabled in strict/untrusted mode, and user MCP servers are skipped only under --untrusted"
+        : null;
+      return { network: "on", args, note };
+    }
+    if (strict) {
+      return {
+        network: "off",
+        args: untrusted ? ["--untrusted"] : ["--strict-allowlist"],
+        note: null,
+      };
+    }
     return { network: "on", args: ["--network-access"], note: null };
   }
-  if (readOnly) return { network: "off", args: [], note: null }; // Claude's read-only mode has no shell
+  if (readOnly) return { network: "off", args: untrusted ? ["--untrusted"] : [], note: null }; // Claude's read-only mode has no shell
   if (!relayHasNetworkPatch(relay)) {
     const patch = path.join(SKILL_DIR, "references", "claude-delegate-network.patch");
     return { network: "off", args: [], note: `the claude-delegate relay has no --allow-domain option, so this task has no network; re-apply: patch -d ${path.dirname(path.dirname(relay))} -p1 < ${patch}` };
@@ -188,7 +221,33 @@ function networkRelayArgs(key, relay, readOnly, offline) {
     ...GH_WRITE_COMMANDS.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]),
     ...GH_API_WRITE_RULES,
   ];
-  return { network: "on", args: ["--allow-domain", "*", "--allow-go-tls", ...writeDirArgs(TOOL_WRITE_DIRS), ...deny.flatMap((r) => ["--deny", r])], note: null };
+  const denyArgs = deny.flatMap((r) => ["--deny", r]);
+  if (domains.length) {
+    const wildcard = domains.includes("*");
+    return {
+      network: "on",
+      args: [
+        ...domains.flatMap((h) => ["--allow-domain", h]),
+        ...(wildcard && !strict ? ["--allow-go-tls"] : []),
+        ...(untrusted ? ["--untrusted"] : strict ? ["--strict-allowlist"] : []),
+        ...(!untrusted ? writeDirArgs(TOOL_WRITE_DIRS) : []),
+        ...denyArgs,
+      ],
+      note: null,
+    };
+  }
+  if (strict) {
+    return {
+      network: "off",
+      args: [
+        ...(untrusted ? ["--untrusted"] : ["--strict-allowlist"]),
+        ...(!untrusted ? writeDirArgs(TOOL_WRITE_DIRS) : []),
+        ...denyArgs,
+      ],
+      note: null,
+    };
+  }
+  return { network: "on", args: ["--allow-domain", "*", "--allow-go-tls", ...writeDirArgs(TOOL_WRITE_DIRS), ...denyArgs], note: null };
 }
 
 function hasGitMarkerInTree(startDir) {
@@ -271,11 +330,95 @@ function noEditClaudeFileArgs(cd) {
 // `publish`: a write task may commit, push without force, and write to GitHub, unless the user
 // asked to review its work first (start --no-publish). The dangerous commands stay denied either
 // way: force pushes, admin merges, secrets, and creating or deleting repositories.
-function relaySafetyProfile({ key, relay, readOnly, noEdit = false, offline, sandbox, confine = false, publish = true }) {
-  if (readOnly || offline || sandbox) {
-    const net = networkRelayArgs(key, relay, readOnly, offline);
+function directoryRoots(cd) {
+  if (!cd) return [];
+  const roots = [path.resolve(cd)];
+  try { roots.push(fs.realpathSync(cd)); } catch {}
+  return [...new Set(roots.map((p) => p.replaceAll("\\", "/")))];
+}
+
+// Claude per-run deny rules for --protect / plan.protect: deny Edit, Write, and NotebookEdit
+// on both resolved and realpath roots, plus sandbox.filesystem.denyWrite when sandboxed.
+function claudeProtectArgs(cd, protect, { sandboxed = false } = {}) {
+  if (!protect?.length || !cd) return [];
+  const roots = directoryRoots(cd);
+  const args = [];
+  for (const pattern of protect) {
+    for (const root of roots) {
+      const target = `//${root.replace(/^\/+/, "")}/${pattern}`;
+      for (const tool of ["Edit", "Write", "NotebookEdit"]) {
+        args.push("--deny", `${tool}(${target})`);
+      }
+    }
+    if (sandboxed) {
+      const info = expandProtectedPattern(cd, pattern);
+      if (info.kind === "exact") {
+        args.push("--deny-write", path.join(cd, info.rel));
+      } else if (info.kind === "subtree") {
+        args.push("--deny-write", path.join(cd, info.rel));
+      } else if (process.platform === "darwin") {
+        args.push("--deny-write", path.join(cd, pattern));
+      } else {
+        for (const match of info.matches) args.push("--deny-write", path.join(cd, match));
+      }
+    }
+  }
+  return args;
+}
+
+function codexProtectArgs(cd, protect) {
+  if (!protect?.length) return [];
+  const out = [];
+  const seen = new Set();
+  const add = (rel) => {
+    if (!seen.has(rel)) {
+      seen.add(rel);
+      out.push("--protect", rel);
+    }
+  };
+  for (const pattern of protect) {
+    const info = expandProtectedPattern(cd, pattern);
+    if (info.kind === "exact") add(info.rel);
+    else if (info.kind === "subtree") add(`${info.rel}/**`);
+    else for (const match of info.matches) add(match);
+  }
+  return out;
+}
+
+function geminiProtectArgs(cd, protect) {
+  if (!protect?.length || !cd) return [];
+  const roots = directoryRoots(cd);
+  const out = [];
+  const seen = new Set();
+  const add = (rule) => {
+    if (!seen.has(rule)) {
+      seen.add(rule);
+      out.push("--deny", rule);
+    }
+  };
+  for (const pattern of protect) {
+    const info = expandProtectedPattern(cd, pattern);
+    for (const root of roots) {
+      if (info.kind === "exact") add(`Write(${root}/${info.rel})`);
+      else if (info.kind === "subtree") add(`Write(${root}/${info.rel}/**)`);
+      else for (const match of info.matches) add(`Write(${root}/${match})`);
+    }
+  }
+  return out;
+}
+
+function relaySafetyProfile({ key, relay, readOnly, noEdit = false, offline, sandbox, confine = false, publish = true, allowDomains = [], strictAllowlist = false, untrusted = false }) {
+  const effectiveSandbox = Boolean(sandbox || untrusted);
+  if (readOnly || offline || effectiveSandbox) {
+    const net = networkRelayArgs(key, relay, readOnly, offline, { allowDomains, strictAllowlist, untrusted });
     const codexSandbox = key === "codex" && noEdit ? ["--sandbox", "workspace-write"] : [];
-    return { ...net, args: [...codexSandbox, ...net.args, ...(key === "claude" && (confine || (!readOnly && (offline || sandbox))) ? ["--confine"] : [])], sandboxed: !readOnly, httpsGit: key === "claude" && net.network === "on" };
+    const claudeHttps = key === "claude" && net.network === "on" && (!allowDomains.length || allowDomains.includes("*") || allowDomains.includes("github.com"));
+    return {
+      ...net,
+      args: [...codexSandbox, ...net.args, ...(key === "claude" && (confine || untrusted || (!readOnly && (offline || effectiveSandbox))) ? ["--confine"] : [])],
+      sandboxed: !readOnly,
+      httpsGit: claudeHttps,
+    };
   }
   if (key === "codex") return { network: "on", args: ["--sandbox", "danger-full-access"], note: null, sandboxed: false, httpsGit: false };
   if (!fs.readFileSync(relay, "utf8").includes('"--no-sandbox"')) {
@@ -417,13 +560,190 @@ function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishin
   ])];
 }
 
+const PASSTHROUGH_VALUE_FLAGS = new Set([
+  "--sandbox", "--web-search", "--allow-domain", "--allow-write", "--add-dir",
+  "--allow", "--deny", "--stop-hook", "--lane", "--keep-env", "--session",
+  "--model", "--effort", "--timeout", "--max-turns", "--max-budget-usd",
+  "--autocompact", "--auto-allow", "--deny-env", "--deny-write", "--deny-read",
+  "--protect", "--subagent-model", "--subagent-effort",
+]);
+
+function parsePassthroughFlags(passthrough) {
+  const items = [];
+  for (let i = 0; i < passthrough.length; i++) {
+    const raw = String(passthrough[i] ?? "");
+    if (!raw.startsWith("-")) continue;
+    const eq = raw.indexOf("=");
+    if (eq > 0) {
+      items.push({ flag: raw.slice(0, eq), value: raw.slice(eq + 1) });
+    } else if (PASSTHROUGH_VALUE_FLAGS.has(raw)) {
+      items.push({ flag: raw, value: passthrough[i + 1] !== undefined ? String(passthrough[++i]) : null });
+    } else {
+      items.push({ flag: raw, value: null });
+    }
+  }
+  return items;
+}
+
+// Antigravity Write rules grant a literal path and its descendants. Check both
+// directions: granting a parent directory grants the protected file too.
+function geminiWriteConflict(rule, cd, noEdit, protect) {
+  const target = /^Write\((.+)\)$/.exec(rule)?.[1];
+  if (!target) return false;
+  const checkout = inspectGitCheckout(cd);
+  if (!checkout.ok) return true;
+  if (["*", "**", "**/*"].includes(target)) return Boolean((noEdit && checkout.roots.length) || protect.length);
+  const file = path.resolve(cd, target.replace(/^~\//, HOME + "/").replace(/\/\*\*(?:\/\*)?$/, "/"));
+  // Resolve symlinked parents even for output that has not been created yet.
+  let parent = file;
+  while (!fs.existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+  for (const base of directoryRoots(parent)) {
+    const resolved = path.resolve(base, path.relative(parent, file));
+    if (noEdit && checkout.roots.some((root) => containsPath(root, resolved) || containsPath(resolved, root))) return true;
+    if (!protect.length) continue;
+    for (const root of new Set([...directoryRoots(cd), ...checkout.roots])) {
+      if (containsPath(resolved, root)) return true;
+      if (!containsPath(root, resolved)) continue;
+      const rel = path.relative(root, resolved).replaceAll("\\", "/");
+      if (matchesProtected(rel, protect)) return true;
+      // A literal file has no descendants. A directory grant can cover future
+      // matches: test the path against every directory prefix of the glob.
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) continue;
+      for (const pattern of protect) {
+        const parts = pattern.split("/");
+        while (parts.length > 1) {
+          parts.pop();
+          if (matchesProtected(rel, [parts.join("/")])) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function containsPath(root, file) {
+  const rel = path.relative(root, file);
+  return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
+function passthroughConflict({
+  key, cd, offline, confine, readOnly, noEdit, publish, effectiveSandbox, untrusted,
+  strictAllowlist, allowDomains, protect, effectiveScrubEnv, verifyOnStop, passthrough,
+}) {
+  if (!Array.isArray(passthrough) || !passthrough.length) return null;
+  const items = parsePassthroughFlags(passthrough);
+  const has = (name) => items.some((x) => x.flag === name);
+  const values = (name) => items.filter((x) => x.flag === name).map((x) => x.value);
+
+  if (effectiveSandbox || offline) {
+    if (has("--no-sandbox")) return "cannot pass --no-sandbox through -- when --sandbox, --offline, or --untrusted is active";
+    if (has("--dangerously-skip-permissions") || has("--dangerously-bypass-approvals-and-sandbox")) {
+      return "cannot pass permission or sandbox bypass flags through -- when --sandbox, --offline, or --untrusted is active";
+    }
+    if (has("--stop-hook")) return "cannot pass --stop-hook through -- when --sandbox, --offline, or --untrusted is active (Stop hooks run outside the sandbox)";
+    if (key === "codex") {
+      const expected = readOnly ? "read-only" : "workspace-write";
+      const bad = values("--sandbox").find((v) => v !== expected);
+      if (bad !== undefined) return `cannot pass --sandbox ${bad || "(missing)"} through -- when ${readOnly ? "--read-only" : "--sandbox, --offline, or --untrusted"} is active`;
+    }
+  }
+  if (readOnly) {
+    if (has("--no-sandbox") || has("--dangerously-skip-permissions") || has("--dangerously-bypass-approvals-and-sandbox")) {
+      return "cannot pass sandbox or permission bypass flags through -- with --read-only";
+    }
+    if (has("--stop-hook")) return "cannot pass --stop-hook through -- with --read-only";
+    if (key === "codex" && values("--sandbox").some((v) => v !== "read-only")) {
+      return "cannot override --read-only with --sandbox through --";
+    }
+  }
+  if ((!publish || untrusted || effectiveSandbox || offline || readOnly || noEdit) && has("--allow-publish")) {
+    return "cannot pass --allow-publish through -- when publishing is denied (--no-publish, --sandbox, --offline, --untrusted, --read-only, or --no-edit)";
+  }
+  if ((effectiveSandbox || offline || readOnly) && has("--allow-domain")) {
+    return "pass --allow-domain before -- rather than as a relay passthrough option";
+  }
+  const netRestricted = Boolean(offline || strictAllowlist || untrusted || (allowDomains.length && !allowDomains.includes("*")));
+  if (netRestricted) {
+    if (has("--allow-go-tls")) return "cannot pass --allow-go-tls through -- when network access is offline or domain-restricted";
+    if (has("--network-access")) return "cannot pass --network-access through -- when network access is offline or domain-restricted";
+    const badSearch = values("--web-search").find((v) => v !== "disabled");
+    if (badSearch !== undefined) return `cannot pass --web-search ${badSearch || "(missing)"} through -- when network access is offline, strict-allowlist, untrusted, or domain-restricted`;
+  }
+  if (key === "gemini") {
+    const allowVals = values("--allow");
+    if ((strictAllowlist || untrusted || allowDomains.length) && allowVals.length) {
+      return "cannot pass --allow through -- on gemini when --untrusted, --strict-allowlist, or --allow-domain is active; use --allow-domain before --";
+    }
+    if (effectiveSandbox && allowVals.some((v) => /^(?:execute_url|Mcp|Shell)\(/i.test(v || "") || v === "WebFetch(*)")) {
+      return "cannot pass unrestricted --allow rules through -- on a sandboxed gemini task";
+    }
+    if ((readOnly || noEdit || protect.length) && allowVals.some((v) =>
+      readOnly ? /^Write\(/i.test(v || "") : geminiWriteConflict(v, cd, noEdit, protect))) {
+      return "cannot pass Write(...) --allow rules through -- when writes are restricted";
+    }
+  }
+  if ((untrusted || readOnly || noEdit || confine || protect.length) && (has("--allow-write") || has("--add-dir"))) {
+    return "cannot pass --allow-write or --add-dir through -- when writes are restricted (--untrusted, --read-only, --no-edit, --confine, or --protect)";
+  }
+  if (untrusted && has("--keep-env")) {
+    return "cannot pass --keep-env through -- when --untrusted is active";
+  }
+  if (effectiveScrubEnv && values("--keep-env").some((name) => name && isSecretEnvVar(name))) {
+    return "cannot pass secret-looking variables via --keep-env when environment scrubbing is active";
+  }
+  if ((effectiveSandbox || offline || untrusted || strictAllowlist || readOnly || noEdit || !publish || protect.length) && has("--lane")) {
+    return "cannot pass --lane through -- when task restrictions (--sandbox, --offline, --untrusted, --no-publish, --read-only, --no-edit, or --protect) are active";
+  }
+  if (verifyOnStop !== null && has("--stop-hook")) {
+    return "cannot pass --stop-hook through -- when --verify-on-stop is set";
+  }
+  return null;
+}
+
 // What start refuses for an agent before it builds the relay's arguments, or null. `passthrough` is
 // the words after `--`: start sets Antigravity's sandbox mode itself and records it, so a gemini task's
 // own --sandbox there would run a mode other than the recorded one.
-export function unsupportedMode({ key, offline, confine, auto = false, readOnly = false, noEdit = false, noPublish = false, sandbox = false, allowMerge = false, relay = null, passthrough = [] }) {
-  if (allowMerge && (readOnly || noEdit || noPublish || sandbox || offline)) {
+export function unsupportedMode({
+  key, offline, confine, auto = false, readOnly = false, noEdit = false, noPublish = false, allowMerge = false,
+  sandbox = false, untrusted = false, strictAllowlist = false, allowDomains = [], protect = [],
+  scrubEnv = false, noScrubEnv = false, effectiveScrubEnv = Boolean(scrubEnv || (!noScrubEnv && (sandbox || offline || untrusted))),
+  verifyOnStop = null, cd = process.cwd(), relay = null, passthrough = [],
+}) {
+  if (scrubEnv && noScrubEnv) return "cannot combine --scrub-env and --no-scrub-env";
+  if (untrusted && noScrubEnv) return "cannot combine --untrusted and --no-scrub-env: --untrusted requires environment scrubbing";
+  const effectiveSandbox = Boolean(sandbox || untrusted);
+  if (allowMerge && (readOnly || noEdit || noPublish || effectiveSandbox || offline)) {
     return "--allow-merge applies to unsandboxed write tasks that may publish (cannot combine with --read-only, --no-edit, --no-publish, --sandbox, or --offline)";
   }
+  if (allowDomains.length) {
+    if (!effectiveSandbox) return "--allow-domain requires --sandbox or --untrusted";
+    if (offline) return "cannot combine --allow-domain and --offline";
+    if (readOnly && key !== "gemini") return `--allow-domain cannot be combined with --read-only on ${key}`;
+    for (const host of allowDomains) {
+      const checked = validateAllowDomain(host, { strict: Boolean(strictAllowlist || untrusted) });
+      if (!checked.ok) return checked.error;
+    }
+  }
+  if (strictAllowlist) {
+    if (!effectiveSandbox) return "--strict-allowlist requires --sandbox or --untrusted";
+    if (offline) return "cannot combine --strict-allowlist and --offline";
+    if (readOnly && key !== "gemini") return `--strict-allowlist cannot be combined with --read-only on ${key}`;
+  }
+  if (verifyOnStop !== null) {
+    if (!String(verifyOnStop).trim()) return "--verify-on-stop requires a non-empty command";
+    if (readOnly) return "cannot combine --verify-on-stop and --read-only";
+    if (key === "codex" && !effectiveSandbox && !offline) {
+      return "--verify-on-stop is not supported for codex: codex exec requires --dangerously-bypass-hook-trust to run unapproved inline hooks, which would also bypass trust for repository hooks; use --agent claude for --verify-on-stop or run checks after the turn";
+    }
+    if (key === "gemini" && !effectiveSandbox && !offline) {
+      return "--verify-on-stop is not supported for gemini: agy ignores hooks in --settings and orch.mjs never modifies ~/.gemini or workspace .agents/hooks.json";
+    }
+  }
+  const conflict = passthroughConflict({
+    key, cd, offline, confine, readOnly, noEdit, publish: !noPublish, effectiveSandbox, untrusted,
+    strictAllowlist, allowDomains, protect, effectiveScrubEnv, verifyOnStop, passthrough,
+  });
+  if (conflict) return conflict;
   if (auto) {
     if (key !== "claude") return `--auto applies to Claude tasks only (not ${key})`;
     if (readOnly) return "cannot combine --auto and --read-only: read-only Claude tasks stay in plan mode";
@@ -433,6 +753,9 @@ export function unsupportedMode({ key, offline, confine, auto = false, readOnly 
     if (relay && !relayHasAutoPatch(relay)) {
       return "the installed claude-delegate relay has no --auto option; update claude-delegate to use --auto";
     }
+  }
+  if (key === "claude" && relay && (strictAllowlist || untrusted || (verifyOnStop && !effectiveSandbox && !offline)) && !relayHasHardenedSandbox(relay)) {
+    return "the installed claude-delegate relay lacks hardened sandbox/hook options (--strict-allowlist, --untrusted, --stop-hook); update claude-delegate";
   }
   if (key !== "gemini") return null;
   if (offline) return "--offline is not supported for gemini: Antigravity only sandboxes terminal commands. Use --agent claude or codex for an offline task";
@@ -446,9 +769,14 @@ export function unsupportedMode({ key, offline, confine, auto = false, readOnly 
 // The Antigravity relay translates Shell, Read and Write rules for agy. Read-only still
 // allows shell commands, so it can also request the terminal sandbox. Sandboxed tasks
 // cannot publish. --no-edit denies checkout writes through file tools and runs the tripwire.
-function geminiSafety({ cd, repo = null, readOnly, noEdit = false, sandbox, publish = true, allowMerge = false, denyEnv = false, env = process.env }) {
-  const publishing = !readOnly && !noEdit && !sandbox && publish;
-  const fullNoPublish = readOnly || sandbox || !publish;
+function geminiSafety({
+  cd, repo = null, readOnly, noEdit = false, sandbox, untrusted = false, strictAllowlist = false,
+  allowDomains = [], protect = [], publish = true, allowMerge = false, denyEnv = false, env = process.env,
+}) {
+  const effectiveSandbox = Boolean(sandbox || untrusted);
+  const strict = Boolean(strictAllowlist || untrusted);
+  const publishing = !readOnly && !noEdit && !effectiveSandbox && publish;
+  const fullNoPublish = readOnly || effectiveSandbox || !publish;
   const shell = [
     ...shellDenyRules(publishing, { noEdit, fullNoPublish, allowMerge, gemini: true }).map((rule) => rule.replace(/^Bash\(/, "Shell(")),
     ...(publishing ? [] : GIT_PUBLISH_DENY.map((c) => `Shell(${c})`)),
@@ -458,12 +786,23 @@ function geminiSafety({ cd, repo = null, readOnly, noEdit = false, sandbox, publ
     ...(noEdit ? gitCheckoutRoots(cd).map((p) => `Write(${p}/**)`) : []),
     ...(denyEnv ? geminiSecretFileRules(cd, repo) : []),
   ];
-  const mode = sandbox ? ["--sandbox", "enabled"] : readOnly ? [] : ["--sandbox", "disabled"];
+  const mode = effectiveSandbox ? ["--sandbox", "enabled"] : readOnly ? [] : ["--sandbox", "disabled"];
+  const strictArgs = untrusted ? ["--untrusted"] : strict ? ["--strict-allowlist"] : [];
+  const domains = [...new Set(allowDomains)];
+  const allowArgs = effectiveSandbox ? domains.flatMap((host) => ["--allow", `WebFetch(${host})`]) : [];
+  const protectArgs = geminiProtectArgs(cd, protect);
+  const notes = [];
+  if (untrusted) {
+    notes.push("Antigravity --settings drops inherited user allow rules and enforces terminal sandboxing, but cannot disable workspace .agents/hooks.json or saved Project/Shared rules");
+  }
+  if (effectiveSandbox && domains.some((h) => h.startsWith("*."))) {
+    notes.push("Antigravity read_url rules match both the base domain and its subdomains");
+  }
   return {
-    network: sandbox ? "off" : "on",
-    args: [...mode, ...[...files, ...shell].flatMap((rule) => ["--deny", rule])],
-    note: null,
-    sandboxed: Boolean(sandbox),
+    network: effectiveSandbox ? (domains.length ? "on" : "off") : "on",
+    args: [...mode, ...strictArgs, ...allowArgs, ...[...files, ...shell].flatMap((rule) => ["--deny", rule]), ...protectArgs],
+    note: notes.length ? notes.join("; ") : null,
+    sandboxed: effectiveSandbox,
     httpsGit: false,
   };
 }
@@ -471,9 +810,15 @@ function geminiSafety({ cd, repo = null, readOnly, noEdit = false, sandbox, publ
 export function relaySafetyArgs(options) {
   if (options.key === "gemini") return geminiSafety(options);
   const profile = relaySafetyProfile(options);
-  if (options.key !== "claude") return profile;
+  if (options.key === "codex") {
+    const effectiveSandbox = Boolean(options.sandbox || options.offline || options.untrusted);
+    const credDenyArgs = effectiveSandbox ? credentialFiles(options.env).flatMap((p) => ["--deny-read", p]) : [];
+    const scrubArgs = options.scrubEnv ? ["--scrub-env"] : [];
+    const protectArgs = codexProtectArgs(options.cd, options.protect);
+    return { ...profile, args: [...profile.args, ...credDenyArgs, ...scrubArgs, ...protectArgs] };
+  }
   const publishing = profile.args.includes("--allow-publish");
-  const fullNoPublish = Boolean(options.readOnly || options.sandbox || options.offline || options.publish === false || profile.sandboxed);
+  const fullNoPublish = Boolean(options.readOnly || options.sandbox || options.offline || options.untrusted || options.publish === false || profile.sandboxed);
   const rules = shellDenyRules(publishing, { noEdit: Boolean(options.noEdit), fullNoPublish, allowMerge: Boolean(options.allowMerge) });
   const existingRules = new Set(profile.args.filter((_, i) => profile.args[i - 1] === "--deny"));
   const extraRules = rules.filter((rule) => !existingRules.has(rule));
@@ -482,5 +827,15 @@ export function relaySafetyArgs(options) {
   const autoArgs = options.auto && !options.readOnly
     ? ["--auto", "--auto-allow", autoAllowRule({ canDelegate: Boolean(options.canDelegate) })]
     : [];
-  return { ...profile, args: [...profile.args, ...autoArgs, ...credentialRelayArgs(options.env), ...noEditFiles, ...secretFiles, ...extraRules.flatMap((r) => ["--deny", r])] };
+  const denyEnvArgs = profile.sandboxed && !options.readOnly && options.scrubEnv && options.subprocessDeny?.length && relayHasHardenedSandbox(options.relay)
+    ? options.subprocessDeny.flatMap((name) => ["--deny-env", name])
+    : [];
+  const protectArgs = claudeProtectArgs(options.cd, options.protect, {
+    sandboxed: Boolean(profile.sandboxed && !options.readOnly && relayHasHardenedSandbox(options.relay)),
+  });
+  const stopArgs = options.stopHook ? ["--stop-hook", options.stopHook] : [];
+  return {
+    ...profile,
+    args: [...profile.args, ...autoArgs, ...denyEnvArgs, ...credentialRelayArgs(options.env), ...noEditFiles, ...secretFiles, ...protectArgs, ...extraRules.flatMap((r) => ["--deny", r]), ...stopArgs],
+  };
 }

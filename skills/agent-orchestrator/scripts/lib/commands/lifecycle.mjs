@@ -5,7 +5,7 @@ import { collectWorktrees, collectionText } from "../worktree-gc.mjs";
 
 import { reclaimTask } from "../reclaim.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { computeEvidence, evidenceWarning } from "../report.mjs";
+import { computeEvidence, evidenceWarning, scopeViolations } from "../report.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { CACHE_PATH, CLI_PATH, MAX_NEST_DEPTH, QUIET_AFTER_MS, nodeBin, parallelAt } from "../config.mjs";
@@ -22,6 +22,7 @@ import { reviveParked } from "../park.mjs";
 import { taskAttention } from "../escalate.mjs";
 import { inboxWake } from "../inbox.mjs";
 import { admissionReason, admissionKinds, admissionSettingsError, machineStatus } from "../admission.mjs";
+import { committedDiffFiles, protectedViolations } from "../sandbox.mjs";
 import { StartRefused, startTask } from "./start.mjs";
 
 const CLI = `node ${CLI_PATH}`;
@@ -197,11 +198,22 @@ function prepare(run, entry, dryRun) {
         }
       }
       const from = startPoint(run, entry);
-      if (dryRun) return { cd: null, where: `in a new worktree from ${from.label}` };
-      const r = spawnSync(nodeBin(), [CLI_PATH, "worktree", run.dir, entry.id, "--from", from.sha], { encoding: "utf8" });
+      if (dryRun) {
+        return {
+          cd: null,
+          where: `in a new worktree from ${from.label}${entry.untrusted ? " (worktree recipe setup skipped: untrusted task)" : ""}`,
+        };
+      }
+      const wtArgs = [CLI_PATH, "worktree", run.dir, entry.id, "--from", from.sha, ...(entry.untrusted ? ["--no-prep"] : [])];
+      const r = spawnSync(nodeBin(), wtArgs, { encoding: "utf8" });
       if (r.status !== 0) throw new StartRefused(`worktree: ${(r.stderr || r.stdout).replace(/^orch: /, "").trim()}`);
       const wt = loadTask(run, entry.id).worktree;
-      how = { cd: wt.path, where: `in worktree ${wt.path} (branch ${wt.branch}, from ${from.label})`, worktree: wt };
+      how = {
+        cd: wt.path,
+        where: `in worktree ${wt.path} (branch ${wt.branch}, from ${from.label}${entry.untrusted ? "; worktree recipe setup skipped: untrusted task" : ""})`,
+        worktree: wt,
+        prepSkipped: Boolean(entry.untrusted),
+      };
     }
   }
   const lacking = lackingWork(run, entry, how.cd);
@@ -321,6 +333,15 @@ function dispatchWave(args, until = null) {
           ...(entry.scores ? { scope: entry.scores.scope, knowledge: entry.scores.knowledge, ambiguity: entry.scores.ambiguity } : {}),
           ...(entry.persistent ? { persistent: true } : {}),
           ...(entry.auto === true ? { auto: true } : entry.auto === false ? { "no-auto": true } : {}),
+          ...(entry.sandbox ? { sandbox: true } : {}),
+          ...(entry.untrusted ? { untrusted: true } : {}),
+          ...(entry.strictAllowlist ? { "strict-allowlist": true } : {}),
+          ...(entry.scrubEnv === true ? { "scrub-env": true } : entry.scrubEnv === false ? { "no-scrub-env": true } : {}),
+          ...(Array.isArray(entry.allowDomains) && entry.allowDomains.length ? { "allow-domain": entry.allowDomains } : {}),
+          ...(Array.isArray(plan.protect) || Array.isArray(entry.protect)
+            ? { protect: [...(plan.protect || []), ...(entry.protect || [])] }
+            : {}),
+          ...(entry.verifyOnStop ? { "verify-on-stop": entry.verifyOnStop } : {}),
           ...(entry.allowMerge ? { "allow-merge": true } : {}),
           why: entry.why,
           brief: briefPath(run.dir, entry.brief),
@@ -333,9 +354,10 @@ function dispatchWave(args, until = null) {
         },
         { plan: entry },
       );
-      started.push({ id: entry.id, pid: task.pid, cd: task.cd, branch: task.worktree?.branch || null, ...(warnings.length ? { warnings } : {}) });
+      started.push({ id: entry.id, pid: task.pid, cd: task.cd, branch: task.worktree?.branch || null, ...(how.prepSkipped ? { prepSkipped: "untrusted task" } : {}), ...(warnings.length ? { warnings } : {}) });
       reserved.push(entry);
-      lines.push(text.split("\n").filter((l) => !l.startsWith("next:")).join("\n"));
+      const startText = text.split("\n").filter((l) => !l.startsWith("next:")).join("\n");
+      lines.push(how.prepSkipped ? `${startText}\nnote: worktree recipe setup skipped for ${entry.id} (untrusted task)` : startText);
     } catch (error) {
       if (!(error instanceof StartRefused)) throw error;
       if (error.code === 7) {
@@ -574,12 +596,25 @@ export function cmdAccept(args) {
   const lastNonClean = attemptRounds.findLastIndex((r) => r.verdict && r.verdict !== "clean");
   const peerCleanVerdict = cleanVerdict && attemptRounds.slice(lastNonClean + 1).some((r) => r.verdict === "clean" && isOtherAgent(r.reviewer));
   const empty = !nonEditing && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
-  const violations = row.scopeViolations || [];
+  const base = task.worktree?.from || run.baseCommit;
+  const diff = !nonEditing && commit && base && (task.protect?.length || (writeTask && task.plan?.owns))
+    ? committedDiffFiles(cwd, base, commit) : null;
+  if (diff && !diff.ok && !unverifiedReason) die(`cannot accept ${id}: could not check changes from ${base} to ${commit}`);
+  const protViolations = !nonEditing ? protectedViolations(run, task, row, row.report, diff?.files) : [];
+  if (protViolations.length) warnings.push(`task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}`);
+  const nonProtectedViolations = scopeViolations(run, task, row, row.report, diff?.files)
+    .filter((file) => !protViolations.includes(file));
+  if (!nonEditing && !writeTask && protViolations.length && !unverifiedReason) {
+    die(`cannot accept ${id}: task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}\nRevert the protected path edits or use --unverified "<reason>" to accept anyway.`);
+  }
   if (!nonEditing && !writeTask && failed && !unverifiedReason) {
     die(`cannot accept ${id}: a passing check matched a failed run.${warnings.length ? `\n  ${warnings.join("\n  ")}` : ""}\nUse --unverified "<reason>" to accept anyway.`);
   }
   if (writeTask && !unverifiedReason) {
     const blockers = [];
+    if (protViolations.length) {
+      blockers.push(`task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}; revert the protected path edits`);
+    }
     if (failed) {
       blockers.push(`a passing check matched a failed run${warnings.length ? `:\n    ${warnings.join("\n    ")}` : ""}; fix and rerun checks (resume or \`${CLI} rework ${run.id} ${id}\`)`);
     } else if (!row.report) {
@@ -604,12 +639,12 @@ export function cmdAccept(args) {
         blockers.push(`no other agent's clean review for attempt ${attempt}; run \`${CLI} review ${run.id} ${id}\` (or \`${CLI} verdict ${run.id} ${id} clean --reviewer <review-task>\`)`);
       }
     }
-    if (violations.length && !allowScopeReason) {
-      blockers.push(`unexplained scope violations (${violations.join(", ")}); drop them with \`${CLI} rework ${run.id} ${id}\` or pass --allow-scope "<reason>"`);
+    if (nonProtectedViolations.length && !allowScopeReason) {
+      blockers.push(`unexplained scope violations (${nonProtectedViolations.join(", ")}); drop them with \`${CLI} rework ${run.id} ${id}\` or pass --allow-scope "<reason>"`);
     }
     if (blockers.length) {
       const body = blockers.length === 1 ? ` ${blockers[0]}` : `\n  - ${blockers.join("\n  - ")}`;
-      const scopeOnly = blockers.length === 1 && violations.length && !allowScopeReason;
+      const scopeOnly = blockers.length === 1 && nonProtectedViolations.length && !allowScopeReason && !protViolations.length;
       const hint = scopeOnly
         ? `\nUse --allow-scope "<reason>" to explain the scope violations, or --unverified "<reason>" to accept anyway.`
         : `\nUse --unverified "<reason>" to accept anyway.`;
@@ -638,7 +673,7 @@ export function cmdAccept(args) {
   if (!row.reported) reclaimTask(run, task);
   emit(
     args,
-    { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedTurn: liveTurn, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, otherAgentReviewed, peerCleanVerdict, unverifiedReason, allowScopeReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone },
+    { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedTurn: liveTurn, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, otherAgentReviewed, peerCleanVerdict, unverifiedReason, allowScopeReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone, ...(protViolations.length ? { protectedViolations: protViolations } : {}) },
     `accepted ${id}${commit ? ` at ${short(commit)}` : ""} (attempt ${attempt}${row.reported ? `, turn ${liveTurn}` : ""})${empty ? `\nnote: ${task.worktree.branch} has no commits beyond where it started, so integrating it changes nothing` : ""}` +
       `${unverifiedReason ? `\nunverified: ${unverifiedReason}` : ""}` +
       `${allowScopeReason ? `\nscope allowed: ${allowScopeReason}` : ""}` +

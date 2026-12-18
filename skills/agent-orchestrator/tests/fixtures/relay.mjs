@@ -3,7 +3,7 @@
 // stream-json shape with no cost, puts the session id and usage in result.json, and, like the real
 // antigravity-delegate relay, exits 2 on a flag outside its contract (after writing invocation.json).
 // These literal capability markers match the real Claude relay's source checks:
-// "--allow-domain" "--allow-publish" "--no-sandbox" "--auto"
+// "--allow-domain" "--allow-publish" "--no-sandbox" "--auto" "--strict-allowlist" "--untrusted" "--stop-hook" "--deny-env" "--deny-write" "--scrub-env"
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -36,6 +36,7 @@ fs.writeFileSync(path.join(out, 'invocation.json'), JSON.stringify({
   maxTier: process.env.AGENT_ORCH_MAX_TIER ?? null,
   maxEffort: process.env.AGENT_ORCH_MAX_EFFORT ?? null,
   effortEnv: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? null,
+  envKeys: Object.keys(process.env),
   allowMerge: process.env.AGENT_ORCH_ALLOW_MERGE ?? null,
   denyEnv: process.env.AGENT_ORCH_DENY_ENV ?? null,
 }));
@@ -43,7 +44,7 @@ if (gemini) {
   const VALUE_FLAGS = new Set(['--brief', '--cd', '--out-dir', '--model', '--effort', '--sandbox', '--deny', '--allow', '--session', '--timeout']);
   for (let i = 0; i < argv.length; i++) {
     if (VALUE_FLAGS.has(argv[i])) { i++; continue; }
-    if (argv[i] === '--read-only' || argv[i] === '--no-edit') continue;
+    if (['--read-only', '--no-edit', '--strict-allowlist', '--untrusted'].includes(argv[i])) continue;
     process.stderr.write(`antigravity-delegate: unknown argument ${argv[i]}\n`);
     process.exit(2);
   }

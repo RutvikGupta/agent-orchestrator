@@ -93,12 +93,21 @@ test('a sandboxed Codex task with the network on resumes with its sandbox named,
   const f = await fixture(t);
   f.env.FAKE_RELAY_CONFIG = JSON.stringify({ hold: true, finalMessage: 'Done.' });
   const run = await f.newRun();
-  const boxed = await f.start(run, 'boxed', { agent: 'codex', config: { hold: true, finalMessage: PARKED('the deploy') }, flags: ['--sandbox'] });
+  const boxed = await f.start(run, 'boxed', { agent: 'codex', config: { hold: true, finalMessage: PARKED('the child task') }, flags: ['--sandbox'] });
   await f.ready(boxed);
   const first = readJson(path.join(boxed.outDir, 'invocation.json')).argv;
   assert.ok(first.includes('--network-access') && !first.includes('--sandbox'), first.join(' '));
-  await f.command(['park-until', '--', 'true'], { env: inTask(run, 'boxed') });
+  // Sandboxed tasks cannot schedule external wake commands on the host; wake via a child task instead.
+  const env = inTask(run, 'boxed');
+  const refused = await f.command(['park-until', '--', 'true'], { code: 2, env });
+  assert.match(refused.stderr, /sandboxed or untrusted/);
+  const nested = await f.newRun('nested', env);
+  const child = await f.start(nested, 'child', { agent: 'codex', config: { hold: true, finalMessage: 'Child done.' }, flags: ['--read-only'], env });
+  await f.ready(child);
   f.release(boxed);
+  await eventually(() => (readQuiet(path.join(boxed.outDir, 'result.json'))?.status === 'completed' ? true : null), 'boxed did not finish attempt 1', SLOW);
+  f.release(child);
+  await f.finished(nested, 'child');
   const second = await attempt(f, run, 'boxed', 2);
   await f.ready(second);
   const argv = readJson(path.join(second.outDir, 'invocation.json')).argv;

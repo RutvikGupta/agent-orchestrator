@@ -76,6 +76,7 @@ function reportText(row) {
       if (warning) lines.push(`  WARNING: ${warning}`);
     }
   }
+  if (row.protectedViolations?.length) lines.push(`  protected path violations (scope violation):${row.protectedViolations.map((file) => `\n    ${file}`).join("")}`);
   if (row.scopeViolations.length) lines.push(`  scope violations:${row.scopeViolations.map((file) => `\n    ${file}`).join("")}`);
   return lines.join("\n");
 }
@@ -179,6 +180,7 @@ export function cmdResult(args) {
     d.compactWindow ? `compact window: ${d.compactWindow.value ? `${d.compactWindow.value} tokens (${d.compactWindow.from === "default" ? "the default of AGENT_ORCH_CLAUDE_COMPACT_WINDOW" : `from ${d.compactWindow.from}`})` : `Claude Code's default (${d.compactWindow.from})`}` : null,
     d.limitHit ? `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")` : null,
     d.decisions ? `NEEDS DECISION: decide what the user's request covers and ${d.legacyGemini ? "start a fresh task" : "resume this session"} with the answer; ask the user only about scope, security posture, or cost${d.decisions.map((q) => `\n  - ${q}`).join("")}` : null,
+    task.verifyOnStopSkipped ? `verify-on-stop: ${task.verifyOnStopSkipped}` : null,
     refusalBlock(d),
     Array.isArray(r?.touchedFiles) ? `touched (${r.touchedFiles.length}):${r.touchedFiles.map((f) => `\n  ${f}`).join("")}` : null,
     r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; the ${task.noEdit ? "no-edit" : "read-only"} run changed files` : null,
