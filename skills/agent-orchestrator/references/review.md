@@ -25,8 +25,8 @@ $ORCH accept <run> <task-id> --note "<why>"   # the review found none
   `rework` if it found defects and `accept` if clean.
 - **One review round is the default.** After `rework` finishes, read its `result` and verify the fix
   and gates via a command task (`$ORCH start ... --agent command`); start a second `review` only
-  when the fix is large (>~50 changed lines) or touches a new risk (and never a third), otherwise go
-  to `accept`.
+  when the fix is large (>~50 changed lines) or touches a new risk (further rounds require
+  `--force-round`; see "Review with the other model"), otherwise go to `accept`.
 
 ## Read the result
 
@@ -84,7 +84,7 @@ write task's peer-review note on `accept`. `review` records its own reviewer's r
 ## Review with the other model
 
 ```bash
-$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--no-edit] [--timeout <dur>]
+$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--whole] [--force-round] [--no-edit] [--timeout <dur>]
 ```
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
@@ -95,6 +95,18 @@ with `result <run> <review-task>` (the reviewer id `review` or `wait` returned, 
 `review-<task-id>` or `review-<task-id>-2`), and check its findings against the brief and report
 before you act on them.
 
+- **Risky paths.** The first CODEOWNERS file in `.github/`, the root or `docs/` on the default
+  branch supplies owners. The last matching rule wins. Catch-all rules such as `*` and `/**`
+  supply owners but do not trigger a full review. Your repository recipe can also list
+  `"riskyPaths": ["checks/**", "src/**/auth.js"]`. A match on either side of a rename or any
+  other changed path selects a full review at `complex`, overriding `--tier`. The brief and
+  the author's `result` list the paths and owners. Use `--fast` to override this once.
+- **Second check.** Full reviews validate findings by default. Use `--validate` on a fast pass
+  or `--no-validate` to opt out. For structured findings, `result` or `status` starts a fresh
+  `standard` session, preferring a third provider. Prose-only findings go straight to rework.
+  Wait for the validation task when present, then read the author's
+  `result`. Only confirmed findings go to `rework`. The same round keeps the others under
+  “Not confirmed” with evidence. An incomplete check blocks rework until you resume the validator.
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
 - **Fast pass by default.** Without `--full`, `review` runs a fast pass before a human reviews:
@@ -106,7 +118,15 @@ before you act on them.
 - **`--full`** keeps the thorough brief (no defect cap, no default timeout, full checklist, and the
   user's review method file when it exists), for a risky change or when the user asks. `--timeout`
   overrides the time limit in either mode.
-- **Brief.** The author's brief, the diff of all the author's work since it started (commits,
+- **Re-review.** After `rework`, both modes review only changes since the commit the reviewer saw.
+  Use `--whole` for the original scope. If that commit is unknown or no longer an ancestor,
+  the review covers the whole change. Only completed reviews with a verdict count toward the
+  limit. After two such rounds, accept the work, ask the user, or
+  escalate with `--full --force-round`. Any extra round requires `--force-round`.
+- **Repository rules.** Both modes include `REVIEW.md` from the remote default branch when present
+  (`origin`, or the sole remote). One fetch of remote HEAD has a five-second timeout and leaves
+  tracking refs alone. If it fails, the brief identifies the cached or local default ref used.
+- **Brief.** The author's brief, the diff since the starting or last reviewed commit (commits,
   uncommitted changes and new files), then the author's final report, which the reviewer must check
   and not trust. It also gets the repository's testing skills and lessons, and the report to
   write: only defects it reproduced or can show from the code, each with its file and line,
@@ -286,7 +306,8 @@ Run the review once per pull request:
 3. **Validate, fix, and re-review only if large/risky.** Check each defect against the brief and
    report ("Check it"); drop one only with a stated reason. `$ORCH rework <run> <task>` sends only
    defects (not "For the human reviewer" notes) to the author. Verify the failing input passes via a
-   command task, and run a delta re-review only under the round-2 rule above (never a third).
+   command task, and run a delta re-review only under the round-2 rule above (extra rounds require
+   `--force-round`).
 4. **Pass notes to the human reviewer.** Paste the "For the human reviewer" notes from `$ORCH
    result <run> <task>` into the PR description unfixed without holding the PR for them.
 5. **Full gates before merge.** Before merging any branch into the base, run the repository's full

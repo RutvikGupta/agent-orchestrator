@@ -46,31 +46,11 @@ requirements or the surrounding code. Leave out style preferences, and say when 
 
 ## Gates
 
-Run only permitted focused tests that take a few minutes at most. The full suite is the orchestrator's command task unless this brief assigns you that command task.
-
 <fill in: commands you may run to confirm a finding, such as a focused regression test, or "none" for a read-only Claude reviewer, which has no shell>
 
 ## Report contract
 
-Use at most about 25 lines before the `orch-result` block; that block is not counted. Give one
-line per changed file, the gate results, the decisions you took, and what is unresolved. Put long
-evidence (logs, tables, reproductions) in a file outside the repository, for example under
-`$TMPDIR`, and give its path.
-
-End with a final message that lists each defect, most severe first: the file and line, what is
-wrong, how to reproduce it or why it fails, and a suggested fix. Say plainly when you found none.
-Then list the commands you ran, and what you could not check.
-
-Finish the message with this block, filled in:
-
-```orch-result
-{"outcome": "done | partial | blocked",
- "changed": [],
- "checks": [{"cmd": "...", "result": "pass | fail | not-run", "note": "..."}],
- "decisions": [{"question": "...", "options": ["..."], "recommendation": "..."}],
- "unresolved": ["..."]}
-```
-
-`outcome` is `done` when you checked every requirement, and `partial` otherwise. `changed` stays
-empty: you change no file. `checks` lists the commands you ran. `decisions` lists only the
-questions you hand back (see "Decisions" below). `unresolved` lists the defects, one line each.
+List defects most severe first, with file and line, what fails, reproduction or reason, and a
+suggested fix. Say plainly if none were found. Then give commands run and gaps. Keep `changed`
+empty and list one defect per line under `unresolved`. Use `done` only if you checked every
+requirement, otherwise `partial`.

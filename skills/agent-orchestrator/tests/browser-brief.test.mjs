@@ -24,11 +24,14 @@ test('browserNote() is at most 5 lines and states all hidden-browser requirement
   assert.match(section, /report.*could not be done hidden/i);
 });
 
-test('start appends the Browser rule to claude, codex and gemini briefs across tiers and modes, and not to command tasks', async (t) => {
+test('start appends only usable instructions across agents and modes, and no brief to command tasks', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun('browser-rule');
   const cases = [
     ['claude-light', { agent: 'claude', flags: ['--tier', 'light'] }],
+    ['claude-noedit', { agent: 'claude', flags: ['--no-edit'] }],
+    ['gemini-noedit', { agent: 'gemini', flags: ['--no-edit'] }],
+    ['gemini-ro', { agent: 'gemini', flags: ['--read-only'] }],
     ['claude-ro', { agent: 'claude', flags: ['--tier', 'complex', '--read-only'] }],
     ['codex-offline', { agent: 'codex', flags: ['--tier', 'light', '--offline'] }],
     ['codex-ro', { agent: 'codex', flags: ['--read-only'] }],
@@ -56,7 +59,36 @@ test('start appends the Browser rule to claude, codex and gemini briefs across t
       assert.match(brief, /retry at most once.*Do not stop or ask because Firecrawl failed.*rest of the task.*Firecrawl failure.*error text.*replacement tool/);
       assert.match(brief, opts.agent === 'claude' ? /other MCP tools are blocked/ : /requests them by name/);
     }
-    assert.ok(brief.includes(expected), `${id} brief must include the appended Browser rule`);
+    const readOnly = opts.flags.includes('--read-only');
+    const noEdit = opts.flags.includes('--no-edit');
+    const shell = id !== 'claude-ro';
+    assert.equal(brief.includes(expected), shell, id);
+    assert.equal(brief.includes('Simplicity first'), !readOnly && !noEdit, id);
+    assert.equal(brief.includes('orch.mjs cost'), shell, id);
+    assert.equal(brief.includes('orch.mjs inbox'), shell, id);
+    assert.match(brief, /## Decisions[\s\S]*NEEDS DECISION:[\s\S]*```orch-result[\s\S]*## Messages from your orchestrator/);
+    if (readOnly || noEdit) {
+      assert.doesNotMatch(brief, /minimum code|Surgical edits|Pass checks honestly|## Delegating further|before you start agents|Start an agent only/);
+    }
+    if (readOnly) {
+      assert.match(brief, /Report findings and evidence inline/);
+      assert.doesNotMatch(brief, /\$TMPDIR|output to a file|per changed file/);
+    } else {
+      assert.match(brief, /\$TMPDIR/);
+    }
+    if (!shell || id === 'codex-ro') {
+      assert.match(brief, /Reply to the user:/);
+      assert.doesNotMatch(brief, /orch\.mjs (ask|reply|park-until)|--ack/);
+    } else {
+      assert.match(brief, /orch\.mjs ask[\s\S]*inbox .* --ack[\s\S]*orch\.mjs reply[\s\S]*exit code 143[\s\S]*orch\.mjs park-until/);
+    }
+    if (!shell) assert.doesNotMatch(brief, /orch\.mjs|## Browser|background command/);
+    if (id === 'codex-ro') {
+      assert.match(brief, /shell is offline.*hosted tools/);
+      assert.match(brief, /inbox .*codex-ro`.*exit code 143.*orch\.mjs nap/);
+    }
+    assert.equal(brief.includes('Run only focused tests'), shell, id);
+    assert.equal(brief.split('List the testing-skill or synthetic end-to-end check').length - 1, shell ? 1 : 0, id);
   }
 
   const cmd = await f.json([

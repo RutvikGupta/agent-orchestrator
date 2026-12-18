@@ -67,16 +67,17 @@ export function cmdBrief(args) {
   const memory = userMemory(run, entry, args.memory);
   const text = render(type, {
     lessons: [memory.section, lessonsSection(run.repo)].filter(Boolean).join("\n\n"),
-    role: roleLine(type, nonEditing),
+    role: roleLine(type, readOnly, noEdit),
+    check: typeof entry?.check === "string" ? entry.check.trim() : "",
     goal: entry?.goal || fill("one sentence with a verifiable outcome"),
     checkpoint: checkpointSection(entry, nonEditing),
     context: contextSection(run, plan, entry),
-    scope: scopeSection(plan, entry, nonEditing),
+    scope: scopeSection(plan, entry, readOnly, noEdit),
     houseRules: houseRulesSection(root, rules),
     testingSkills: testingSection(type, testing.skills),
     diff: diffSection(entry, readOnly),
     fixStep: nonEditing
-      ? "4. Do not fix it, and run only experiments that change no file. Describe the fix you would make."
+      ? "4. Do not fix it. Describe the fix you would make."
       : "4. Once the cause is confirmed, fix it inside Scope, add a test that fails without the fix, and remove any temporary instrumentation.",
   });
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -137,7 +138,9 @@ function render(type, values) {
   if (!fs.existsSync(file)) die(`template not found: ${file}`);
   const raw = fs.readFileSync(file, "utf8").replace(TIER_HINT, "");
   const hasCheckpoint = /\{\{checkpoint\}\}/.test(raw);
-  let text = raw
+  const criteria = /^Done when:\n\n/m;
+  if (values.check && !criteria.test(raw)) values.goal += `\n\nDone when:\n\n- ${values.check}`;
+  let text = raw.replace(criteria, (heading) => values.check ? heading + "- {{check}}\n" : heading)
     .replace(/\{\{include ([^}]+)\}\}/g, (_, rel) => included(path.resolve(TEMPLATES, rel.trim())))
     .replace(/^\{\{(\w+)\}\}\n\n?/gm, (m, key) => (values[key] === "" ? "" : m))
     .replace(/\{\{(\w+)\}\}/g, (m, key) => values[key] ?? m);
@@ -160,11 +163,11 @@ function included(file) {
   return (rule ? text.slice(rule.index + rule[0].length) : text).trim().replaceAll("<orch-path>", CLI_PATH);
 }
 
-function roleLine(type, readOnly) {
+function roleLine(type, readOnly, noEdit) {
   const who = `You are a delegated ${WHO[type]} working in this directory.`;
-  return readOnly
-    ? `${who} Do not modify any file, commit, push, open pull requests, or start other agents. Report your findings in your final message.`
-    : `${who} Commit your work on this branch as you go, following the repository's commit rules; push it, or open a pull request, when your task calls for it. Stay inside the files listed under Scope. You may hand parts of the task to other agents as "Delegating further" below describes.`;
+  return readOnly || noEdit
+    ? `${who} Do not commit, push, open pull requests, or start other agents.`
+    : `${who} Commit your work on this branch as you go, following the repository's commit rules; push it, or open a pull request, when your task calls for it. Stay inside the files listed under Scope. Delegate only if this brief includes "Delegating further".`;
 }
 
 function checkpointSection(entry, readOnly) {
@@ -201,8 +204,8 @@ function contextSection(run, plan, entry) {
   return lines.join("\n");
 }
 
-function scopeSection(plan, entry, readOnly) {
-  if (readOnly) return `Read anything you need. Change no file.${entry?.owns?.length ? `\n\nFocus on: ${codes(entry.owns)}.` : ""}`;
+function scopeSection(plan, entry, readOnly, noEdit) {
+  if (readOnly || noEdit) return `Read anything you need. ${noEdit ? "Change no repository file." : "Change no file."}${entry?.owns?.length ? `\n\nFocus on: ${codes(entry.owns)}.` : ""}`;
   const owns = entry?.owns?.length ? entry.owns.map((p) => `- ${code(p)}`).join("\n") : `- ${fill("the files and directories this task may change")}`;
   const others = (plan?.tasks || []).filter((t) => t && t.id !== entry?.id && !t.readOnly && !t.noEdit && t.owns?.length);
   const taken = others.length ? ` Other tasks own: ${others.map((t) => `${codes(t.owns)} (${t.id})`).join("; ")}.` : "";
@@ -318,7 +321,7 @@ function testingSection(type, skills) {
   const intro =
     type === "review"
       ? `These are the repository's own skills for testing or verifying a change, most relevant first. The implementer was told to decide which one applies, use it to test the change with synthetic data or an end-to-end run, and report what it ran as a check, or say in one line why none applies or can run here. Check that it did, and that the result supports the change.${required}`
-      : `These are the repository's own skills for testing or verifying a change, most relevant first. Before you report done, decide which of these skills applies to your change. Read its SKILL.md and use it to test the change with synthetic data or an end-to-end run, within what this environment allows. Report what you ran and the result as a check. If none applies, or one cannot run here (for example it needs production access or a deployed Airflow instance), say why in one line.${required ? `${required} Use it unless it cannot run here.` : ""}`;
+      : `These are the repository's own skills for testing or verifying a change, most relevant first.${type === "debug" ? " Use an applicable skill to reproduce the symptom and test any fix." : ""} Before you report done, decide which of these skills applies to your change. Read its SKILL.md and use it to test the change with synthetic data or an end-to-end run, within what this environment allows. Report what you ran and the result as a check. If none applies or it cannot run here, say why in one line.${required ? `${required} Use it unless it cannot run here.` : ""}`;
   return `## Testing skills\n\n${intro}\n\n${lines.join("\n")}`;
 }
 

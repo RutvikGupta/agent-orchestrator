@@ -77,9 +77,9 @@ internal notes to leave out), and avoid adding redundant broad coding or formatt
 
 Do not repeat these sections in your brief — `start` appends them automatically (`scripts/lib/briefs.mjs`):
 
-- **"How to work"**: core working rules (surgical edits, honest checks, and Codex progress/judgment notes).
-- **"Decisions"**: decide what the brief covers, stop after two failed fixes, ask via `ask` while working, or end with `NEEDS DECISION:` (`SKILL.md`, "Decisions agents hand back").
-- **"Structured result"**: `orch-result` schema, 25-line cap, and evidence guidance parsed by `result` and `wait`.
+- **"How to work"**: mode-tailored working rules (coding rules on write tasks, focused-test guidance where applicable, and Codex board/rework notes).
+- **"Decisions"**: decide what the brief covers, stop after two failed fixes, ask via `ask` while working (when state-writable), or end with `NEEDS DECISION:` (`SKILL.md`, "Decisions agents hand back").
+- **"Structured result"**: `orch-result` schema, 25-line cap, and mode-appropriate evidence guidance parsed by `result` and `wait`.
 - **"Delegating further"**: nesting rules for online, non-sandboxed write tasks above `AGENT_ORCH_MAX_DEPTH`.
 - **"Web tools"**: configured Firecrawl MCP search/scrape preference with built-in web fallback when web tools are active.
-- **"Browser"**: headless browser only, one reused page closed in `finally`, and reporting any step that cannot run hidden (a hook refuses these in delegated tasks).
+- **"Browser"**: headless browser only, one reused page closed in `finally`, and reporting any step that cannot run hidden (omitted on Claude `--read-only`; a hook refuses these in delegated tasks).

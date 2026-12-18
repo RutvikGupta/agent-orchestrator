@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -z \"$AGENT_ORCH_TASK\" ] && node $HOME/.agents/skills/agent-orchestrator/scripts/hooks/orch-stop.mjs || true",
+            "command": "([ -z \"$AGENT_ORCH_TASK\" ] || [ \"$AGENT_ORCH_COORDINATOR\" = \"1\" ]) && node \"$HOME/.agents/skills/agent-orchestrator/scripts/hooks/orch-stop.mjs\" || true",
             "timeout": 10
           }
         ]
