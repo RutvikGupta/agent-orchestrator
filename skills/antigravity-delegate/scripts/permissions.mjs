@@ -99,6 +99,28 @@ function savedPermissions() {
   }
 }
 
+function resolvedPath(file) {
+  let parent = file;
+  while (!fs.existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+  return path.resolve(fs.realpathSync(parent), path.relative(parent, file));
+}
+
+export function checkWriteAllows(opts, root) {
+  const denied = opts.deny.filter((rule) => rule.startsWith("write_file(")).map((rule) => rule.slice(11, -1));
+  if (opts.noEdit && root) denied.push(root);
+  for (const rule of opts.allow) {
+    if (!rule.startsWith("write_file(")) continue;
+    const target = rule.slice(11, -1);
+    if (opts.readOnly || denied.some((file) => {
+      if (file === "*" || target === "*") return true;
+      const a = resolvedPath(file);
+      const b = resolvedPath(target);
+      return a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep) ||
+        a === path.parse(b).root || b === path.parse(a).root;
+    })) throw new Error("write restrictions forbid Write allow rules overlapping a protected path");
+  }
+}
+
 export function settings(opts, root, { hookDir = null } = {}) {
   const saved = savedPermissions();
   const sandbox = opts.sandbox === "enabled";
@@ -115,9 +137,7 @@ export function settings(opts, root, { hookDir = null } = {}) {
   if (opts.untrusted && opts.allow.some((rule) => !rule.startsWith("read_url(") || rule === "read_url(*)")) {
     throw new Error("--untrusted permits only specific WebFetch(<host>) allow rules");
   }
-  if ((opts.readOnly || opts.noEdit) && opts.allow.some((rule) => rule.startsWith("write_file("))) {
-    throw new Error("--read-only and --no-edit forbid Write allow rules");
-  }
+  checkWriteAllows(opts, root);
   const deny = new Set([...(saved.deny || []), ...opts.deny]);
   const allow = new Set([...(opts.untrusted ? [] : (saved.allow || [])), ...opts.allow]);
   if (!sandbox) {

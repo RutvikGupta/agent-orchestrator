@@ -199,7 +199,7 @@ function parseArgs(argv) {
     lane: null,
     laneSource: null,
     brief: null,
-    cd: process.cwd(),
+    cd: null,
     model: null,
     effort: null,
     subagentModel: null,
@@ -240,7 +240,10 @@ function parseArgs(argv) {
         process.exit(0);
         break;
       case "--brief": opts.brief = next(); break;
-      case "--cd": opts.cd = resolve(next()); break;
+      case "--cd":
+        if (opts.cd) fail("duplicate --cd");
+        opts.cd = resolve(next());
+        break;
       case "--lane": opts.lane = next(); break;
       case "--model": opts.model = next(); flagged.add("model"); break;
       case "--effort": opts.effort = next(); flagged.add("effort"); break;
@@ -264,11 +267,15 @@ function parseArgs(argv) {
       case "--keep-env": opts.keepEnv.push(next()); break;
       case "--skip-git-repo-check": opts.skipGitRepoCheck = true; break;
       case "--timeout": opts.timeout = next(); flagged.add("timeout"); break;
-      case "--out-dir": opts.outDir = resolve(next()); break;
+      case "--out-dir":
+        if (opts.outDir) fail("duplicate --out-dir");
+        opts.outDir = resolve(next());
+        break;
       default:
         fail(`unknown option: ${arg}`);
     }
   }
+  opts.cd ??= process.cwd();
   applyFleetLane(opts, flagged);
   if (!SANDBOX_MODES.has(opts.sandbox)) {
     fail(`invalid --sandbox "${opts.sandbox}" (expected: ${[...SANDBOX_MODES].join(", ")})`);

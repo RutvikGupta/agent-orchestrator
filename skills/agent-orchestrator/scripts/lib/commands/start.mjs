@@ -341,6 +341,9 @@ function prepareStart(args, extra = {}) {
   if (passthrough.some((arg) => arg === "--out-dir" || arg.startsWith("--out-dir="))) {
     refuse("--out-dir cannot be passed after --: the orchestrator sets each attempt's output folder", 2);
   }
+  if (passthrough.some((arg) => arg === "--cd" || arg.startsWith("--cd="))) {
+    refuse("--cd cannot be passed after --: set the task directory before --", 2);
+  }
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
   const parsedScores = parseScoreFlags(args);
   if (!parsedScores.ok) refuse(parsedScores.error, 2);
@@ -504,7 +507,7 @@ function prepareStart(args, extra = {}) {
     strictAllowlist, allowDomains, protect,
     scrubEnv: Boolean(args["scrub-env"]), noScrubEnv: Boolean(args["no-scrub-env"]), effectiveScrubEnv: scrubEnv,
     verifyOnStop: args["verify-on-stop"] !== undefined ? args["verify-on-stop"] : verifyOnStop,
-    relay, passthrough,
+    cd, relay, passthrough,
   });
   if (unsupported) refuse(unsupported, 2);
   if (noEdit) {
@@ -676,6 +679,11 @@ function prepareStart(args, extra = {}) {
       relayArgs.push("--session", returned.session);
     }
     relayArgs.push(...passthrough);
+    // Codex does not carry the default workspace sandbox over to a resumed session.
+    if (key === "codex" && net.sandboxed && (sessionOf(relayArgs) || relayArgs.includes("--resume-last")) &&
+        !relayArgs.some((arg) => arg === "--read-only" || arg === "--sandbox" || arg.startsWith("--sandbox="))) {
+      relayArgs.push("--sandbox", "workspace-write");
+    }
     if (automatic?.tier) {
       const sessionAt = relayArgs.indexOf("--session");
       const hasSession = relayArgs.includes("--resume-last") || (sessionAt >= 0 && Boolean(relayArgs[sessionAt + 1])) || relayArgs.some((a) => a.startsWith("--session=") && a.length > "--session=".length);

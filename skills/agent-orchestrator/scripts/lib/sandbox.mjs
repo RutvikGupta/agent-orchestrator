@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { CACHE_PATH, SKILL_DIR, nodeBin } from "./config.mjs";
+import { SKILL_DIR, nodeBin } from "./config.mjs";
 
 const DOMAIN_RE = /^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 
@@ -224,7 +224,7 @@ function unquoteGit(file) {
   return Buffer.concat(parts).toString("utf8");
 }
 
-function porcelainPaths(entry) {
+export function porcelainPaths(entry) {
   if (typeof entry !== "string") return [];
   const status = /^[ MADRCU?!T]{2} /.exec(entry);
   const file = status ? entry.slice(3) : entry;
@@ -267,10 +267,15 @@ export function isSandboxedOrUntrusted(task) {
   return false;
 }
 
+export function checkoutRoot(cwd) {
+  const probe = spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 5000 });
+  return probe.status === 0 ? probe.stdout.trimEnd() : null;
+}
+
 // Files changed in commits between `base` and `head` (both sides of renames/copies).
-function committedDiffFiles(gitDir, base, head) {
+export function committedDiffFiles(gitDir, base, head) {
   if (!gitDir || !base || !head || !fs.existsSync(gitDir)) return { ok: false, files: [] };
-  const r = spawnSync("git", ["-C", gitDir, "diff", "--name-status", "-z", base, head], {
+  const r = spawnSync("git", ["-C", gitDir, "diff", "--no-relative", "--name-status", "-z", base, head, "--"], {
     encoding: "utf8",
     timeout: 5000,
     maxBuffer: 16 * 1024 * 1024,
@@ -294,59 +299,49 @@ function committedDiffFiles(gitDir, base, head) {
 
 // Post-run check for edits to protected paths: inspects reported changed files,
 // relay touchedFiles, current uncommitted git status, and committed branch diff.
-// When `commit` is provided (from `accept`), compares that exact commit against the task base.
-export function protectedViolations(run, task, row, report, { commit = null } = {}) {
+// accept supplies the selected diff, which may differ from HEAD. It never replaces
+// other evidence, in particular ignored files reported by the agent or relay.
+export function protectedViolations(run, task, row, report, selectedFiles = null) {
   const patterns = Array.isArray(task?.protect) ? task.protect.filter((p) => typeof p === "string" && p.length) : [];
   if (!patterns.length) return [];
   const cwd = task.cd || task.worktree?.path || run?.repo || "/";
-  const normalize = (file) => path.relative(cwd, path.resolve(cwd, file)).replaceAll("\\", "/");
-  const hasCwd = Boolean(cwd && fs.existsSync(cwd));
-  let isGitCwd = false;
-  if (hasCwd) {
-    const probe = spawnSync("git", ["-C", cwd, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", timeout: 5000 });
-    isGitCwd = probe.status === 0 && probe.stdout.trim() === "true";
+  const root = checkoutRoot(cwd);
+  const gitPaths = Array.isArray(row?.result?.touchedFiles) ? row.result.touchedFiles.flatMap(porcelainPaths) : [];
+  if (root) {
+    const st = spawnSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8", timeout: 5000 });
+    if (st.status === 0) {
+      for (const line of st.stdout.split("\n").filter(Boolean)) gitPaths.push(...porcelainPaths(line));
+    }
   }
-  const base = task.worktree?.from || run?.baseCommit || null;
-  if (commit && base) {
-    const gitDir = isGitCwd ? cwd : (run?.repo && fs.existsSync(run.repo) ? run.repo : null);
-    if (gitDir) {
-      const diff = committedDiffFiles(gitDir, base, commit);
-      if (diff.ok) {
-        return [...new Set(diff.files.map(normalize))]
-          .filter((file) => !CACHE_PATH.test(file) && matchesProtected(file, patterns))
-          .sort();
+  const base = task.worktree?.from || run?.baseCommit;
+  if (selectedFiles) {
+    gitPaths.push(...selectedFiles);
+  } else if (base) {
+    const branch = task.worktree?.branch || task.removedWorktree?.branch || `orch/${run.id}/${task.id}`;
+    gitPaths.push(...committedDiffFiles(root || run.repo, base, root ? "HEAD" : `refs/heads/${branch}`).files);
+  }
+
+  const violations = new Set();
+  const check = (file, from) => {
+    if (typeof file !== "string" || !file) return;
+    const absolute = path.resolve(from, file);
+    // Git uses checkout-relative paths even under --cd. The task reports paths
+    // from its working directory, where relay protection rules are also rooted.
+    for (const dir of new Set([root || cwd, cwd])) {
+      const relative = path.relative(dir, absolute).replaceAll("\\", "/");
+      if (matchesProtected(relative, patterns)) {
+        violations.add(relative);
+        break;
       }
     }
-  }
-  const candidates = [
-    ...(Array.isArray(report?.changed) ? report.changed : []),
-    ...(Array.isArray(row?.result?.touchedFiles) ? row.result.touchedFiles.flatMap(porcelainPaths) : []),
-  ];
-  if (isGitCwd) {
-    const st = spawnSync("git", ["-C", cwd, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8", timeout: 5000 });
-    if (st.status === 0) {
-      for (const line of st.stdout.split("\n").filter(Boolean)) candidates.push(...porcelainPaths(line));
+    if (root && file.endsWith("/")) {
+      const listed = spawnSync("git", ["--literal-pathspecs", "-C", root, "ls-files", "--others", "--exclude-standard", "-z", "--", absolute], { encoding: "utf8", timeout: 5000 });
+      if (listed.status === 0) for (const child of listed.stdout.split("\0")) check(child, root);
     }
-  }
-  if (base) {
-    if (isGitCwd) {
-      candidates.push(...committedDiffFiles(cwd, base, commit || "HEAD").files);
-    } else if (run?.repo && fs.existsSync(run.repo)) {
-      const branch = task.worktree?.branch || task.removedWorktree?.branch || `orch/${run.id}/${task.id}`;
-      const ref = commit || `refs/heads/${branch}`;
-      const ok = spawnSync("git", ["-C", run.repo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { encoding: "utf8", timeout: 5000 });
-      if (ok.status === 0) candidates.push(...committedDiffFiles(run.repo, base, ref).files);
-    }
-  }
-  const expanded = candidates.filter((f) => typeof f === "string" && f.length).flatMap((file) => {
-    if (!file.endsWith("/")) return [normalize(file)];
-    if (isGitCwd) {
-      const listed = spawnSync("git", ["--literal-pathspecs", "-C", cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", file], { encoding: "utf8", timeout: 5000 });
-      if (listed.status === 0) return listed.stdout.split("\0").filter(Boolean).map(normalize);
-    }
-    return [normalize(file)];
-  });
-  return [...new Set(expanded)].filter((file) => !CACHE_PATH.test(file) && matchesProtected(file, patterns)).sort();
+  };
+  for (const file of gitPaths) check(file, root || cwd);
+  if (Array.isArray(report?.changed)) for (const file of report.changed) check(file, cwd);
+  return [...violations].sort();
 }
 
 export const VERIFY_STOP_HOOK_PATH = path.join(SKILL_DIR, "scripts", "hooks", "orch-verify-stop.mjs");

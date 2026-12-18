@@ -108,7 +108,9 @@ function fixture(t, isolated = false) {
   delete env.AGENT_ORCH_INBOX_HOOK;
   const relayPath = isolated ? path.join(root, "antigravity-delegate/scripts/relay.mjs") : relay;
   if (isolated) fs.cpSync(path.dirname(relay), path.dirname(relayPath), { recursive: true });
-  const args = (...extra) => [relayPath, "--out-dir", out, "--cd", cwd, ...extra];
+  const args = (...extra) => [relayPath,
+    ...(extra.includes("--out-dir") ? [] : ["--out-dir", out]),
+    ...(extra.includes("--cd") ? [] : ["--cd", cwd]), ...extra];
   const run = (extra = [], options = {}) => spawnSync(process.execPath, args(...extra), {
     env: { ...env, ...options.env }, input: options.input ?? "synthetic brief\n", encoding: "utf8", timeout: 10000,
   });

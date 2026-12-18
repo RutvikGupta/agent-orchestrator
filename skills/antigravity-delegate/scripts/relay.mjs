@@ -6,7 +6,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { readOnlyVerdict, snapshotReadOnly } from "./tripwire.mjs";
-import { settings, translateRule } from "./permissions.mjs";
+import { checkWriteAllows, settings, translateRule } from "./permissions.mjs";
 
 const HELP = `Usage: node relay.mjs [options]
 
@@ -28,7 +28,7 @@ const HELP = `Usage: node relay.mjs [options]
 `;
 
 function parseArgs(argv) {
-  const opts = { cd: process.cwd(), allow: [], deny: [] };
+  const opts = { cd: null, allow: [], deny: [] };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const next = () => {
@@ -40,8 +40,14 @@ function parseArgs(argv) {
       case "-h":
       case "--help": opts.help = true; break;
       case "--brief": opts.brief = next(); break;
-      case "--cd": opts.cd = path.resolve(next()); break;
-      case "--out-dir": opts.outDir = path.resolve(next()); break;
+      case "--cd":
+        if (opts.cd) throw new Error("duplicate --cd");
+        opts.cd = path.resolve(next());
+        break;
+      case "--out-dir":
+        if (opts.outDir) throw new Error("duplicate --out-dir");
+        opts.outDir = path.resolve(next());
+        break;
       case "--model": opts.model = next(); break;
       case "--effort": opts.effort = next(); break;
       case "--session": opts.session = next(); break;
@@ -56,6 +62,7 @@ function parseArgs(argv) {
       default: throw new Error(`unknown option: ${flag}`);
     }
   }
+  opts.cd ??= process.cwd();
   if (opts.noEdit && process.platform === "win32") {
     throw new Error("--no-edit is not supported on Windows yet");
   }
@@ -89,9 +96,6 @@ function parseArgs(argv) {
   }
   if (opts.untrusted && opts.allow.some((rule) => !rule.startsWith("read_url(") || rule === "read_url(*)")) {
     throw new Error("--untrusted permits only specific WebFetch(<host>) allow rules");
-  }
-  if ((opts.readOnly || opts.noEdit) && opts.allow.some((rule) => rule.startsWith("write_file("))) {
-    throw new Error("--read-only and --no-edit forbid Write allow rules");
   }
   if (opts.timeout) {
     const match = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?$/.exec(opts.timeout);
@@ -440,7 +444,7 @@ function prepareInboxHooks(dir) {
   return { hookDir, hookFile };
 }
 
-async function relay(opts, brief) {
+async function relay(opts, brief, gitChecked) {
   const dir = opts.outDir || fs.mkdtempSync(path.join(tmpdir(), "antigravity-relay-"));
   assertNoSymlinkDir(dir);
   fs.mkdirSync(dir, { recursive: true });
@@ -484,7 +488,6 @@ async function relay(opts, brief) {
   signals.forEach((signal, i) => process.on(signal, handlers[i]));
   const setStop = (stop) => { stopChild = stop; };
 
-  const gitChecked = inspectGitRoot(opts.cd);
   const root = gitChecked.ok ? gitChecked.root : null;
   const excludes = gitExcludes(root, dir, artifacts);
   const tripwire = Boolean(opts.readOnly || opts.noEdit);
@@ -634,12 +637,15 @@ async function relay(opts, brief) {
 
 let opts;
 let brief;
+let gitChecked;
 try {
   opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     process.stdout.write(HELP);
     process.exit(0);
   }
+  gitChecked = inspectGitRoot(opts.cd);
+  checkWriteAllows(opts, gitChecked.root);
   brief = fs.readFileSync(opts.brief ?? 0, "utf8");
   if (!brief.trim()) throw new Error("empty brief (pass --brief FILE or pipe the brief on stdin)");
 } catch (error) {
@@ -648,7 +654,7 @@ try {
 }
 
 try {
-  process.exitCode = await relay(opts, brief);
+  process.exitCode = await relay(opts, brief, gitChecked);
 } catch (error) {
   console.error(`antigravity relay: ${error.message}`);
   process.exitCode = 1;

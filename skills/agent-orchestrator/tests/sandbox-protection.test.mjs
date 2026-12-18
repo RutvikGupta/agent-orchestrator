@@ -121,12 +121,16 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
       input: 'Reply ok.',
       encoding: 'utf8',
       timeout: 20000,
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), TMPDIR: tmp, CAPTURE: capture },
+      env: { ...process.env, AGENT_ORCH_RUN: '', AGENT_ORCH_TASK: '', PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), TMPDIR: tmp, CAPTURE: capture },
     });
     assert.equal(res.status, expectCode, `${id}: ${res.stderr}`);
     if (expectCode !== 0) return { stderr: res.stderr };
     return { argv: readJson(capture), profile: readJson(path.join(out, 'profile.json')), result: readJson(path.join(out, 'result.json')) };
   };
+
+  for (const flag of ['--cd', '--out-dir']) {
+    assert.match(runRelay('duplicate' + flag, [flag, work], 2).stderr, new RegExp('duplicate ' + flag));
+  }
 
   // Strict allowlist + deny-env + deny-write
   const strict = runRelay('strict', [
@@ -197,12 +201,16 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, 
       input: 'Reply ok.',
       encoding: 'utf8',
       timeout: 20000,
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CODEX_HOME: path.join(home, '.codex'), CAPTURE: capture },
+      env: { ...process.env, AGENT_ORCH_RUN: '', AGENT_ORCH_TASK: '', PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CODEX_HOME: path.join(home, '.codex'), CAPTURE: capture },
     });
     assert.equal(res.status, expectCode, `${id}: ${res.stderr}`);
     if (expectCode !== 0) return { stderr: res.stderr };
     return { argv: readJson(capture), result: readJson(path.join(out, 'result.json')) };
   };
+
+  for (const flag of ['--cd', '--out-dir']) {
+    assert.match(runRelay('duplicate' + flag, [flag, work], 2).stderr, new RegExp('duplicate ' + flag));
+  }
 
   // Strict domain allowlist + deny-read + scrub-env + protect
   const strict = runRelay('strict', [
@@ -278,7 +286,7 @@ console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', conve
       input: 'Reply ok.',
       encoding: 'utf8',
       timeout: 20000,
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CAPTURE: capture },
+      env: { ...process.env, AGENT_ORCH_RUN: '', AGENT_ORCH_TASK: '', PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CAPTURE: capture },
     });
     assert.equal(res.status, expectCode, `${id}: ${res.stderr}`);
     if (expectCode !== 0) return { stderr: res.stderr };
@@ -286,6 +294,18 @@ console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', conve
     const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
     return { argv, settings, result: readJson(path.join(out, 'result.json')) };
   };
+
+  for (const flag of ['--cd', '--out-dir']) {
+    assert.match(runRelay('duplicate' + flag, [flag, work], 2).stderr, new RegExp('duplicate ' + flag));
+  }
+
+  assert.equal(spawnSync('git', ['init', '-q', work]).status, 0);
+  const external = runRelay('external', ['--no-edit', '--allow', 'Write(/tmp/review-output.txt)']);
+  assert.ok(external.settings.permissions.allow.includes('write_file(/tmp/review-output.txt)'));
+  assert.ok(external.settings.permissions.deny.includes(`write_file(${work})`));
+  assert.match(runRelay('inside', ['--no-edit', '--allow', 'Write(file.txt)'], 2).stderr, /forbid Write/);
+  assert.match(runRelay('ancestor', ['--no-edit', '--allow', `Write(${root})`], 2).stderr, /forbid Write/);
+  assert.match(runRelay('overlap', ['--deny', 'Write(secret/**)', '--allow', 'Write(secret/file)'], 2).stderr, /forbid Write/);
 
   // Strict allowlist with domains (including *.npmjs.org -> read_url(npmjs.org))
   const strict = runRelay('strict', [
@@ -693,7 +713,7 @@ test('Finding 2: untrusted dispatch and direct worktree skip recipe setup and sa
   const setupMarker = path.join(f.root, 'setup-ran.txt');
   writeJson(path.join(recipesDir, 'repo.json'), {
     match: f.repo,
-    setup: [`${JSON.stringify(process.execPath)} -e "require('node:fs').writeFileSync(${JSON.stringify(setupMarker)}, process.env.GITHUB_TOKEN || 'ran')"`],
+    setup: [`printf ran > ${JSON.stringify(setupMarker)}`],
   });
   f.env.AGENT_ORCH_RECIPES_DIR = recipesDir;
 
@@ -750,6 +770,10 @@ test('Finding 2: untrusted dispatch and direct worktree skip recipe setup and sa
   const wtRes = await f.command(['worktree', run.id, 'untrusted-wt'], { env: { GITHUB_TOKEN: 'leaked-token' } });
   assert.match(wtRes.stdout, /prep\s+skipped \(untrusted task\)/);
   assert.equal(fs.existsSync(setupMarker), false, 'recipe setup must never execute for untrusted direct worktree');
+
+  // Positive control: the same recipe must actually run in a trusted worktree.
+  await f.command(['worktree', run.id, 'trusted']);
+  assert.equal(fs.readFileSync(setupMarker, 'utf8'), 'ran');
 });
 
 test('Finding 3: security settings carry over across agent changes and rebuild relay args', async (t) => {
@@ -851,6 +875,14 @@ test('Finding 4: start refuses passthrough relay options that contradict task re
     assert.match(res.stderr, pattern);
   };
 
+  for (const agent of ['claude', 'codex', 'gemini']) {
+    for (const flag of ['--cd', '--out-dir']) {
+      const pattern = new RegExp(flag + ' cannot be passed after --');
+      await refused('plain-' + agent, agent, ['--', flag, f.root], pattern);
+      await refused('boxed-' + agent, agent, ['--untrusted', '--', flag + '=' + f.root], pattern);
+    }
+  }
+
   // Exact reviewer repros + coverage across all three agents
   await refused('p1', 'codex', ['--untrusted', '--', '--web-search', 'live'], /cannot pass --web-search live/);
   await refused('p2', 'codex', ['--untrusted', '--', '--web-search=live'], /cannot pass --web-search live/);
@@ -948,4 +980,136 @@ test('Finding 5: accept --commit SHA checks the exact commit being accepted agai
   const forcedBad = await f.command(['accept', run.id, 'writer', '--commit', badSha, '--unverified', 'explicit override', '--json']);
   assert.match(forcedBad.stderr, /WARNING: task edited protected path \(scope violation\): guarded\.txt/);
   assert.deepEqual(JSON.parse(forcedBad.stdout).protectedViolations, ['guarded.txt']);
+});
+
+test('sandboxed Codex returns from Claude with an explicit sandbox accepted by the real relay', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('return-codex');
+  await f.start(run, 'switch', { agent: 'codex', flags: ['--sandbox'] });
+  const first = await f.finished(run, 'switch');
+  await f.start(run, 'switch', { agent: 'claude' });
+  await f.finished(run, 'switch');
+  const resumed = await f.start(run, 'switch', { agent: 'codex' });
+  await f.finished(run, 'switch');
+  const argv = invocationOf(resumed).argv;
+  assert.deepEqual(flagValues(argv, '--session'), [first.result.threadId]);
+  assert.ok(argv.includes('--network-access'));
+  assert.deepEqual(flagValues(argv, '--sandbox'), ['workspace-write']);
+
+  const bin = path.join(f.root, 'fake-bin');
+  makeFakeBin(bin, 'codex', `
+if (process.argv.includes('--version')) { console.log('codex-cli 0.177.4'); process.exit(0); }
+require('node:fs').writeFileSync(process.argv[process.argv.indexOf('-o') + 1], 'ok');
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fixture-codex' }));
+console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }));
+`);
+  argv[argv.indexOf('--out-dir') + 1] = path.join(f.root, 'real-relay');
+  const relay = spawnSync(process.execPath, [CODEX_RELAY, ...argv], {
+    encoding: 'utf8', timeout: 20000, env: { ...f.env, PATH: bin + path.delimiter + f.env.PATH },
+  });
+  assert.equal(relay.status, 0, relay.stderr);
+
+  const offline = await f.start(run, 'offline', { agent: 'codex', flags: ['--offline', '--', '--session', 'abc', '--read-only'] });
+  await f.finished(run, 'offline');
+  assert.ok(invocationOf(offline).argv.includes('--read-only'));
+  assert.deepEqual(flagValues(invocationOf(offline).argv, '--sandbox'), []);
+});
+
+test('accept combines reported, touched, dirty and committed protected paths from a subdirectory', async (t) => {
+  const f = await fixture(t);
+  const sub = path.join(f.repo, 'src');
+  fs.mkdirSync(sub);
+  fs.writeFileSync(path.join(f.repo, '.gitignore'), '.env\n.local\n');
+  fs.writeFileSync(path.join(sub, 'guard.txt'), 'original');
+  await f.git(['add', '.']);
+  await f.git(['commit', '-m', 'seed protected paths']);
+  const run = await f.newRun('protected-evidence');
+  await f.start(run, 'edit', {
+    flags: ['--cd', sub, '--protect', '.env', '--protect', '.local', '--protect', 'guard.txt', '--protect', 'src/dirty.txt'],
+    config: {
+      finalMessage: 'Done.\n```orch-result\n{"outcome":"done","changed":[".env"],"checks":[],"decisions":[],"unresolved":[]}\n```',
+      touchedFiles: ['?? src/.local'],
+    },
+  });
+  await f.finished(run, 'edit');
+  for (const name of ['.env', '.local']) fs.writeFileSync(path.join(sub, name), 'ignored');
+  assert.equal(await f.git(['status', '--porcelain']), '');
+  const ignored = await f.command(['accept', run.id, 'edit', '--allow-scope', 'fixture'], { code: 1 });
+  assert.match(ignored.stderr, /edited protected paths .*\.env, \.local/);
+
+  fs.writeFileSync(path.join(sub, 'guard.txt'), 'changed');
+  await f.git(['commit', '-am', 'edit protected file']);
+  const committed = await f.command(['accept', run.id, 'edit', '--commit', 'HEAD'], { code: 1 });
+  assert.match(committed.stderr, /edited protected paths .*\.env, \.local, guard\.txt/);
+  fs.writeFileSync(path.join(sub, 'dirty.txt'), 'untracked');
+  const dirty = await f.command(['accept', run.id, 'edit'], { code: 1 });
+  assert.match(dirty.stderr, /uncommitted changes/);
+  assert.match(dirty.stderr, /src\/dirty\.txt/);
+  const result = await f.json(['result', run.id, 'edit']);
+  assert.deepEqual(result.protectedViolations, ['.env', '.local', 'guard.txt', 'src/dirty.txt']);
+});
+
+test('accept checks the selected commit against owns even when the report omits the edit', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('scope-exact');
+  const planFile = path.join(f.root, 'plan.json');
+  writeJson(planFile, { goal: 'Edit one file', tasks: [{
+    id: 'edit', goal: 'Edit owned file', type: 'implement', owns: ['owned.txt'], files: 1,
+    agent: 'claude', tier: 'standard', why: 'Small edit', brief: 'briefs/edit.md',
+  }] });
+  await f.command(['plan', run.id, planFile]);
+  const wt = (await f.json(['worktree', run.id, 'edit', '--no-prep'])).path;
+  const sub = path.join(wt, 'src');
+  fs.mkdirSync(sub);
+  await f.start(run, 'edit', { flags: ['--cd', sub], config: {
+    finalMessage: 'Done.\n```orch-result\n{"outcome":"done","changed":["owned.txt"],"checks":[{"cmd":"npm test","result":"pass"}],"decisions":[],"unresolved":[]}\n```',
+    extraEvents: [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'check', name: 'Bash', input: { command: 'npm test' } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'check', content: 'ok', is_error: false }] } },
+    ],
+  } });
+  await f.finished(run, 'edit');
+  await f.start(run, 'peer', { agent: 'codex', flags: ['--read-only', '--unplanned'] });
+  await f.finished(run, 'peer');
+  await f.command(['verdict', run.id, 'edit', 'clean', '--reviewer', 'peer']);
+  const git = (...args) => f.git(['-C', wt, ...args]);
+  fs.writeFileSync(path.join(wt, 'owned.txt'), 'outside');
+  await git('add', 'owned.txt');
+  await git('commit', '-m', 'unreported change');
+  fs.writeFileSync(path.join(sub, 'owned.txt'), 'inside');
+  await git('add', 'src/owned.txt');
+  await git('commit', '-m', 'reported change');
+  const selected = await git('rev-parse', 'HEAD');
+  await git('rm', 'owned.txt');
+  await git('commit', '-m', 'remove unowned change');
+  const args = ['accept', run.id, 'edit', '--commit', selected];
+  const denied = await f.command(args, { code: 1 });
+  assert.match(denied.stderr, /unexplained scope violations \(\.\.\/owned\.txt\)/);
+  assert.equal((await f.json([...args, '--allow-scope', 'shared change'])).acceptedCommit, selected);
+  assert.equal((await f.json(['accept', run.id, 'edit'])).acceptedCommit, await git('rev-parse', 'HEAD'));
+});
+
+test('Gemini permits external no-edit output and refuses only overlapping write grants', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('gemini-output');
+  const external = 'Write(/tmp/review-output.txt)';
+  const output = await f.start(run, 'external', { agent: 'gemini', flags: ['--no-edit', '--', '--allow', external] });
+  await f.finished(run, 'external');
+  assert.ok(flagValues(invocationOf(output).argv, '--allow').includes(external));
+  fs.writeFileSync(path.join(f.repo, 'private-copy'), 'regular file');
+  const sub = path.join(f.repo, 'src');
+  fs.mkdirSync(sub);
+  const safe = await f.start(run, 'other', { agent: 'gemini', flags: ['--protect', 'private/**', '--protect', '**/*.lock', '--', '--allow', 'Write(private-copy)'] });
+  await f.finished(run, 'other');
+  assert.ok(flagValues(invocationOf(safe).argv, '--allow').includes('Write(private-copy)'));
+  for (const [flags, target] of [
+    [['--no-edit'], 'file.txt'], [['--no-edit'], f.root], [['--no-edit'], '*'],
+    [['--protect', 'private/**'], 'private/file.txt'], [['--protect', 'private/file.txt'], 'private'],
+    [['--protect', '**/*.lock'], 'new.lock'], [['--protect', '**/*.lock'], 'new/deep'],
+    [['--cd', sub, '--protect', 'src/private'], 'private'],
+  ]) {
+    const res = await f.command(['start', run.id, 'overlap', '--agent', 'gemini', '--tier', 'standard',
+      '--why', 'write boundary', '--brief', f.brief('overlap'), ...flags, '--', '--allow', `Write(${target})`], { code: 2 });
+    assert.match(res.stderr, /cannot pass Write/);
+  }
 });

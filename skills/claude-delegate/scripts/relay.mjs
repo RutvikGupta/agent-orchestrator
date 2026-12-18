@@ -314,7 +314,7 @@ function parseArgs(argv) {
     lane: null,
     laneSource: null,
     brief: null,
-    cd: process.cwd(),
+    cd: null,
     outDir: null,
     timeout: null,
     model: null,
@@ -359,9 +359,15 @@ function parseArgs(argv) {
         process.exit(0);
         break;
       case "--brief": opts.brief = next(); break;
-      case "--cd": opts.cd = resolve(next()); break;
+      case "--cd":
+        if (opts.cd) fail("duplicate --cd");
+        opts.cd = resolve(next());
+        break;
       case "--lane": opts.lane = next(); break;
-      case "--out-dir": opts.outDir = resolve(next()); break;
+      case "--out-dir":
+        if (opts.outDir) fail("duplicate --out-dir");
+        opts.outDir = resolve(next());
+        break;
       case "--timeout": opts.timeout = next(); flagged.add("timeout"); break;
       case "--model": opts.model = next(); flagged.add("model"); break;
       case "--effort": opts.effort = next(); flagged.add("effort"); break;
@@ -394,6 +400,7 @@ function parseArgs(argv) {
         fail(`unknown option: ${arg}`);
     }
   }
+  opts.cd ??= process.cwd();
   applyFleetLane(opts, flagged);
 
   if (opts.resumeLast && opts.session) {

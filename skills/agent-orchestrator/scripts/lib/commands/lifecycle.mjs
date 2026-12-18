@@ -5,7 +5,7 @@ import { collectWorktrees, collectionText } from "../worktree-gc.mjs";
 
 import { reclaimTask } from "../reclaim.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { computeEvidence, evidenceWarning } from "../report.mjs";
+import { computeEvidence, evidenceWarning, scopeViolations } from "../report.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { CACHE_PATH, CLI_PATH, MAX_NEST_DEPTH, QUIET_AFTER_MS, nodeBin, parallelAt } from "../config.mjs";
@@ -22,7 +22,7 @@ import { reviveParked } from "../park.mjs";
 import { taskAttention } from "../escalate.mjs";
 import { inboxWake } from "../inbox.mjs";
 import { admissionReason, admissionKinds, admissionSettingsError, machineStatus } from "../admission.mjs";
-import { protectedViolations } from "../sandbox.mjs";
+import { committedDiffFiles, protectedViolations } from "../sandbox.mjs";
 import { StartRefused, startTask } from "./start.mjs";
 
 const CLI = `node ${CLI_PATH}`;
@@ -594,11 +594,14 @@ export function cmdAccept(args) {
   const lastNonClean = attemptRounds.findLastIndex((r) => r.verdict && r.verdict !== "clean");
   const peerCleanVerdict = cleanVerdict && attemptRounds.slice(lastNonClean + 1).some((r) => r.verdict === "clean" && isOtherAgent(r.reviewer));
   const empty = !nonEditing && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
-  const violations = row.scopeViolations || [];
-  const protViolations = !nonEditing ? protectedViolations(run, task, row, row.report, { commit }) : [];
+  const base = task.worktree?.from || run.baseCommit;
+  const diff = !nonEditing && commit && base && (task.protect?.length || (writeTask && task.plan?.owns))
+    ? committedDiffFiles(cwd, base, commit) : null;
+  if (diff && !diff.ok && !unverifiedReason) die(`cannot accept ${id}: could not check changes from ${base} to ${commit}`);
+  const protViolations = !nonEditing ? protectedViolations(run, task, row, row.report, diff?.files) : [];
   if (protViolations.length) warnings.push(`task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}`);
-  const rowProt = Array.isArray(row.protectedViolations) ? row.protectedViolations : [];
-  const nonProtectedViolations = violations.filter((file) => !protViolations.includes(file) && !rowProt.includes(file));
+  const nonProtectedViolations = scopeViolations(run, task, row, row.report, diff?.files)
+    .filter((file) => !protViolations.includes(file));
   if (!nonEditing && !writeTask && protViolations.length && !unverifiedReason) {
     die(`cannot accept ${id}: task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}\nRevert the protected path edits or use --unverified "<reason>" to accept anyway.`);
   }

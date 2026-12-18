@@ -12,7 +12,7 @@ import { asksDecision, lastReportBlock } from "./briefs.mjs";
 import { modeBlockedHint } from "./mode-warnings.mjs";
 import { readPlan } from "./plan.mjs";
 import { COMMAND_AGENT } from "./policy.mjs";
-import { protectedViolations } from "./sandbox.mjs";
+import { checkoutRoot, porcelainPaths, protectedViolations } from "./sandbox.mjs";
 import { commandText } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
@@ -53,48 +53,20 @@ export function parseReport(message) {
   }
 }
 
-// Git quotes unusual names using C escapes (including octal UTF-8 bytes).
-function unquote(file) {
-  if (!file.startsWith('"') || !file.endsWith('"')) return file;
-  const escapes = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
-  const parts = [];
-  for (const token of file.slice(1, -1).matchAll(/\\([0-7]{1,3}|.)|([^\\]+)/gs)) {
-    parts.push(token[2] !== undefined ? Buffer.from(token[2])
-      : /^[0-7]+$/.test(token[1]) ? Buffer.from([parseInt(token[1], 8)])
-        : Buffer.from(escapes[token[1]] ?? token[1]));
-  }
-  return Buffer.concat(parts).toString("utf8");
-}
-
-function statusPaths(entry) {
-  if (typeof entry !== "string") return [];
-  const status = /^[ MADRCU?!T]{2} /.exec(entry);
-  const file = status ? entry.slice(3) : entry;
-  // Both sides of a rename/copy matter: moving an unowned file is a scope violation too.
-  if (status && /[RC]/.test(status[0])) {
-    let quoted = false;
-    for (let i = 0; i < file.length; i++) {
-      if (file[i] === "\\" && quoted) { i++; continue; }
-      if (file[i] === '"') quoted = !quoted;
-      if (!quoted && file.startsWith(" -> ", i)) return [unquote(file.slice(0, i)), unquote(file.slice(i + 4))];
-    }
-  }
-  return [unquote(file)];
-}
-
-function scopeViolations(run, task, row, report) {
+export function scopeViolations(run, task, row, report, committed = []) {
   if (!Array.isArray(task.plan?.owns)) return [];
   const cwd = task.cd || task.worktree?.path || run.repo || "/";
   const normalize = (file) => path.relative(cwd, path.resolve(cwd, file));
   const owned = task.plan.owns.filter((file) => typeof file === "string" && file.length).map(normalize);
-  const files = [...(report?.changed || []), ...(Array.isArray(row.result?.touchedFiles) ? row.result.touchedFiles.flatMap(statusPaths) : [])];
-  let checkout;
+  const gitPaths = [...committed, ...(Array.isArray(row.result?.touchedFiles) ? row.result.touchedFiles.flatMap(porcelainPaths) : [])];
+  const files = [...(report?.changed || [])];
+  const checkout = (gitPaths.length || files.some((f) => typeof f === "string" && f.endsWith("/"))) && checkoutRoot(cwd);
+  for (const file of gitPaths) {
+    // Resolve Git's checkout-relative names before checking task-relative ownership.
+    files.push(checkout ? path.resolve(checkout, file) + (file.endsWith("/") ? "/" : "") : file);
+  }
   const expanded = files.filter((file) => typeof file === "string" && file.length).flatMap((file) => {
     if (!file.endsWith("/")) return [normalize(file)];
-    if (checkout === undefined) {
-      const probe = fs.existsSync(cwd) && spawnSync("git", ["-C", cwd, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", timeout: 5000 });
-      checkout = probe && probe.status === 0 && probe.stdout.trim() === "true";
-    }
     if (checkout) {
       // Porcelain status collapses untracked directories. NUL output preserves quoted/unusual
       // names; literal pathspecs prevent brackets and other filename characters acting as globs.

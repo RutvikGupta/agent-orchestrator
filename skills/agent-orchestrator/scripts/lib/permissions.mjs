@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR } from "./config.mjs";
-import { expandProtectedPattern, isSecretEnvVar, validateAllowDomain } from "./sandbox.mjs";
+import { expandProtectedPattern, isSecretEnvVar, matchesProtected, validateAllowDomain } from "./sandbox.mjs";
 
 // Network access for one task. Delegated agents get the network by default, as sub-agents inside
 // an unsandboxed session do; `--offline` turns it off. Claude's shell sandbox then allows every
@@ -442,8 +442,49 @@ function parsePassthroughFlags(passthrough) {
   return items;
 }
 
+// Antigravity Write rules grant a literal path and its descendants. Check both
+// directions: granting a parent directory grants the protected file too.
+function geminiWriteConflict(rule, cd, noEdit, protect) {
+  const target = /^Write\((.+)\)$/.exec(rule)?.[1];
+  if (!target) return false;
+  const checkout = inspectGitCheckout(cd);
+  if (!checkout.ok) return true;
+  if (["*", "**", "**/*"].includes(target)) return Boolean((noEdit && checkout.roots.length) || protect.length);
+  const file = path.resolve(cd, target.replace(/^~\//, HOME + "/").replace(/\/\*\*(?:\/\*)?$/, "/"));
+  // Resolve symlinked parents even for output that has not been created yet.
+  let parent = file;
+  while (!fs.existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+  for (const base of directoryRoots(parent)) {
+    const resolved = path.resolve(base, path.relative(parent, file));
+    if (noEdit && checkout.roots.some((root) => containsPath(root, resolved) || containsPath(resolved, root))) return true;
+    if (!protect.length) continue;
+    for (const root of new Set([...directoryRoots(cd), ...checkout.roots])) {
+      if (containsPath(resolved, root)) return true;
+      if (!containsPath(root, resolved)) continue;
+      const rel = path.relative(root, resolved).replaceAll("\\", "/");
+      if (matchesProtected(rel, protect)) return true;
+      // A literal file has no descendants. A directory grant can cover future
+      // matches: test the path against every directory prefix of the glob.
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) continue;
+      for (const pattern of protect) {
+        const parts = pattern.split("/");
+        while (parts.length > 1) {
+          parts.pop();
+          if (matchesProtected(rel, [parts.join("/")])) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function containsPath(root, file) {
+  const rel = path.relative(root, file);
+  return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
 function passthroughConflict({
-  key, offline, confine, readOnly, noEdit, publish, effectiveSandbox, untrusted,
+  key, cd, offline, confine, readOnly, noEdit, publish, effectiveSandbox, untrusted,
   strictAllowlist, allowDomains, protect, effectiveScrubEnv, verifyOnStop, passthrough,
 }) {
   if (!Array.isArray(passthrough) || !passthrough.length) return null;
@@ -493,7 +534,8 @@ function passthroughConflict({
     if (effectiveSandbox && allowVals.some((v) => /^(?:execute_url|Mcp|Shell)\(/i.test(v || "") || v === "WebFetch(*)")) {
       return "cannot pass unrestricted --allow rules through -- on a sandboxed gemini task";
     }
-    if ((readOnly || noEdit || protect.length) && allowVals.some((v) => /^Write\(/i.test(v || ""))) {
+    if ((readOnly || noEdit || protect.length) && allowVals.some((v) =>
+      readOnly ? /^Write\(/i.test(v || "") : geminiWriteConflict(v, cd, noEdit, protect))) {
       return "cannot pass Write(...) --allow rules through -- when writes are restricted";
     }
   }
@@ -522,7 +564,7 @@ export function unsupportedMode({
   key, offline, confine, auto = false, readOnly = false, noEdit = false, publish = true,
   sandbox = false, untrusted = false, strictAllowlist = false, allowDomains = [], protect = [],
   scrubEnv = false, noScrubEnv = false, effectiveScrubEnv = Boolean(scrubEnv || (!noScrubEnv && (sandbox || offline || untrusted))),
-  verifyOnStop = null, relay = null, passthrough = [],
+  verifyOnStop = null, cd = process.cwd(), relay = null, passthrough = [],
 }) {
   if (scrubEnv && noScrubEnv) return "cannot combine --scrub-env and --no-scrub-env";
   if (untrusted && noScrubEnv) return "cannot combine --untrusted and --no-scrub-env: --untrusted requires environment scrubbing";
@@ -552,7 +594,7 @@ export function unsupportedMode({
     }
   }
   const conflict = passthroughConflict({
-    key, offline, confine, readOnly, noEdit, publish, effectiveSandbox, untrusted,
+    key, cd, offline, confine, readOnly, noEdit, publish, effectiveSandbox, untrusted,
     strictAllowlist, allowDomains, protect, effectiveScrubEnv, verifyOnStop, passthrough,
   });
   if (conflict) return conflict;
