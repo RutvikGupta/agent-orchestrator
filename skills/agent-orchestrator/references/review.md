@@ -265,24 +265,36 @@ uncommitted, have the author commit them (or commit on its branch when nothing e
 queued). Then record acceptance, with your reason:
 
 ```bash
-$ORCH accept <run> <task-id> --note "<why>" [--commit <sha>] [--unverified "<reason>"]   # default: HEAD of its working directory
+$ORCH accept <run> <task-id> --note "<why>" [--commit <sha>] [--allow-scope "<reason>"] [--unverified "<reason>"]   # default: HEAD of its working directory
 ```
 
-`accept` also reads the evidence for the reported checks ("Check it"):
+`accept` enforces a strict gate on **write** tasks (read-only, `--no-edit`, research and command
+tasks are unaffected; a docs-only write task is not special-cased and uses `--unverified`). Unless
+`--unverified "<reason>"` is passed, `accept` refuses a write task when any of these holds:
 
-- It refuses a write task when a check reported `pass` has a latest matching run that failed
-  (`a passing check matched a failed run`).
-- `--unverified REASON` accepts it anyway, and records REASON with the acceptance. Give it only
-  after you reran the gate with `verify`, or read why the run failed. It needs a reason.
-- In every other case it only warns on stderr, and accepts: a `pass` with no matching run, a `cmd`
-  that is not a command, a matching run with no exit code, no event log, an invalid `orch-result`
-  block, or a report with no passing check. It never refuses a read-only task for its evidence.
-- A warning means the log does not back the claim, not that the gate fails: rerun the gate with
-  `verify`.
-- `accept` records the `verify` runs since the last review round with the acceptance, but never
-  matches them to reported checks: look at them in `result`.
-- For a write task with changes, it prints a note when no other model-backed agent has recorded a
-  verdict on the attempt (with the `review` command), and when no clean review round is recorded.
+- **Check evidence.** The `orch-result` block is missing or invalid, a check reported `pass`
+  matched a failed run (`a passing check matched a failed run`), or no `pass` check has a matching
+  run in the task's log that exited 0 (unlogged, prose, unknown-exit, or missing-log checks do not
+  count). Send the agent back to run its checks and report them, or rerun the gate with a command
+  task or `verify` and pass `--unverified "<reason>"`.
+- **Peer review.** No other model-backed agent's review of the task's current attempt ended with a
+  `clean` verdict (from `review`, or recorded by hand with `verdict --reviewer <review-task>`).
+  Reviews of earlier attempts and coordinator-only verdicts do not count. Run `review`, fix
+  findings with `rework`, or pass `--unverified "<reason>"` (for example after a small `rework`
+  verified without a second review).
+- **Scope violations.** `scopeViolations` lists changed files outside the plan's `owns` with no
+  explanation. Send the task to `rework` to drop the extra edits, or keep them with
+  `--allow-scope "<reason>"` (which explains the scope exception without marking the task
+  unverified).
+
+Each refusal names what is missing and the command or flag that fixes it. `--unverified "<reason>"`
+and `--allow-scope "<reason>"` both require a nonblank reason, are recorded on the task, and are
+shown by `result` and `status`. On read-only, `--no-edit` and command tasks, check-evidence
+mismatches still print a `WARNING` on stderr without refusing (an editing research or coordinator
+task still refuses a passing check whose logged run failed). `accept` also records the `verify` runs
+since the last review round, which `result` lists apart from reported checks. When a write task
+cannot be accepted yet, `integrate` refuses with exit 1 and `dispatch --follow` stops for attention
+rather than waiting.
 
 ## Reviewing a bigger pull request
 

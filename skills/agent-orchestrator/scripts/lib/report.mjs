@@ -31,12 +31,19 @@ export function parseReport(message) {
     const value = JSON.parse(last.trim());
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("orch-result must contain a JSON object");
     const lists = Object.fromEntries(["changed", "checks", "decisions", "unresolved"].map((key) => [key, Array.isArray(value[key]) ? value[key] : []]));
+    // Never trust agent-supplied evidence fields inside orch-result; evidence comes only from log matching.
+    const checks = lists.checks.map((check) => {
+      if (!check || typeof check !== "object" || Array.isArray(check) || !Object.hasOwn(check, "evidence")) return check;
+      const { evidence: _ignored, ...rest } = check;
+      return rest;
+    });
     // Only a question holds the task open; a choice the agent already made is kept apart.
     const choices = lists.decisions.filter((entry) => !asksDecision(entry));
     return {
       // `parked`: a task that ended its turn to wait on a wake condition or child task (park.mjs).
       outcome: ["done", "partial", "blocked", "parked"].includes(value.outcome) ? value.outcome : null,
       ...lists,
+      checks,
       decisions: lists.decisions.filter(asksDecision),
       ...(choices.length ? { choices } : {}),
     };
@@ -639,6 +646,16 @@ function held(run, task, row, now = Date.now()) {
 
 // Extra fields for one task row from describe(); `row` is the row built so far.
 export function reportFields(run, task, row, report = parseReport(row.result?.finalMessage)) {
+  if (report && !report.invalid && Array.isArray(report.checks)) {
+    report = {
+      ...report,
+      checks: report.checks.map((check) => {
+        if (!check || typeof check !== "object" || Array.isArray(check) || !Object.hasOwn(check, "evidence")) return check;
+        const { evidence: _ignored, ...rest } = check;
+        return rest;
+      }),
+    };
+  }
   const evidence = checkEvidence(task, row, report);
   if (evidence) {
     report = {

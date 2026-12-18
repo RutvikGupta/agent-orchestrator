@@ -92,7 +92,7 @@ test('recover keeps a reported task in its group through each phase of its revie
   const run = await f.newRun('helpers', env);
   await startReported(f, run, 'reviewed', { env });
   await startReported(f, run, 'asks', { env, message: report('partial', [{ question: 'Keep the server running?' }]) });
-  await f.json(['accept', run.id, 'reviewed'], { env });
+  await f.json(['accept', run.id, 'reviewed', '--unverified', 'test fixture'], { env });
   assert.equal((await rowOf(f, run, 'reviewed')).phase, 'accepted');
   assert.equal((await rowOf(f, run, 'asks')).phase, 'needs-decision');
 

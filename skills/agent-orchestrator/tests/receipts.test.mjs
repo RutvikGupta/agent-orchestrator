@@ -142,7 +142,7 @@ test('each row lists its attempts newest first, and the dashboard rereads an att
   await f.finished(run, 'work');
   await f.command(['verify', run.id, 'work', '--', 'true']);
   await f.command(['verdict', run.id, 'work', 'clean', '--note', 'reads well']);
-  const accepted = await f.command(['accept', run.id, 'work', '--note', 'gates pass']);
+  const accepted = await f.command(['accept', run.id, 'work', '--note', 'gates pass', '--unverified', 'test fixture']);
   assert.match(accepted.stderr, /WARNING:.*no passing checks/);
 
   const row = await rowOf(f, run, 'work');
@@ -163,7 +163,7 @@ test('each row lists its attempts newest first, and the dashboard rereads an att
   assert.equal(row.attempts.reduce((sum, a) => sum + a.tokensOut, 0), row.tokensOut);
   assert.deepEqual({ ...row.acceptance, at: undefined }, {
     verdict: 'accepted', attempt: 2, at: undefined, by: 'coordinator', commit: await f.git(['rev-parse', 'HEAD']), note: 'gates pass',
-    checkoutGone: false, unverifiedReason: null,
+    checkoutGone: false, unverifiedReason: 'test fixture',
   });
 
   // A task not started yet has no attempts.
