@@ -79,8 +79,11 @@ const FORCE_PUSH_DENY = [
   "git push *+*", "git * push --force*", "git * push * --force*", "git * push -f*", "git * push * -f*",
   "git * push *+*",
   "gh pr merge --admin*", "gh pr merge * --admin*",
+  "gh -R * pr merge --admin*", "gh -R * pr merge * --admin*",
+  "gh --repo * pr merge --admin*", "gh --repo * pr merge * --admin*",
 ];
 // Git commands that destroy uncommitted or stashed work; always denied for delegated tasks.
+// Narrowed to avoid over-blocking safe commands (`git restore --staged .`, `git clean -n -fd`).
 const UNCOMMITTED_GIT_DENY = [
   "git reset --hard*", "git reset * --hard*", "git * reset --hard*", "git * reset * --hard*",
   "git checkout .", "git checkout . *", "git checkout * .", "git checkout * . *",
@@ -89,29 +92,41 @@ const UNCOMMITTED_GIT_DENY = [
   "git * checkout .", "git * checkout . *", "git * checkout * .", "git * checkout * . *",
   "git * checkout ./", "git * checkout * ./", "git * checkout :/", "git * checkout * :/",
   "git checkout --force*", "git checkout * --force*", "git checkout -f", "git checkout -f *", "git checkout * -f", "git checkout * -f *",
-  "git restore .", "git restore . *", "git restore * .", "git restore * . *",
-  "git restore ./", "git restore ./ *", "git restore * ./", "git restore * ./ *",
-  "git restore :/", "git restore :/ *", "git restore * :/", "git restore * :/ *",
-  "git * restore .", "git * restore . *", "git * restore * .", "git * restore * . *",
-  "git * restore ./", "git * restore * ./", "git * restore :/", "git * restore * :/",
-  "git clean -f*", "git clean * -f*",
+  "git * checkout --force*", "git * checkout * --force*", "git * checkout -f", "git * checkout -f *", "git * checkout * -f", "git * checkout * -f *",
+  "git restore .", "git restore . *", "git restore ./", "git restore ./ *", "git restore :/", "git restore :/ *",
+  "git restore -- .", "git restore -- . *", "git restore -- ./", "git restore -- ./ *", "git restore -- :/", "git restore -- :/ *",
+  "git restore --worktree .", "git restore --worktree . *", "git restore --worktree -- .", "git restore --worktree -- . *",
+  "git restore -W .", "git restore -W . *", "git restore -W -- .", "git restore -W -- . *",
+  "git restore --staged --worktree .", "git restore --worktree --staged .", "git restore -SW .", "git restore -WS .",
+  "git restore -s * .", "git restore -s * . *", "git restore --source * .", "git restore --source * . *",
+  "git * restore .", "git * restore . *", "git * restore ./", "git * restore :/",
+  "git * restore -- .", "git * restore -- . *", "git * restore -- ./", "git * restore -- :/",
+  "git * restore --worktree .", "git * restore -W .",
+  "git clean -f*", "git clean --force*",
   "git clean -df*", "git clean -xf*", "git clean -Xf*", "git clean -dxf*", "git clean -xdf*", "git clean -dXf*", "git clean -Xdf*",
-  "git clean *--force*",
-  "git * clean -f*", "git * clean * -f*",
+  "git clean -d -f*", "git clean -x -f*", "git clean -X -f*", "git clean -q -f*",
+  "git clean -d --force*", "git clean -x --force*", "git clean -X --force*",
+  "git * clean -f*", "git * clean --force*",
   "git * clean -df*", "git * clean -xf*", "git * clean -Xf*", "git * clean -dxf*", "git * clean -xdf*",
-  "git * clean *--force*",
+  "git * clean -d -f*", "git * clean -x -f*", "git * clean -d --force*",
   "git stash drop", "git stash drop *", "git * stash drop", "git * stash drop *",
   "git stash clear", "git stash clear *", "git * stash clear", "git * stash clear *",
 ];
-// Package and image publish commands; cannot be undone, so always denied for delegated tasks.
+// Package and image publish commands (including common global-option forms); always denied.
 const PACKAGE_PUBLISH_COMMANDS = [
-  "npm publish", "pnpm publish", "yarn publish", "yarn npm publish", "bun publish",
-  "cargo publish",
+  "npm publish", "npm -w * publish", "npm --workspace * publish", "npm --workspaces publish", "npm --prefix * publish", "npm -C * publish", "npm --registry * publish",
+  "pnpm publish", "pnpm -r publish", "pnpm --recursive publish", "pnpm -F * publish", "pnpm --filter * publish", "pnpm -C * publish", "pnpm --dir * publish",
+  "yarn publish", "yarn --cwd * publish", "yarn npm publish", "yarn --cwd * npm publish",
+  "bun publish", "bun --cwd * publish",
+  "cargo publish", "cargo --manifest-path * publish", "cargo -C * publish",
   "twine upload", "python -m twine upload", "python3 -m twine upload",
-  "uv publish", "poetry publish", "flit publish", "hatch publish",
+  "uv publish", "uv --directory * publish", "uv --project * publish",
+  "poetry publish", "poetry -C * publish", "poetry --directory * publish",
+  "flit publish", "hatch publish",
   "gem push",
   "dotnet nuget push",
-  "docker push", "podman push",
+  "docker push", "docker image push", "docker manifest push", "docker --context * push", "docker -H * push",
+  "podman push", "podman image push", "podman manifest push",
   "helm push",
 ];
 const PACKAGE_PUBLISH_DENY = PACKAGE_PUBLISH_COMMANDS.flatMap((c) => [c, `${c} *`]);
@@ -119,6 +134,8 @@ const PACKAGE_PUBLISH_DENY = PACKAGE_PUBLISH_COMMANDS.flatMap((c) => [c, `${c} *
 // Admin merges (`gh pr merge --admin`) stay in FORCE_PUSH_DENY and are never lifted.
 const MERGE_DENY = [
   "gh pr merge", "gh pr merge *",
+  "gh -R * pr merge", "gh -R * pr merge *",
+  "gh --repo * pr merge", "gh --repo * pr merge *",
   "gh api */merge*", "gh api *mergePullRequest*", "gh api *AutoMerge*",
 ];
 // Repository secret file patterns for opt-in D3 ("denyEnv": true in recipe or plan).

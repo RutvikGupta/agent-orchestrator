@@ -107,8 +107,8 @@ export function parseShellCommands(source) {
       continue;
     }
     if (ch === "&" || ch === "|") {
-      // Check &> / &>> output redirect.
-      if (ch === "&" && stripped[i + 1] === ">" && !inWord) {
+      // Check &> / &>> output redirect (flushes any preceding word).
+      if (ch === "&" && stripped[i + 1] === ">") {
         flushWord();
         i += stripped[i + 2] === ">" ? 3 : 2;
         pendingRedirect = "out";
@@ -127,20 +127,31 @@ export function parseShellCommands(source) {
       continue;
     }
 
-    // Redirections (including optional leading fd digit like `0<` or `2>`).
-    if (!inWord && (ch === "<" || ch === ">" || (/^\d$/.test(ch) && (stripped[i + 1] === "<" || stripped[i + 1] === ">")))) {
-      const start = i;
-      if (/^\d$/.test(ch)) i += 1;
+    // Redirections (including attached `<`/`>` inside a word, or leading fd digits at word start
+    // like `0<` or `2>`). Unquoted `<` and `>` always flush any preceding word.
+    const fdMatch = !inWord ? /^\d+(?=[<>])/.exec(stripped.slice(i)) : null;
+    if (ch === "<" || ch === ">" || fdMatch) {
+      flushWord();
+      if (fdMatch) i += fdMatch[0].length;
       const op = stripped[i];
+      if ((op === "<" || op === ">") && stripped[i + 1] === "(") {
+        // Process substitution `<(...)` / `>(...)`: let `(` split into a nested command.
+        i += 1;
+        continue;
+      }
       if (op === "<") {
         if (stripped[i + 1] === "<" && stripped[i + 2] === "<") {
           // Here-string `<<<`: target is data, not a filename.
           i += 3;
           pendingRedirect = "out";
         } else if (stripped[i + 1] === "&") {
-          // fd duplication `<&3`: consume target.
+          // fd duplication `<&3`: consume following fd/target.
           i += 2;
-          pendingRedirect = "out";
+          if (i < len && /[\w-]/.test(stripped[i])) {
+            while (i < len && /[\w-]/.test(stripped[i])) i += 1;
+          } else {
+            pendingRedirect = "out";
+          }
         } else if (stripped[i + 1] === ">") {
           // Read/write redirect `<>`.
           i += 2;
@@ -153,16 +164,19 @@ export function parseShellCommands(source) {
       }
       if (op === ">") {
         if (stripped[i + 1] === "&") {
-          // `2>&1` or `>&-`: consume following fd/target word if attached or next.
+          // `2>&1` or `>&-`: consume following fd/target word.
           i += 2;
-          while (i < len && /[\w-]/.test(stripped[i])) i += 1;
+          if (i < len && /[\w-]/.test(stripped[i])) {
+            while (i < len && /[\w-]/.test(stripped[i])) i += 1;
+          } else {
+            pendingRedirect = "out";
+          }
           continue;
         }
         i += stripped[i + 1] === ">" || stripped[i + 1] === "|" ? 2 : 1;
         pendingRedirect = "out";
         continue;
       }
-      i = start;
     }
 
     // Word contents.
@@ -706,6 +720,19 @@ const GH_API_VALUE_FLAGS = new Set([
   "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview",
 ]);
 
+function isAdminMergeFlag(args) {
+  let admin = false;
+  for (const a of args) {
+    if (a === "--") break;
+    if (a === "--admin") { admin = true; continue; }
+    if (a.startsWith("--admin=")) {
+      const val = a.slice("--admin=".length).toLowerCase();
+      admin = !["false", "f", "0"].includes(val);
+    }
+  }
+  return admin;
+}
+
 function checkGh(args, { allowMerge = false } = {}) {
   const { sub, rest } = firstSubcommand(args, new Set(["-R", "--repo"]));
   if (!sub) return null;
@@ -713,7 +740,7 @@ function checkGh(args, { allowMerge = false } = {}) {
   if (sub === "pr") {
     const { sub: action, rest: prRest } = firstSubcommand(rest, new Set(["-R", "--repo"]));
     if (action === "merge") {
-      if (prRest.includes("--admin")) {
+      if (isAdminMergeFlag(prRest)) {
         return deny(
           "gh-pr-merge-admin",
           "pr-merge",

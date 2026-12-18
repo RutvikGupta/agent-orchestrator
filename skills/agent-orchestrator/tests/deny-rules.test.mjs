@@ -13,6 +13,7 @@ import { relaySafetyArgs } from "../scripts/lib/permissions.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CLAUDE_RELAY = path.join(REPO_ROOT, "skills", "claude-delegate", "scripts", "relay.mjs");
+const CODEX_RELAY = path.join(REPO_ROOT, "skills", "codex-delegate", "scripts", "relay.mjs");
 const AGY_RELAY = path.join(REPO_ROOT, "skills", "antigravity-delegate", "scripts", "relay.mjs");
 const HOOK_SH = path.join(REPO_ROOT, "integrations", "claude", "hooks", "block-destructive.sh");
 const HOOK_MJS = path.join(REPO_ROOT, "skills", "agent-orchestrator", "scripts", "hooks", "orch-deny.mjs");
@@ -107,18 +108,33 @@ console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", text:
 // Representative command per D2 rule, plus safe counterparts that must stay allowed.
 const D2_CASES = [
   { name: "git reset --hard", deny: ["git reset --hard", "git reset --hard HEAD~1", "git -C repo reset --hard"], allow: ["git reset --soft HEAD~1", "git reset HEAD file.txt"] },
-  { name: "git checkout -- .", deny: ["git checkout -- .", "git checkout .", "git checkout HEAD -- .", "git -C repo checkout -- .", "git checkout -f main"], allow: ["git checkout main", "git checkout -b feat/x", "git checkout -- src/a.mjs"] },
-  { name: "git restore whole tree", deny: ["git restore .", "git restore -- .", "git restore --worktree .", "git restore -s HEAD .", "git -C repo restore -- ."], allow: ["git restore src/a.mjs", "git restore --staged src/a.mjs"] },
-  { name: "git clean -f", deny: ["git clean -f", "git clean -fd", "git clean -df", "git clean -xdf", "git clean --force", "git -C repo clean -fd"], allow: ["git clean -n", "git clean --dry-run", "git clean -nd"] },
+  {
+    name: "git checkout -- .",
+    deny: ["git checkout -- .", "git checkout .", "git checkout HEAD -- .", "git -C repo checkout -- .", "git checkout -f main", "git -C repo checkout -f main", "git -C repo checkout --force main"],
+    allow: ["git checkout main", "git -C repo checkout main", "git checkout -b feat/x", "git checkout -- src/a.mjs"],
+  },
+  {
+    name: "git restore whole tree",
+    deny: ["git restore .", "git restore -- .", "git restore --worktree .", "git restore -W .", "git restore -SW .", "git restore -s HEAD .", "git -C repo restore -- ."],
+    allow: ["git restore src/a.mjs", "git restore --staged src/a.mjs", "git restore --staged .", "git restore --staged -- .", "git restore -S .", "git -C repo restore --staged ."],
+  },
+  {
+    name: "git clean -f",
+    deny: ["git clean -f", "git clean -fd", "git clean -df", "git clean -xdf", "git clean -d -f", "git clean --force", "git clean -d --force", "git -C repo clean -fd", "git -C repo clean -d -f", "git -C repo clean --force"],
+    allow: ["git clean -n", "git clean --dry-run", "git clean -nd", "git clean -n -fd", "git clean -n -f", "git clean --dry-run -fd", "git clean --dry-run --force", "git -C repo clean -n -fd"],
+  },
   { name: "git stash drop/clear", deny: ["git stash drop", "git stash drop stash@{0}", "git -C repo stash drop", "git stash clear", "git -C repo stash clear"], allow: ["git stash", "git stash list", "git stash pop", "git stash show"] },
   { name: "force push", deny: ["git push --force origin feat", "git push -f", "git push --force-with-lease origin feat", "git push origin +main", "git -C repo push -f origin feat"], allow: ["git push origin feat", "git push -u origin feat"] },
   {
     name: "package publishes",
     deny: [
-      "npm publish", "npm publish --access public", "pnpm publish", "yarn publish", "yarn npm publish", "bun publish",
-      "cargo publish", "twine upload dist/*", "python3 -m twine upload dist/*", "uv publish", "poetry publish",
+      "npm publish", "npm publish --access public", "npm --workspace packages/core publish", "npm -w packages/core publish", "npm --workspaces publish", "npm --prefix pkg publish",
+      "pnpm publish", "pnpm --filter app publish", "pnpm -r publish",
+      "yarn publish", "yarn --cwd pkg publish", "yarn npm publish", "bun publish",
+      "cargo publish", "cargo --manifest-path Cargo.toml publish",
+      "twine upload dist/*", "python3 -m twine upload dist/*", "uv publish", "poetry publish",
       "flit publish", "hatch publish", "gem push pkg-1.0.gem", "dotnet nuget push pkg.nupkg",
-      "docker push example/app:latest", "podman push example/app:latest", "helm push chart.tgz oci://example.org",
+      "docker push example/app:latest", "docker image push example/app:latest", "podman push example/app:latest", "helm push chart.tgz oci://example.org",
     ],
     allow: ["npm test tests/publish.test.mjs", "cargo test publish", "twine check dist/*", "docker build -t example/app ."],
   },
@@ -127,15 +143,26 @@ const D2_CASES = [
     isMerge: true,
     deny: [
       "gh pr merge", "gh pr merge 42 --squash",
+      "gh -R example-org/example-repo pr merge 42",
+      "gh --repo example-org/example-repo pr merge 42 --squash",
       "gh api repos/example-org/example-repo/pulls/42/merge -X PUT",
       "gh api -X PUT repos/example-org/example-repo/pulls/42/merge",
       "gh api repos/example-org/example-repo/merges -X POST",
       "gh api graphql -f query=mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}",
       "gh api graphql -f query=mutation{enablePullRequestAutoMerge(input:{pullRequestId:1}){clientMutationId}}",
     ],
-    allow: ["gh pr view 42", "gh pr create --title test", "gh pr comment 42 -b ok", "gh api repos/example-org/example-repo/pulls/42 --jq .merged"],
+    allow: ["gh pr view 42", "gh -R example-org/example-repo pr view 42", "gh pr create --title test", "gh pr comment 42 -b ok", "gh api repos/example-org/example-repo/pulls/42 --jq .merged"],
   },
-  { name: "admin merge (never lifted)", deny: ["gh pr merge --admin", "gh pr merge 42 --admin --squash"], allow: [] },
+  {
+    name: "admin merge (never lifted)",
+    deny: [
+      "gh pr merge --admin", "gh pr merge 42 --admin --squash",
+      "gh pr merge 42 --admin=true", "gh pr merge 42 --admin=1",
+      "gh -R example-org/example-repo pr merge 42 --admin",
+      "gh -R example-org/example-repo pr merge 42 --admin=true",
+    ],
+    allow: [],
+  },
 ];
 
 test("D2 generated rules/profile deny every irreversible rule and lift only non-admin merge with --allow-merge across Claude, Gemini, and Codex", (t) => {
@@ -202,6 +229,11 @@ test("hook decision function handles quoting, &&/||/; chains, subshells, wrapper
     ["npm workspace publish", "npm --workspace packages/core publish", "package-publish", /manager/],
     ["cargo +nightly publish", "cargo +nightly publish --locked", "package-publish", /manager/],
     ["git restore -SW .", "git restore -SW .", "git-restore-tree", /manager/],
+    ["attached output redirect on reset", "git status && git reset --hard>/dev/null", "git-reset-hard", /manager/],
+    ["attached output redirect on publish", "npm publish>/dev/null", "package-publish", /manager/],
+    ["attached &>/dev/null redirect on publish", "npm publish&>/dev/null", "package-publish", /manager/],
+    ["attached redirect plus 2>&1", "git reset --hard>/dev/null 2>&1", "git-reset-hard", /manager/],
+    ["gh -R global flag pr merge", "gh -R example-org/example-repo pr merge 42", "gh-pr-merge", /--allow-merge/],
   ];
   for (const [label, cmd, expectedRule, reasonRe] of denied) {
     const res = checkCommand(cmd);
@@ -210,20 +242,32 @@ test("hook decision function handles quoting, &&/||/; chains, subshells, wrapper
     assert.match(res.reason, reasonRe, `${label}: reason`);
   }
 
-  // With allowMerge: non-admin merges pass, admin merges and everything else stay denied.
+  // With allowMerge: non-admin merges pass, admin merges (--admin and --admin=true/1/t) and everything else stay denied.
   assert.equal(checkCommand("gh pr merge 12 --squash", { allowMerge: true }).decision, "allow");
+  assert.equal(checkCommand("gh pr merge 12 --admin=false", { allowMerge: true }).decision, "allow");
   assert.equal(checkCommand(`bash -lc 'gh api repos/example-org/example-repo/pulls/12/merge -X PUT'`, { allowMerge: true }).decision, "allow");
   assert.equal(checkCommand(`gh api graphql -f query='mutation { mergePullRequest(input:{}) { clientMutationId } }'`, { allowMerge: true }).decision, "allow");
-  const adminRes = checkCommand("gh pr merge 12 --admin", { allowMerge: true });
-  assert.equal(adminRes.decision, "deny");
-  assert.equal(adminRes.rule, "gh-pr-merge-admin");
-  assert.match(adminRes.reason, /--allow-merge/);
-  assert.match(adminRes.reason, /manager/);
+  for (const adminCmd of [
+    "gh pr merge 12 --admin",
+    "gh pr merge 12 --admin=true",
+    "gh pr merge 12 --admin=TRUE",
+    "gh pr merge 12 --admin=1",
+    "gh pr merge 12 --admin=t",
+    "gh pr merge 12 --admin=false --admin=true",
+    "gh -R example-org/example-repo pr merge 12 --admin=true",
+  ]) {
+    const adminRes = checkCommand(adminCmd, { allowMerge: true });
+    assert.equal(adminRes.decision, "deny", adminCmd);
+    assert.equal(adminRes.rule, "gh-pr-merge-admin", adminCmd);
+    assert.match(adminRes.reason, /--allow-merge/, adminCmd);
+    assert.match(adminRes.reason, /manager/, adminCmd);
+  }
   assert.equal(checkCommand("git reset --hard && gh pr merge 12", { allowMerge: true }).decision, "deny");
 
   // Real commands with quoted destructive text, comments, data heredocs, and safe git/package ops must stay allowed.
   const allowed = [
     `git commit -m "block git reset --hard && npm publish && gh pr merge"`,
+    `git commit -m "a>b && c<d"`,
     `rg 'git clean -fd|git stash drop|cargo publish' skills/`,
     `echo '$(git reset --hard)'`,
     `echo "hello" # && git reset --hard && npm publish`,
@@ -234,7 +278,9 @@ test("hook decision function handles quoting, &&/||/; chains, subshells, wrapper
     "git checkout -- src/index.mjs",
     "git checkout -b fix/merge-check",
     "git clean -n -d",
+    "git clean -n -fd",
     "git clean --dry-run -x",
+    "git clean --dry-run -fd",
     "git push origin feat/deny",
     "npm test tests/publish.test.mjs",
     "gh api repos/example-org/example-repo/pulls/12 --jq .mergeable",
@@ -441,6 +487,9 @@ test("D3 denyEnv is off by default and denies .env* and similar secret files whe
 
   for (const cmd of [
     "cat .env",
+    "cat<.env",
+    "cat<.env>/dev/null",
+    "cat <(cat .env)",
     "head -n 5 .env.local",
     "source .env",
     ". ./.env.production",
@@ -567,4 +616,82 @@ test("hook registration, main-session bypass, Antigravity payload shape, and fai
   assert.equal(crashed.status, 0);
   assert.equal(crashed.stdout, "");
   assert.equal(crashed.stderr, "");
+});
+
+test("Codex --clean-env preserves orchestrator identity and policy vars so block-destructive.sh enforces D2 and D3", (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "deny-codex-clean-env-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, "bin");
+  const repo = path.join(root, "repo");
+  const codexHome = path.join(root, "codex-home");
+  for (const d of [bin, repo, codexHome]) fs.mkdirSync(d, { recursive: true });
+  execFileSync("git", ["init", "-q", repo]);
+
+  const capture = path.join(root, "codex-env.json");
+  fs.writeFileSync(path.join(bin, "codex"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("codex-cli 0.177.4"); process.exit(0); }
+fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.env));
+const outIdx = args.indexOf("-o");
+if (outIdx >= 0) fs.writeFileSync(args[outIdx + 1], "done");
+console.log(JSON.stringify({ type: "thread.started", thread_id: "t-clean" }));
+console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }));
+`, { mode: 0o755 });
+
+  // Run 1: --clean-env with AGENT_ORCH_DENY_ENV=1 (default merge denied) and a secret that must be stripped.
+  const out1 = path.join(root, "out-1");
+  const r1 = spawnSync(process.execPath, [CODEX_RELAY, "--cd", repo, "--out-dir", out1, "--clean-env"], {
+    input: "ok\n",
+    encoding: "utf8",
+    timeout: 20_000,
+    env: {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      HOME: root,
+      CODEX_HOME: codexHome,
+      AGENT_ORCH_RUN: "run-1",
+      AGENT_ORCH_TASK: "codex-clean",
+      AGENT_ORCH_DEPTH: "1",
+      AGENT_ORCH_DENY_ENV: "1",
+      SECRET_TOKEN: "must-not-leak",
+    },
+  });
+  assert.equal(r1.status, 0, r1.stderr);
+  const env1 = readJson(capture);
+  assert.equal(env1.AGENT_ORCH_TASK, "codex-clean");
+  assert.equal(env1.AGENT_ORCH_RUN, "run-1");
+  assert.equal(env1.AGENT_ORCH_DEPTH, "1");
+  assert.equal(env1.AGENT_ORCH_DENY_ENV, "1");
+  assert.equal(env1.AGENT_ORCH_ALLOW_MERGE, undefined);
+  assert.equal(env1.SECRET_TOKEN, undefined, "--clean-env must still strip non-whitelisted secrets");
+
+  // Running block-destructive.sh inside that clean child environment must still block D2 & D3.
+  assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("git reset --hard")), encoding: "utf8", env: env1 }).status, 2);
+  assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("cat .env")), encoding: "utf8", env: env1 }).status, 2);
+  assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("gh pr merge 42")), encoding: "utf8", env: env1 }).status, 2);
+
+  // Run 2: --clean-env with AGENT_ORCH_ALLOW_MERGE=1 preserves allow-merge while still blocking --admin=true & reset --hard.
+  const out2 = path.join(root, "out-2");
+  const r2 = spawnSync(process.execPath, [CODEX_RELAY, "--cd", repo, "--out-dir", out2, "--clean-env"], {
+    input: "ok\n",
+    encoding: "utf8",
+    timeout: 20_000,
+    env: {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      HOME: root,
+      CODEX_HOME: codexHome,
+      AGENT_ORCH_RUN: "run-1",
+      AGENT_ORCH_TASK: "codex-clean-merge",
+      AGENT_ORCH_DEPTH: "1",
+      AGENT_ORCH_ALLOW_MERGE: "1",
+    },
+  });
+  assert.equal(r2.status, 0, r2.stderr);
+  const env2 = readJson(capture);
+  assert.equal(env2.AGENT_ORCH_ALLOW_MERGE, "1");
+  assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("gh pr merge 42")), encoding: "utf8", env: env2 }).status, 0);
+  assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("gh pr merge 42 --admin=true")), encoding: "utf8", env: env2 }).status, 2);
+  assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("git reset --hard")), encoding: "utf8", env: env2 }).status, 2);
 });
