@@ -459,6 +459,20 @@ test("literal plus refspec and flags after multiple words are denied without blo
   }
 });
 
+test("deny templates consume one word without adding a long-command fallback", (t) => {
+  const f = fixture(t);
+  const repo = "Shell(gh -R <arg> pr merge)";
+  const run = f.run(["--deny", repo, "--deny", "Shell(git clean -e<arg> -fd)"]);
+  assert.equal(run.status, 0, run.stderr);
+  const denied = deniedBy(f.invocationData().settings.permissions.deny);
+  assert.equal(denied("gh -R o/r pr merge 42"), true);
+  assert.equal(denied("gh -R o/r pr list --search pr merge"), false);
+  assert.equal(denied("gh -R o/r pr list" + " word".repeat(30)), false);
+  assert.equal(denied("git clean -e.env -fd"), true);
+  assert.equal(denied("git clean -e -fd"), false);
+  assert.equal(f.run(["--allow", repo]).status, 2);
+});
+
 test("the actual orchestrator policies translate in every mode", (t) => {
   const f = fixture(t);
   fs.mkdirSync(f.env.CLAUDE_CONFIG_DIR);
@@ -567,6 +581,19 @@ test("untranslatable rules and invalid settings stop dispatch before agy", (t) =
     assert.equal(f.result().agentVersion, null);
   }
   assert.equal(fs.existsSync(f.invocation), false);
+});
+
+test("known .env* prefix expands for Read/Write deny rules and refuses allow widening", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.cwd, ".env.staging.local"), "SECRET=1\n");
+  const envRun = f.run(["--deny", "Read(.env*)", "--deny", "Write(.env*)"]);
+  assert.equal(envRun.status, 0, envRun.stderr);
+  const envDeny = f.invocationData().settings.permissions.deny;
+  for (const name of [".env", ".env.local", ".env.production", ".envrc", ".env.staging.local"]) {
+    assert.ok(envDeny.includes(`read_file(${f.cwd}/${name})`), name);
+    assert.ok(envDeny.includes(`write_file(${f.cwd}/${name})`), name);
+  }
+  assert.equal(f.run(["--allow", "Read(.env*)"]).status, 2, "allow must not widen .env*");
 });
 
 test("tool steps, shell errors, refusals and usage normalize to stream-json", (t) => {

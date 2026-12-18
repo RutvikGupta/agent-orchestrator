@@ -735,6 +735,15 @@ function profileSettings(opts, mcp, settingsPath = null) {
   const shellSandboxEnabled = !opts.readOnly && process.platform !== "win32" && !opts.noSandbox;
   const inbox = inboxHooks();
   const hooks = { ...(mcp ? mcpGuard(mcp.allowed) : {}), ...(inbox || {}) };
+  // Bash globs span spaces. Delegate option-sensitive checks to the shared
+  // parser in this run's settings, without requiring a user-installed hook.
+  if (process.env.AGENT_ORCH_TASK && !opts.readOnly && shell === "Bash") {
+    const guard = fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-deny.mjs", import.meta.url));
+    if (existsSync(guard)) {
+      const command = [process.execPath, guard].map(part => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
+      (hooks.PreToolUse ??= []).push({ matcher: "^Bash$", hooks: [{ type: "command", command }] });
+    }
+  }
   const autoAllow = opts.auto && opts.autoAllow.length
     ? (autoModeRetainsDefaults() ? ["$defaults", ...opts.autoAllow] : [...opts.autoAllow])
     : null;

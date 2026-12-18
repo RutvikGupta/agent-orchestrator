@@ -1135,7 +1135,7 @@ export function describe(run, task, status = taskStatus(task)) {
     ...(task.agent === "gemini" && /(?:^|[\\/])cursor-delegate[\\/]/.test(task.relay || "") ? { legacyGemini: true } : {}),
     mode: !task.pid
       ? "-"
-      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && task.agent !== "gemini" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}${task.auto && !task.readOnly ? "+auto" : ""}`,
+      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && task.agent !== "gemini" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}${task.auto && !task.readOnly ? "+auto" : ""}${task.allowMerge && !task.readOnly && !task.noEdit ? "+allow-merge" : ""}`,
     state,
     attempt: task.attempt || 0,
     elapsed: task.pid ? formatElapsed(shownElapsedMs) : "-",
@@ -1152,6 +1152,8 @@ export function describe(run, task, status = taskStatus(task)) {
     ...(scores ? { scores } : {}),
     ...(task.persistent ? { persistent: true } : {}),
     ...(task.auto ? { auto: true } : {}),
+    ...(task.allowMerge ? { allowMerge: true } : {}),
+    ...(task.denyEnv ? { denyEnv: true } : {}),
     ...(task.auto || permissionDenials.length ? { permissionDenials } : {}),
     ...(autoBlocked ? { autoBlocked } : {}),
     ...(task.coordinator ? { coordinator: true } : {}),

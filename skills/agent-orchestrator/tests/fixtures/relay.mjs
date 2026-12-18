@@ -37,6 +37,8 @@ fs.writeFileSync(path.join(out, 'invocation.json'), JSON.stringify({
   maxEffort: process.env.AGENT_ORCH_MAX_EFFORT ?? null,
   effortEnv: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? null,
   envKeys: Object.keys(process.env),
+  allowMerge: process.env.AGENT_ORCH_ALLOW_MERGE ?? null,
+  denyEnv: process.env.AGENT_ORCH_DENY_ENV ?? null,
 }));
 if (gemini) {
   const VALUE_FLAGS = new Set(['--brief', '--cd', '--out-dir', '--model', '--effort', '--sandbox', '--deny', '--allow', '--session', '--timeout']);

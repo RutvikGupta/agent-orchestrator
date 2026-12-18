@@ -247,9 +247,10 @@ part of shipping (`references/review.md`, "Reviewing a bigger pull request").
   `pkill` treats extra words as patterns; otherwise kill one PID after checking `ps -p <pid> -o command=`.
 - **Sandbox and publishing:** by user choice, tasks run outside the sandbox with the user's network, files,
   tools, and logins; write tasks may commit, push without force, open PRs, and write to GitHub. Force pushes,
-  admin merges, secrets, and creating/deleting repos stay denied (`references/agents.md`). Pass `--no-publish`
-  only when the user asks to review before landing, `--untrusted` for untrusted code or content (sandbox +
-  strict allowlist + scrubbed env + no publish), and `--protect` / `plan.protect` for paths a task may not edit.
+  uncommitted-work destruction, package publishes, PR merges (lift with `--allow-merge`), admin merges, secrets,
+  and creating/deleting repos stay denied (`references/agents.md`). Pass `--no-publish` only when the user asks
+  to review before landing, `--untrusted` for untrusted code or content (sandbox + strict allowlist + scrubbed
+  env + no publish), and `--protect` / `plan.protect` for paths a task may not edit.
 - **Permission boundary:** without explicit user approval for that run, do not pass `--dangerously-skip-permissions`
   or remove commit/push/`gh`-write deny rules, because that bypasses the push and host-write boundary.
 - **Secrets:** do not put secrets, tokens, or credentials in a brief, or ask an implementer to print or move

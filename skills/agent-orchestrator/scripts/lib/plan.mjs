@@ -101,6 +101,9 @@ export function validatePlan(plan, held = new Map()) {
       }
     }
   }
+  if (plan.denyEnv !== undefined && typeof plan.denyEnv !== "boolean") {
+    errors.push("denyEnv must be true or false");
+  }
   if (!Array.isArray(plan.tasks) || !plan.tasks.length) {
     errors.push("tasks must be a non-empty list");
     return { errors, conflicts: [] };
@@ -160,6 +163,9 @@ export function validatePlan(plan, held = new Map()) {
     if (task.auto !== undefined && typeof task.auto !== "boolean") bad("auto must be true or false");
     if (task.auto === true && Object.hasOwn(AGENTS, task.agent) && task.agent !== "claude") bad("auto applies to Claude tasks only");
     if (task.auto === true && task.readOnly) bad("cannot set both auto and readOnly: read-only Claude tasks stay in plan mode");
+    if (task.allowMerge !== undefined && typeof task.allowMerge !== "boolean") bad("allowMerge must be true or false");
+    if (task.allowMerge === true && (task.readOnly || task.noEdit)) bad("cannot set allowMerge on a readOnly or noEdit task");
+    if (task.denyEnv !== undefined && typeof task.denyEnv !== "boolean") bad("denyEnv must be true or false");
     if (task.worktree !== undefined && typeof task.worktree !== "boolean") bad("worktree must be true or false");
     if (task.persistent !== undefined && typeof task.persistent !== "boolean") bad("persistent must be true or false");
     if (task.persistent === true && Object.hasOwn(AGENTS, task.agent) && !tierProblem(task, policy)) {

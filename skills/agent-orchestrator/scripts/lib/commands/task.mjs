@@ -168,6 +168,8 @@ export function cmdResult(args) {
     d.name || earlier.length ? `id: ${id}${d.name ? ` · name: ${d.name}` : ""}${earlier.length ? ` · earlier names: ${earlier.join(", ")}` : ""}` : null,
     `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`,
     d.why ? `why: ${d.why}` : null,
+    d.allowMerge ? "merge: allowed (--allow-merge; --admin stays denied)" : null,
+    d.denyEnv ? "secret files: denied (.env* and similar files; denyEnv)" : null,
     d.scores ? `scores: ${scoresLabel(d.scores)} (scope ${d.scores.scope}, knowledge ${d.scores.knowledge}, ambiguity ${d.scores.ambiguity}; derived ${tierForScores(d.scores)})` : null,
     `cd: ${d.cd}${d.branch ? `  [branch ${d.branch}]` : ""}`,
     `elapsed ${d.elapsed} · ${d.steps} steps · tokens ${d.tokensExact ? "" : "~"}${compact(d.tokensIn)} in (${compact(d.tokensCached)} cached) / ${compact(d.tokensOut)} out${tokensLater(d)}${d.remote ? ` · model ${d.modelLabel}` : d.model ? ` · model ${d.model}${d.persistent ? " (persistent)" : ""}` : ""}`,

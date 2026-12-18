@@ -441,9 +441,13 @@ function codexEnv(opts) {
 }
 
 function cleanEnvironment(opts) {
+  // Preserve orchestrator identity and non-secret policy variables so PreToolUse hooks keep
+  // enforcing delegated deny rules (D2/D3) when Codex runs with --clean-env.
   const keep = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
     "TMPDIR", "CODEX_HOME", "SystemRoot", "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-    "TEMP", "TMP", "PATHEXT", "COMSPEC", ...opts.keepEnv];
+    "TEMP", "TMP", "PATHEXT", "COMSPEC",
+    "AGENT_ORCH_RUN", "AGENT_ORCH_TASK", "AGENT_ORCH_DEPTH", "AGENT_ORCH_ALLOW_MERGE", "AGENT_ORCH_DENY_ENV",
+    ...opts.keepEnv];
   return Object.fromEntries(keep.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
 }
 
