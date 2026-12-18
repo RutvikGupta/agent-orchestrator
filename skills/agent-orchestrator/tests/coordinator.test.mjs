@@ -954,6 +954,7 @@ test('Finding 14: restricted coordinator briefs (--read-only, --offline, --sandb
     ], { env: env14 });
     await f.finished(r14, id);
     const brief = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
+    if (flag === '--read-only') assert.doesNotMatch(brief, /orch\.mjs|background command|\$TMPDIR/);
     assert.match(brief, /## Working as a coordinator/, `${flag} coordinator brief must include coordinator note`);
     assert.match(brief, /- \*\*Pull request:\*\*/, `${flag} coordinator brief must include Pull request hand-back`);
     assert.match(brief, /- \*\*Main-session steps:\*\*/, `${flag} coordinator brief must include Main-session steps`);
