@@ -19,23 +19,14 @@ act on. `SKILL.md` step 5 says when to open it.
 - It exits by itself once no task is running and no tab has shown it for 30 minutes.
   `$ORCH dashboard --stop` stops it sooner.
 - `$ORCH watch` shows the same tree in a terminal, for a user who asks for it.
-- The board is built in a separate worker process. While a build runs past
-  `AGENT_ORCH_BUILD_TIMEOUT` (default `2m`), the page shows the last board marked stale, and the
-  build keeps going: a new worker would start with cold caches and be slower still. Only a build
-  past `AGENT_ORCH_BUILD_KILL_TIMEOUT` (default `5m`, never less than the stale limit) is taken for
-  hung, stopped and started again. Until the first board is built, each build gets
-  `AGENT_ORCH_FIRST_BUILD_TIMEOUT` instead (default `5m`, never less than the other limits): a first
-  build reads everything with cold caches, often on a machine that is still busy after a restart.
-- Those limits, and the rest between builds (twice the last build's time, at most a minute), count
-  only the time the machine was awake. A laptop that sleeps with a build in flight shows a current
-  board within seconds of waking: the build is not taken for hung, and no rest follows the sleep.
-  The page gives up a board read that gets no answer in 20 seconds, says "disconnected", and reads
-  again.
-- Every five minutes it stops orphaned build daemons (`reclaim`; `AGENT_ORCH_RECLAIM=off` turns it
-  off). Five minutes after it starts, and five minutes after each pass ends, it collects unused
-  worktrees (`gc --auto`; `AGENT_ORCH_AUTO_GC=off` turns it off). The two never run at the same
-  time. `references/worktrees.md` ("Automatic collection") says what it collects. Their lines go to
-  the dashboard's output, which for `--detach` is `dashboard.log` under the state root.
+- Board builds run in a separate worker process on awake-only timers (`AGENT_ORCH_BUILD_TIMEOUT`
+  default `2m`, `AGENT_ORCH_BUILD_KILL_TIMEOUT` and `AGENT_ORCH_FIRST_BUILD_TIMEOUT` default `5m`;
+  see `scripts/lib/dashboard-server.mjs` and `scripts/lib/awake-clock.mjs`), so machine sleep does
+  not trigger false hang kills.
+- Background maintenance runs every 5 minutes (never concurrently) and logs to `dashboard.log`:
+  `reclaim` stops orphaned build daemons (`AGENT_ORCH_RECLAIM=off` disables) and `gc --auto`
+  collects unused worktrees (`AGENT_ORCH_AUTO_GC=off` disables; `references/worktrees.md`,
+  "Automatic collection").
 
 ## What it shows
 
@@ -67,39 +58,17 @@ act on. `SKILL.md` step 5 says when to open it.
 
 ## Messages to a task
 
-The box under a task's details sends it a message (`references/messages.md`).
+The message box under a task's details delivers to its inbox (`references/messages.md`), showing
+unread messages and delivery timing.
 
-- **The waiting list.** Above the box, "Waiting for the agent (N)" lists every message the agent has
-  not read yet, oldest first. Each row shows who sent it, when, how long it has waited, and its text.
-  A message just sent from the page shows at once as "sending…", until the board lists it. A long
-  list scrolls inside its own area, so the box stays in view. The list shows only while a message
-  waits.
-- **The delivery line.** Under the heading, one line says when the agent will read the messages, for
-  example "It reads them after its next tool call." It is the line `$ORCH inbox` prints. A message
-  that has waited 30 seconds adds a hint about interrupting.
-- **The row marker.** A row with unread messages shows `✉ N waiting` after its name, and its tooltip
-  lists them with their senders. Every row that takes messages shows it: a nested run's task, a
-  renamed task, and a command task's row.
-- **Idle tasks.** A task that ended its turn and waits on its own background command shows
-  `running · idle`, and its activity says what it waits on. It reads nothing until that command ends.
-  So a message from the box interrupts it at once, even with the Interrupt option off: its session
-  is stopped and resumed with the message. While that resume runs, the row shows
-  `running · resuming`.
-- **Send now and the Interrupt option.** "Send now" in the waiting list, and a send with the
-  Interrupt option on, deliver at once. What they do depends on what the agent is doing:
-  - In a shell command: the command is stopped, so the agent reads the messages. A commit, push or
-    other publishing command is never stopped; the messages wait for it.
-  - Not in a shell command: the session is stopped and resumed in the same session, with the unread
-    messages as its next prompt. This is a new attempt, with the reason `interrupt`, and every relay
-    option of the attempt it replaces. The resume is checked first: one that cannot start stops
-    nothing.
-  - A parked task, a command task, a task whose session id is not known yet, and one
-    with a publishing command still running are not interrupted. The messages wait for its next
-    step (`references/messages.md`, "The interrupt").
-- **The status line.** The line under the box says which of these happened: "Stopped `npm test` …
-  so it reads it now", "Interrupted: the agent … so its session is resuming with the message", or
-  "Not interrupted: …" with the reason. When another interrupt is already resuming the session, it
-  says so.
+- **Idle tasks (`running · idle`):** a task waiting on its own background command reads nothing
+  until that command finishes, so sending a message interrupts it immediately (even with Interrupt
+  off) and resumes the session with the message.
+- **Interrupt / "Send now":** stops a non-publishing shell command so the agent reads the inbox, or
+  otherwise stops and resumes the session as an `interrupt` attempt keeping its relay flags (checked
+  before stopping). Publishing commands (`git commit`/`push`), parked tasks, command tasks, and
+  tasks without a session id yet are not interrupted; their messages wait (`references/messages.md`,
+  "The interrupt").
 
 ## The inbox
 
@@ -130,15 +99,8 @@ Items belonging to an agent stay in the attention lane, not in the inbox.
   `notify.json`) and is never repeated for the same item. Routine completions (finished tasks
   awaiting their orchestrator's review) raise no user notification and appear below the inbox as one
   collapsed digest line per run (`N finished since you looked`) that expands to task links.
-- **API shape (`/api/state`).** Each section keeps all existing fields and adds:
-  - `inbox`: open user cards, oldest first, each `{id, itemId, kind, source, runId, runGoal, task,
-    taskName, agent, attempt, targetKey, title, question, options, recommend, link, sinceMs, time,
-    passed, agentGone, state}` (`kind` is `"question"`, `"todo"`, `"needs-decision"` or
-    `"usage-limit"`; `source` is `"session"` or `"task"`).
-  - `inboxAnswered`: answered cards, newest first, adding `answeredAt`, `answer` and `answeredVia`.
-  - `digest`: per-run routine completions, each `{runId, runGoal, count, latestMs, tasks}` where
-    each task has `{key, id, name, agent, outcome, finishedMs}`.
-  - The header's `N need attention` badge counts open inbox cards.
+- **API shape (`/api/state`).** See `scripts/lib/dashboard-state.mjs` for exact JSON fields
+  (`inbox`, `inboxAnswered`, `digest`, `remote`, and header attention badge counts).
 
 ## The attention lane
 
@@ -206,43 +168,19 @@ So review results as `wait` returns them, and handle attention as soon as `wait`
 
 ## Agents it finds on its own
 
-- **Agents a task's shell starts.** A task whose shell starts headless agents (a script that runs
-  `claude -p` or `codex exec`, such as a review script) shows those agents, whatever the script or model.
-  Headless `agy -p` processes started outside the orchestrator are not listed.
-  A finished agent stays listed while its task shows. Which agents are seen with no dashboard
-  running is in `references/agents.md`, "Agents started outside the orchestrator".
-  - **A command task** has no model, so the agents its command runs are its work, and they get no
-    rows. Once the board finds one, the task's row shows it:
-    - The model, session and event log are those of the lead agent: the one of the latest
-      attempt, a running one first, then the most recently active. When its agents ran more than
-      one model, the model reads `+N` for the others.
-    - The steps and tokens include the agents', and the section's totals count them once.
-    - The activity is the lead agent's while it and the task both run, and the command's latest
-      output line otherwise.
-    - The details list each agent: its kind, model, state and session.
-    - The log of an earlier attempt is the command's own output.
-    - The agents' own Agent-tool sub-agents, and any run they launch, nest under the task's row.
-  - **Any other task** gets one row per agent, nested under the task. The row shows the agent's own
-    kind, model, state, steps, tokens and activity, and its details show its events, read from its
-    transcript. Its tokens count in the section's totals, not in the task's own cell. After a
-    resume, the row says which attempt started it. The agent's own Agent-tool sub-agents, and any
-    run it launches, nest under its row. The task's details list its agents in one line, each
-    linking to its row.
-- **Native sub-agents.** It lists, as `native`, the sub-agents that the launching session or its
-  tasks started with their host's own tool. It sums Codex's automatic approval reviews into one row
-  per parent, as `status` and `watch` do. Other Claude Code sessions whose sub-agents ran recently
-  get a section too: a personal `SubagentStart` hook starts the dashboard and opens it unless a tab
-  shows it. `references/agents.md` ("Native sub-agents") says how they are found.
-- **External agents.** It lists, as `external`, the headless Codex and Claude Opus agents
-  (`codex exec`, `claude -p`) that a script under `~/.agents/`, `~/.claude/` or a skills folder
-  started from a session, outside the orchestrator, such as a review script's `codex exec review`.
-  Each goes under the session that ran the script, named after the script (`codex-review`), and
-  stays listed after it exits. Its own sub-agents get no rows, and a Codex agent's sub-threads
-  count in its tokens. One started from a task's shell is not an external row: the first bullet
-  covers it. Such an agent takes no messages and skips the model policy, so start agents through
-  `$ORCH start` when they can take a brief. A script that must run its own `codex exec` or
-  `claude -p` is seen with no dashboard running when it runs as a command task.
-  `references/agents.md` ("Agents started outside the orchestrator") says how they are found.
+- **Agents a task's shell starts.** Headless `claude -p` and `codex exec` agents started by a task's
+  shell stay listed while the task shows (headless `agy -p` outside the orchestrator is not listed;
+  see `references/agents.md`, "Agents started outside the orchestrator"). A **command task** merges
+  its lead agent's model, tokens, and event log into the task's own row; **other tasks** nest one
+  row per child agent under the task (see `scripts/lib/dashboard-state.mjs` for row nesting).
+- **Native sub-agents.** Lists host sub-agents (`native`) under their parent, folding Codex
+  `guardian_review` entries into one row per parent (`references/agents.md`, "Native sub-agents").
+- **External agents.** Lists headless `codex exec` and `claude -p` scripts started directly from a
+  session under `~/.agents/`, `~/.claude/`, or a skills folder as `external` rows under that
+  session (`references/agents.md`, "Agents started outside the orchestrator"). Because external
+  agents take no messages and skip the model policy, start agents through `$ORCH start` when they
+  can take a brief, or wrap required scripts in a command task so they are recorded even without a
+  dashboard running.
 
 ## Model ceiling warnings
 
@@ -266,9 +204,4 @@ where the script or sub-agent names that model, and change it.
 
 A run or session leaves the dashboard once nothing in it has run for `AGENT_ORCH_BOARD_IDLE`
 (default 2h); `status` and `result` still read it. Rows quiet for `AGENT_ORCH_ROW_IDLE` (default 30m)
-fold behind "show N older".
-
-A row with sub-agents opens by itself only when it is a running agent, or a main session, with a
-running row somewhere under it. A finished agent's sub-agents stay closed under its row, on every
-page load too, even while one of them still runs: the row then reads "+N hidden · M running".
-Click the row or its arrow to open it.
+fold behind "show N older". Sub-agent tree auto-expansion rules live in `scripts/dashboard/app.js`.

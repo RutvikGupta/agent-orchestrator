@@ -11,8 +11,6 @@ metadata:
 
 # Antigravity Delegate
 
-In web briefs, include this rule. For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. Other Firecrawl tools require an explicit request by name.
-
 Write a [brief](references/writing-the-brief.md) with a clear scope. Use a dedicated git
 worktree. [Run the relay and check its output](references/dispatch-and-poll.md), then inspect
 the diff and test results before accepting the work.

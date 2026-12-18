@@ -64,8 +64,7 @@ a diff whose tests are all green. Walk them against every diff before you commit
   contract documents.
 - **Unverified imports and API calls** — confirm every new dependency, method, and signature exists in
   the *installed* version (read the lockfile or the package, don't trust plausibility).
-- **Dead weight** — unused imports, helpers nothing calls, unreachable branches, "Step 1/Step 2"
-  comment scaffolding, comments that restate the line below them.
+- **Comment scaffolding** — "Step 1/Step 2" comments or comments that restate the line below them.
 - **A second way to do what the file already does** — a new HTTP client, error idiom, or logging style
   introduced beside the existing one instead of reusing it.
 - **New tests that assert internals** — asserting that an internal helper was called, or mocking the
@@ -80,10 +79,6 @@ a diff whose tests are all green. Walk them against every diff before you commit
 Anything the sweep catches goes back to Codex as a delta brief (below) or gets fixed in the tree before
 commit — and either way is reported to the user (see "Surface, don't absorb").
 
-If the `guard-skills` package is installed, run the relevant guard on the diff for the full treatment —
-`clean-code-guard` on production code, `test-guard` on tests, `docs-guard` on documentation. The sweep
-above is the built-in floor; the guards go deeper.
-
 ## The commit boundary
 
 When the gates pass and the diff holds, **you commit** — the orchestrator, never Codex. This isn't a
@@ -93,15 +88,11 @@ a clear message describing what landed. If your project attributes co-authorship
 for it.
 
 From dispatch until that commit, the uncommitted working tree is the authoritative copy of the
-implementer's work — the only one you can commit from, and often the only copy at all. Never run `git checkout`, `reset`, `clean`, or a branch switch in the
-workspace between those two points — however messy an interrupted run looks, inspect it first:
-`git status`, `git diff`, `git diff --cached` for anything the implementer staged (plain
-`git diff` is blind to the index), and open any untracked files (`??` in `git status`) directly —
-they are the implementer's new files, and no diff shows their contents. The tree is evidence,
-not clutter. After that inspection the
-verdict can legitimately be to discard — work built on a premise you have since corrected, for
-example — and then `git checkout`/`clean` is the right tool. The ban is on reflexive cleanup
-before anyone has looked.
+implementer's work — the only one you can commit from, and often the only copy at all. Do not
+reflexively run `git checkout`, `reset`, `clean`, or a branch switch in the workspace before
+inspecting partial work (`git status`, `git diff`, `git diff --cached`, and any untracked `??`
+files), because the tree is evidence rather than clutter. After inspection, discarding
+premise-invalid work with `git checkout`/`clean` is fine.
 
 ## Reworking: send the delta, not the whole task
 

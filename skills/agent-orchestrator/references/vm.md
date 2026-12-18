@@ -13,19 +13,21 @@ A local task stops when this machine sleeps or is closed. Send work to the VM wh
 - this machine has no room for it: `start` exits 7 and waiting for room is not an option
   (`references/memory.md`, "Agent admission").
 
-Everything else runs here. Never leave a local task running in the hope that the machine stays
+Everything else runs here. Do not leave a local task running in the hope that the machine stays
 awake.
 
 ## Three rules, every time
 
-1. **Ask the user for the agent and tier before anything starts on the VM,** with your
-   recommendation (`$ORCH pick` gives one) and what the tier runs (`$ORCH model --agent <agent> --tier
-   <tier>`). Never choose them yourself, and never reuse an earlier answer. For a whole session, ask
+1. **Agent and tier:** ask the user for the agent and tier before starting anything on the VM —
+   with your recommendation (`$ORCH pick`) and what the tier runs (`$ORCH model --agent <agent> --tier <tier>`) —
+   rather than picking them yourself or reusing an earlier answer, because VM tasks run unsupervised
+   for hours with real cloud and model spend and preferences vary per job. For a whole session, ask
    for the model and effort instead.
-2. **Give it a time limit:** a task's `--timeout` (default `2h`), a session's `--hours`. The VM stops
-   the work when the time is up.
-3. **Leave nothing behind.** You own what you put on the VM until it is back here. Before you end a
-   turn in which you used the VM, run `vmwork status` and take back what is yours.
+2. **Time limit:** pass a task's `--timeout` (default `2h`) or a session's `--hours`, so the VM
+   stops runaway work when time is up.
+3. **Cleanup:** you own what you put on the VM until it is back here. Before ending a turn in which
+   you used the VM, run `vmwork status` and take back what is yours, because an idle VM costs money
+   and leaves work unmerged on the remote host.
 
 ## One task on the VM
 
@@ -61,17 +63,12 @@ there starts from the brief and the files.
      --then vmwork task wait <name>
    ```
 
-   `remote-follow` polls the remote status every 30 seconds and prints `orch-remote:` markers, so
-   the row shows the remote model with `(VM)`, steps, tokens, cost and activity. With `--events`,
-   each poll also reads new complete lines from the VM attempt's `events.jsonl` over the same
-   `vmwork task orch` transport (capped at 500 lines or 1 MB per poll, resumed by offset with no
-   duplicates on restart), so `log` and the dashboard's event log show the remote agent's thinking,
-   text and tool calls marked as `VM`. Once the VM task stops running (or three status polls fail
-   in a row), it runs `vmwork task wait <name>` and exits with its code. Also keep one
-   `vmwork listen` running as a background command while anything of yours is on the VM: it exits
-   when an agent there reports "done" or "blocked", or asks a question. `vmwork task status <name>`
-   shows the task now, and `vmwork task orch <name> <words>` runs any orchestrator command for it
-   on the VM, with `RUN` standing for its run id.
+   `remote-follow` polls status every 30s and mirrors remote events into the local row and event
+   log (`references/agents.md`, "Command tasks"), then runs `--then vmwork task wait <name>` when
+   the remote task ends or 3 status polls fail. Also keep one `vmwork listen` running in the
+   background while anything of yours is on the VM (exits when a remote agent reports done/blocked
+   or asks a question). Use `vmwork task status <name>` for current status and `vmwork task orch
+   <name> <words>` to run orchestrator commands on the VM (`RUN` stands for its run id).
 6. **Take it back:** `vmwork back <name>`. It prints the VM task's result, closes it there, returns
    the worktree and stops the VM when nothing else is on it. The work is in the local worktree again:
    check its result and run `review` on a write task (`references/review.md`), then `accept` and

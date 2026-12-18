@@ -13,26 +13,16 @@ Read this before scheduling test suites, builds or containers, and when
 - `heavy` runs a program, not a shell function or alias. Run the script the function wraps, or
   `$ORCH heavy -- bash -ic '<function> <args>'`.
 
-How it admits a command:
+How it admits a command (`scripts/lib/heavy.mjs`):
 
-- An empty lane always starts a command at once.
-- While another command runs, admission needs available memory above `AGENT_ORCH_HEAVY_MIN_FREE`
-  (default `2.5GB`; set bytes, MB or GiB) and macOS memory pressure below critical (level 4).
-  Warning pressure does not block admission.
-- macOS uses the kernel's available-memory percentage, falling back to free and speculative pages.
-  Linux uses `MemAvailable`, or free memory plus reclaimable slab when that field is absent.
-  Inactive memory never counts.
-- Admissions wait 20 seconds apart (`AGENT_ORCH_HEAVY_RAMP_MS`, in milliseconds), but only while the
-  previously admitted command still runs, so its memory use can settle.
-- Nested heavy calls run at once.
-- Suspended or dead holders do not block the queue. Process start times keep a reused PID from
-  holding a slot.
-- An unwritable lane, or an unreadable process start time, prints one note and runs the command
-  directly.
-- Steering signals the outer heavy wrapper only. It forwards the signal once, waits for the
-  command's cleanup, and never force-kills it.
-- Commands keep the caller's stdio but cannot open `/dev/tty`.
-- The dashboard's lane counts refresh at most every five seconds.
+- An empty lane starts immediately; while another heavy command runs, admission requires available
+  memory above `AGENT_ORCH_HEAVY_MIN_FREE` (default `2.5GB`), macOS memory pressure below critical
+  (level 4), and a 20s ramp delay (`AGENT_ORCH_HEAVY_RAMP_MS`) so the previous command's memory can
+  settle.
+- Nested heavy calls run immediately. Dead or suspended holders do not block the queue, and an
+  unwritable lane falls back to running directly with a note.
+- Commands inherit stdio without `/dev/tty`; steering signals the wrapper, which forwards the signal
+  once without force-killing.
 
 ## Agent admission
 
@@ -53,31 +43,11 @@ What it checks:
   critical (level 4). Available memory is read as the heavy lane reads it (above). If the reading
   fails, one note is printed and that check is skipped. A measured zero still refuses a start.
 
-The count is read from the live relays each time, not from a persistent counter, and the check and
-the start share one machine-wide lock, so two starts at the same moment cannot both take the last
-place. During an interrupt, a live claim keeps one place between the old relay stopping and its
-replacement starting; the claim and relay never count twice. Dead holders release the lock.
-A stopped holder is revoked and must check again when it continues. The limit controls load and is
-not a hard guarantee: a start that the system pauses at the moment it spawns its agent can put one
-task over the limit.
-
-- A new start waits up to 30 seconds for the lock; with `--wait`, until the `--wait` deadline, and
-  it tries once more there. If another start still holds the lock, it refuses with exit 7 and names
-  the busy lock as the reason, so `--wait` retries and `dispatch` lists the task as waiting. It
-  never starts uncounted because the lock was busy.
-- `dispatch` waits at most three seconds for the lock per task, and never past the `--follow`
-  deadline. Once the lock is busy, it lists the wave's other agent tasks as waiting for the same
-  reason without trying them; `--follow` then checks its timeout and inbox and tries again on its
-  next pass.
-- The replacement of an agent that held a place (below) waits three seconds for the lock, then
-  starts without it.
-- If the lock cannot be read or written, or the process start time cannot be read, one note is
-  printed and the start skips the count check. Memory still applies.
-
-A malformed setting (`AGENT_ORCH_MAX_TOTAL` that is not a whole number, or
-`AGENT_ORCH_MIN_FREE_AGENT` that is not a size) is a usage error: `start`, `dispatch` and `agents`
-print one line and exit 2. A resume in the background (a retry from `wait`, a park watcher's)
-prints one note and uses the default.
+Live relays are counted under a shared machine-wide lock (`scripts/lib/admission.mjs`) so concurrent
+starts cannot oversubscribe the last slot. `start` waits up to 30s for the lock (`dispatch` waits 3s
+per task, listing remaining tasks as waiting if busy) and exits 7 when still held so tasks never
+start uncounted. A malformed `AGENT_ORCH_MAX_TOTAL` or `AGENT_ORCH_MIN_FREE_AGENT` exits 2 on
+`start`, `dispatch`, and `agents` (background resumes warn and fall back to defaults).
 
 When a start does not pass:
 
@@ -119,10 +89,10 @@ What to do:
   Use `sh -c '...'` for shell syntax. Only ask an agent to read saved output when a script cannot judge it.
 - Report gates assigned to the orchestrator as not run. If you must get the result yourself,
   start the command task in your own run and end with `PARKED: waits for <task>` and outcome
-  `parked`. Child completion wakes you automatically. Never poll or sleep.
+  `parked`: child completion wakes you automatically, so do not poll or sleep.
 - Reuse a running container instead of starting one per command, when the project allows it.
-- Bound test workers: never `-n auto` or one worker per core. Use at most 2 parallel workers (for
-  example `pytest -n 2`): each worker holds its own copy of the imports and fixtures.
+- Bound test workers to at most 2 parallel workers (for example `pytest -n 2`, not `-n auto` or one
+  worker per core), because each worker holds its own copy of imports and fixtures.
 
 ## Clean up daemons
 

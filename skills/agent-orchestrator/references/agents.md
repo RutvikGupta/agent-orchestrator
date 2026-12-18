@@ -42,7 +42,6 @@ These are hard limits of the relays on this machine:
     or `--allow 'execute_url(*)'` flags and Project/Shared rules still apply; `--offline` is
     refused). `execute_url(*)` is denied by default.
   If a report mentions a Firecrawl failure, tell the user once that credits may be exhausted and include the reported error.
-  For search, scraping or reading pages, try configured Firecrawl MCP search or scrape first. If missing or unsuccessful, use built-in web tools. Report the tool used. Other Firecrawl tools require an explicit request by name.
 - **Review a diff on its own:** Codex can run `git diff`; any agent can with `--no-edit` (including
   `review --no-edit`). A read-only Claude or Gemini reviewer gets the diff in its brief.
 - **Network access** (GitHub, package installs, APIs): write and `--no-edit` tasks have it by
@@ -64,7 +63,7 @@ These are hard limits of the relays on this machine:
 | Token usage | Per message while running; exact totals at the end (also an estimated cost, which the views do not show) | Totals per completed turn; no cost | Step counts when available. Final totals replace them. Cost is estimated from the counts |
 | Useful relay flags | `--max-turns N`, `--max-budget-usd N`, `--autocompact 400k` (network flags are set by `start`) | `--network-access`, `--web-search live`, `--ignore-user-config` | `--deny RULE` and `--allow RULE`, such as `Shell(git push *)` and `Read(/abs/path/**)` |
 | `--confine` | File tools stay in the working directory; shell access is unchanged | Unchanged | Refused |
-| Credential file tools | Read, Edit and Write deny `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials`, `~/.claude/.credentials*`, `~/.codex/auth.json`, `~/.config/gh`, `~/.config/graphite`, `~/.config/github-copilot`, `~/.boto`, `~/.kube`, `~/.fly`, `~/.gnupg`, `~/.npmrc`, `~/.claude.json`, and the resolved orchestrator dashboard token; configured Claude/Codex paths are also denied. An unsandboxed shell can still read these files | Unchanged | File tools cannot read or write the same credential paths as for Claude. These rules do not restrict shell access |
+| Credential file tools | Read, Edit and Write deny `CREDENTIAL_PATHS` (`scripts/lib/permissions.mjs`: SSH, cloud, git, CLI auth, and dashboard token files) plus configured Claude/Codex credential paths. An unsandboxed shell can still read these files | Unchanged | File tools cannot read or write the same `CREDENTIAL_PATHS` and configured credential paths as Claude. These rules do not restrict shell access |
 | `--sandbox` | Write-task file tools stay in the working directory. Shell sandbox: writes only in the working directory and tool caches; network to every host; GitHub over HTTPS | `workspace-write` sandbox with network access | Antigravity terminal sandbox on. Network off by default. Publishing denied |
 | Unavailable in the child | MCP servers other than the configured web server, skill invocation (it reads a skill's `SKILL.md` instead, as briefs ask for testing skills), slash commands, subagents | Unconfigured MCP servers and, with `--read-only`, shell networking | Not checked |
 | Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login` | `agy login --status` and `agy models` (for policy models; discard output) / `agy login` or set ADC quota project (`gcloud auth application-default set-quota-project <project>`) |
@@ -86,7 +85,9 @@ These are hard limits of the relays on this machine:
   leave the process exit code at zero. Check the result and the work itself.
   Antigravity supports lifecycle hooks (`SessionStart`, `PreInvocation`, `PreToolUse`, `Stop`) in
   workspace `.agents/hooks.json`; see `integrations/agy/hooks.example.json`. Without the
-  `PreInvocation` hook, read messages with `inbox`. Never open a visible browser.
+  `PreInvocation` hook, read messages with `inbox`. Antigravity denies `execute_url(*)` by default
+  but does not register `block-visible-browser.sh`, so keep browser use headless so visible windows
+  do not steal the user's focus.
   `agy usage` gives no quota summary for this account type, so the board shows unknown.
   Readiness also runs `agy models` so a signed-in account whose model list fails or omits a policy model shows `no-models` (`gcloud auth application-default set-quota-project <project>` for ADC, or `agy login`).
 - **Who reviews.** `review` starts another agent as the read-only reviewer: Codex for Claude's work,
@@ -165,65 +166,26 @@ These are hard limits of the relays on this machine:
 
 ## Agents outlive the terminal
 
-On macOS, quitting the terminal application ends every process started under it, even a detached
-one: macOS groups the processes an application starts with that application. A process that
-launchd (the macOS service manager) starts is not in that group. So on macOS, `orch.mjs` starts
-every process it leaves running through launchd: each task's relay, the finish and park watchers,
-an interrupt's resume helper, and `dashboard --detach`.
+On macOS, quitting the terminal application kills every process started under it, even detached
+ones. `orch.mjs` therefore starts detached relays, watchers, interrupt resume helpers, and
+`dashboard --detach` via one-off `launchd` jobs (see `scripts/lib/detach.mjs` and
+`scripts/detach-helper.mjs`). On Linux, every start is direct.
 
-- **How.** For each start, `orch.mjs` loads a one-off launchd job with `launchctl bootstrap
-  gui/<uid>`, or `user/<uid>` when there is no desktop login, as over SSH. The job runs a small
-  helper, `scripts/detach-helper.mjs`. The helper starts a shell, detached, which writes its own PID
-  as the job's answer and only then becomes the process. macOS takes every `DYLD_*` variable from
-  that shell, so the shell hands them back to the process through `/usr/bin/env`. Then `orch.mjs`
-  removes the job with
-  `launchctl bootout` and checks that it is gone. The process keeps running, with launchd as its
-  parent. A start takes a few hundred milliseconds longer.
-- **Exactly one start.** The answer is a file that only one side can create. When no answer comes
-  in time, `orch.mjs` creates it itself and starts the process directly. A shell that comes later
-  finds the answer taken, or the job's folder gone, and runs nothing. When `orch.mjs` itself finds
-  the job's folder gone, it cannot know what the job did. Then `start` fails with `task <id>: it is
-  not known whether ... started`, and starts nothing: check `status` before you start the task again.
-- **The environment stays private.** Each job has a folder in `launchd/` under the state root, a
-  folder only you can read. The job file names only Node, the helper and a spec file. The spec holds
-  the command, its folder, its environment and its output files. The helper deletes the spec as soon
-  as it has read it, and `orch.mjs` removes the job's folder once the start is over.
-- **Left-overs.** Before every command, `orch.mjs` looks in `launchd/` for what a start that died
-  left behind. It deletes any spec older than a minute, and a job's folder after five minutes. A
-  folder stays while the command that made it still runs, or while the process named in its answer
-  does. A job that `launchctl bootout` could not
-  remove keeps a file holding only its label, and `orch.mjs` tries to remove the job again, at
-  most once a minute. This clean-up takes at most five seconds, and never runs while a start holds
-  the machine-wide admission lock.
-- **What stays the same.** The process leads its own process group, runs in the same folder with
-  the same environment, and writes to the same files. So `stop`, `close`, `status` and the finish
-  notice work as before. What it starts is outside the terminal too: it carries
-  `AGENT_ORCH_OUTSIDE=1`, and a start from there goes directly.
-- **Fallback.** When `launchctl` is missing, the job cannot be loaded, or no answer comes in time,
-  the process starts directly, as before, and the start does not fail. Quitting the terminal then
-  ends it. Each task records how its current attempt started (`launch` in its record: `launchd`, or
-  `direct` with the reason). On macOS, `result` shows a direct start in one line: `launch: direct,
-  not through launchd (<reason>)`. `$ORCH agents` says whether agents start outside the terminal on
-  this machine.
-- **A start that cannot start.** When the process cannot start at all, for example because its
-  folder is missing or its program is not an executable file, the start fails the same way through
-  launchd or directly:
-  `start` exits 1 with `task <id> did not start: <why>`, and records nothing.
-- **Folders macOS guards.** macOS asks once for each application before a process reads Desktop,
-  Documents, Downloads, iCloud Drive, other cloud storage or another volume. A process under the
-  terminal uses the terminal's answer. One that launchd started has none: its first read there
-  waits for a prompt that names `node`, and nothing answers it while you are away. So a task whose
-  folder or repository is in such a folder starts directly, as before, and quitting the terminal
-  ends it. A task that works elsewhere and only reads such a folder still meets the prompt, once
-  for each folder: answer Allow, or allow `node` under Privacy & Security, Files and Folders.
-- **Settings.** `AGENT_ORCH_LAUNCHD=off` turns this off: every start is direct, and nothing calls
-  `launchctl`. `AGENT_ORCH_LAUNCHD=on` starts through launchd in a guarded folder too, once you
-  have allowed `node` there. `AGENT_ORCH_LAUNCHD_WAIT` (default `10s`, at most `30s`) is how long a
-  start waits for the answer.
-- **What still ends with the terminal.** The session that you run in the terminal, and that
-  launched the agents, still ends when you quit it. Its agents keep running. Resume that session,
-  then run `$ORCH recover`: it lists the agents the session launched, so you can follow them again.
-- **Other systems.** On Linux every start is direct, as before.
+- **Fallback and status:** if `launchctl` is missing or a launchd job times out, `orch.mjs` starts
+  the process directly and records `launch: direct` (`result` notes it on macOS; `$ORCH agents`
+  reports whether detached starts work here), meaning quitting the terminal will end it. If `start`
+  cannot determine whether the job started, it fails without launching a second copy — check
+  `status` before retrying.
+- **Folders macOS guards (TCC):** macOS prompts per app before reading Desktop, Documents,
+  Downloads, iCloud Drive, cloud storage, or another volume, and launchd-started `node` has no
+  terminal permission grant. Tasks rooted in a guarded folder therefore start directly (ending on
+  terminal quit); tasks elsewhere that read a guarded folder meet the prompt once (allow `node`
+  under Privacy & Security -> Files and Folders).
+- **Settings:** `AGENT_ORCH_LAUNCHD=off` forces direct starts; `AGENT_ORCH_LAUNCHD=on` uses launchd
+  even in guarded folders (once `node` is allowed); `AGENT_ORCH_LAUNCHD_WAIT` (default `10s`, max
+  `30s`) sets the launch handshake wait.
+- **Interactive session:** the terminal session that launched the agents still ends on terminal
+  quit; resume it and run `$ORCH recover` to follow running agents again.
 
 ## Command tasks
 
@@ -280,25 +242,12 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
   counted twice in steps, tokens or cost), holding back any truncated last line until complete and
   persisting the offset across restarts, so `log` and the dashboard's event log show the remote
   agent's thinking, text and tool calls marked with `<where>`.
-- **Its agents are recorded.** The relay records each headless Claude (`claude -p` or `--print`)
-  and Codex (`codex exec`) agent that its command starts, with the task as its parent. It does so
-  with or without a dashboard running, and a dashboard opened later shows them. It finds an agent
-  two ways:
-  - It checks the command's process group about every half second. It sees any agent that stays in
-    the group that long, whatever folder it works in.
-  - It also reads the agent session files that changed while the command ran, while it runs and
-    once more when it exits. This finds a short agent, or one that left the group, when its session
-    ran in `--cd`, in a folder below it, or in the folder of an agent that the relay saw.
-- **What the relay does not record.**
-  - Interactive Claude or Codex sessions, and any other CLI.
-  - An agent that left the command's group and ran outside `--cd` and the folders below it. When
-    `--cd` is the home folder or `/`, only an agent seen running in the group counts.
-  - An agent that is still running outside the command's group: the relay never takes it for its
-    own, even in the same folder.
-  - A match by folder and time is a guess. A headless agent that someone else ran in the same
-    folder while the command ran, and that has exited, may be listed under the task.
-  - When recording fails, the task still ends with its result, and `relay.log` gets a line that
-    starts `command-relay:`.
+- **Its agents are recorded.** `scripts/command-relay.mjs` tracks headless Claude (`claude -p` /
+  `--print`) and Codex (`codex exec`) children started by the command with or without a dashboard
+  running (via process-group tracking plus session-file checks under `--cd`). It skips interactive
+  sessions, other CLIs, and still-running processes that left the process group; folder-and-time
+  matching for exited children is heuristic, and recording failures log `command-relay:` in
+  `relay.log` without failing the task.
 - **Its process group.** The command leads its own process group, recorded in the attempt's
   `command-group.json`. When the command exits, the relay ends whatever is left in that group:
   SIGTERM, then SIGKILL after 5 seconds, checking each process's PID and start time just before it
@@ -333,84 +282,33 @@ command task has one.
   the command inherited in `AGENT_ORCH_MAX_TIER` from a parent command. `--max-tier` can lower the
   others, never raise them. A new attempt keeps the earlier attempt's ceiling unless `--max-tier`
   names another.
-- **What the command gets.** The ceiling reads the environment as the command will see it,
-  including `agent-env.json` (`references/memory.md`), and sets or lowers these:
-  - `AGENT_ORCH_MAX_TIER`, `AGENT_ORCH_MAX_MODEL_CLAUDE`, `AGENT_ORCH_MAX_MODEL_CODEX` and
-    `AGENT_ORCH_MAX_MODEL_GEMINI`: the ceiling, and the strongest model it allows each agent.
-  - `AGENT_ORCH_MAX_EFFORT`: the highest effort. It is the ceiling tier's own effort, lowered to
-    the effort of the delegated task that started the command and to an inherited
-    `AGENT_ORCH_MAX_EFFORT`. Efforts rise `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; a
-    level not in that list is replaced by the cap.
-  - `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `..._SONNET_MODEL`, `..._OPUS_MODEL` and `..._FABLE_MODEL`,
-    one for each tier in `policy.json`: what the aliases `haiku`, `sonnet`, `opus` and `fable` run
-    in the command's Claude agents and their Agent-tool sub-agents. Each runs its tier's model, or
-    the ceiling's model when its tier is above the ceiling. A pin by the user to a model in
-    `policy.json` at or below the ceiling is kept.
-  - `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`,
-    `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_CODE_SUBAGENT_EFFORT` are never set. When the user's own
-    value is above the ceiling, it is lowered: a model that `policy.json` lists to the ceiling's
-    Claude model, an effort to `AGENT_ORCH_MAX_EFFORT`.
+- **What the command gets.** `scripts/lib/policy.mjs` exports `AGENT_ORCH_MAX_TIER`,
+  `AGENT_ORCH_MAX_MODEL_*`, `AGENT_ORCH_MAX_EFFORT`, and capped Claude default model/effort env
+  vars (lowering any user-set value above the ceiling while keeping values at or below it).
 - **`$ORCH start` inside the command** obeys the ceiling too: it refuses a tier stronger than the
   ceiling, and caps its effort at `AGENT_ORCH_MAX_EFFORT`.
-- **For a script's own agent,** `$ORCH model --agent <agent> [--tier TIER]` prints the words to
-  add to the agent's command line. Check the installed command's help for supported agents. A script passes them as separate arguments:
-
-  ```
-  --model MODEL --effort LEVEL                      (claude)
-  --model MODEL -c model_reasoning_effort="LEVEL"   (codex)
-  ```
-
-  - With no effort to print, it prints `--model MODEL` alone.
-  - `--agent` is required; an unknown agent exits 2. An unknown tier is
-    refused, also with exit 2, and the tiers are listed.
-  - Without `--tier` it uses the ceiling's tier for that agent, or `standard` when there is no
-    ceiling.
-  - It lowers the tier only when `AGENT_ORCH_MAX_TIER` is in the environment, as it is under a
-    command task with a ceiling: a tier above the ceiling becomes the ceiling's tier for that agent.
-    A tier at or below it, or any tier when the variable is not set, prints as asked.
-  - It caps the effort at `AGENT_ORCH_MAX_EFFORT` whenever that is set, with or without a tier
-    ceiling.
-- **Codex has no environment variable** that selects its model or effort, so a script that runs
-  `codex exec` must pass what `$ORCH model` prints.
-- **These are defaults, not a lock.** The alias variables cap a sub-agent that picks an alias. A
-  sub-agent that names a full model id above the ceiling is not stopped, nor is an explicit
-  `--model` or `--effort` flag on the command's own `claude` or `codex`, nor a script that changes
-  its environment. The board warns about a model above the ceiling
+- **For a script's own agent,** `$ORCH model --agent <agent> [--tier TIER]` prints the model/effort
+  CLI flags capped by `AGENT_ORCH_MAX_TIER` and `AGENT_ORCH_MAX_EFFORT` (defaulting to the ceiling
+  tier or `standard`; exits 2 on unknown agent/tier). Codex has no model/effort env var, so scripts
+  running `codex exec` must pass what `$ORCH model` prints.
+- **Advisory defaults, not a lock.** Env vars cap aliases, not explicit `--model`/`--effort` flags
+  or scripts that overwrite their env; the board warns on models above the ceiling
   (`references/dashboard.md`, "Model ceiling warnings").
 
 ## Native sub-agents
 
-`orch.mjs` also finds sub-agents that a session started with its host's own tool, so that the
-views show everything a session launched:
-
-- **Claude Code** writes each Agent-tool sub-agent to
-  `~/.claude/projects/<project>/<session>/subagents/agent-<id>.jsonl`, with a `.meta.json` beside it
-  (description, and whether it finished). Its token counts are approximate. The agents that a Claude
-  Code Workflow starts are kept one folder down, under `subagents/workflows/`, which is not read:
-  they get no rows, and the model-ceiling warning does not check them.
-- **Codex** writes each sub-agent as its own session log under `~/.codex/sessions/`; its
-  `session_meta` names the parent thread, with `thread_source: "subagent"` for `spawn_agent` and
-  `"guardian_review"` for the automatic approval reviews that Codex runs on its own. A sub-agent is
-  `idle`, not finished, between turns, because its parent can message it again.
+`orch.mjs` discovers host sub-agents (`scripts/lib/native.mjs`) so views show everything a session
+launched: Claude Agent-tool sub-agents (approximate tokens; skips `subagents/workflows/`) and Codex
+sub-agents (`spawn_agent` and `guardian_review`, shown `idle` between turns because their parent can
+message them again).
 
 ## Agents started outside the orchestrator
 
-Headless `claude -p` and `codex exec` processes that no relay and no `orch.mjs` command started,
-such as a review script that a session runs, are recorded in `external.jsonl` under the state root,
-so that one stays listed after it exits. Two things record them:
-
-- **The dashboard server** scans for them every 2 seconds while it runs
-  (`scripts/lib/external.mjs`).
-- **A command task's relay** records the agents of its own command ("Command tasks", above). Any
-  other agent that starts and ends while no dashboard runs is not seen, including one that a Claude
-  or Codex task's shell starts.
-- **Who started it** comes from the variables the process inherited: `AGENT_ORCH_RUN` and
-  `AGENT_ORCH_TASK` (a task's shell), `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`/`CODEX_SESSION_ID`
-  or `ANTIGRAVITY_CONVERSATION_ID` (a session's shell; the nearest Claude Code, Codex or Antigravity
-  process above it decides among them).
-- **Its transcript** is Claude Code's `~/.claude/sessions/<pid>.json` session id, or the Codex
-  rollout under `CODEX_HOME` that the process holds open. Interactive sessions are skipped.
-- **What the board shows** of them is in `references/dashboard.md`, "Agents it finds on its own".
+Headless `claude -p` and `codex exec` processes launched outside `orch.mjs` (such as review scripts)
+are tracked by the dashboard server while running and by command tasks' relays (`scripts/lib/external.mjs`),
+attributed via inherited `AGENT_ORCH_*` or host session env vars (interactive sessions skipped).
+Non-command headless agents that start and exit while no dashboard runs are missed. Display rules
+are in `references/dashboard.md`, "Agents it finds on its own".
 
 ## Cost and limits
 

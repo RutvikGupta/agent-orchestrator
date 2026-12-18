@@ -13,12 +13,9 @@ for that at every step:
 - **Work the critical path.** Order by what the finish waits on. Start the longest waits first
   (slow tests, builds, reviews, anything that needs the user) and run everything independent
   beside them. Ask at each step: what is the finish waiting on now, and is that running?
-- **Never wait idle, never queue.** While agents run, be a manager only: plan, write the next
-  briefs, read results, start `review` on finished write tasks, answer decisions and merge on the
-  integration branch. No inline edits, gates, diff reading or reviews in that time; never keep a
-  list of tasks to do yourself one after another (the few-minute exception covers one small edit
-  only when nothing else runs or waits in queue). Independent work starts in the same turn it
-  appears ("New work that arrives mid-run").
+- **Manage, do not queue inline:** while agents run, follow the manager-only delegation rule in
+  `SKILL.md`, "Delegate well", and start independent new work in the same turn it appears ("New work
+  that arrives mid-run").
 - **Batch what lands together.** Changes that will merge together share one integration branch
   and one full gate run, not one each. Give the user everything one decision needs in one message.
 - **Cut loops short.** One review round, reworked at once. A task past its checkpoint with nothing
@@ -61,8 +58,9 @@ for that at every step:
 
 ## How to split the work
 
-Never hand a whole multi-part job (investigate, build, test, fix, open a pull request) to one agent.
-Split by independently checkable outcome, along stages and seams:
+Split multi-part jobs (investigate, build, test, fix, open a pull request) by independently
+checkable outcome along stages and seams rather than handing the whole job to one agent, so work
+runs in parallel and stays verifiable:
 
 - **Investigate first** when the area is unknown: a short read-only `research` or `debug` task whose
   summary feeds the build briefs.
@@ -93,23 +91,19 @@ as a message.
 2. An item that corrects or constrains a running task's own work goes to that task: `send` for a
    constraint or an answer, a resume with a delta brief once it has ended.
 3. Every other item is a new task (`start --unplanned`, or add it to the plan and `dispatch`), and
-   independent items run in parallel by default. Never append them to the agent already on that
-   branch or pull request because it is there: "keep tightly coupled work with one owner" is about
-   coupled edits, not about a branch.
+   independent items run in parallel by default. Do not append them to the agent already on that
+   branch or pull request just because it is there: "keep tightly coupled work with one owner" is
+   about coupled edits, not about a branch.
 4. **Same branch, parallel work.** The limit is one writer per worktree, not per branch. For an
    independent fix on a branch another agent is writing, cut a worktree from that branch's current
    head on a new branch (`$ORCH worktree <run> <task> --from <branch> --branch <new>`), run the
    task there, and merge its branch into the first yourself once both are reviewed. In a stack of
    pull requests, a fix for a file only a higher branch has goes to a task on a branch cut from
-   that higher branch (or a resume of its author), never to the agent on a lower one.
-
-5. **Start it now, as a task for an agent.** Do not add it to your own to-do list behind what you
-   are doing: a main session's own queue is the slowest one. Independent work never waits for
-   something it does not depend on: a running agent, a review, a test run or a merge you have pending. "After X lands"
-   is right only when the new work needs X's result. A shared file or a line limit is not a
-   dependency: work in a separate worktree and resolve the overlap when you merge. Before you tell
-   the user that something will happen "after" another step, name what it needs from that step;
-   if you cannot, start it in the same turn.
+   that higher branch (or a resume of its author), not to the agent on a lower one.
+5. **Start it now as an agent task.** Do not queue independent work behind yourself, a running
+   agent, a review, a test run, or a pending merge, because a main session's queue is the slowest
+   path. "After X lands" applies only when the work truly needs X's result (a shared file can use a
+   separate worktree and resolve overlap at merge).
 
 ## Tiers in the plan
 
@@ -144,12 +138,8 @@ starts.
   and depth 3 allows 2. A start at depth 4 (`AGENT_ORCH_MAX_DEPTH`, default 4) is refused.
 - A coordinator (`references/coordinator.md`) counts as depth 0 for its own starts: it allows 8, and
   the agents it starts are depth 1.
-- The machine has its own limit beside this per-run one. It counts the live Claude, Codex and Gemini agents
-  of every run, and requires enough available memory: `AGENT_ORCH_MAX_TOTAL` (default 75% of RAM in
-  GiB, at least 4) and `AGENT_ORCH_MIN_FREE_AGENT` (default `1.5GB`). A start must pass both limits.
-  When the machine is full, `start` exits 7 (`start --wait [DUR]` waits for room), and `dispatch`
-  lists the ready tasks as waiting and starts them on a later call or with `--follow`
-  (`references/memory.md`, "Agent admission"; `references/dispatch.md`).
+- Every agent start must also pass the machine-wide agent and memory admission check (exit 7 when
+  full; see `references/memory.md`, "Agent admission", and `references/dispatch.md`).
 
 ## Recording it
 

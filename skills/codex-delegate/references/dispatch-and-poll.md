@@ -62,16 +62,9 @@ OS-backed auth and normal configuration still load, but direct environment-backe
 MCP settings that reference any stripped variable likewise need it named with `--keep-env`. The same
 filtered environment is used for preflight and dispatch.
 
-On Windows, a sandboxed run (`read-only` or `workspace-write`) receives a `PATH` with every
-`WindowsApps` entry removed, again for both preflight and dispatch. The Microsoft Store installs
-apps — PowerShell 7 included — under a folder whose ACLs deny execution to the restricted token
-Codex's sandbox runs commands with. Codex prefers a `pwsh` found on `PATH`, so a Store-installed
-`pwsh` makes every sandboxed command fail with `0xC0070005` while the model keeps working blind:
-it cannot run a single gate and either gives up or reports work it never verified. Without those
-entries Codex falls back to System32 `powershell.exe`, which the sandbox can launch.
-`--sandbox danger-full-access` runs without the restricted token and gets `PATH` unchanged. To
-see whether a machine is affected: `(Get-Command pwsh -All).Source` — any result under a
-`WindowsApps` folder would hit this.
+On Windows, sandboxed runs (`read-only` / `workspace-write`) strip `WindowsApps` entries from `PATH`
+so Codex falls back to System32 `powershell.exe` rather than failing on Store-installed `pwsh` ACLs
+(`danger-full-access` leaves `PATH` unchanged).
 
 ### Subagents
 
@@ -119,32 +112,25 @@ sandbox's write limits, so reach for it before `--sandbox danger-full-access`, w
   run also needs the sandbox named, by `--sandbox workspace-write` or a fleet lane: without one,
   Codex resumes under its configured sandbox, which may be read-only and offline.
 - **Read-only stays offline.** Codex ignores the network setting under `read-only`, so the relay
-  refuses the pair. For a review that needs the network, dispatch under `workspace-write` with
-  `--network-access` and a brief that forbids edits, then confirm `touchedFiles` came back empty.
+  refuses the pair. For a review or check that needs network access without repository edits, use
+  `--no-edit` (enforces a read-only checkout via Codex's permission profile with a git tripwire;
+  pair with `--sandbox workspace-write --network-access` to confine writes outside the checkout).
 - **Egress is unfiltered.** Codex's docs warn that network access exposes the run to prompt
   injection from fetched content and to exfiltration of code or secrets. Turn it on for tasks that
   need it, and treat what Codex fetched as untrusted when you review.
 
 ## The result
 
-`<out-dir>/result.json` is the contract. Fields:
+`<out-dir>/result.json` (`schema: "delegate-relay.result.v1"`) is written atomically and printed as
+a stdout summary before exiting with `exitCode` (see `scripts/relay.mjs --help` for full metadata
+fields). Key fields to check:
 
-- `schema` — the result-format version (currently `delegate-relay.result.v1`)
-- `status` — `completed` | `failed` | `timeout` | `aborted` | `codex_unavailable`
-- `exitCode` — mirrors Codex's exit code; `128` plus the signal number if the child was killed; `127` if `codex` isn't on PATH; on a `timeout` the relay forces a non-zero code even when the child exited `0` after the watchdog's SIGTERM
-- `signal` — the signal that killed the child, otherwise `null`
-- `codexVersion` — the binary that actually ran
-- `threadId` — feed this to a later `--session <id>` (exact thread; preferred) or `--resume-last` (global "most recent", which another Codex run can steal)
-- `finalMessage` — Codex's own final report (the `<structured_output_contract>` you asked for)
-- `touchedFiles` — `git status --porcelain` lines in the working root: your review starting point. `null` (not `[]`) when git can't report — `git` missing, or a non-repo run under `--skip-git-repo-check`; `[]` means git ran and the tree is clean
-- `briefPath` / `eventsPath` / `finalPath` — the exact brief relay sent, the raw JSONL event stream, and the final-message file
-- `stderrPath` — the complete stderr stream in `stderr.txt`, including diagnostics omitted from the summary
-- `workdir`, `sandbox`, `model`, `effort`, `webSearch`, `networkAccess`, `resumeLast`, `session`, `cleanEnv`, `keepEnv`, `startedAt`, `finishedAt` — `sandbox` is the applied mode, or a note that Codex used its active config on an unqualified resume; `session` is the explicit session id, or `null` for fresh and `--resume-last` runs; `keepEnv` records names only, never values; `webSearch` is the mode the relay passed, or `null` when Codex used its configured mode (which may still search); `subagentModel` and `subagentEffort` are the values the relay passed, or `null` when subagents used Codex's own defaults
-- `stderrTail` — up to 20 nonblank lines from the final 64 KiB of stderr; a partial first line is marked as truncated. Present on every run that did not complete (`failed`, `timeout`, `aborted`), absent on `completed`, `codex_unavailable`, and launch failures. Read `stderrPath` for the complete diagnostics.
-- `error` — present on a launch failure, and on `timeout` and `aborted` runs
-
-The helper also prints a summary to stdout and exits with Codex's exit code, so a wrapping script can
-branch on success/failure directly.
+- `status`: `completed` | `failed` | `timeout` | `aborted` | `codex_unavailable` (`exitCode` `127`;
+  timeouts force non-zero exit even if Codex exited 0 after `SIGTERM`).
+- `threadId`: pass to `--session <id>` for rework (preferred over global `--resume-last`).
+- `finalMessage`: Codex's closing report; also inspect `eventsPath` and `stderrPath` on failure.
+- `touchedFiles`: final `git status --porcelain` lines (`[]` = clean tree, `null` = git unavailable).
+- `stderrTail` / `error`: included on failures, timeouts, and aborts.
 
 ## Waiting for completion
 
@@ -204,28 +190,12 @@ reports a file change as its path and kind only, without the diff contents — s
 still holds the work, preserve the tree, and otherwise re-dispatch with the log as the map of
 what was lost.
 
-## What the helper is doing (and the alternatives)
+## How the relay invokes Codex
 
-Under the hood the helper runs roughly:
-
-```bash
-codex exec --json -o <final.txt> -s workspace-write [-m model] [-c model_reasoning_effort=<level>] [-c agents.default_subagent_model=<name>] [-c agents.default_subagent_reasoning_effort=<level>] [-c web_search=<mode>] [-c sandbox_workspace_write.network_access=true] - < brief.txt   # fresh run
-codex exec [-s mode] resume --last --json -o <final.txt> [-m model] [-c model_reasoning_effort=<level>] [-c agents.default_subagent_model=<name>] [-c agents.default_subagent_reasoning_effort=<level>] [-c web_search=<mode>] [-c sandbox_workspace_write.network_access=true] - < delta-brief.txt  # resume
-```
-
-On resume, the helper places an explicit `--sandbox`/`--read-only` or fleet-lane sandbox before the
-`resume` subcommand so Codex applies it to the resumed turn. Without one, Codex uses its active config.
-The helper sets the child process's working directory instead of forwarding `-C`.
-
-Two alternatives exist if you ever want them, but the helper is the recommended path:
-
-- **Raw `codex exec`** — fine for one-offs; you give up the captured `result.json`, touched-files
-  summary, and thread-id extraction the helper does for you.
-- **The openai-codex Claude Code plugin's companion CLI** (`task`/`status`/`result`) — richer job
-  tracking if you have that plugin installed. It runs Codex as a background job behind a broker process,
-  so you track jobs through `queued`/`running` states; the bundled helper instead spawns `codex`
-  in-process and blocks until completion, so the only state to track is whether `result.json` exists —
-  which is why it's the default here.
+`scripts/relay.mjs` spawns `codex exec` (or `codex exec resume`) directly with the child cwd set to
+`--cd` and the brief on stdin, placing any explicit `--sandbox`/`--read-only` flag before `resume`
+so Codex applies it to resumed turns (without one, Codex uses its active config). Run
+`node "<skill-dir>/scripts/relay.mjs" --help` for the full option list.
 
 ## The commit boundary
 

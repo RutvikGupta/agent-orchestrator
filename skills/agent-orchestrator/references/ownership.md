@@ -5,14 +5,10 @@ you find that you changed another session's task. The rule itself is in `SKILL.m
 
 ## When you are the coordinator
 
-While your coordinator attempt is running, you may manage every task in `AGENT_ORCH_RUN` and
-in runs below it, including tasks the launcher started before you. The launcher's other runs
-keep their usual owners. In your own run, `close --all` skips your coordinator task.
-
-- Your wake condition (`park-until`) only tests: it has neither your standing nor your ownership,
-  and a command in it that changes a run is refused. Act once you are resumed.
-- The run's other tasks report to you while you run: their questions, finish notices and notes come
-  to your inbox, not to the launcher (`references/coordinator.md`, "Handing running tasks over").
+While your coordinator attempt runs, you own `AGENT_ORCH_RUN` and its descendant runs (not the
+launcher's other runs), `close --all` skips your own task, and the run's other tasks report to you
+(`references/coordinator.md`, "Handing running tasks over"). Your `park-until` wake condition only
+tests and holds neither coordinator standing nor ownership.
 
 ## What stays open
 
@@ -30,8 +26,8 @@ for 30 minutes.
 
 ## When a change crossed sessions
 
-- If you stopped, closed or changed another session's task by any route, tell that session at once,
-  the same way as above. Name the tasks and what you did, and ask it to resume what it still needs.
-  Then tell the user in one line.
+- If you stopped, closed or changed another session's task by any route, tell that session at once
+  (the same way as above) so the owning session stays aware and does not duplicate or lose work: name
+  the tasks and what you did, ask it to resume what it still needs, and tell the user in one line.
 - When `status` or `wait` says someone else changed one of your tasks, check it, and resume it if it
   was still needed. Leave what the user closed.
