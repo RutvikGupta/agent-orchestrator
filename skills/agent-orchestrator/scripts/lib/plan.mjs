@@ -7,10 +7,11 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { AGENTS, TASK_ID, agentName } from "./config.mjs";
 import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec, scoresProblem } from "./policy.mjs";
+import { normalizeProtectGlob, validateAllowDomain } from "./sandbox.mjs";
 import { readJson } from "./util.mjs";
 
 export const TASK_TYPES = ["implement", "review", "research", "debug"];
-const LIST_FIELDS = ["owns", "uses", "produces", "resources", "dependsOn", "memory"];
+const LIST_FIELDS = ["owns", "uses", "produces", "resources", "dependsOn", "memory", "protect", "allowDomains"];
 export const MAX_TASK_FILES = 5;
 export const MAX_TASK_OWNS = 3;
 const CHECKPOINT_TIERS = new Set(["strong", "complex", "frontier"]);
@@ -91,6 +92,15 @@ export function validatePlan(plan, held = new Map()) {
   if (plan.acceptance !== undefined && !(Array.isArray(plan.acceptance) && plan.acceptance.every((a) => typeof a === "string"))) {
     errors.push("acceptance must be a list of strings");
   }
+  if (plan.protect !== undefined) {
+    if (!stringList(plan.protect)) errors.push("protect must be a list of non-empty strings");
+    else {
+      for (const glob of plan.protect) {
+        const res = normalizeProtectGlob(glob);
+        if (!res.ok) errors.push(`protect: ${res.error}`);
+      }
+    }
+  }
   if (!Array.isArray(plan.tasks) || !plan.tasks.length) {
     errors.push("tasks must be a non-empty list");
     return { errors, conflicts: [] };
@@ -120,6 +130,30 @@ export function validatePlan(plan, held = new Map()) {
     const badScores = scoresProblem(task.scores);
     if (badScores) bad(badScores);
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
+    if (stringList(task.protect)) {
+      for (const glob of task.protect) {
+        const res = normalizeProtectGlob(glob);
+        if (!res.ok) bad(`protect: ${res.error}`);
+      }
+    }
+    for (const flag of ["sandbox", "untrusted", "strictAllowlist", "scrubEnv"]) {
+      if (task[flag] !== undefined && typeof task[flag] !== "boolean") bad(`${flag} must be true or false`);
+    }
+    if (task.untrusted === true && task.scrubEnv === false) bad("cannot set both untrusted and scrubEnv: false");
+    if (stringList(task.allowDomains)) {
+      if (!task.sandbox && !task.untrusted) bad("allowDomains requires sandbox or untrusted");
+      const strict = Boolean(task.strictAllowlist || task.untrusted);
+      for (const host of task.allowDomains) {
+        const checked = validateAllowDomain(host, { strict });
+        if (!checked.ok) bad(checked.error);
+      }
+    }
+    if (task.strictAllowlist === true && !task.sandbox && !task.untrusted) bad("strictAllowlist requires sandbox or untrusted");
+    if (task.verifyOnStop !== undefined) {
+      if (!filled(task.verifyOnStop) || /[\r\n]/.test(task.verifyOnStop.trim())) bad("verifyOnStop must be a single non-empty command line");
+      else if (task.readOnly) bad("cannot set both verifyOnStop and readOnly");
+      else if (task.agent === "gemini" && !task.sandbox && !task.untrusted) bad("verifyOnStop is not supported for gemini without sandbox (agy ignores hooks in --settings)");
+    }
     if (task.readOnly !== undefined && typeof task.readOnly !== "boolean") bad("readOnly must be true or false");
     if (task.noEdit !== undefined && typeof task.noEdit !== "boolean") bad("noEdit must be true or false");
     if (task.auto !== undefined && typeof task.auto !== "boolean") bad("auto must be true or false");

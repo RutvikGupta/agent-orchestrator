@@ -51,6 +51,19 @@
  *                           Pass it again on every resume, with the sandbox named by
  *                           --sandbox or a fleet lane: Codex does not carry it over.
  *                           Rejected with a read-only sandbox, which Codex keeps offline.
+ *   --allow-domain <host>   Allow outbound domain <host> inside the sandbox via Codex's
+ *                           network proxy (`--enable network_proxy`, repeatable).
+ *   --strict-allowlist      Allow only --allow-domain hosts (or disable network if none)
+ *                           and disable hosted web_search unless --web-search is set.
+ *   --deny-read <path>      OS-deny reads of <path> in Codex's filesystem permission profile
+ *                           (repeatable).
+ *   --protect <path>        OS-mark workspace-relative <path> (literal or trailing `/**`)
+ *                           read-only in Codex's filesystem permission profile (repeatable).
+ *   --scrub-env             Exclude secret-looking environment variables from Codex shell
+ *                           subprocesses via shell_environment_policy.
+ *   --untrusted             Untrusted-repo isolation: --ignore-user-config, --ignore-rules,
+ *                           project trust_level="untrusted", strict allowlist, and --scrub-env.
+ *   --stop-hook <command>   Register a per-run Stop hook command via inline hooks.Stop config.
  *   --sandbox <mode>        read-only | workspace-write | danger-full-access
  *                           (default: workspace-write).
  *   --read-only             Shortcut for --sandbox read-only (review/diagnosis, no edits).
@@ -114,7 +127,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, renameSync, readFileSync, existsSync, appendFileSync, openSync, fstatSync, readSync, closeSync, realpathSync, lstatSync, readlinkSync, constants as fsConstants } from "node:fs";
 import {join, resolve, basename, dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { constants, tmpdir } from "node:os";
+import { constants, homedir, tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 
 const VERSION_PROBE_TIMEOUT_MS = 10_000;
@@ -129,6 +142,12 @@ const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 // Effort and web search modes are Codex-owned enums that vary by version; the relay
 // checks only for a bare token, which also keeps them inert in cmd.exe on win32.
 const BARE_TOKEN = /^[a-z][a-z0-9-]*$/i;
+const SAFE_DOMAIN = /^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+const SCRUB_ENV_FILTERS = [
+  "*PASSWORD*", "*PASSWD*", "*PASSPHRASE*", "*CREDENTIAL*", "*AUTHORIZATION*", "*COOKIE*",
+  "*DATABASE_URL*", "*DB_URL*", "*REDIS_URL*", "*MONGODB_URI*", "*MONGO_URI*",
+  "*CONNECTION_STRING*", "*CONN_STRING*", "*DSN*", "AWS_*", "GH_*", "GITHUB_*", "NPM_*", "SSH_AUTH_SOCK",
+];
 
 const IMPLEMENTER_KEY = "codex";
 
@@ -188,6 +207,14 @@ function parseArgs(argv) {
     subagentEffort: null,
     webSearch: null,
     networkAccess: false,
+    allowDomains: [],
+    strictAllowlist: false,
+    denyRead: [],
+    protect: [],
+    scrubEnv: false,
+    untrusted: false,
+    ignoreRules: false,
+    stopHook: null,
     noEdit: false,
     sandbox: "workspace-write",
     sandboxConfigured: false,
@@ -223,6 +250,13 @@ function parseArgs(argv) {
       case "--subagent-effort": opts.subagentEffort = next(); break;
       case "--web-search": opts.webSearch = next(); break;
       case "--network-access": opts.networkAccess = true; break;
+      case "--allow-domain": opts.allowDomains.push(next()); break;
+      case "--strict-allowlist": opts.strictAllowlist = true; break;
+      case "--deny-read": opts.denyRead.push(next()); break;
+      case "--protect": opts.protect.push(next()); break;
+      case "--scrub-env": opts.scrubEnv = true; break;
+      case "--untrusted": opts.untrusted = true; opts.ignoreUserConfig = true; opts.ignoreRules = true; opts.scrubEnv = true; break;
+      case "--stop-hook": opts.stopHook = next(); break;
       case "--sandbox": opts.sandbox = next(); opts.sandboxConfigured = true; flagged.add("sandbox"); break;
       case "--read-only": opts.sandbox = "read-only"; opts.sandboxConfigured = true; flagged.add("sandbox"); flagged.add("readOnly"); break;
       case "--no-edit": opts.noEdit = true; flagged.add("noEdit"); break;
@@ -252,6 +286,20 @@ function parseArgs(argv) {
   // offline without a word, so refuse the pair rather than record access that never happened.
   if (opts.networkAccess && opts.sandbox === "read-only") {
     fail("--network-access cannot be combined with a read-only sandbox: Codex keeps read-only offline");
+  }
+  if (opts.untrusted && opts.sandbox === "danger-full-access") {
+    fail("--untrusted cannot be combined with --sandbox danger-full-access");
+  }
+  if ((opts.allowDomains.length || opts.strictAllowlist) && (opts.sandbox === "read-only" || opts.sandbox === "danger-full-access")) {
+    fail("--allow-domain and --strict-allowlist require the workspace-write sandbox (not read-only or danger-full-access)");
+  }
+  for (const host of opts.allowDomains) {
+    if (host !== "*" && !SAFE_DOMAIN.test(host)) fail(`--allow-domain "${host}" is not a host name or "*"`);
+    if (host === "*" && (opts.strictAllowlist || opts.untrusted)) fail('--allow-domain "*" cannot be combined with --strict-allowlist or --untrusted');
+  }
+  if (opts.stopHook !== null) {
+    if (!String(opts.stopHook).trim()) fail("--stop-hook requires a non-empty command");
+    if (opts.sandbox === "read-only" || opts.untrusted) fail("--stop-hook cannot be combined with --read-only or --untrusted");
   }
   // An unqualified resume runs under Codex's configured sandbox, which may be read-only
   // and drop the override without a word; require the sandbox named so the record holds.
@@ -517,24 +565,100 @@ function gitCheckoutPaths(cwd) {
   return { inRepo: true, root, readonlyDirs: [...new Set([root, ...extra])] };
 }
 
+function usesCustomPermissionProfile(opts) {
+  return Boolean(
+    opts.noEdit
+    || opts.denyRead.length
+    || opts.protect.length
+    || opts.allowDomains.length
+    || opts.strictAllowlist
+    || opts.untrusted,
+  );
+}
+
+function normalizeCodexDenyPath(raw) {
+  const expanded = raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw;
+  const resolved = resolve(expanded);
+  return resolved.endsWith("/**") ? resolved.slice(0, -3) : resolved;
+}
+
 function noEditConfigArgs(opts, outDir, git) {
   const confined = opts.sandboxConfigured && opts.sandbox === "workspace-write";
-  const networkEnabled = confined ? Boolean(opts.networkAccess) : true;
-  const fsMap = new Map();
-  if (confined) {
-    fsMap.set("/", "read");
-    const writable = [tmpdir(), process.env.TMPDIR, outDir, !git.inRepo ? opts.cd : null].filter(Boolean).map(safeRealpath);
-    for (const dir of writable) fsMap.set(dir, "write");
-  } else {
-    fsMap.set("/", "write");
+  const hasHardening = Boolean(
+    opts.denyRead.length || opts.protect.length || opts.allowDomains.length || opts.strictAllowlist || opts.untrusted,
+  );
+  if (opts.noEdit && !hasHardening) {
+    const networkEnabled = confined ? Boolean(opts.networkAccess) : true;
+    const fsMap = new Map();
+    if (confined) {
+      fsMap.set("/", "read");
+      const writable = [tmpdir(), process.env.TMPDIR, outDir, !git.inRepo ? opts.cd : null].filter(Boolean).map(safeRealpath);
+      for (const dir of writable) fsMap.set(dir, "write");
+    } else {
+      fsMap.set("/", "write");
+    }
+    for (const dir of git.readonlyDirs) fsMap.set(dir, "read");
+    const pairs = [...fsMap.entries()].map(([dir, perm]) => `${JSON.stringify(dir)} = "${perm}"`);
+    return [
+      "-c", 'default_permissions="noedit"',
+      "-c", `permissions.noedit.network.enabled=${networkEnabled}`,
+      "-c", `permissions.noedit.filesystem={ ${pairs.join(", ")} }`,
+    ];
   }
-  for (const dir of git.readonlyDirs) fsMap.set(dir, "read");
-  const pairs = [...fsMap.entries()].map(([dir, perm]) => `${JSON.stringify(dir)} = "${perm}"`);
-  return [
-    "-c", 'default_permissions="noedit"',
-    "-c", `permissions.noedit.network.enabled=${networkEnabled}`,
-    "-c", `permissions.noedit.filesystem={ ${pairs.join(", ")} }`,
-  ];
+
+  const name = opts.noEdit ? "noedit" : opts.sandbox === "danger-full-access" ? "orch" : "sandbox";
+  const fsMap = new Map();
+  if (opts.noEdit) {
+    if (confined || opts.untrusted || opts.strictAllowlist || opts.allowDomains.length) {
+      fsMap.set("/", "read");
+      const writable = [tmpdir(), process.env.TMPDIR, outDir, !git?.inRepo ? opts.cd : null].filter(Boolean).map(safeRealpath);
+      for (const dir of writable) fsMap.set(dir, "write");
+    } else {
+      fsMap.set("/", "write");
+    }
+    for (const dir of git?.readonlyDirs || []) fsMap.set(dir, "read");
+  } else if (opts.sandbox === "read-only") {
+    fsMap.set("/", "read");
+  } else if (opts.sandbox === "danger-full-access") {
+    fsMap.set("/", "write");
+  } else {
+    fsMap.set("/", "read");
+    for (const dir of [opts.cd, tmpdir(), process.env.TMPDIR, outDir].filter(Boolean).map(safeRealpath)) {
+      fsMap.set(dir, "write");
+    }
+  }
+  for (const raw of opts.denyRead) fsMap.set(normalizeCodexDenyPath(raw), "deny");
+
+  const fsEntries = [...fsMap.entries()].map(([dir, perm]) => `${JSON.stringify(dir)} = "${perm}"`);
+  if (opts.protect.length) {
+    const protectedPairs = [...new Set(opts.protect)].map((p) => `${JSON.stringify(p)} = "read"`);
+    fsEntries.push(`":workspace_roots" = { ${protectedPairs.join(", ")} }`);
+  }
+
+  const domains = [...new Set(opts.allowDomains)];
+  const strict = Boolean(opts.strictAllowlist || (opts.untrusted && opts.sandbox !== "read-only"));
+  const domainRestricted = domains.length > 0 && !domains.includes("*");
+  let networkEnabled;
+  if (opts.sandbox === "read-only" || (strict && !domains.length)) {
+    networkEnabled = false;
+  } else if (domainRestricted) {
+    networkEnabled = true;
+  } else {
+    networkEnabled = Boolean(opts.sandbox === "danger-full-access" || opts.networkAccess || (opts.noEdit && !confined && !opts.untrusted));
+  }
+
+  const out = [];
+  if (domainRestricted && networkEnabled) out.push("--enable", "network_proxy");
+  out.push(
+    "-c", `default_permissions="${name}"`,
+    "-c", `permissions.${name}.network.enabled=${networkEnabled}`,
+  );
+  if (domainRestricted && networkEnabled) {
+    const domainPairs = domains.map((host) => `${JSON.stringify(host)} = "allow"`);
+    out.push("-c", `permissions.${name}.network.domains={ ${domainPairs.join(", ")} }`);
+  }
+  out.push("-c", `permissions.${name}.filesystem={ ${fsEntries.join(", ")} }`);
+  return out;
 }
 
 const MAX_TRIPWIRE_GIT_OUTPUT = 16 * 1024 * 1024;
@@ -659,11 +783,13 @@ function timestamp() {
 
 function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   const argv = ["exec"];
+  const useProfile = usesCustomPermissionProfile(opts);
   if (opts.ignoreUserConfig) argv.push("--ignore-user-config");
+  if (opts.ignoreRules) argv.push("--ignore-rules");
   const resuming = Boolean(opts.session || opts.resumeLast);
   // Codex accepts shared exec options before the resume subcommand. Reapply only
   // an explicitly selected sandbox; otherwise leave the active Codex config alone.
-  if (resuming && opts.sandboxConfigured && !opts.noEdit) argv.push("-s", opts.sandbox);
+  if (resuming && opts.sandboxConfigured && !useProfile) argv.push("-s", opts.sandbox);
   if (opts.session) argv.push("resume", opts.session);
   else if (opts.resumeLast) argv.push("resume", "--last");
   // ponytail: shell:true on win32 (needed for the codex.cmd shim) doesn't quote
@@ -672,7 +798,7 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   // Ceiling: if quoting proves too blunt, drop shell:true and resolve the shim.
   const outPath = process.platform === "win32" ? `"${finalPath}"` : finalPath;
   argv.push("--json", "-o", outPath);
-  if (!resuming && !opts.noEdit) {
+  if (!resuming && !useProfile) {
     argv.push("-s", opts.sandbox);
   }
   if (opts.model) argv.push("-m", opts.model);
@@ -682,9 +808,22 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   if (opts.effort !== null) argv.push("-c", `model_reasoning_effort=${opts.effort}`);
   if (opts.subagentModel !== null) argv.push("-c", `agents.default_subagent_model=${opts.subagentModel}`);
   if (opts.subagentEffort !== null) argv.push("-c", `agents.default_subagent_reasoning_effort=${opts.subagentEffort}`);
-  if (opts.webSearch !== null) argv.push("-c", `web_search=${opts.webSearch}`);
-  if (opts.noEdit) argv.push(...noEditConfigArgs(opts, outDir, noEditGit || gitCheckoutPaths(opts.cd)));
+  const effectiveWebSearch = opts.webSearch ?? (opts.strictAllowlist || opts.untrusted ? "disabled" : null);
+  if (effectiveWebSearch !== null) argv.push("-c", `web_search=${effectiveWebSearch}`);
+  if (useProfile) argv.push(...noEditConfigArgs(opts, outDir, opts.noEdit ? (noEditGit || gitCheckoutPaths(opts.cd)) : null));
   else if (opts.networkAccess) argv.push("-c", "sandbox_workspace_write.network_access=true");
+  if (opts.scrubEnv) {
+    const filterPairs = SCRUB_ENV_FILTERS.map((pat) => `${JSON.stringify(pat)} = "exclude"`).join(", ");
+    argv.push("-c", "shell_environment_policy.ignore_default_excludes=false");
+    argv.push("-c", `shell_environment_policy.filters={ ${filterPairs} }`);
+  }
+  if (opts.untrusted) {
+    argv.push("-c", `projects.${JSON.stringify(safeRealpath(opts.cd))}.trust_level="untrusted"`);
+  }
+  if (opts.stopHook) {
+    argv.push("--enable", "hooks", "--dangerously-bypass-hook-trust");
+    argv.push("-c", `hooks.Stop=[{ hooks = [{ type = "command", command = ${JSON.stringify(opts.stopHook)}, timeout = 120 }] }]`);
+  }
   if (opts.skipGitRepoCheck || (opts.noEdit && noEditGit && !noEditGit.inRepo)) argv.push("--skip-git-repo-check");
   argv.push("-"); // read the prompt from stdin
   return argv;
@@ -751,6 +890,10 @@ function makeResultWriter(opts, version, run, tripwire) {
       subagentEffort: opts.subagentEffort,
       webSearch: opts.webSearch,
       networkAccess: opts.networkAccess,
+      ...(opts.allowDomains.length ? { allowedDomains: opts.allowDomains } : {}),
+      ...(opts.strictAllowlist || opts.untrusted ? { strictAllowlist: true } : {}),
+      ...(opts.scrubEnv ? { scrubEnv: true } : {}),
+      ...(opts.untrusted ? { untrusted: true } : {}),
       resumeLast: opts.resumeLast,
       session: opts.session,
       cleanEnv: opts.cleanEnv,

@@ -54,6 +54,9 @@ for that at every step:
 | `persistent` | Optional boolean (`true` only on Codex `complex` with `codex` `0.177.1` or newer). Opts the task into Codex Persistent mode (`--effort persistent`; never flagged `silent` or `held` while alive); `plan` validates it and `dispatch` passes it to `start` |
 | `memory` | The user's memory notes this task's agent needs, by file name; `brief` copies them into the brief (`references/briefing.md`, "The user's memory") |
 | `check` | How the task's result will be verified: the command, test or comparison that tells a right result from a wrong one, fast and local where possible. `brief` copies it into the draft's done criteria. `plan` names the write tasks that have none. Without a reliable check, keep the task small and name what to verify: agents move only as fast as their work can be verified |
+| `protect` | Optional list of repository-relative paths or globs (top-level `plan.protect` applies to all tasks; task-level `protect` merges with it). Passed to `start --protect`, enforced via per-run deny rules where supported, and always checked after the run (`result`/`accept` report protected edits as scope violations; `accept` refuses without `--unverified`) |
+| `verifyOnStop` | Optional single-line command passed as `start --verify-on-stop`: runs on turn end and sends failures back up to 3 times (Claude/Codex unsandboxed; skipped under `--sandbox`, refused for unsandboxed Gemini) |
+| `sandbox`, `untrusted`, `strictAllowlist`, `scrubEnv`, `allowDomains` | Optional per-task opt-in sandbox and untrusted settings forwarded by `dispatch` to `start` (`references/agents.md`, "Sandbox hardening and protection") |
 | `brief` | The brief file, relative to the run directory |
 
 ## How to split the work

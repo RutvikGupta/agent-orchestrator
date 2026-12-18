@@ -18,6 +18,8 @@ const HELP = `Usage: node relay.mjs [options]
   --read-only                    Deny file writes and check git status.
   --no-edit                      Keep shell access, deny repo file writes and check git status.
   --sandbox enabled|disabled     Set Antigravity's terminal sandbox mode.
+  --strict-allowlist             Under --sandbox enabled, deny read_url(*) unless explicit WebFetch allows are given.
+  --untrusted                    Enable terminal sandbox, drop inherited user allow rules, and enforce strict allowlist.
   --allow RULE                   Add a permission allow rule (repeatable).
   --deny RULE                    Add a permission deny rule (repeatable).
   --timeout DUR                  Stop the run after a duration such as 1h30m or 45s.
@@ -45,6 +47,8 @@ function parseArgs(argv) {
       case "--read-only": opts.readOnly = true; break;
       case "--no-edit": opts.noEdit = true; break;
       case "--sandbox": opts.sandbox = next(); break;
+      case "--strict-allowlist": opts.strictAllowlist = true; break;
+      case "--untrusted": opts.untrusted = true; break;
       case "--allow": opts.allow.push(next()); break;
       case "--deny": opts.deny.push(next()); break;
       case "--timeout": opts.timeout = next(); break;
@@ -59,6 +63,13 @@ function parseArgs(argv) {
   }
   if (opts.sandbox && !["enabled", "disabled"].includes(opts.sandbox)) {
     throw new Error("--sandbox must be enabled or disabled");
+  }
+  if (opts.untrusted) {
+    if (opts.sandbox === "disabled") throw new Error("--untrusted cannot be combined with --sandbox disabled");
+    opts.sandbox = "enabled";
+  }
+  if (opts.strictAllowlist && opts.sandbox !== "enabled") {
+    throw new Error("--strict-allowlist requires --sandbox enabled");
   }
   if (opts.model && !/^[\w][\w.:/@,=\[\]-]*$/.test(opts.model)) throw new Error("invalid --model");
   if (opts.effort && !/^[\w][\w-]*$/.test(opts.effort)) throw new Error("invalid --effort");
@@ -369,6 +380,8 @@ async function relay(opts, brief) {
     schema: "delegate-relay.result.v1",
     tool: "antigravity", workdir: opts.cd, startedAt, model: opts.model ?? null, agyModel: agyModel ?? null, effort: opts.effort ?? null,
     noEdit: Boolean(opts.noEdit), readOnly: Boolean(opts.readOnly), sandbox: opts.sandbox || "disabled",
+    ...(opts.strictAllowlist || opts.untrusted ? { strictAllowlist: true } : {}),
+    ...(opts.untrusted ? { untrusted: true } : {}),
     session: opts.session ?? null, resumed: Boolean(opts.session), sessionId: opts.session ?? null,
     agentVersion: null, finalMessage: "", usage: null, usageEstimate: null, projectConfigPaths: [], ...files,
   };

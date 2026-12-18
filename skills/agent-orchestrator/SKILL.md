@@ -154,7 +154,8 @@ Draft each brief with `$ORCH brief <run> <task-id>` and replace every `<fill in:
 $ORCH dispatch <run> [--follow] [--max N] [--dry-run]
 $ORCH start <run> <task-id> --agent claude|codex|gemini --tier <tier> --why "<assessment>" --brief <brief-file> \
   [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--persistent] [--read-only | --no-edit] [--timeout 2h] [-- <agent-specific relay flags>]
-# Claude opt-in auto mode: pass --auto (or --no-auto over AGENT_ORCH_CLAUDE_AUTO=1); see references/agents.md
+# Claude opt-in auto mode: --auto (or --no-auto over AGENT_ORCH_CLAUDE_AUTO=1)
+# Sandbox & protection: --sandbox [--allow-domain HOST --strict-allowlist] [--untrusted] [--protect GLOB] [--verify-on-stop CMD] (references/agents.md)
 ```
 
 Run `dispatch --follow` in Claude Code's background once initial briefs are ready (`references/dispatch.md`
@@ -247,7 +248,8 @@ part of shipping (`references/review.md`, "Reviewing a bigger pull request").
 - **Sandbox and publishing:** by user choice, tasks run outside the sandbox with the user's network, files,
   tools, and logins; write tasks may commit, push without force, open PRs, and write to GitHub. Force pushes,
   admin merges, secrets, and creating/deleting repos stay denied (`references/agents.md`). Pass `--no-publish`
-  only when the user asks to review before landing, and `--sandbox` for untrusted input (an outsider's branch).
+  only when the user asks to review before landing, `--untrusted` for untrusted code or content (sandbox +
+  strict allowlist + scrubbed env + no publish), and `--protect` / `plan.protect` for paths a task may not edit.
 - **Permission boundary:** without explicit user approval for that run, do not pass `--dangerously-skip-permissions`
   or remove commit/push/`gh`-write deny rules, because that bypasses the push and host-write boundary.
 - **Secrets:** do not put secrets, tokens, or credentials in a brief, or ask an implementer to print or move

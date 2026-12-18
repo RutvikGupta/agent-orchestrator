@@ -84,6 +84,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   overwrite it without --force
   start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3]
         [--effort medium|high] [--persistent] [--cd DIR] [--read-only | --no-edit] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
+        [--allow-domain HOST]... [--strict-allowlist] [--scrub-env | --no-scrub-env] [--untrusted] [--protect GLOB]... [--verify-on-stop CMD]
         [--no-publish] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
                                   Launch the agent's relay in the background; returns at once.
                                   Machine agent count or critical memory refuses with exit 7.
@@ -98,9 +99,19 @@ Usage: node orch.mjs <command> [args] [--json]
                                   stay allowed unless --no-publish is also passed; refused with
                                   --read-only). --no-publish (when the user
                                   wants to review first) denies commits, pushes and gh writes.
-                                  --sandbox confines a task; --offline confines it and blocks the
-                                  network (not for gemini, which uses Antigravity's terminal
-                                  sandbox; --confine is Claude only).
+                                  --sandbox confines a task and scrubs secret-looking env vars by
+                                  default (--no-scrub-env opts out); --offline confines it and blocks
+                                  the network (not for gemini, which uses Antigravity's terminal
+                                  sandbox; --confine is Claude only). Under --sandbox, --allow-domain
+                                  HOST (repeatable) sets the outbound domain allowlist and
+                                  --strict-allowlist blocks all unlisted domains. --untrusted turns
+                                  on --sandbox, --strict-allowlist, --scrub-env, --no-publish, and
+                                  untrusted-repo config/hook isolation. --protect GLOB (repeatable;
+                                  or plan.protect) denies edits where supported and always checks
+                                  post-run (reported as a scope violation by result/accept).
+                                  --verify-on-stop CMD installs an opt-in per-task Stop hook that
+                                  runs CMD on turn end and sends failures back up to 3 times (skipped
+                                  under --sandbox because Stop hooks run outside the sandbox).
                                   --auto (Claude write or --no-edit only; refused for other agents,
                                   --read-only, and --dangerously-skip-permissions) opts into Claude
                                   Code's auto permission mode (--permission-mode auto
@@ -478,7 +489,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },

@@ -320,6 +320,15 @@ function dispatchWave(args, until = null) {
           ...(entry.scores ? { scope: entry.scores.scope, knowledge: entry.scores.knowledge, ambiguity: entry.scores.ambiguity } : {}),
           ...(entry.persistent ? { persistent: true } : {}),
           ...(entry.auto === true ? { auto: true } : entry.auto === false ? { "no-auto": true } : {}),
+          ...(entry.sandbox ? { sandbox: true } : {}),
+          ...(entry.untrusted ? { untrusted: true } : {}),
+          ...(entry.strictAllowlist ? { "strict-allowlist": true } : {}),
+          ...(entry.scrubEnv === true ? { "scrub-env": true } : entry.scrubEnv === false ? { "no-scrub-env": true } : {}),
+          ...(Array.isArray(entry.allowDomains) && entry.allowDomains.length ? { "allow-domain": entry.allowDomains } : {}),
+          ...(Array.isArray(plan.protect) || Array.isArray(entry.protect)
+            ? { protect: [...(plan.protect || []), ...(entry.protect || [])] }
+            : {}),
+          ...(entry.verifyOnStop ? { "verify-on-stop": entry.verifyOnStop } : {}),
           why: entry.why,
           brief: briefPath(run.dir, entry.brief),
           cd: how.cd,
@@ -524,6 +533,11 @@ export function cmdAccept(args) {
   if (row.report?.invalid) warnings.unshift(`invalid orch-result report: ${row.report.error}`);
   else if (row.report && !passing.length) warnings.unshift("report has no passing checks");
   const nonEditing = Boolean(task.readOnly || task.noEdit);
+  const protViolations = Array.isArray(row.protectedViolations) ? row.protectedViolations : [];
+  if (!nonEditing && protViolations.length && !unverifiedReason) {
+    die(`cannot accept ${id}: task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}\nRevert the protected path edits or use --unverified <reason> to accept anyway.`);
+  }
+  if (protViolations.length) warnings.push(`task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}`);
   const failed = passing.some(({ evidence }) => evidence?.ran && evidence.exitCode != null && evidence.exitCode !== 0);
   if (!nonEditing && failed && !unverifiedReason) {
     die(`cannot accept ${id}: a passing check matched a failed run.${warnings.length ? `\n  ${warnings.join("\n  ")}` : ""}\nUse --unverified <reason> to accept anyway.`);
@@ -581,7 +595,7 @@ export function cmdAccept(args) {
   const writeTask = !nonEditing && task.agent !== "command";
   emit(
     args,
-    { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedTurn: liveTurn, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, otherAgentReviewed, unverifiedReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone },
+    { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedTurn: liveTurn, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, otherAgentReviewed, unverifiedReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone, ...(protViolations.length ? { protectedViolations: protViolations } : {}) },
     `accepted ${id}${commit ? ` at ${short(commit)}` : ""} (attempt ${attempt}${row.reported ? `, turn ${liveTurn}` : ""})${empty ? `\nnote: ${task.worktree.branch} has no commits beyond where it started, so integrating it changes nothing` : ""}` +
       `${cleanVerdict ? "" : `\nnote: no clean verdict is recorded for attempt ${attempt} (${CLI} verdict ${run.id} ${id} clean records one)`}` +
       `${writeTask && !empty && !otherAgentReviewed ? `\nnote: no other agent reviewed this work for attempt ${attempt} (${CLI} review ${run.id} ${id} starts one)` : ""}\nnext: ${CLI} integrate ${run.id} ${id}`,

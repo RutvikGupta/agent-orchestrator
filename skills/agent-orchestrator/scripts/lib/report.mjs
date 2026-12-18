@@ -12,6 +12,7 @@ import { asksDecision, lastReportBlock } from "./briefs.mjs";
 import { modeBlockedHint } from "./mode-warnings.mjs";
 import { readPlan } from "./plan.mjs";
 import { COMMAND_AGENT } from "./policy.mjs";
+import { protectedViolations } from "./sandbox.mjs";
 import { commandText } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
@@ -653,7 +654,13 @@ export function reportFields(run, task, row, report = parseReport(row.result?.fi
   const reportLines = prose ? prose.split(/\r?\n/).length - (prose.endsWith("\n") ? 1 : 0) : 0;
   const hold = held(run, task, row);
   const modeHint = modeBlockedHint(run, task, { ...row, report }, resumeCommand);
-  const fields = { reportLines, report, scopeViolations: scopeViolations(run, task, row, report), health: health(task, row), stuck: stuck(run, task, row), ...(hold ? { held: hold } : {}), ...(modeHint ? { modeHint } : {}) };
+  const protViolations = protectedViolations(run, task, row, report);
+  const allScopeViolations = [...new Set([...scopeViolations(run, task, row, report), ...protViolations])];
+  const fields = {
+    reportLines, report, scopeViolations: allScopeViolations,
+    ...(protViolations.length ? { protectedViolations: protViolations } : {}),
+    health: health(task, row), stuck: stuck(run, task, row), ...(hold ? { held: hold } : {}), ...(modeHint ? { modeHint } : {}),
+  };
   if (report?.decisions?.length && !hasAutoDenials(task, row.result, row.permissionDenials) && (row.reported || ["completed", "needs-decision"].includes(row.state))) {
     fields.decisions = report.decisions.map((decision) => {
       if (typeof decision === "string") return decision;

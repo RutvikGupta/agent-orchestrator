@@ -82,6 +82,15 @@
  *                                     (repeatable; "*.example.com" allowed, and "*"
  *                                     allows every host). The shell sandbox denies
  *                                     every host not listed.
+ *   --strict-allowlist                Set sandbox.network.strictAllowlist: true so only
+ *                                     listed --allow-domain hosts are allowed (forbids "*").
+ *   --deny-env <name>                 Add { name, mode: "deny" } to sandbox.credentials.envVars
+ *                                     so sandboxed shell commands cannot read <name> (repeatable).
+ *   --deny-write <path>               Add <path> to sandbox.filesystem.denyWrite (repeatable).
+ *   --untrusted                       Untrusted-repo isolation: passes --setting-sources user
+ *                                     (skips repo .claude/settings*.json and hooks) and enables
+ *                                     strict allowlist when sandboxed.
+ *   --stop-hook <command>             Register a per-run Stop hook command in profile.json.
  *   --allow-go-tls                    macOS: let Go tools (gh, gcloud, terraform)
  *                                     verify TLS certificates in the sandbox
  *                                     (sandbox.enableWeakerNetworkIsolation).
@@ -319,6 +328,11 @@ function parseArgs(argv) {
     autoAllow: [],
     dangerouslySkipPermissions: false,
     allowDomains: [],
+    strictAllowlist: false,
+    denyEnv: [],
+    denyWrite: [],
+    untrusted: false,
+    stopHook: null,
     allowGoTls: false,
     extraDeny: [],
     allowWrite: [],
@@ -363,6 +377,11 @@ function parseArgs(argv) {
         flagged.add("dangerouslySkipPermissions");
         break;
       case "--allow-domain": opts.allowDomains.push(next()); break;
+      case "--strict-allowlist": opts.strictAllowlist = true; break;
+      case "--deny-env": opts.denyEnv.push(next()); break;
+      case "--deny-write": opts.denyWrite.push(next()); break;
+      case "--untrusted": opts.untrusted = true; break;
+      case "--stop-hook": opts.stopHook = next(); break;
       case "--allow-go-tls": opts.allowGoTls = true; break;
       case "--deny": opts.extraDeny.push(next()); break;
       case "--allow-write": opts.allowWrite.push(resolve(next())); break;
@@ -400,11 +419,24 @@ function parseArgs(argv) {
   for (const rule of opts.autoAllow) {
     if (!String(rule).trim()) fail("--auto-allow requires a non-empty rule");
   }
-  if (opts.readOnly && (opts.allowDomains.length || opts.allowGoTls || opts.allowWrite.length || opts.allowPublish || opts.noSandbox)) {
-    fail("--allow-domain, --allow-go-tls, --allow-write, --allow-publish, and --no-sandbox configure the shell; --read-only has no shell");
+  if (opts.readOnly && (opts.allowDomains.length || opts.strictAllowlist || opts.denyEnv.length || opts.denyWrite.length || opts.allowGoTls || opts.allowWrite.length || opts.allowPublish || opts.noSandbox || opts.stopHook !== null)) {
+    fail("--allow-domain, --strict-allowlist, --deny-env, --deny-write, --allow-go-tls, --allow-write, --allow-publish, --no-sandbox, and --stop-hook configure the shell or hooks; --read-only has no shell");
+  }
+  if (opts.noSandbox && (opts.strictAllowlist || opts.untrusted || opts.denyEnv.length || opts.denyWrite.length)) {
+    fail("--strict-allowlist, --untrusted, --deny-env, and --deny-write require the shell sandbox (cannot be combined with --no-sandbox)");
+  }
+  if (opts.untrusted && opts.dangerouslySkipPermissions) {
+    fail("--untrusted and --dangerously-skip-permissions are mutually exclusive");
+  }
+  if (opts.stopHook !== null && !String(opts.stopHook).trim()) {
+    fail("--stop-hook requires a non-empty command");
   }
   for (const host of opts.allowDomains) {
     if (host !== "*" && !/^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(host)) fail(`--allow-domain "${host}" is not a host name or "*"`);
+    if (host === "*" && (opts.strictAllowlist || opts.untrusted)) fail('--allow-domain "*" cannot be combined with --strict-allowlist or --untrusted');
+  }
+  for (const name of opts.denyEnv) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) fail(`--deny-env "${name}" is not a valid environment variable name`);
   }
   for (const rule of opts.extraDeny) {
     if (!/^[A-Za-z][A-Za-z0-9_]*(\(.+\))?$/.test(rule)) fail(`--deny "${rule}" is not a permission rule such as Bash(gh pr merge *)`);
@@ -668,9 +700,15 @@ function profileSettings(opts, mcp) {
   const autoAllow = opts.auto && opts.autoAllow.length
     ? (autoModeRetainsDefaults() ? ["$defaults", ...opts.autoAllow] : [...opts.autoAllow])
     : null;
+  const strict = Boolean(opts.strictAllowlist || opts.untrusted);
+  const denyWritePaths = [...new Set([...(mcp ? mcp.dirs : []), ...opts.denyWrite])];
+  const hooks = {
+    ...(mcp ? mcpGuard(mcp.allowed) : {}),
+    ...(opts.stopHook ? { Stop: [{ hooks: [{ type: "command", command: opts.stopHook, timeout: 120 }] }] } : {}),
+  };
   return {
     disableClaudeAiConnectors: true,
-    ...(mcp ? { hooks: mcpGuard(mcp.allowed) } : {}),
+    ...(Object.keys(hooks).length ? { hooks } : {}),
     ...(process.platform === "win32"
       ? { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: "1" } }
       : {}),
@@ -709,13 +747,28 @@ function profileSettings(opts, mcp) {
             excludedCommands: [],
             filesystem: {
               disabled: false,
-              ...(mcp ? { denyRead: mcp.dirs, denyWrite: mcp.dirs } : {}),
+              ...(mcp ? { denyRead: mcp.dirs } : {}),
+              ...(denyWritePaths.length ? { denyWrite: denyWritePaths } : {}),
               ...(opts.allowWrite.length ? { allowWrite: [...new Set(opts.allowWrite)] } : {}),
             },
             // This block replaces any sandbox settings from the user or project, so a
             // network allowlist must be set here to take effect.
             ...(opts.allowGoTls ? { enableWeakerNetworkIsolation: true } : {}),
-            ...(opts.allowDomains.length ? { network: { allowedDomains: [...new Set(opts.allowDomains)] } } : {}),
+            ...(opts.allowDomains.length || strict
+              ? {
+                  network: {
+                    allowedDomains: [...new Set(opts.allowDomains)],
+                    ...(strict ? { strictAllowlist: true } : {}),
+                  },
+                }
+              : {}),
+            ...(opts.denyEnv.length
+              ? {
+                  credentials: {
+                    envVars: [...new Set(opts.denyEnv)].map((name) => ({ name, mode: "deny" })),
+                  },
+                }
+              : {}),
           },
         }
       : opts.noSandbox
@@ -786,6 +839,7 @@ function buildArgv(opts, run) {
     "--strict-mcp-config",
     ...(mcp ? ["--mcp-config", mcp.configPath] : ["--disallowedTools", "mcp__*"]),
     "--disable-slash-commands",
+    ...(opts.untrusted ? ["--setting-sources", "user"] : []),
     "--settings", run.settingsPath,
   ];
 
@@ -1283,6 +1337,8 @@ function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerpri
       readOnly: opts.readOnly,
       noEdit: opts.noEdit,
       ...(opts.auto ? { auto: true } : {}),
+      ...(opts.strictAllowlist || opts.untrusted ? { strictAllowlist: true } : {}),
+      ...(opts.untrusted ? { untrusted: true } : {}),
       allowedDomains: opts.allowDomains,
       allowGoTls: opts.allowGoTls,
       allowWrite: opts.allowWrite,

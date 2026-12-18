@@ -46,6 +46,7 @@ import { sendFinishNotice, watchForFinish } from "./finish-notice.mjs";
 import { lowerCeiling, lowerEffort, readPolicy, resolveRetiredEnv } from "./policy.mjs";
 import { CHILDREN_FILE, PARK_CHECK_FILE, PARK_UNTIL_FILE, attemptAgent, commandText, exists, isParked, lateNotices, loadTask, parkClaim, parkClaimFile, parkProcessTable, parkWatcher, parkWatcherAlive, parkWatcherFile, parkedOf, processStarted, relayAlive, saveTask, taskDir } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
+import { scrubSecretEnv } from "./sandbox.mjs";
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const LOG = "park-watcher.log";
@@ -481,7 +482,8 @@ export function conditionEnv(run, task, condition, base = process.env, agentEnv 
   const argv = Array.isArray(task.argv) ? task.argv : [];
   const clean = attemptAgent(task, task.attempt) === "codex" && argv.includes("--clean-env");
   const keep = clean ? [...CLEAN_ENV, ...argv.flatMap((a, i) => (a === "--keep-env" && argv[i + 1] ? [argv[i + 1]] : []))] : null;
-  const env = keep ? Object.fromEntries(keep.filter((key) => full[key] !== undefined).map((key) => [key, full[key]])) : { ...full };
+  const env = keep ? Object.fromEntries(keep.filter((key) => full[key] !== undefined).map((key) => [key, full[key]]))
+    : task.scrubEnv ? scrubSecretEnv(full, { agent: attemptAgent(task, task.attempt) }).env : { ...full };
   delete env.AGENT_ORCH_COORDINATOR;
   delete env.AGENT_ORCH_COORDINATOR_ATTEMPT;
   return { ...env, AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: task.id, AGENT_ORCH_DEPTH: String((Number.isInteger(task.startDepth) ? task.startDepth : 0) + 1) };
