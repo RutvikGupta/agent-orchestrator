@@ -163,7 +163,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   does not name needs --unplanned, which --force does not imply.
                                   Later attempts skip plan checks; parked tasks and command tasks
                                   hold no plan reservation.
-  start RUN TASK --coordinator --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
+  start RUN TASK --coordinator [--handover] --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
         [-- RELAY_ARGS...]
                                   Launch a main-level coordinator task on Claude, with no --agent or
@@ -172,7 +172,9 @@ Usage: node orch.mjs <command> [args] [--json]
                                   again on every new attempt. Only a main session (depth 0) may
                                   start one. Inside it, start and dispatch run with main-session
                                   standing (any tier, parallel limit 8, nesting counted from it),
-                                  which never passes down to its children. See references/coordinator.md
+                                  which never passes down to its children. By default it owns only
+                                  the tasks it starts; pass --handover to take over every other task
+                                  of this run while it runs. See references/coordinator.md
   start RUN TASK --agent command --why TEXT [--max-tier TIER] [--done MARKER] [--timeout DUR] [--cd DIR] [--title TEXT]
         [--max-parallel N] [--force] [--unplanned] -- COMMAND [ARG...]
                                   --max-tier uses a Claude policy tier; defaults to the delegated
@@ -500,7 +502,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },

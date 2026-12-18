@@ -11,13 +11,14 @@
 // commands. On a coordinator that has already ended, it does all of that but the stop.
 
 import fs from "node:fs";
+import path from "node:path";
 import { CLI_PATH } from "../config.mjs";
 import { shortText, table } from "../format.mjs";
 import { answerOf, markRead, readInbox, readQuestions, senderName } from "../inbox.mjs";
 import { planPath } from "../plan.mjs";
 import { REFUSED, callerIdentity, guard, ownerText, ownershipOf, reparentRun } from "../ownership.mjs";
 import { describe, interruptHeld, isParked, listRuns, listTaskRecords, loadRun, loadTask, relayAlive, saveTask, shownName, taskDir, validTask } from "../runs.mjs";
-import { die, emit } from "../util.mjs";
+import { die, emit, readJson, writeJson } from "../util.mjs";
 import { closeTask, stopTask } from "./task.mjs";
 
 const cmd = (rest) => `node ${CLI_PATH} ${rest}`;
@@ -49,6 +50,14 @@ export function cmdTakeover(args) {
   const stopped = live ? stopTask(run, loadTask(run, id), g)?.finish() ?? null : null;
   const latest = loadTask(run, id);
   if (!latest.closedAt) closeTask(run, latest, { closedBy: g.actor });
+  // Clear run-level handover recorded for this coordinator, since takeover is final.
+  const runFile = path.join(run.dir, "run.json");
+  const currentRun = readJson(runFile);
+  if (currentRun?.handover?.task === id) {
+    const { handover: _removed, ...rest } = currentRun;
+    writeJson(runFile, rest);
+    delete run.handover;
+  }
 
   // What it started: the tasks of its own run it started, and the runs it created, which become
   // the launching session's (re-parented once; a later call finds them by takenOverFrom).

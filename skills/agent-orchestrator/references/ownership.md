@@ -5,10 +5,12 @@ you find that you changed another session's task. The rule itself is in `SKILL.m
 
 ## When you are the coordinator
 
-While your coordinator attempt runs, you own `AGENT_ORCH_RUN` and its descendant runs (not the
-launcher's other runs), `close --all` skips your own task, and the run's other tasks report to you
-(`references/coordinator.md`, "Handing running tasks over"). Your `park-until` wake condition only
-tests and holds neither coordinator standing nor ownership.
+While your coordinator attempt runs, you own the tasks you start in `AGENT_ORCH_RUN` and the runs
+under them (never the launcher's other runs). Only when started with `--handover` do you own the
+whole containing run and every descendant run, taking over the run's other tasks
+(`references/coordinator.md`, "Handing running tasks over"). `close --all` closes only tasks you
+own and skips your own task. Your `park-until` wake condition only tests and holds neither
+coordinator standing nor ownership.
 
 ## What stays open
 

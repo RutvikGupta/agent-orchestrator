@@ -15,8 +15,8 @@ import { retryTask } from "../retry.mjs";
 import { taskAttention } from "../escalate.mjs";
 import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, nodeBin } from "../config.mjs";
 import { addresseeOf, heldAttention } from "../dashboard-state.mjs";
-import { launcherLabel, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, touchOwner, unseenNotices } from "../ownership.mjs";
-import { describe, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, shownName } from "../runs.mjs";
+import { launcherLabel, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, ownsTask, touchOwner, unseenNotices } from "../ownership.mjs";
+import { describe, isHandoverCoordinator, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, shownName } from "../runs.mjs";
 import { SESSION_INBOX_FILE, hasOpenSessionInbox, markSessionMessagesRead, sessionMessageText, unreadSessionMessages } from "../user-inbox.mjs";
 import { die, emit, handOverText, parseDuration, readJson, writeJson } from "../util.mjs";
 import { renderTree, statusText } from "../views.mjs";
@@ -116,9 +116,11 @@ export function cmdStatus(args) {
   const unplannedTasks = plan ? tasks.filter((t) => !plan.tasks.some((p) => p.id === t.id)).map((t) => t.id) : [];
   const shown = new Map(tasks.map((t) => [t.id, shownName(t)]));
   const manualMerges = manualMergesOf(run, tasks);
+  const activeHandover = run.handover?.task ? tasks.find((t) => t.id === run.handover.task && t.coordinator && !t.takenOver && t.state === "running") : null;
+  const handover = run.handover ? { ...run.handover, active: Boolean(activeHandover) } : null;
   emit(
     args,
-    { run: run.id, dir: run.dir, tasks, plannedTasks, unplannedTasks, manualMerges, ownership, ...(notices.length ? { changedByOthers: notices.map((n) => ({ ...n, text: noticeText(n) })) } : {}) },
+    { run: run.id, dir: run.dir, tasks, plannedTasks, unplannedTasks, manualMerges, ownership, ...(handover ? { handover } : {}), ...(notices.length ? { changedByOthers: notices.map((n) => ({ ...n, text: noticeText(n) })) } : {}) },
     [statusText(run, tasks, notices), ...planLines(plan, plannedTasks, unplannedTasks.map((id) => shown.get(id) || id), shown), ...manualMergeLines(run, manualMerges, shown)].join("\n"),
   );
 }
@@ -319,12 +321,19 @@ export async function cmdWait(args, resumed = null) {
   // --notes, for a session that wants each note at once, the first new note ends the wait (exit 6).
   const caller = callerTask();
   const main = !caller && may;
-  // A coordinator's wait takes the open questions that the watched tasks asked it, in any run. On
-  // its own run it also takes those they asked the launching session, as it takes their reports
-  // while it runs (finish-notice.mjs, parentOf).
+  // A coordinator's wait takes the open questions that the watched tasks asked it, in any run.
+  // With `--handover` on its own run, it also takes those they asked the launching session, as it
+  // takes their reports while it runs (finish-notice.mjs, parentOf).
   const callerRun = caller && (caller.run === run.id ? run : runById(caller.run));
-  const me = callerRun && loadTask(callerRun, caller.task)?.coordinator ? `agent:${caller.run}/${caller.task}` : null;
-  const leads = Boolean(me && caller.run === run.id);
+  const callerRecord = callerRun ? loadTask(callerRun, caller.task) : null;
+  const me = callerRecord?.coordinator ? `agent:${caller.run}/${caller.task}` : null;
+  const coordSelf = Boolean(me && caller.run === run.id);
+  const leads = Boolean(coordSelf && isHandoverCoordinator(run, callerRecord));
+  const mayTask = (r, id) => {
+    if (!may) return false;
+    if (!coordSelf || leads || r.id !== run.id) return true;
+    return ownsTask(r, loadTask(r, id));
+  };
   const wakeOnNotes = Boolean(args.notes);
   const ids = args._.slice(1);
   const timeout = args.timeout === undefined ? 9 * 60000 : parseDuration(args.timeout);
@@ -383,11 +392,33 @@ export async function cmdWait(args, resumed = null) {
     const adopted = takenOver();
     if (main) for (const r of [run, ...adopted]) noteMainWait(r, checkedAt);
     let tasks = snapshot().filter((t) => ids.length ? ids.includes(t.id) : !["prepared", "closed"].includes(t.state));
-    // While a coordinator runs in the run, the launching session's wait watches the coordinator
-    // alone: the run's other tasks report to it. Once it ends, is stopped or is taken over, they are
-    // watched again, unread results and open questions included.
-    const coordinator = main && !ids.length ? tasks.find((t) => t.coordinator && !t.takenOver && t.state === "running") : null;
-    if (coordinator) tasks = [coordinator];
+    if (main && !ids.length) {
+      // While a handover coordinator (`start --coordinator --handover`) runs in the run, the
+      // launching session's wait watches it alone: every other task of the run reports to it.
+      // Without `--handover`, a running coordinator owns only the tasks it started (`startedBy`),
+      // so the launching session's wait still watches the coordinator and the run's other tasks
+      // (its own tasks, plus any task whose coordinator has ended, stopped or been taken over).
+      const handover = tasks.find((t) => t.coordinator && t.handover && !t.takenOver && t.state === "running");
+      if (handover) {
+        tasks = [handover];
+      } else {
+        const liveCoords = new Set(tasks.filter((t) => t.coordinator && !t.takenOver && t.state === "running").map((t) => t.id));
+        if (liveCoords.size) {
+          tasks = tasks.filter((t) => {
+            if (t.coordinator) return true;
+            const by = loadTask(run, t.id)?.startedBy;
+            return !(by && by.run === run.id && liveCoords.has(by.task));
+          });
+        }
+      }
+    } else if (coordSelf && !leads && !ids.length) {
+      // Without `--handover`, a coordinator waiting on its own run watches only the tasks it started.
+      tasks = tasks.filter((t) => {
+        if (t.id === caller.task) return false;
+        const by = loadTask(run, t.id)?.startedBy;
+        return Boolean(by && by.run === run.id && by.task === caller.task);
+      });
+    }
     const sessionMessages = main ? unreadSessionMessages(run) : [];
     const sessionInboxOpen = main && !ids.length && hasOpenSessionInbox(run);
     if (!tasks.length && !(main && !ids.length && (sessionInboxOpen || sessionMessages.length > 0))) {
@@ -397,6 +428,7 @@ export async function cmdWait(args, resumed = null) {
     previous ??= new Set(collectAttention(tasks).items.map(key));
     let retried = false;
     for (const task of mine ? tasks : []) {
+      if (!mayTask(run, task.id)) continue;
       const message = retryTask(run, task);
       if (message) {
         (args.json ? process.stderr : process.stdout).write(`${message}\n`);
@@ -415,6 +447,7 @@ export async function cmdWait(args, resumed = null) {
       for (const candidate of heldItems) {
         // Leave the caller's own hold for the session supervising it.
         if (caller && caller.run === (candidate.run ?? run.id) && caller.task === candidate.task) continue;
+        if (!mayTask({ id: candidate.run ?? run.id, dir: candidate.runDir }, candidate.task)) continue;
         if (claimHoldNotice(candidate.runDir, candidate.task, candidate.attempt)) {
           const { runDir: _runDir, held: heldInfo, ...item } = candidate;
           claimedHolds.push({ item, heldInfo });
@@ -433,8 +466,8 @@ export async function cmdWait(args, resumed = null) {
     const live = [...running.map((t) => ({ run, t })), ...runningBelow];
     const ready = !args.all || live.every(({ t }) => t.reported);
     const needsAnswer = (t) => t.decisions?.length || t.report.outcome !== "done";
-    const reports = live.filter(({ t }) => t.reported && !t.reported.read && !t.reported.announced &&
-      !["accepted", "integrated"].includes(t.phase) && (ready || needsAnswer(t)) && (!may || markReported(t, "announced")));
+    const reports = live.filter(({ run: r, t }) => t.reported && !t.reported.read && !t.reported.announced &&
+      !["accepted", "integrated"].includes(t.phase) && (ready || needsAnswer(t)) && (!mayTask(r, t.id) || markReported(t, "announced")));
     const done = (tasks.length > 0 && !live.length && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (ready && (reports.length > 0 || finishedNow.length > 0 || unreadBelow.length > 0));
     // A finish notice about a task this wait watches is no reason to wake: the finished result
     // wakes it (exit 0) and names the task. The notice stays unread for the hook or `inbox`.
@@ -444,11 +477,11 @@ export async function cmdWait(args, resumed = null) {
     // Only with --notes does a note end the wait by itself; otherwise it rides along with the next exit.
     const noteWake = wakeOnNotes && notes.length > 0;
     const sessionWake = sessionMessages.length > 0;
-    const due = may ? reviewsDue(run, tasks) : [];
+    const due = may ? reviewsDue(run, tasks.filter((t) => mayTask(run, t.id))) : [];
     // An open question for the session wakes its wait every time, until it is answered with
     // `send`, even one asked before this wait began. So does one for the coordinator that waits.
     const asked = main || me ? tasks.flatMap((t) => {
-      if (t.state !== "running" || (leads && t.id === caller.task)) return [];
+      if (t.state !== "running" || (coordSelf && t.id === caller.task)) return [];
       const question = ((main || leads) && t.sessionQuestion) || (me ? agentQuestion(run, t, me) : null);
       return question ? [{ ...t, sessionQuestion: question }] : [];
     }) : [];
@@ -458,6 +491,7 @@ export async function cmdWait(args, resumed = null) {
       for (const { run: r, t } of live) {
         if (!t.unreadWaiting?.messages?.length) continue;
         if (caller && caller.run === r.id && caller.task === t.id) continue;
+        if (!mayTask(r, t.id)) continue;
         for (const m of t.unreadWaiting.messages) {
           if (claimUnreadNotice(r.dir, t.id, m.id)) claimedUnread.push({ run: r, t, message: m });
         }
