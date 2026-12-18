@@ -81,14 +81,15 @@ has no web or shell).
 - `--persistent` opts a Codex `complex` task into Persistent mode (`--effort persistent`, never
   flagged `silent` or `held` while alive; refused elsewhere and on older Codex CLIs; carried over
   to follow-up attempts). `dispatch` passes `"persistent": true` from the plan (`references/agents.md`, "Codex Persistent mode").
-- `--read-only` means: Claude plan mode (Read, Glob, and Grep only, no shell or web); Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity with file-tool writes denied and shell commands allowed (no commits, pushes, or gh writes; reports readOnlyViolation).
+- `--read-only` and `--no-edit` enforcement differs per agent (see `references/agents.md`, "Modes and flags").
 - `start` also checks the machine for an agent task (below, "Machine limit"). `--wait [DUR]` waits
   for room instead of failing.
 - Flags after `--` go to the relay unchanged; `relay.mjs --help` lists them. Common ones: Codex
   `--network-access` and `--web-search live`; Claude `--max-turns 60` and `--max-budget-usd 10`;
   Gemini `--deny RULE` and `--allow RULE`.
-- Never brief a task to open, connect to, or raise a visible browser window: use a hidden
-  (headless) browser only, and a hook refuses these in delegated tasks.
+- Do not brief a task to open, connect to, or raise a visible browser window, because visible windows
+  steal the user's focus: use a hidden (headless) browser only (a hook refuses these in delegated
+  tasks).
 
 ### Plan checks
 
@@ -109,27 +110,12 @@ task as an exception. `--force` does not imply it. A command task that the plan 
 
 ### Machine limit
 
-Besides the per-run parallel limit, `start` refuses a Claude, Codex or Gemini agent when the machine is
-full. The details are in `references/memory.md`, "Agent admission".
-
-- The limit is `AGENT_ORCH_MAX_TOTAL` live agents across all runs (default 75% of RAM in GiB, at
-  least 4). Available memory must not be below `AGENT_ORCH_MIN_FREE_AGENT` (default `1.5GB`), and
-  macOS memory pressure must not be critical.
-- `AGENT_ORCH_MAX_TOTAL=0` turns off the count, and the memory checks too unless
-  `AGENT_ORCH_MIN_FREE_AGENT` is set. Set `AGENT_ORCH_MIN_FREE_AGENT` to keep the memory checks
-  with the count off.
-- A refusal exits 7 and starts nothing. So does a start that cannot take the machine-wide lock
-  within 30 seconds, because another start holds it. `--force` cannot bypass either. A command task
-  is never checked.
-- A malformed `AGENT_ORCH_MAX_TOTAL` or `AGENT_ORCH_MIN_FREE_AGENT` is a usage error: `start`,
-  `dispatch` and `agents` exit 2.
-- A resume or a rework is checked like a new start. The replacement of an agent that ended (a parked
-  task that its watcher resumes, a retry, an interrupt) skips the count limit but never starts
-  while memory is critically low.
-- `start --wait [DUR]` retries every few seconds, for 10 minutes by default. It starts the task as
-  soon as there is room, and exits 7 without starting it when `DUR` expires.
-- `$ORCH wait <run> <task-id>` waits for an existing task to finish, which frees a place.
-- `$ORCH agents` shows the running count, the limit and the available memory.
+Besides the per-run parallel limit, `start` checks machine-wide agent count (`AGENT_ORCH_MAX_TOTAL`),
+available memory (`AGENT_ORCH_MIN_FREE_AGENT`), and macOS memory pressure before launching an agent
+task (command tasks are exempt), exiting 7 on refusal (`--force` does not bypass admission). Use
+`start --wait [DUR]` to wait for a slot (default 10m), `$ORCH wait <run> <task-id>` to wait for a
+running task to free a slot, or `$ORCH agents` to inspect current load; see `references/memory.md`,
+"Agent admission" for defaults, lock handling, and replacement rules.
 
 ## Why never your host's own sub-agent tool
 

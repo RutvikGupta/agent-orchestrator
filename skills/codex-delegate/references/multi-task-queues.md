@@ -16,7 +16,9 @@ landing each (review + gates + commit) before dispatching the next. Three reason
   `touchedFiles` shows only *its* changes, not a pile-up from earlier tasks.
 
 Parallelism is occasionally worth it for genuinely independent tasks on separate files, but it
-sacrifices the clean-tree-per-task property and makes review harder. Default to sequential.
+sacrifices the clean-tree-per-task property and makes review harder when running standalone. Default
+to sequential here; use `agent-orchestrator` when you want independent tasks to run in parallel in
+separate git worktrees.
 
 ## Carry decided constraints forward
 
