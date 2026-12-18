@@ -119,6 +119,11 @@ Review a resumed run exactly like the first run.
   paths (unsandboxed shells can still read them); only the configured Firecrawl MCP server loads on
   networked runs; skills, slash commands, and Agent subagents stay disabled; string rules block
   direct `git commit`/`git push`/nested `claude`/`relay.mjs` calls as a speed bump.
+- **`--auto`** runs headlessly with `--permission-mode auto --permission-prompts none`. It keeps
+  deny rules, classifies all shell calls, disables sandbox auto-approval and omits `$HOME` from
+  `--add-dir`. Each `--auto-allow <rule>` adds a per-run exception and retains `$defaults` only
+  when effective settings do. Incompatible with `--read-only` and `--dangerously-skip-permissions`.
+  The relay records `permissionDenials` in `result.json` and fails on `blocking_limit`.
 - **`--read-only`:** `plan` mode with Read, Glob, and Grep only (no edit, write, shell, web, or
   MCP), plus a Git-visible `readOnlyViolation` reporting tripwire (not an OS boundary; ignored paths
   and local hooks remain outside it).

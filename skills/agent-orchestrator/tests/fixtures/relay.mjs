@@ -3,7 +3,7 @@
 // stream-json shape with no cost, puts the session id and usage in result.json, and, like the real
 // antigravity-delegate relay, exits 2 on a flag outside its contract (after writing invocation.json).
 // These literal capability markers match the real Claude relay's source checks:
-// "--allow-domain" "--allow-publish" "--no-sandbox"
+// "--allow-domain" "--allow-publish" "--no-sandbox" "--auto"
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -72,6 +72,8 @@ function endTurn(exitCode, resultUsage) {
     } });
     event({ type: 'result', subtype: exitCode ? 'error_during_execution' : 'success',
       is_error: Boolean(exitCode), result: config.error || finalMessage, session_id: session,
+      ...(config.terminalReason ? { terminal_reason: config.terminalReason } : {}),
+      ...(Array.isArray(config.permissionDenials) ? { permission_denials: config.permissionDenials } : {}),
       ...(resultUsage ? { usage: resultUsage } : {}),
       ...(gemini || config.noCost ? {} : { total_cost_usd: 0.01 }) });
   } else {
@@ -94,6 +96,9 @@ function finish(status = config.status || 'completed', signal = null) {
       usage: resultUsage && { inputTokens: 100, outputTokens: 30, cacheReadTokens: 20, cacheWriteTokens: 0 }, stderrTail: '' } : {}),
     model, effort, touchedFiles: config.touchedFiles || [], finishedAt: new Date().toISOString(),
     startedAt, readOnlyViolation: config.readOnlyViolation ?? false, error: config.error || null,
+    ...(argv.includes('--auto') ? { auto: true, permissionMode: 'auto' } : config.permissionMode ? { permissionMode: config.permissionMode } : {}),
+    ...(Array.isArray(config.permissionDenials) ? { permissionDenials: config.permissionDenials } : argv.includes('--auto') ? { permissionDenials: [] } : {}),
+    ...(config.terminalReason ? { terminalReason: config.terminalReason } : {}),
   };
   fs.writeFileSync(path.join(out, 'result.json.tmp'), JSON.stringify(result));
   fs.renameSync(path.join(out, 'result.json.tmp'), path.join(out, 'result.json'));

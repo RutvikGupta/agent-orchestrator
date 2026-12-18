@@ -69,8 +69,15 @@
  *   --session <id>                    Map to Claude's --resume <id>.
  *                                     Mutually exclusive with --resume-last.
  *   --read-only                       Plan mode with Read, Glob, and Grep only.
+ *   --auto                            Opt into Claude's auto permission mode with
+ *                                     `--permission-prompts none`, `autoMode.classifyAllShell: true`,
+ *                                     `permissions.denyInsteadOfPrompting: true`, no pre-approved
+ *                                     bare shell tool, and no `$HOME` in `--add-dir`. Mutually
+ *                                     exclusive with `--read-only` and `--dangerously-skip-permissions`.
+ *   --auto-allow <rule>               Add a narrow prose exception to `autoMode.allow` alongside
+ *                                     `"$defaults"` for this run only (repeatable; requires `--auto`).
  *   --dangerously-skip-permissions    Opt into Claude's bypassPermissions mode.
- *                                     Mutually exclusive with --read-only.
+ *                                     Mutually exclusive with --read-only and --auto.
  *   --allow-domain <host>             Let sandboxed shell commands reach <host>
  *                                     (repeatable; "*.example.com" allowed, and "*"
  *                                     allows every host). The shell sandbox denies
@@ -255,7 +262,13 @@ function applyFleetLane(opts, flagged) {
     if (field === "planOnly" && (flagged.has("planOnly") || flagged.has("readOnly"))) continue;
     if (
       field === "readOnly" &&
-      (flagged.has("readOnly") || flagged.has("dangerouslySkipPermissions"))
+      (flagged.has("readOnly") || flagged.has("dangerouslySkipPermissions") || flagged.has("auto"))
+    ) {
+      continue;
+    }
+    if (
+      field === "auto" &&
+      (flagged.has("auto") || flagged.has("readOnly") || flagged.has("dangerouslySkipPermissions"))
     ) {
       continue;
     }
@@ -302,6 +315,8 @@ function parseArgs(argv) {
     resumeLast: false,
     session: null,
     readOnly: false,
+    auto: false,
+    autoAllow: [],
     dangerouslySkipPermissions: false,
     allowDomains: [],
     allowGoTls: false,
@@ -341,6 +356,8 @@ function parseArgs(argv) {
       case "--resume-last": opts.resumeLast = true; break;
       case "--session": opts.session = next(); break;
       case "--read-only": opts.readOnly = true; flagged.add("readOnly"); break;
+      case "--auto": opts.auto = true; flagged.add("auto"); break;
+      case "--auto-allow": opts.autoAllow.push(next()); break;
       case "--dangerously-skip-permissions":
         opts.dangerouslySkipPermissions = true;
         flagged.add("dangerouslySkipPermissions");
@@ -370,6 +387,18 @@ function parseArgs(argv) {
   }
   if (opts.readOnly && opts.dangerouslySkipPermissions) {
     fail("--read-only and --dangerously-skip-permissions are mutually exclusive");
+  }
+  if (opts.auto && opts.readOnly) {
+    fail("--auto and --read-only are mutually exclusive; --read-only stays in plan mode");
+  }
+  if (opts.auto && opts.dangerouslySkipPermissions) {
+    fail("--auto and --dangerously-skip-permissions are mutually exclusive");
+  }
+  if (opts.autoAllow.length && !opts.auto) {
+    fail("--auto-allow requires --auto");
+  }
+  for (const rule of opts.autoAllow) {
+    if (!String(rule).trim()) fail("--auto-allow requires a non-empty rule");
   }
   if (opts.readOnly && (opts.allowDomains.length || opts.allowGoTls || opts.allowWrite.length || opts.allowPublish || opts.noSandbox)) {
     fail("--allow-domain, --allow-go-tls, --allow-write, --allow-publish, and --no-sandbox configure the shell; --read-only has no shell");
@@ -558,6 +587,7 @@ function shellTool() {
 function selectedPermissionMode(opts) {
   if (opts.readOnly) return "plan";
   if (opts.dangerouslySkipPermissions) return "bypassPermissions";
+  if (opts.auto) return "auto";
   return "acceptEdits";
 }
 
@@ -576,7 +606,8 @@ const CREDENTIAL_PATHS = [
 
 function fileDirectories(opts) {
   if (opts.confine || (!opts.noSandbox && !opts.readOnly)) return [];
-  return [...new Set([homedir(), process.env.TMPDIR, ...(opts.noEdit && opts.outDir ? [opts.outDir] : [])])]
+  const base = opts.auto ? [process.env.TMPDIR] : [homedir(), process.env.TMPDIR];
+  return [...new Set([...base, ...(opts.noEdit && opts.outDir ? [opts.outDir] : [])])]
     .filter((dir) => dir && existsSync(dir));
 }
 
@@ -590,16 +621,69 @@ function mcpGuard(allowed) {
   return { PreToolUse: [{ matcher: "^mcp__", hooks: [{ type: "command", command }] }] };
 }
 
+function managedSettingsPaths() {
+  const base = process.platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode"
+    : process.platform === "win32"
+      ? join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode")
+      : "/etc/claude-code";
+  const paths = [join(base, "managed-settings.json")];
+  const dropIn = join(base, "managed-settings.d");
+  try {
+    for (const name of readdirSync(dropIn).filter((n) => !n.startsWith(".") && n.endsWith(".json")).sort()) {
+      paths.push(join(dropIn, name));
+    }
+  } catch {
+    // Managed drop-in directory is optional.
+  }
+  return paths;
+}
+
+// Read-only check of whether the user's (and managed) effective autoMode.allow still keeps
+// Claude's built-in "$defaults". Claude ignores autoMode in project .claude/settings*.json,
+// and drops built-in defaults as soon as any merged settings layer sets autoMode.allow without
+// "$defaults", so we include "$defaults" only when the effective config retains them.
+function autoModeRetainsDefaults() {
+  const userDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const files = [join(userDir, "settings.json"), ...managedSettingsPaths()];
+  let sawAllow = false;
+  for (const file of files) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    const allow = parsed?.autoMode?.allow;
+    if (!Array.isArray(allow)) continue;
+    sawAllow = true;
+    if (allow.includes("$defaults")) return true;
+  }
+  return !sawAllow;
+}
+
 function profileSettings(opts, mcp) {
   const shell = shellTool();
   const shellSandboxEnabled = !opts.readOnly && process.platform !== "win32" && !opts.noSandbox;
+  const autoAllow = opts.auto && opts.autoAllow.length
+    ? (autoModeRetainsDefaults() ? ["$defaults", ...opts.autoAllow] : [...opts.autoAllow])
+    : null;
   return {
     disableClaudeAiConnectors: true,
     ...(mcp ? { hooks: mcpGuard(mcp.allowed) } : {}),
     ...(process.platform === "win32"
       ? { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: "1" } }
       : {}),
+    ...(opts.auto
+      ? {
+          autoMode: {
+            classifyAllShell: true,
+            ...(autoAllow ? { allow: autoAllow } : {}),
+          },
+        }
+      : {}),
     permissions: {
+      ...(opts.auto ? { denyInsteadOfPrompting: true } : {}),
       deny: [
         ...(mcp ? mcp.dirs.flatMap(dir => ["Read", "Edit", "Write"].map(tool =>
           `${tool}(//${dir.replaceAll("\\", "/").replace(/^\/+/, "")}/**)`)) : []),
@@ -620,7 +704,7 @@ function profileSettings(opts, mcp) {
           sandbox: {
             enabled: true,
             failIfUnavailable: true,
-            autoAllowBashIfSandboxed: true,
+            autoAllowBashIfSandboxed: !opts.auto,
             allowUnsandboxedCommands: false,
             excludedCommands: [],
             filesystem: {
@@ -712,6 +796,8 @@ function buildArgv(opts, run) {
     argv.push("--permission-mode", "plan");
   } else if (opts.dangerouslySkipPermissions) {
     argv.push("--dangerously-skip-permissions");
+  } else if (opts.auto) {
+    argv.push("--permission-mode", "auto", "--permission-prompts", "none");
   } else {
     argv.push("--permission-mode", "acceptEdits");
     // Supported platforms auto-approve only commands that remain inside
@@ -743,24 +829,127 @@ function eventSessionId(event) {
   );
 }
 
+const MAX_TOOL_INPUTS = 512;
+
+function truncateText(value, max = 240) {
+  const clean = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+function summarizeToolInput(tool, input) {
+  if (typeof input === "string") return truncateText(input, 240);
+  if (!input || typeof input !== "object") return "";
+  for (const key of ["command", "file_path", "path", "notebook_path", "url", "pattern", "query"]) {
+    if (typeof input[key] === "string" && input[key].trim()) return truncateText(input[key], 240);
+  }
+  const keys = Object.keys(input);
+  if (!keys.length) return "";
+  try {
+    return truncateText(JSON.stringify(input), 240);
+  } catch {
+    return "";
+  }
+}
+
+function recordDenial(state, entry) {
+  const tool = typeof entry.tool === "string" && entry.tool ? entry.tool : "unknown";
+  const toolUseId = typeof entry.toolUseId === "string" && entry.toolUseId ? entry.toolUseId : null;
+  const normalized = {
+    tool,
+    ...(toolUseId ? { toolUseId } : {}),
+    ...(entry.input ? { input: entry.input } : {}),
+    ...(entry.reasonType ? { reasonType: entry.reasonType } : {}),
+    ...(entry.reason ? { reason: entry.reason } : {}),
+    ...(entry.message ? { message: entry.message } : {}),
+    ...(entry.unchecked ? { unchecked: entry.unchecked } : {}),
+  };
+  if (!toolUseId) {
+    state.anonymousDenials.push(normalized);
+    return;
+  }
+  const prev = state.denialsById.get(toolUseId);
+  state.denialsById.set(toolUseId, prev ? {
+    tool: normalized.tool !== "unknown" ? normalized.tool : prev.tool,
+    toolUseId,
+    ...(normalized.input || prev.input ? { input: normalized.input || prev.input } : {}),
+    ...(normalized.reasonType || prev.reasonType ? { reasonType: normalized.reasonType || prev.reasonType } : {}),
+    ...(normalized.reason || prev.reason ? { reason: normalized.reason || prev.reason } : {}),
+    ...(normalized.message || prev.message ? { message: normalized.message || prev.message } : {}),
+    ...(normalized.unchecked || prev.unchecked ? { unchecked: normalized.unchecked || prev.unchecked } : {}),
+  } : normalized);
+}
+
+function collectDenials(state) {
+  return [...state.denialsById.values(), ...state.anonymousDenials];
+}
+
+function denialSummaryText(denials, isAuto) {
+  if (!denials.length) return "";
+  const lead = isAuto ? "auto mode" : "permissions";
+  const head = `${lead} refused ${denials.length} action${denials.length === 1 ? "" : "s"}`;
+  const first = denials[0];
+  const detail = `${first.tool}${first.input ? ` \`${truncateText(first.input, 80)}\`` : ""}`;
+  return denials.length === 1 ? `${head}: ${detail}` : `${head} (first: ${detail})`;
+}
+
 function handleEvent(event, state, run) {
   if (!event || typeof event !== "object") return;
   const sessionId = eventSessionId(event);
   if (typeof sessionId === "string" && sessionId) state.sessionId = sessionId;
+
+  if (event.type === "assistant" && Array.isArray(event.message?.content)) {
+    for (const block of event.message.content) {
+      if (block?.type !== "tool_use" || typeof block.id !== "string" || !block.id) continue;
+      state.toolInputs.set(block.id, { tool: block.name || "", toolInput: block.input ?? null });
+      if (state.toolInputs.size > MAX_TOOL_INPUTS) {
+        state.toolInputs.delete(state.toolInputs.keys().next().value);
+      }
+    }
+  }
 
   if (event.type === "system" && event.subtype === "init") {
     const mode = event.permissionMode ?? event.permission_mode;
     if (typeof mode === "string" && mode) state.permissionMode = mode;
   }
 
+  if (event.type === "system" && event.subtype === "permission_denied") {
+    const id = typeof event.tool_use_id === "string" ? event.tool_use_id : null;
+    const known = id ? state.toolInputs.get(id) : null;
+    const tool = (typeof event.tool_name === "string" && event.tool_name) || known?.tool || "unknown";
+    recordDenial(state, {
+      tool,
+      toolUseId: id,
+      input: summarizeToolInput(tool, known?.toolInput),
+      reasonType: typeof event.decision_reason_type === "string" ? event.decision_reason_type : null,
+      reason: typeof event.decision_reason === "string" ? truncateText(event.decision_reason, 240) : null,
+      message: typeof event.message === "string" ? truncateText(event.message, 240) : null,
+    });
+  }
+
   if (event.type !== "result") return;
   state.sawResult = true;
   state.resultSubtype = typeof event.subtype === "string" ? event.subtype : null;
+  state.terminalReason = typeof event.terminal_reason === "string" ? event.terminal_reason : null;
   state.resultIsError =
     event.is_error === true ||
     (state.resultSubtype !== null && /^error(?:_|$)/i.test(state.resultSubtype));
   state.finalMessage = typeof event.result === "string" ? event.result : "";
   state.usage = event.usage && typeof event.usage === "object" ? event.usage : null;
+  if (Array.isArray(event.permission_denials)) {
+    for (const denial of event.permission_denials) {
+      if (!denial || typeof denial !== "object") continue;
+      const id = typeof denial.tool_use_id === "string" ? denial.tool_use_id : null;
+      const known = id ? state.toolInputs.get(id) : null;
+      const tool = (typeof denial.tool_name === "string" && denial.tool_name) || known?.tool || "unknown";
+      recordDenial(state, {
+        tool,
+        toolUseId: id,
+        input: summarizeToolInput(tool, denial.tool_input ?? known?.toolInput),
+        unchecked: typeof denial.auto_mode_unchecked === "string" ? denial.auto_mode_unchecked : null,
+      });
+    }
+  }
 
   const cost = event.total_cost_usd ?? event.cost_usd;
   state.totalCostUsd = typeof cost === "number" && Number.isFinite(cost) ? cost : null;
@@ -1078,6 +1267,7 @@ function writeJsonAtomic(path, value) {
 
 function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerprints) {
   return (extra) => {
+    const permissionDenials = collectDenials(state);
     const result = {
       schema: SCHEMA,
       lane: opts.lane,
@@ -1092,6 +1282,7 @@ function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerpri
       timeout: opts.timeout,
       readOnly: opts.readOnly,
       noEdit: opts.noEdit,
+      ...(opts.auto ? { auto: true } : {}),
       allowedDomains: opts.allowDomains,
       allowGoTls: opts.allowGoTls,
       allowWrite: opts.allowWrite,
@@ -1099,6 +1290,8 @@ function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerpri
       resumed: Boolean(opts.resumeLast || opts.session),
       resumeLast: opts.resumeLast,
       permissionMode: state.permissionMode || selectedPermissionMode(opts),
+      ...(opts.auto || permissionDenials.length ? { permissionDenials } : {}),
+      ...(state.terminalReason ? { terminalReason: state.terminalReason } : {}),
       toolSurface: toolSurface(opts).split(","),
       shellSandbox: opts.readOnly
         ? "not-applicable"
@@ -1307,8 +1500,10 @@ function dispatch(opts, brief, launcher, env, run, state, writeResult) {
     scan(stdoutDecoder.end());
     if (watchdogFired) killChild(child, "SIGKILL");
 
+    const permissionDenials = collectDenials(state);
     const missingResult = !state.sawResult;
-    const terminalError = state.resultIsError || missingResult;
+    const blockingLimit = state.terminalReason === "blocking_limit";
+    const terminalError = state.resultIsError || missingResult || blockingLimit;
     const succeeded = code === 0 && !watchdogFired && !terminalError;
     const mapped =
       code ??
@@ -1317,13 +1512,18 @@ function dispatch(opts, brief, launcher, env, run, state, writeResult) {
         : 1);
     const exitCode = succeeded ? 0 : mapped === 0 ? 1 : mapped;
     const status = succeeded ? "completed" : watchdogFired ? "timeout" : "failed";
+    const isAuto = opts.auto || state.permissionMode === "auto";
     let error = null;
     if (watchdogFired) {
       error = `claude did not finish within --timeout ${opts.timeout}; killed by the relay watchdog`;
     } else if (missingResult) {
       error = "claude exited without a terminal result event; inspect events.jsonl and stderr.txt";
+    } else if (blockingLimit) {
+      const summary = denialSummaryText(permissionDenials, isAuto);
+      error = summary ? `${summary} (blocking_limit)` : "claude stopped after repeated permission refusals (blocking_limit)";
     } else if (state.resultIsError) {
-      error = `claude returned an error result${state.resultSubtype ? ` (${state.resultSubtype})` : ""}`;
+      const summary = denialSummaryText(permissionDenials, isAuto);
+      error = `claude returned an error result${state.resultSubtype ? ` (${state.resultSubtype})` : ""}${summary ? `; ${summary}` : ""}`;
     }
     const result = writeResult({
       status,
@@ -1386,6 +1586,14 @@ function printSummary(result, resultPath) {
     lines.push("last stderr:");
     for (const line of result.stderrTail.slice(-8)) lines.push(`  ${line}`);
   }
+  if (Array.isArray(result.permissionDenials) && result.permissionDenials.length) {
+    const lead = result.permissionMode === "auto" || result.auto ? "auto mode" : "permissions";
+    lines.push(`${lead} refused ${result.permissionDenials.length} action${result.permissionDenials.length === 1 ? "" : "s"}:`);
+    for (const d of result.permissionDenials.slice(0, 20)) {
+      lines.push(`  - ${d.tool}${d.input ? ` ${truncateText(d.input, 100)}` : ""}${d.reason ? ` (${truncateText(d.reason, 80)})` : ""}`);
+    }
+    if (result.permissionDenials.length > 20) lines.push(`  … and ${result.permissionDenials.length - 20} more`);
+  }
   lines.push("");
   lines.push("--- claude final report ---");
   lines.push(result.finalMessage || "(no final result text captured)");
@@ -1427,11 +1635,15 @@ function main() {
     permissionMode: selectedPermissionMode(opts),
     sawResult: false,
     resultSubtype: null,
+    terminalReason: null,
     resultIsError: false,
     finalMessage: "",
     numTurns: null,
     usage: null,
     totalCostUsd: null,
+    toolInputs: new Map(),
+    denialsById: new Map(),
+    anonymousDenials: [],
   };
   const writeResult = makeResultWriter(opts, version, run, state, beforeTree, beforeFingerprints);
 

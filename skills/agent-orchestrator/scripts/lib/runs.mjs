@@ -10,6 +10,7 @@ import { failureHistory } from "./escalation.mjs";
 import { inboxFields, readInbox } from "./inbox.mjs";
 import { attemptReasonOf, isClosedPreparation, lifecycleFields, verificationsOf, verificationsPath } from "./lifecycle.mjs";
 import { parseReport, reportFields } from "./report.mjs";
+import { autoBlockedReason, hasAutoDenials, mergeDenials } from "./claude.mjs";
 import { codexRolloutFor } from "./codex.mjs";
 import { attemptCost, attemptModel } from "./cost.mjs";
 import { commandRuns, newSummary, shellNow, summarizeEvents, summarizeRollout } from "./events.mjs";
@@ -486,7 +487,7 @@ export function parkClaim(dir, table = null) {
 // (parkBasis), while the task is not closed and the park was not ended. `condition` is the wake
 // condition the attempt recorded, and `children` the tasks it waits for.
 export function parkedOf(run, task, result) {
-  if (!parkable(task) || result?.status !== "completed") return null;
+  if (!parkable(task) || result?.status !== "completed" || hasAutoDenials(task, result)) return null;
   const said = parkedText(result.finalMessage);
   if (said === null) return null;
   const basis = parkBasis(run, task, result);
@@ -524,7 +525,7 @@ export function parkedOf(run, task, result) {
 export function isParked(run, task) {
   if (!parkable(task) || !task.outDir) return false;
   const result = readJson(path.join(task.outDir, "result.json"));
-  return result?.status === "completed" && parkedText(result.finalMessage) !== null && Boolean(parkBasis(run, task, result));
+  return result?.status === "completed" && !hasAutoDenials(task, result) && parkedText(result.finalMessage) !== null && Boolean(parkBasis(run, task, result));
 }
 
 // How long a finished child's notice may take to be written: its finish watcher checks every second.
@@ -816,10 +817,13 @@ function attemptResult(dir) {
   if (hit?.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;
   const result = readJson(file);
   const report = reportOutcome(result?.finalMessage);
+  const decisions = result?.status === "completed" && !hasAutoDenials(null, result) && Boolean(decisionsIn(result.finalMessage) || report.decisions);
+  const autoBlocked = result?.status === "completed" ? autoBlockedReason(null, result, report) : null;
   const value = result && {
     status: result.status || "unknown",
-    error: firstLine(typeof result.error === "string" ? result.error : result.error ? JSON.stringify(result.error) : "", 160) || null,
-    decisions: result.status === "completed" && Boolean(decisionsIn(result.finalMessage) || report.decisions),
+    error: autoBlocked || firstLine(typeof result.error === "string" ? result.error : result.error ? JSON.stringify(result.error) : "", 160) || null,
+    decisions,
+    autoBlocked: Boolean(autoBlocked),
     outcome: report.outcome,
     failedCheck: Boolean(report.failedCheck),
     limitHit: result.status !== "completed" && USAGE_LIMIT_RE.test([result.error && (typeof result.error === "string" ? result.error : JSON.stringify(result.error)), result.stderrTail, result.finalMessage].filter(Boolean).join("\n")),
@@ -898,6 +902,7 @@ function attemptsOf(task, seen, row) {
     // An earlier attempt that a stop ended (`start` keeps the stop in attemptStops) did not fail either.
     else if (!now && stopEnded(task.attemptStops?.[n], r)) state = "stopped";
     else if (!now && state === "completed" && r.decisions && task.decisionResolvedAttempt !== n) state = "needs-decision";
+    else if (!now && state === "completed" && r.autoBlocked) state = "failed";
     // An earlier attempt parked when it recorded a wake condition or had started tasks (parkBasis
     // decided it then; the files show it now).
     else if (!now && state === "completed" && r.parked && (fs.existsSync(path.join(dir, PARK_UNTIL_FILE)) || fs.existsSync(path.join(path.dirname(dir), CHILDREN_FILE)))) state = "parked";
@@ -965,9 +970,10 @@ export function taskLastActivity(task) {
 
 export function describe(run, task, status = taskStatus(task)) {
   let { result, running } = status;
+  const denied = hasAutoDenials(task, result);
   // When the relay exits after a wake with no new report, the ordinary completion path
   // must see the same final report that was available while its processes were alive.
-  if (result?.status === "completed" && task.outDir && attemptAgent(task, task.attempt) === "claude" && lastReportBlock(result.finalMessage) === undefined) {
+  if (result?.status === "completed" && !denied && task.outDir && attemptAgent(task, task.attempt) === "claude" && lastReportBlock(result.finalMessage) === undefined) {
     const summary = summarizeEvents("claude", path.join(task.outDir, "events.jsonl"), task.cd);
     if (summary.turnEnded && summary.turnResult?.turn < summary.lastResultLine) result = { ...result, finalMessage: summary.turnResult.message };
   }
@@ -984,12 +990,12 @@ export function describe(run, task, status = taskStatus(task)) {
   else if (result) state = result.status || "unknown";
   else state = "aborted"; // exited without result.json: usage error, kill, or crash; see the log
   // A session that ended by handing back a question is waiting on its orchestrator, not done.
-  let decisions = state === "completed" ? decisionsIn(result.finalMessage) : null;
+  let decisions = state === "completed" && !denied ? decisionsIn(result.finalMessage) : null;
   if (decisions) state = "needs-decision";
   // A parked task still runs as far as anyone waiting on it can tell.
   const parked = state === "completed" ? parkedOf(run, task, result) : null;
   if (parked) state = "running";
-  const notParked = state === "completed" ? notParkedWhy(run, task, result) : null;
+  const notParked = state === "completed" && !denied ? notParkedWhy(run, task, result) : null;
   const started = task.startedAt ? Date.parse(task.startedAt) : null;
   const ended = running || interrupting ? Date.now() : result?.finishedAt ? Date.parse(result.finishedAt) : null;
   const elapsedMs = started && ended ? ended - started : null;
@@ -1091,21 +1097,27 @@ export function describe(run, task, status = taskStatus(task)) {
     announced: fs.existsSync(reportReceipt(task.outDir, turn, "announced")),
   } : null;
   const reportedTurn = liveTurn && receipt ? { ...receipt, message: liveTurn.message, path: reportedPath(task.outDir, liveTurn.message) } : null;
-  if (reportedTurn) decisions = decisionsIn(reportedTurn.message);
+  const permissionDenials = mergeDenials(result?.permissionDenials ?? current.permissionDenials);
+  if (reportedTurn && !hasAutoDenials(task, result, permissionDenials)) decisions = decisionsIn(reportedTurn.message);
+  const autoBlocked = reportedTurn || state === "completed"
+    ? autoBlockedReason(task, reportedTurn ? liveTurn : result, report, permissionDenials)
+    : null;
+  if (autoBlocked && !reportedTurn) state = "failed";
   const remoteActivity = command && remote ? remoteNow(remote) : null;
   const shownElapsedMs = command && typeof remote?.elapsedMs === "number" ? remote.elapsedMs : elapsedMs;
   let now;
   const activity = command ? remoteActivity || progress?.line || `$ ${shortText(commandText(task.command), 200)}` : current.activity || "starting";
-  if (reportedTurn) now = `reported · ${idleText(idle)}`;
+  if (reportedTurn) now = autoBlocked ? `reported · ${autoBlocked}` : `reported · ${idleText(idle)}`;
   else if (running) now = `${task.persistent ? "persistent · " : ""}${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${idle ? idleText(idle) : activity}`;
   else if (interrupting) now = "interrupted to deliver a message: resuming its session";
   else if (decisions) now = firstLine(`asks: ${decisions.join(" · ")}`);
   else if (parked) now = parkedNow(parked);
   else if (state === "stopped") now = `stopped${task.stoppedBy ? ` by ${stopperText(task.stoppedBy)}` : ""}`;
+  else if (autoBlocked) now = autoBlocked;
   else if (result && command) now = remoteActivity
     ? (result.status === "completed" || !result.error ? remoteActivity : shortText(`${result.error} · ${remoteActivity}`, 300))
     : commandOutcome(result) || "(no output)";
-  else if (result) now = firstLine(result.finalMessage) || current.error || "(empty final message)";
+  else if (result) now = (state !== "completed" && permissionDenials.length && typeof result.error === "string" && result.error ? firstLine(result.error) : null) || firstLine(result.finalMessage) || current.error || "(empty final message)";
   else now = state === "closed" ? "closed before it started" : state === "prepared" ? "worktree ready" : "relay exited without a result; see log";
   // A coordinator whose launcher took its job back (`takeover`) has ended for good.
   if (task.takenOver) now = `taken over by ${stopperText(task.takenOver.by) || "its launcher"} at ${task.takenOver.at}`;
@@ -1121,7 +1133,7 @@ export function describe(run, task, status = taskStatus(task)) {
     ...(task.agent === "gemini" && /(?:^|[\\/])cursor-delegate[\\/]/.test(task.relay || "") ? { legacyGemini: true } : {}),
     mode: !task.pid
       ? "-"
-      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && task.agent !== "gemini" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}`,
+      : `${task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"}${task.network === "off" && task.agent !== "gemini" && !task.readOnly ? "+offline" : task.sandboxed && !task.readOnly ? "+sandbox" : ""}${task.auto && !task.readOnly ? "+auto" : ""}`,
     state,
     attempt: task.attempt || 0,
     elapsed: task.pid ? formatElapsed(shownElapsedMs) : "-",
@@ -1137,6 +1149,9 @@ export function describe(run, task, status = taskStatus(task)) {
     tier: task.tier || null,
     ...(scores ? { scores } : {}),
     ...(task.persistent ? { persistent: true } : {}),
+    ...(task.auto ? { auto: true } : {}),
+    ...(task.auto || permissionDenials.length ? { permissionDenials } : {}),
+    ...(autoBlocked ? { autoBlocked } : {}),
     ...(task.coordinator ? { coordinator: true } : {}),
     ...(task.takenOver ? { takenOver: task.takenOver } : {}),
     startedAt: task.startedAt || null,
@@ -1210,6 +1225,40 @@ export function listTaskRecords(run) {
 
 export function listTasks(run) {
   return listTaskRecords(run).map((task) => describe(run, task));
+}
+
+// Per-attempt and total permission denial counts to persist on task.json once attempts finish, so
+// `stats` and record readers have the trial counts without reparsing event logs. Returns {} when
+// neither auto mode nor any refusal applies.
+export function syncDenialFields(run, task, row = null) {
+  const attempts = task?.attempt || 0;
+  if (!attempts) return {};
+  const counts = { ...(task.attemptPermissionDenials || {}) };
+  let any = Boolean(task.auto || task.attemptAuto || Object.keys(counts).length);
+  for (let n = 1; n <= attempts; n++) {
+    const dir = path.join(taskDir(run, task.id), `attempt-${n}`);
+    if (n === attempts && row && Array.isArray(row.permissionDenials)) {
+      counts[n] = row.permissionDenials.length;
+      if (counts[n] > 0) any = true;
+      continue;
+    }
+    const res = readJson(path.join(dir, "result.json"));
+    if (res && Array.isArray(res.permissionDenials)) {
+      counts[n] = res.permissionDenials.length;
+      if (counts[n] > 0 || res.auto || res.permissionMode === "auto") any = true;
+    } else if (counts[n] === undefined && res) {
+      const s = summarizeEvents(attemptAgent(task, n), path.join(dir, "events.jsonl"), task.cd);
+      if (s.permissionDenials?.length) {
+        counts[n] = s.permissionDenials.length;
+        any = true;
+      } else if (task.attemptAuto?.[n] || (n === attempts && task.auto)) {
+        counts[n] = 0;
+      }
+    }
+  }
+  if (!any) return {};
+  const total = Object.values(counts).reduce((sum, n) => sum + (Number.isFinite(n) ? n : 0), 0);
+  return { permissionDenials: total, attemptPermissionDenials: counts };
 }
 
 const AGY_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno", "sh", "bash", "zsh", "dash"]);

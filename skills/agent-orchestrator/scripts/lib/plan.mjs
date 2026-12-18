@@ -122,6 +122,9 @@ export function validatePlan(plan, held = new Map()) {
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
     if (task.readOnly !== undefined && typeof task.readOnly !== "boolean") bad("readOnly must be true or false");
     if (task.noEdit !== undefined && typeof task.noEdit !== "boolean") bad("noEdit must be true or false");
+    if (task.auto !== undefined && typeof task.auto !== "boolean") bad("auto must be true or false");
+    if (task.auto === true && Object.hasOwn(AGENTS, task.agent) && task.agent !== "claude") bad("auto applies to Claude tasks only");
+    if (task.auto === true && task.readOnly) bad("cannot set both auto and readOnly: read-only Claude tasks stay in plan mode");
     if (task.worktree !== undefined && typeof task.worktree !== "boolean") bad("worktree must be true or false");
     if (task.persistent !== undefined && typeof task.persistent !== "boolean") bad("persistent must be true or false");
     if (task.persistent === true && Object.hasOwn(AGENTS, task.agent) && !tierProblem(task, policy)) {

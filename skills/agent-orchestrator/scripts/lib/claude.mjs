@@ -12,6 +12,101 @@ export function claudeTool(name, input, cwd, width = 60) {
   return name;
 }
 
+export function toolInputSummary(input) {
+  if (typeof input === "string") return shortText(input, 240);
+  if (!input || typeof input !== "object") return "";
+  for (const key of ["command", "file_path", "path", "notebook_path", "url", "pattern", "query"]) {
+    if (typeof input[key] === "string" && input[key].trim()) return shortText(input[key], 240);
+  }
+  if (!Object.keys(input).length) return "";
+  try {
+    return shortText(JSON.stringify(input), 240);
+  } catch {
+    return "";
+  }
+}
+
+export function normalizeDenial(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const tool = (typeof entry.tool === "string" && entry.tool)
+    || (typeof entry.tool_name === "string" && entry.tool_name)
+    || "unknown";
+  const toolUseId = (typeof entry.toolUseId === "string" && entry.toolUseId)
+    || (typeof entry.tool_use_id === "string" && entry.tool_use_id)
+    || null;
+  const input = (typeof entry.input === "string" && entry.input.trim() ? shortText(entry.input, 240) : "")
+    || toolInputSummary(entry.tool_input ?? entry.toolInput);
+  const reasonType = (typeof entry.reasonType === "string" && entry.reasonType)
+    || (typeof entry.decision_reason_type === "string" && entry.decision_reason_type)
+    || null;
+  const reason = (typeof entry.reason === "string" && entry.reason.trim() ? shortText(entry.reason, 240) : null)
+    || (typeof entry.decision_reason === "string" && entry.decision_reason.trim() ? shortText(entry.decision_reason, 240) : null);
+  const message = typeof entry.message === "string" && entry.message.trim() ? shortText(entry.message, 240) : null;
+  const unchecked = (typeof entry.unchecked === "string" && entry.unchecked)
+    || (typeof entry.auto_mode_unchecked === "string" && entry.auto_mode_unchecked)
+    || null;
+  return {
+    tool,
+    ...(toolUseId ? { toolUseId } : {}),
+    ...(input ? { input } : {}),
+    ...(reasonType ? { reasonType } : {}),
+    ...(reason ? { reason } : {}),
+    ...(message ? { message } : {}),
+    ...(unchecked ? { unchecked } : {}),
+  };
+}
+
+export function mergeDenials(...lists) {
+  const byId = new Map();
+  const anon = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      const item = normalizeDenial(raw);
+      if (!item) continue;
+      if (!item.toolUseId) {
+        anon.push(item);
+        continue;
+      }
+      const prev = byId.get(item.toolUseId);
+      byId.set(item.toolUseId, prev ? {
+        tool: item.tool !== "unknown" ? item.tool : prev.tool,
+        toolUseId: item.toolUseId,
+        ...(item.input || prev.input ? { input: item.input || prev.input } : {}),
+        ...(item.reasonType || prev.reasonType ? { reasonType: item.reasonType || prev.reasonType } : {}),
+        ...(item.reason || prev.reason ? { reason: item.reason || prev.reason } : {}),
+        ...(item.message || prev.message ? { message: item.message || prev.message } : {}),
+        ...(item.unchecked || prev.unchecked ? { unchecked: item.unchecked || prev.unchecked } : {}),
+      } : item);
+    }
+  }
+  return [...byId.values(), ...anon];
+}
+
+export function refusalSummary(denials, isAuto = true) {
+  if (!Array.isArray(denials) || !denials.length) return "";
+  const lead = isAuto ? "auto mode" : "permissions";
+  const head = `${lead} refused ${denials.length} action${denials.length === 1 ? "" : "s"}`;
+  const first = denials[0];
+  const detail = `${first.tool || "unknown"}${first.input ? ` \`${shortText(first.input, 80)}\`` : ""}`;
+  return denials.length === 1 ? `${head}: ${detail}` : `${head} (first: ${detail})`;
+}
+
+// A denied action needs an explicit completion report. Prose cannot establish recovery.
+export function hasAutoDenials(task, result, denials = result?.permissionDenials) {
+  return Boolean((task?.auto || result?.auto || result?.permissionMode === "auto") && denials?.length);
+}
+
+export function autoBlockedReason(task, result, report, denials = result?.permissionDenials) {
+  if (hasAutoDenials(task, result, denials)) {
+    return report?.outcome === "done" ? null : refusalSummary(denials);
+  }
+  if (result?.terminalReason === "blocking_limit" && (task?.auto || result.auto || result.permissionMode === "auto")) {
+    return "auto mode stopped after repeated permission refusals (blocking_limit)";
+  }
+  return null;
+}
+
 // The text of a Claude Code user line, whether its content is a string or a list of blocks.
 function userText(e) {
   const c = e.message?.content;
@@ -71,7 +166,7 @@ function applyTurn(s, e) {
   if (e.type === "assistant") {
     for (const b of content) {
       if (b?.type !== "tool_use" || !b.id) continue;
-      s.openTools[`#${b.id}`] = { name: b.name || null, command: b.name === "Bash" ? String(b.input?.command ?? "") : null, background: Boolean(b.input?.run_in_background), sub, ...(sub && s.turnEnded ? { ended: true } : {}) };
+      s.openTools[`#${b.id}`] = { name: b.name || null, command: b.name === "Bash" ? String(b.input?.command ?? "") : null, input: toolInputSummary(b.input), background: Boolean(b.input?.run_in_background), sub, ...(sub && s.turnEnded ? { ended: true } : {}) };
       const ids = Object.keys(s.openTools);
       if (ids.length > OPEN_TOOLS) delete s.openTools[ids[0]];
     }
@@ -87,7 +182,13 @@ function applyTurn(s, e) {
     s.lastResultLine = s.lines;
     // A background command ending can start another turn. Only a fresh report replaces the
     // previous report and its ordinal, even when the new report has exactly the same text.
-    if (lastReportBlock(e.result) !== undefined) s.turnResult = { turn: s.lines, message: e.result };
+    if (lastReportBlock(e.result) !== undefined) {
+      s.turnResult = {
+        turn: s.lines,
+        message: e.result,
+        ...(typeof e.terminal_reason === "string" ? { terminalReason: e.terminal_reason } : {}),
+      };
+    }
     for (const [id, tool] of Object.entries(s.openTools)) {
       if (tool.sub) tool.ended = true;
       else delete s.openTools[id];
@@ -179,6 +280,16 @@ export function applyClaudeEvent(s, e, cwd) {
       }
       s.tokens = t;
     }
+  } else if (e.type === "system" && e.subtype === "permission_denied") {
+    const known = e.tool_use_id ? s.openTools?.[`#${e.tool_use_id}`] : null;
+    s.permissionDenials = mergeDenials(s.permissionDenials, [{
+      tool: e.tool_name || known?.name || "unknown",
+      toolUseId: e.tool_use_id || null,
+      input: known?.input || (known?.command ? shortText(known.command, 240) : ""),
+      reasonType: e.decision_reason_type || null,
+      reason: e.decision_reason || null,
+      message: e.message || null,
+    }]);
   } else if (e.type === "system" && (e.subtype === "turn_duration" || e.subtype === "stop_hook_summary")) {
     s.busy = false; // Claude Code writes these when a turn ends
   } else if (e.type === "api-request" || (e.type === "user" && Array.isArray(e.message?.content) && e.message.content.some((b) => b.type === "tool_result"))) {
@@ -207,6 +318,9 @@ export function applyClaudeEvent(s, e, cwd) {
     }
     if (typeof e.total_cost_usd === "number") s.costUsd = e.total_cost_usd;
     if (own) s.sessionId = e.session_id || s.sessionId;
+    if (Array.isArray(e.permission_denials) && e.permission_denials.length) {
+      s.permissionDenials = mergeDenials(s.permissionDenials, e.permission_denials);
+    }
     if (e.is_error) s.error = shortText(e.result || e.subtype);
   } else if (e.type === "rate_limit_event") {
     s.limits = claudeLimits(e.rate_limit_info);
