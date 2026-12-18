@@ -35,7 +35,7 @@ for (const [source, finalMessage] of [
     assert.equal(resolved.phase, 'awaiting-review');
     assert.equal(resolved.closed, true);
     assert.deepEqual(resolved.decisions, [`${question} Resolved: ${note}`]);
-    const accepted = await f.command(['accept', run.id, 'asks']);
+    const accepted = await f.command(['accept', run.id, 'asks', '--unverified', 'test fixture']);
     if (source === 'report') assert.match(accepted.stderr, /WARNING:.*no passing checks/);
     assert.equal((await row(f, run, 'asks')).phase, 'accepted');
     assert.deepEqual((await f.json(['recover', run.id])).runs[0].groups['needs-decision'], []);
@@ -65,7 +65,7 @@ test('a resolution belongs only to its attempt; resuming can complete or hand ba
   await f.start(run, 'asks', { config: { finalMessage: `NEEDS DECISION:\n${question}` } });
   const first = await f.finished(run, 'asks');
   await f.command(['resolve', run.id, 'asks', '--note', note]);
-  await f.command(['accept', run.id, 'asks']);
+  await f.command(['accept', run.id, 'asks', '--unverified', 'test fixture']);
   await f.start(run, 'asks', { config: { finalMessage: 'NEEDS DECISION:\nA new question?' }, flags: ['--json', '--', '--session', first.session] });
   const second = await f.finished(run, 'asks');
   assert.equal(second.attempt, first.attempt + 1);

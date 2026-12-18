@@ -116,6 +116,7 @@ export function statusText(run, tasks, notices = unseenNotices(run)) {
       : `${names.get(r.id) || r.id}: parked, and its watcher was not running; started a new one (pid ${r.pid})`)),
     ...nestedLines(run, names),
     ...whyLines(tasks),
+    ...acceptedOverrideLines(tasks),
     ...tasks.filter((t) => t.state !== "closed").map((t) => `  ${shownName(t)}: ${t.failureCount || 0} counted failures; attempts: ${(t.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${t.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`),
     ...(changed.length ? ["changed by someone other than you, the owner:", ...changed.map((line) => `  ${line}`)] : []),
   ].join("\n");
@@ -139,6 +140,16 @@ function whyLines(tasks) {
   if (!chosen.length) return [];
   const width = Math.max(...chosen.map((t) => shownName(t).length));
   return ["why:", ...chosen.map((t) => `  ${shownName(t).padEnd(width)}  ${t.agent}${t.coordinator ? " coordinator" : t.tier ? ` ${t.tier}${t.persistent ? " persistent" : ""}` : ""}${t.scores ? ` [${scoresLabel(t.scores)}]` : ""}: ${shortText(t.why, 110)}`)];
+}
+
+function acceptedOverrideLines(tasks) {
+  return tasks.flatMap((t) => {
+    const notes = [
+      t.unverifiedReason ? `unverified: ${shortText(t.unverifiedReason, 110)}` : null,
+      t.allowScopeReason ? `scope allowed: ${shortText(t.allowScopeReason, 110)}` : null,
+    ].filter(Boolean);
+    return notes.length ? [`  ${shownName(t)}: accepted (${notes.join("; ")})`] : [];
+  });
 }
 
 function orchestratorLabel(run) {

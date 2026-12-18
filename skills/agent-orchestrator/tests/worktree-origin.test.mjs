@@ -26,7 +26,7 @@ test('worktree --from a branch records the commit it started at, so a later hand
   const tip = await commit(f, wt.path, 'change.txt', 'Hand merged work\n');
   await f.command(['verify', run.id, 'writer', '--', process.execPath, '-e', 'process.exit(0)']);
   await f.command(['verdict', run.id, 'writer', 'clean', '--note', 'Reviewed fixture change']);
-  await f.command(['accept', run.id, 'writer', '--note', 'Reviewed and verified fixture']);
+  await f.command(['accept', run.id, 'writer', '--note', 'Reviewed and verified fixture', '--unverified', 'test fixture']);
   assert.deepEqual((await f.json(['recover', run.id])).runs[0].manualMerges, [], 'nothing is merged yet');
 
   // Merging moves main past the start. A start recorded as `main` would now contain the branch tip,
