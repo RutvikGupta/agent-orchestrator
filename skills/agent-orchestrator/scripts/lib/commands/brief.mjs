@@ -68,6 +68,7 @@ export function cmdBrief(args) {
   const text = render(type, {
     lessons: [memory.section, lessonsSection(run.repo)].filter(Boolean).join("\n\n"),
     role: roleLine(type, nonEditing),
+    check: typeof entry?.check === "string" ? entry.check.trim() : "",
     goal: entry?.goal || fill("one sentence with a verifiable outcome"),
     checkpoint: checkpointSection(entry, nonEditing),
     context: contextSection(run, plan, entry),
@@ -137,7 +138,9 @@ function render(type, values) {
   if (!fs.existsSync(file)) die(`template not found: ${file}`);
   const raw = fs.readFileSync(file, "utf8").replace(TIER_HINT, "");
   const hasCheckpoint = /\{\{checkpoint\}\}/.test(raw);
-  let text = raw
+  const criterion = /^(Done when:\n\n- )<fill in:[^\n]+>$/m;
+  if (values.check && !criterion.test(raw)) values.goal += `\n\nDone when:\n\n- ${values.check}`;
+  let text = raw.replace(criterion, (line, prefix) => values.check ? prefix + "{{check}}" : line)
     .replace(/\{\{include ([^}]+)\}\}/g, (_, rel) => included(path.resolve(TEMPLATES, rel.trim())))
     .replace(/^\{\{(\w+)\}\}\n\n?/gm, (m, key) => (values[key] === "" ? "" : m))
     .replace(/\{\{(\w+)\}\}/g, (m, key) => values[key] ?? m);

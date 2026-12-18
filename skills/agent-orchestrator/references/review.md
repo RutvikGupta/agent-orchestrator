@@ -94,7 +94,7 @@ write task's peer-review note on `accept`. `review` records its own reviewer's r
 ## Review with the other model
 
 ```bash
-$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--no-edit] [--timeout <dur>]
+$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--whole] [--force-round] [--no-edit] [--timeout <dur>]
 ```
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
@@ -116,7 +116,13 @@ before you act on them.
 - **`--full`** keeps the thorough brief (no defect cap, no default timeout, full checklist, and the
   user's review method file when it exists), for a risky change or when the user asks. `--timeout`
   overrides the time limit in either mode.
-- **Brief.** The author's brief, the diff of all the author's work since it started (commits,
+- **Re-review.** After `rework`, both modes review only changes since the commit the reviewer saw.
+  Use `--whole` for the original scope. If that commit is unknown or no longer an ancestor,
+  the review covers the whole change. After two rounds, accept the work, ask the user, or
+  escalate with `--full --force-round`. Any extra round requires `--force-round`.
+- **Repository rules.** Both modes include `REVIEW.md` from the remote default branch when present
+  (`origin`, or the sole remote). If fetching fails, the brief identifies the cached copy.
+- **Brief.** The author's brief, the diff since the starting or last reviewed commit (commits,
   uncommitted changes and new files), then the author's final report, which the reviewer must check
   and not trust. It also gets the repository's testing skills and lessons, and the report to
   write: only defects it reproduced or can show from the code, each with its file and line,

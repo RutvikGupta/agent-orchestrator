@@ -39,6 +39,23 @@ async function commitFiles(f, files) {
   await f.git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'House rules']);
 }
 
+test('brief uses the plan check as a done criterion', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('criteria');
+  const checks = [['command', 'node --test parser.test.mjs'], ['prose', 'Reject trailing commas.']];
+  const other = ['debug', 'review', 'research'];
+  plan(run, [...checks.map(([id, check]) => task(id, { check })),
+    ...other.map(type => task(type, { type, check: 'Compare outputs.' }))]);
+  for (const type of other) {
+    const out = await f.json(['brief', run.id, type]);
+    assert.ok(fs.readFileSync(out.path, 'utf8').includes('Done when:\n\n- Compare outputs.'));
+  }
+  for (const [id, check] of checks) {
+    const out = await f.json(['brief', run.id, id]);
+    assert.ok(fs.readFileSync(out.path, 'utf8').includes(`Done when:\n\n- ${check}\n- For a bug fix:`));
+  }
+});
+
 test('brief fills an implement draft from plan.json and lists the house-rule files', async (t) => {
   const f = await fixture(t);
   await commitFiles(f, {
@@ -91,6 +108,7 @@ test('brief refuses to overwrite without --force and writes to --out', async (t)
   assert.match(first.stdout, new RegExp(`^wrote ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n`));
   assert.match(first.stdout, /not in a plan: fill in its goal and scope/);
   const draft = fs.readFileSync(file, 'utf8');
+  assert.match(draft, /Done when:\n\n- <fill in: each condition/);
   assert.match(draft, /<fill in: one sentence with a verifiable outcome>/);
   assert.match(draft, /<fill in: the files and directories this task may change>/);
   assert.match(draft, /<fill in: the repository has no AGENTS\.md or CLAUDE\.md/);
