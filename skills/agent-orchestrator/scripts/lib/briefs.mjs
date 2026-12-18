@@ -140,7 +140,7 @@ ${rework}- If your approach is the obstacle, try another in scope. A different r
 - If a gate cannot run, report it as \`not-run\`. Finish the rest and explain any gaps.
 ` : "";
   const gates = focusedTests ? "- Run only focused tests that take a few minutes at most. Leave the full suite, builds, long gates and slow app starts to the orchestrator unless assigned as a command task. Report deferred gates as `not-run`.\n" : "";
-  const ask = canWriteState ? `Ask at once with \`node ${CLI_PATH} ask "<question>" --options "a|b" --recommend a\`. Answers arrive as messages, so never stop to wait for an answer while independent work remains. When only that decision remains, use \`node ${CLI_PATH} nap 5m\`, which returns as soon as a message arrives (an attempt's naps may add up to ${napBudgetText()}; past that, \`nap\` refuses and you finish as below).` : "Finish all independent work first.";
+  const ask = canWriteState ? `Ask it at once, and keep working: \`node ${CLI_PATH} ask "<question>" --options "a|b" --recommend a\`. Answers arrive as messages, so never stop to wait for an answer while independent work remains. When only that decision remains, use \`node ${CLI_PATH} nap 5m\`, which returns as soon as a message arrives (an attempt's naps may add up to ${napBudgetText()}; past that, \`nap\` refuses and you finish as below).` : "Finish all independent work first.";
   const evidence = readOnly ? "Report findings and evidence inline. Do not write files. Include check results, decisions and unresolved issues. Exceed the limit only to include explicitly requested detail."
     : `${editing ? "Give one line per changed file" : "Give your findings"}, check results, decisions and unresolved issues. Put long evidence outside the repository (for example under \`$TMPDIR\`) and give its path.`;
   return `
@@ -153,8 +153,8 @@ ${coding}${gates}${board}
 ` : ""}## Decisions
 
 - Turn ambiguous goals into verifiable targets before starting. Resolve what the brief, repository rules and code settle. If several readings remain, request clarification through the decision process below.
-- ${codex ? "If the same failure survives two fix attempts, or a blocker leaves nothing else to do" : "When blocked by a missing service or credential, an unavailable gate or the same failure after two fix attempts"}, stop and report the exact failure and any command and error. Do not keep retrying or silently work around it.
-- Hand back only decisions beyond this brief (scope, security, cost or user-only needs such as approval, credentials or login). ${ask}
+- ${codex ? "If the same failure survives two fix attempts, or a blocker leaves nothing else to do" : "When you are blocked (a gate cannot run here, a credential or service is missing, or the same failure has survived two fix attempts)"}, stop and report it right away in your final message, with the exact command and error if applicable. Do not keep retrying or work around it silently.
+- Hand back only a decision beyond this brief (scope, security, cost or user-only needs such as approval, credentials or login). ${ask}
 - Never leave a question pending elsewhere. For unanswered questions, send a final message whose first line is \`NEEDS DECISION:\` followed by one line per question with options and your recommendation. Your orchestrator is notified and resumes this session with the answer.
 
 ## Keep the final message short
@@ -206,16 +206,23 @@ export function decisionsIn(text) {
 
 // Appended to a new attempt's brief: the tasks this agent started that still wait on it
 // (runs.mjs, childrenWaitingOn). Their finish notices may have come while it was not running.
-export function waitingChildrenNote(children) {
+// Even `result` can close a finished child or mark a decision seen for its owner.
+export function waitingChildrenNote(children, { canWriteState = true } = {}) {
   if (!children.length) return "";
-  const lines = children.map((c) => `- \`${c.name || c.task}\` in run \`${c.run}\` (${c.state}, ${c.kind}): \`node ${CLI_PATH} result ${c.run} ${c.task}\``);
+  const lines = children.map((c) => {
+    const result = canWriteState ? `: \`node ${CLI_PATH} result ${c.run} ${c.task}\`` : "";
+    return `- \`${c.name || c.task}\` in run \`${c.run}\` (${c.state}, ${c.kind})${result}`;
+  });
+  const action = canWriteState
+    ? "Read each result, then `accept` it (with `--note`), resume it, or `close` it if you no longer need it."
+    : "Report these pending reviews and decisions to your orchestrator, including any recommendations.";
   return `
 
 ---
 
 ## Tasks you started that wait on you
 
-These tasks have results for you. Read each result, then \`accept\` it (with \`--note\`), resume it, or \`close\` it if you no longer need it:
+${action}
 
 ${lines.join("\n")}
 `;
