@@ -13,7 +13,7 @@ you find a bug in the skill itself ("Report a bug in this skill", below).
 | Results sat unread while the session was alive (the notice says it "is not reading its results") | The session was stopped in a question dialog or a long turn: nothing reaches a Claude Code session while a dialog is open. Answer the dialog, then have the session run `$ORCH recover` and handle what it lists. Register `scripts/hooks/orch-ask.mjs` (`integrations/claude/settings.example.json`), which refuses the dialog while tasks run (`references/monitor.md`, "Question dialogs") |
 | "No agent named ... is reachable" for a session you expect to run, or a `claude --resume` / `start ... -- --session` that is refused because the session is "still running" | The session restarted under a new name, and is not gone. Find its new name by its session id in `ListAgents` or `claude agents --json`, and message that; never resume a running session (`references/messages.md`, "Reaching another session"). `AGENT_ORCH_RESUME_GUARD=off` turns the hook off |
 | Claude reports that it is logged out when the orchestrator is Codex | Codex's sandbox blocks the macOS Keychain; re-run the `$ORCH` command with escalated permissions |
-| A read-only Codex task cannot run network-dependent commands | Its read-only sandbox has no network; run it as a write task with a brief that forbids edits |
+| A read-only Codex task cannot run network-dependent commands | Its read-only sandbox keeps shell networking off; start the task with `--no-edit` (enforces a read-only checkout via Codex's permission profile while keeping network on), or pass `-- --web-search live` for hosted web search only |
 | A `--sandbox` Claude task reports `deny network-outbound <host> (user denied)` | The task ran with `--offline`, or the relay patch is missing (`start` printed a note, and `agents` warns). Re-apply the patch with the command that the note prints, then resume the task |
 | A `--sandbox` Claude task's `git fetch`, `git push`, or `gt submit` fails with `policy_refusal` or `ssh_dispatch_run_fatal` | The sandbox refuses SSH. Sandboxed tasks started by this version of `orch.mjs` reach GitHub over HTTPS automatically; resume an older task so that it starts with the rewrite, or run it without `--sandbox` |
 | `timeout`, `dead`, `silent`, `quiet` for a long time, or a transient error after `retried <task>` | Check `log`, then resume the session (`wait` prints the command) with a narrower delta brief, split the task, or start it fresh |
@@ -50,8 +50,9 @@ propose changing it.
 - **A delegated agent** cannot message another session. It sends the report to whoever started it,
   with `$ORCH tell`, or lists it under `unresolved` in its final report. An orchestrator that
   receives one passes it on as above.
-- **Do not edit the skill yourself.** It is installed live, so an edit reaches every session at
-  once. Work around the bug, keep going, and do not send the same issue twice.
+- **Live installation:** do not edit the skill yourself, because it is installed live and an edit
+  reaches every session at once. Work around the bug, keep going, and do not send the same issue
+  twice.
 
 The maintaining session reproduces a report before it changes anything, and replies to the sender
 with what it changed, or why it changed nothing.

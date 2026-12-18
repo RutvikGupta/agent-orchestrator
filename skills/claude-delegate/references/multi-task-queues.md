@@ -26,11 +26,8 @@ only for rework on the same task; send a delta brief.
 
 A fresh session does not remember prior queue decisions. If task 2 chose a helper name, fixture
 location, interface, or migration ordering that task 5 needs, write that fact explicitly into task
-5's brief.
-
-Claude Code will discover `CLAUDE.md`, but it does not generically auto-load `AGENTS.md`. Carry the
-applicable `AGENTS.md` constraints into every brief rather than assuming the first session established
-them for later sessions.
+5's brief — along with applicable `AGENTS.md` constraints, since Claude does not auto-load
+`AGENTS.md`.
 
 ## Keep a progress file
 

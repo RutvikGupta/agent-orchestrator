@@ -48,37 +48,16 @@ never reaches a shell command line.
 
 ## What the relay launches
 
-The common shape is:
+`scripts/relay.mjs` wraps `claude -p --output-format stream-json --verbose` with the brief on stdin
+(never `--bg`, which is incompatible with `-p`, and never `--bare`, which skips `CLAUDE.md` and
+OAuth/keychain auth). Non-obvious behaviors (run `relay.mjs --help` for full argv details):
 
-```bash
-claude -p --output-format stream-json --verbose \
-  --tools Read,Glob,Grep,Edit,Write,Bash \
-  --strict-mcp-config --disallowedTools 'mcp__*' \
-  --disable-slash-commands \
-  --settings <profile.json> \
-  --permission-mode acceptEdits \
-  < brief.txt
-```
-
-On native Windows, `PowerShell` replaces `Bash` and is passed through `--allowedTools` because Claude's
-shell sandbox is unavailable there. Read-only uses `--tools Read,Glob,Grep --permission-mode plan`. A
-specific session adds `--resume <id>`; the latest session adds `--continue`. The permission and tool
-profile is re-passed on every resumed invocation. When requested, `--autocompact <value>` is also
-re-passed on every new, `--resume`, or `--continue` invocation rather than assumed to persist from an
-earlier launch.
-
-The relay never adds `--bg`: Claude documents background mode as incompatible with `-p`. It never adds
-`--bare`, because bare mode skips `CLAUDE.md` and OAuth/keychain authentication.
-
-`--strict-mcp-config` prevents general server discovery. With `--no-sandbox` or `--allow-domain '*'`,
-the relay preapproves `WebSearch` and `WebFetch` even without Firecrawl. Read-only (`plan` mode),
-offline, and domain-restricted profiles without `--allow-domain '*'` omit `WebSearch`, `WebFetch`,
-and MCP tools. For a user-scoped HTTP or SSE Firecrawl
-server, the relay passes a temporary, single-server `--mcp-config`. File tools and the sandboxed
-shell cannot read or modify its directory. The relay preapproves the listed MCP tools and a
-`PreToolUse` hook blocks other MCP calls, including tools visible on the same server. Without
-that server, the blanket MCP deny stays in place. Claude.ai connectors stay disabled. `--disable-slash-commands` prevents skill and command recursion, and `--tools`
-omits the Agent tool. These controls do not suppress project `CLAUDE.md` or normal authentication.
+- The tool/permission profile and `--autocompact` (requiring Claude Code `2.1.221+`, which owns the
+  accepted range) are re-passed on every fresh and resumed invocation.
+- Networked runs (`--no-sandbox` or `--allow-domain '*'`) enable `WebSearch`/`WebFetch` and load
+  only the configured Firecrawl MCP server (a `PreToolUse` hook blocks unlisted MCP tools);
+  read-only, offline, and domain-restricted runs omit web tools and MCP. Skills, slash commands,
+  connectors, and the Agent tool remain disabled while `CLAUDE.md` and local hooks still load.
 
 ## Permission reach
 
@@ -154,36 +133,32 @@ only the relay-owned artifact paths, so their later writes do not prove a violat
 
 ## `result.json`
 
-Core fields:
+`result.json` is written atomically and printed as a concise summary plus final report to stdout
+before exiting with `exitCode`. Core fields:
 
 - `schema` — `"delegate-relay.result.v1"`.
 - `tool` — `"claude"`.
 - `status` — `completed` | `failed` | `timeout` | `aborted` | `claude_unavailable`.
-- `exitCode` — Claude's code, `127` when missing, a signal-derived code when available, or a forced
-  non-zero value when the watchdog or terminal error result makes a zero code non-successful.
+- `exitCode` — Claude's exit code (`127` when missing, signal-derived when killed, or forced
+  non-zero on timeout or terminal error result).
 - `signal` — terminating child/relay signal when reported, otherwise `null`.
-- `claudeVersion` — version preflight text, `"unknown"` when the binary answered abnormally, or `null`
-  when unavailable.
+- `claudeVersion` — version preflight text, `"unknown"` on abnormal output, or `null` when missing.
 - `permissionMode` — selected profile, updated from `system/init` when present.
-- `sessionId` — parsed defensively from init/result events; use with `--session`.
-- `resultSubtype` — final result subtype, such as `success` or an error subtype.
+- `sessionId` — parsed from init/result events; pass to `--session` for rework.
+- `resultSubtype` — final result subtype (e.g. `success` or an error subtype).
 - `finalMessage` — final result text.
 - `numTurns`, `usage`, `totalCostUsd` — terminal result metadata when present.
-- `touchedFiles` — final `git status --porcelain` lines for `--cd`; `null` means git could not report,
-  while `[]` means git reported a clean tree. This is the whole final tree, not attribution.
-- `readOnlyViolation` — present only on `--read-only`, with the three-state meaning above.
+- `touchedFiles` — final `git status --porcelain` lines for `--cd` (`[]` = clean tree, `null` = git
+  unavailable; covers the whole final tree, not attribution).
+- `readOnlyViolation` — present on `--read-only` and `--no-edit` (`true` / `false` / `null`, see above).
 
-Run metadata includes `workdir`, `model`, `effort`, `maxTurns`, `maxBudgetUsd`, optional
-`autocompact`, `timeout`, `readOnly`,
-`resumed`, `resumeLast`, `toolSurface`, `shellSandbox`, `dangerouslySkipPermissions`, timestamps, and
-all artifact paths. Failed, timed-out, and aborted runs include `stderrTail` when available;
-launch/watchdog/signal failures include `error`.
-
-`autocompact` records only the value the relay requested and passed in argv. It is absent when the
-flag was omitted and is not proof that Claude Code applied or enforced the setting. On Claude Code older than 2.1.221 the launch fails with `unknown option '--autocompact'`; if a newer CLI rejects the value's range it fails at argument parsing. Either way the non-zero exit and stderr are preserved and the relay does not retry without the flag.
-
-The relay prints a concise summary and the complete final report to stdout, then exits with
-`result.json`'s `exitCode`.
+Run metadata includes `lane`, `laneSource`, `workdir`, `model`, `effort`, `maxTurns`,
+`maxBudgetUsd`, optional `autocompact` (present only when requested), `timeout`, `readOnly`,
+`noEdit`, `allowedDomains`, `allowGoTls`, `allowWrite`, `allowPublish`, `resumed`, `resumeLast`,
+`toolSurface`, `shellSandbox`, `dangerouslySkipPermissions`, `startedAt`, `finishedAt`, and artifact
+paths (`briefPath`, `eventsPath`, `finalPath`, `stderrPath`, `settingsPath`). Failed, timed-out, and
+aborted runs include `stderrTail` when available; launch, watchdog, and signal failures include
+`error`.
 
 ## Wait for completion
 
@@ -213,19 +188,14 @@ different: it exits 127 **with** `status: "claude_unavailable"`.
   host memory or supervisor deadlines.
 - **Empty `finalMessage`:** inspect the raw events and diff. Require a closing report in the next brief.
 
-Never clean, reset, or switch branches before inspecting partial work, staged changes, and untracked
-files.
+Do not clean, reset, or switch branches before inspecting partial work, staged changes, and untracked
+files, because the uncommitted tree is the only copy of what the run produced.
 
 ## Windows launch
 
-The relay resolves PATH itself. A native `claude.exe` is spawned directly. An npm `claude.cmd` is
-invoked through `cmd.exe /d /v:off /s /c` with every argument quoted and user-selectable values
-restricted; stdin still carries the brief. `taskkill /t /f` terminates the process tree.
-
-The npm `claude.cmd` path has a recorded native Windows run covering write, resume, read-only,
-watchdog tree termination, and the missing-binary result; a directly spawned `claude.exe` is not yet
-verified. Claude's Bash sandbox is unsupported there, so that run verifies launch and termination
-mechanics, not the supported-platform shell boundary.
+Native Windows has no Claude shell sandbox: the relay pre-approves PowerShell and uses `taskkill`
+for process-tree cleanup. The npm `claude.cmd` launch path is verified; direct `claude.exe` launch
+is implemented but not yet verified.
 
 ## Commit boundary
 

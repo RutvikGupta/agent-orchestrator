@@ -73,7 +73,7 @@ Generated code can satisfy tests while remaining wrong. Check every diff for:
 - hardcoded success, fixture values, or fake fallbacks on real-work paths;
 - broad catches that suppress failures and return defaults;
 - APIs, methods, flags, and dependencies absent from the installed versions;
-- unused imports, uncalled helpers, unreachable branches, and scaffolding comments;
+- scaffolding comments that restate the code;
 - a second HTTP client, error idiom, state mechanism, or logging style beside the existing one;
 - tests that assert implementation details or mock the project's own behavior;
 - near-duplicate tests that inflate volume without adding behavior coverage;
@@ -81,8 +81,8 @@ Generated code can satisfy tests while remaining wrong. Check every diff for:
 - guards for impossible internal states that obscure real trust-boundary validation;
 - network or filesystem assumptions hidden by the implementer's environment.
 
-Run relevant guard skills when installed. Anything blocking goes back through a delta brief or is
-fixed in the tree, and either choice is reported to the human.
+Anything blocking goes back through a delta brief or is fixed in the tree, and either choice is
+reported to the human.
 
 ## Preserve interrupted work
 
