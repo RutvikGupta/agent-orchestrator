@@ -18,7 +18,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { awakeSinceMs } from "./awake-clock.mjs";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, HOME, RUNS_DIR, napBudgetMs, unreadAfterMs } from "./config.mjs";
-import { lastInboxFetch } from "./events.mjs";
 import { heldBy } from "./steer.mjs";
 
 export const INBOX_FILE = "inbox.jsonl";
@@ -55,31 +54,6 @@ function readLines(file) {
   return out;
 }
 
-// Latest successful `orch.mjs inbox <run> <task>` command the task itself ran, recorded in its
-// attempt event stream(s), or null. Covers read-only sandboxed tasks that cannot write READ_FILE.
-function inboxFetchWatermark(dir, messages) {
-  let task;
-  try {
-    const raw = memoText(path.join(dir, "task.json"));
-    task = raw ? JSON.parse(raw) : null;
-  } catch {
-    task = null;
-  }
-  if (!task || typeof task !== "object") return null;
-  const taskId = typeof task.id === "string" && task.id ? task.id : path.basename(dir);
-  const runId = path.basename(path.dirname(path.dirname(dir)));
-  const taskNames = new Set([taskId, ...(typeof task.name === "string" && task.name ? [task.name] : [])]);
-  const unread = messages.filter((m) => !m.read);
-  const minAttempt = Math.max(1, Math.min(...unread.map((m) => (Number.isInteger(m.attempt) ? m.attempt : 1))));
-  const maxAttempt = Math.max(Number(task.attempt) || 0, ...unread.map((m) => (Number.isInteger(m.attempt) ? m.attempt : 0)));
-  for (let n = maxAttempt; n >= minAttempt; n--) {
-    const agent = task.attemptAgents?.[n] || task.agent || "claude";
-    const hit = lastInboxFetch(agent, path.join(dir, `attempt-${n}`, "events.jsonl"), runId, taskNames);
-    if (hit) return { attempt: n, offset: hit.offset, time: hit.atMs ? new Date(hit.atMs).toISOString() : null };
-  }
-  return null;
-}
-
 // Every message sent to the task folder `dir`, oldest first, each with `read` (and, once read,
 // `readAt` and `readOffset`).
 export function readInbox(dir) {
@@ -87,25 +61,13 @@ export function readInbox(dir) {
   for (const r of readLines(path.join(dir, READ_FILE))) if (typeof r?.id === "string" && !read.has(r.id)) read.set(r.id, r);
   const steered = new Map();
   for (const r of readLines(path.join(dir, STEERED_FILE))) if (typeof r?.id === "string" && typeof r.command === "string") steered.set(r.id, r.command);
-  const messages = readLines(path.join(dir, INBOX_FILE))
+  return readLines(path.join(dir, INBOX_FILE))
     .filter((m) => typeof m?.id === "string" && typeof m.text === "string")
     .map((m) => {
       const r = read.get(m.id);
       const pushed = !m.steered && steered.get(m.id);
       return { ...m, ...(pushed ? { steered: pushed } : {}), read: Boolean(r), ...(r ? { readAt: r.time, ...(Number.isInteger(r.logOffset) ? { readOffset: r.logOffset } : {}) } : {}) };
     });
-  if (!messages.some((m) => !m.read)) return messages;
-  const watermark = inboxFetchWatermark(dir, messages);
-  if (!watermark) return messages;
-  return messages.map((m) => {
-    if (m.read) return m;
-    const mAttempt = Number.isInteger(m.attempt) ? m.attempt : 0;
-    const mOffset = Number.isInteger(m.logOffset) ? m.logOffset : 0;
-    if (mAttempt < watermark.attempt || (mAttempt === watermark.attempt && mOffset <= watermark.offset)) {
-      return { ...m, read: true, ...(watermark.time ? { readAt: watermark.time } : {}), readOffset: watermark.offset };
-    }
-    return m;
-  });
 }
 
 export function markSteered(dir, ids, command, by = null) {
@@ -430,7 +392,10 @@ function codexCleanEnvMissing(argv) {
     if (argv[i] === "--keep-env" && i + 1 < argv.length) kept.add(argv[++i]);
     else if (argv[i].startsWith("--keep-env=")) kept.add(argv[i].slice("--keep-env=".length));
   }
-  const needed = ["AGENT_ORCH_RUN", "AGENT_ORCH_TASK", ...(process.env.AGENT_ORCH_HOME ? ["AGENT_ORCH_HOME"] : [])];
+  // HOME survives --clean-env. Keep the override that selects STATE_ROOT, if any.
+  const needed = ["AGENT_ORCH_RUN", "AGENT_ORCH_TASK"];
+  if (process.env.AGENT_ORCH_HOME) needed.push("AGENT_ORCH_HOME");
+  else if (process.env.XDG_STATE_HOME) needed.push("XDG_STATE_HOME");
   return needed.filter((name) => !kept.has(name));
 }
 
@@ -521,12 +486,20 @@ export function inboxHookFor(task, run = null) {
   return { active: false, via: null };
 }
 
+export const UNCONFIRMED = "delivery unconfirmed (this task cannot acknowledge)";
+
+// Codex's read-only shell is always sandboxed. Gemini can still run inbox with
+// write access to state unless its terminal sandbox was explicitly enabled.
+export function cannotAcknowledge(task, hook) {
+  return task.readOnly && !hook.active && (task.agent === "codex" || task.sandboxed);
+}
+
 // When a task's agent reads the messages waiting for it, from its describe() row: { how, text } and,
 // where an interrupt delivers them now, `steer`, the command that does. `how` is `parked`,
 // `resuming` (an interrupt is resuming its session), `not-running`, `never`, `idle` (it ended its
 // turn and waits on a background command of its own), `shell` (in a foreground shell command),
 // `tool-call` (an active orch-inbox hook delivers them on the next tool/model step) or `inbox` (no
-// hook active; depends on the agent running `inbox`).
+// hook active; depends on the agent running `inbox`), or `unconfirmed` (no way to record a read).
 export function readsWhen(run, task, row) {
   const steer = `node ${CLI_PATH} steer ${run.id} ${task.id}`;
   const quoted = (command) => `\`${String(command).replace(/\s+/g, " ").trim().slice(0, 80)}\``;
@@ -534,6 +507,8 @@ export function readsWhen(run, task, row) {
   if (row.interrupting) return { how: "resuming", text: "An interrupt is resuming its session with them now." };
   if (row.state !== "running") return { how: "not-running", text: "It is not running: they reach it only in the brief that resumes it." };
   if (task.agent === "command") return { how: "never", text: "A command task has no agent to read them." };
+  const hook = inboxHookFor(task, run);
+  if (cannotAcknowledge(task, hook)) return { how: "unconfirmed", text: UNCONFIRMED };
   // A publishing command is never stopped part-way, so an interrupt waits for it as the message
   // does: say so, and offer no interrupt that would be refused.
   const held = row.idle || row.shell ? heldBy(task) : null;
@@ -545,7 +520,6 @@ export function readsWhen(run, task, row) {
     return { how: "idle", text: `It ended its turn and waits on its own ${on}: it will not read them until that ends.${now}`, ...offer };
   }
   const resume = "stop it and resume it with a delta brief instead";
-  const hook = inboxHookFor(task, run);
   if (hook.active) {
     if (row.shell) return { how: "shell", text: `It reads them when its current shell command ends (${quoted(row.shell)}).${now}`, ...offer };
     return { how: "tool-call", text: task.agent === "gemini" ? "It reads them before its next model call." : "It reads them after its next tool call." };
@@ -638,7 +612,9 @@ export function inboxFields(run, task, row, { ended = () => false } = {}) {
   if (!sent) return question;
   const unread = messages.filter((m) => !m.read);
   const replies = readReplies(dir);
-  const threshold = row.state === "running" && row.phase !== "parked" && task.agent !== "command" ? unreadAfterMs() : 0;
+  const delivery = unread.length ? readsWhen(run, task, row) : null;
+  const threshold = row.state === "running" && row.phase !== "parked" && task.agent !== "command"
+    && delivery?.how !== "unconfirmed" ? unreadAfterMs() : 0;
   const now = Date.now();
   const overdue = threshold > 0 && unread.length
     ? unread
@@ -659,7 +635,7 @@ export function inboxFields(run, task, row, { ended = () => false } = {}) {
       read: messages.length - unread.length,
       lastSentAt: messages.at(-1)?.time || null,
       unreadMessages: unread.map((m) => ({ id: m.id, time: m.time, text: String(m.body ?? m.text).slice(0, 2000), from: m.from === "user" ? "user" : fromAgent(m) ? m.from : "orchestrator", sender: senderName(run, m), ...(m.images?.length ? { images: m.images.length } : {}) })),
-      ...(unread.length ? { delivery: readsWhen(run, task, row) } : {}),
+      ...(delivery ? { delivery } : {}),
       // The latest messages for the dashboard's details panel, oldest first.
       messages: messages.slice(-20).map((m) => {
         const answers = replies.filter((r) => r.to === m.id).map((r) => ({ time: r.time, text: r.text.slice(0, 2000) }));

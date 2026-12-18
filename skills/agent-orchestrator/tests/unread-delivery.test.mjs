@@ -227,7 +227,44 @@ test('start refuses --out-dir passthrough overrides that could redirect relay ho
   assert.equal(fs.existsSync(path.join(f.repo, 'profile.json')), false);
 });
 
-test('read-only Codex messages fetched through the task own inbox command count as read and do not trigger false overdue alerts', async (t) => {
+function trustCodexHook(f) {
+  const file = path.join(f.codex, 'hooks.json');
+  const handler = { type: 'command', command: `node ${inboxHook}` };
+  const group = { hooks: [handler] };
+  writeJson(file, { hooks: { PostToolUse: [group] } });
+  fs.writeFileSync(path.join(f.codex, 'config.toml'),
+    `[hooks.state.${JSON.stringify(`${file}:post_tool_use:0:0`)}]\ntrusted_hash = "${codexHookHash(group, handler)}"\n`);
+}
+
+test('Codex --clean-env needs the effective state override even when both task identifiers survive', async (t) => {
+  for (const variable of ['AGENT_ORCH_HOME', 'XDG_STATE_HOME']) {
+    const f = await fixture(t);
+    trustCodexHook(f);
+    f.env.XDG_STATE_HOME = path.join(f.root, 'xdg');
+    if (variable === 'XDG_STATE_HOME') delete f.env.AGENT_ORCH_HOME;
+    const run = await f.newRun();
+    for (const keep of [false, true]) {
+      const id = keep ? 'kept' : 'missing';
+      const flags = ['--', '--clean-env', '--keep-env', 'AGENT_ORCH_RUN', '--keep-env', 'AGENT_ORCH_TASK'];
+      if (keep) flags.push('--keep-env', variable);
+      const task = await running(f, run, id, 'codex', { flags });
+      const sent = await f.json(['send', run.id, id, 'Check the state root.']);
+      const row = (await f.json(['status', run.id])).tasks.find((r) => r.id === id);
+      if (keep) {
+        assert.match(sent.delivery, /after its next tool call/);
+        assert.equal(row.inbox.delivery.how, 'tool-call');
+      } else {
+        assert.ok(sent.delivery.includes(`without keeping ${variable},`), sent.delivery);
+        assert.equal(row.inbox.delivery.how, 'inbox');
+        assert.ok(row.inbox.delivery.text.includes(variable));
+      }
+      f.release(task);
+      await f.finished(run, id);
+    }
+  }
+});
+
+test('a read-only sandbox without a hook reports unconfirmed delivery until a receipt is recorded', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   const task = await running(f, run, 'ro-codex', 'codex', { flags: ['--read-only', '--force'] });
@@ -245,7 +282,20 @@ test('read-only Codex messages fetched through the task own inbox command count 
   const initialOffset = fs.statSync(eventsPath).size;
   jsonl(inboxPath, [{ id: '1111aaaa', time: oldTime, attempt: 1, text: 'Skip the docs.', logOffset: initialOffset }]);
 
-  // Before the task runs `inbox`, it is overdue in status.
+  const unconfirmed = 'delivery unconfirmed (this task cannot acknowledge)';
+  const sent = await f.command(['send', run.id, 'ro-codex', 'One more thing.']);
+  assert.ok(sent.stdout.includes(`delivery: ${unconfirmed}\n`), sent.stdout);
+  const status = (await f.command(['status', run.id])).stdout;
+  assert.ok(status.includes(unconfirmed), status);
+  assert.doesNotMatch(status, /unread msg/);
+  const row = (await f.json(['status', run.id])).tasks[0];
+  assert.deepEqual(row.inbox.delivery, { how: 'unconfirmed', text: unconfirmed });
+  assert.equal(row.unreadWaiting, undefined);
+  assert.equal(row.inbox.unread, 2);
+  await f.command(['wait', run.id, '--timeout', '50ms'], { code: 3 });
+
+  // A trusted hook can record receipts outside the sandbox, so overdue alerts apply again.
+  trustCodexHook(f);
   assert.equal((await f.json(['status', run.id])).tasks[0].unreadWaiting.id, '1111aaaa');
 
   // A failed `inbox` command or an `inbox` command for a different task does NOT count as read.
@@ -258,8 +308,7 @@ test('read-only Codex messages fetched through the task own inbox command count 
   })}\n`);
   assert.equal((await f.json(['status', run.id])).tasks[0].unreadWaiting.id, '1111aaaa');
 
-  // When the task runs its own `inbox` command inside a read-only sandbox (so inbox-read.jsonl is
-  // never created), the host sees the completed exit-0 command in events.jsonl and counts m1 as read.
+  // Even an exit-0 command is not a receipt. It could have failed to write inbox-read.jsonl.
   fs.appendFileSync(eventsPath, `${JSON.stringify({
     type: 'item.started',
     item: { id: 'cmd_ok', type: 'command_execution', command: `/bin/zsh -lc 'node ${cli} inbox ${run.id} ro-codex'` },
@@ -269,11 +318,20 @@ test('read-only Codex messages fetched through the task own inbox command count 
   })}\n`);
   assert.equal(fs.existsSync(readPath), false);
   const afterFetch = (await f.json(['status', run.id])).tasks[0];
-  assert.equal(afterFetch.unreadWaiting, undefined);
-  assert.equal(afterFetch.inbox.unread, 0);
+  assert.equal(afterFetch.unreadWaiting.id, '1111aaaa');
+  assert.equal(afterFetch.inbox.unread, 2);
+  const alert = await f.json(['wait', run.id, '--timeout', '5s'], { code: 5 });
+  assert.deepEqual(alert.unreadMessages.map((m) => m.id), ['1111aaaa']);
+
+  const hookRun = spawnSync(process.execPath, [inboxHook], {
+    env: { ...f.env, AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'ro-codex' }, input: '{}', encoding: 'utf8',
+  });
+  assert.equal(hookRun.status, 0, hookRun.stderr);
+  assert.match(hookRun.stdout, /Skip the docs/);
+  assert.equal((await f.json(['status', run.id])).tasks[0].inbox.unread, 0);
   await f.command(['wait', run.id, '--timeout', '50ms'], { code: 3 });
 
-  // A newer message sent AFTER that inbox command still shows as unread and wakes wait with exit 5.
+  // A newer message sent after the hook receipt still shows as unread and wakes wait with exit 5.
   const laterOffset = fs.statSync(eventsPath).size;
   fs.appendFileSync(inboxPath, `${JSON.stringify({ id: '2222bbbb', time: oldTime, attempt: 1, text: 'Focus on parser.mjs.', logOffset: laterOffset })}\n`);
   const afterSecond = (await f.json(['status', run.id])).tasks[0];
@@ -294,6 +352,25 @@ test('read-only Codex messages fetched through the task own inbox command count 
 
   f.release(task);
   await f.finished(run, 'ro-codex');
+});
+
+test('a long stuck command cannot truncate the unread count and age in the 70-character NOW column', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const extraEvents = [1, 2, 3].map((id) => ({
+    type: 'item.completed',
+    item: { id: `cmd_${id}`, type: 'command_execution', command: 'npm test -- a-very-long-test-file-name.test.mjs', exit_code: 1, status: 'failed' },
+  }));
+  const task = await running(f, run, 'worker', 'codex', { config: { hold: true, extraEvents } });
+  const time = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+  jsonl(path.join(run.dir, 'tasks', 'worker', 'inbox.jsonl'), ['one', 'two'].map((id) => ({ id, time, attempt: 1, text: id })));
+  const lines = (await f.command(['status', run.id])).stdout.split('\n');
+  const now = lines.find((line) => line.startsWith('worker ')).slice(lines.find((line) => line.startsWith('ID ')).indexOf('NOW'));
+  assert.match(now, /unread 2 msgs \S+ · /);
+  assert.match(now, /stuck:/);
+  assert.ok(now.length <= 70, now);
+  f.release(task);
+  await f.finished(run, 'worker');
 });
 
 test('status marks overdue unread messages with age and wait exits 5 once per message with stop/resume guidance', async (t) => {

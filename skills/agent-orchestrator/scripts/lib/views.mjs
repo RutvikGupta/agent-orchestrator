@@ -53,7 +53,7 @@ function statusRows(tasks) {
     elapsed: t.elapsed,
     steps: t.steps,
     tokens: t.tokensIn || t.tokensOut ? `${t.tokensExact ? "" : "~"}${compact(t.tokensIn)}/${compact(t.tokensOut)}` : noTokens(t),
-    now: shortText(`${refusalMarker(t)}${stuckMarker(t)}${unreadMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
+    now: shortText(`${unreadMarker(t)}${refusalMarker(t)}${stuckMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
   }));
 }
 
@@ -81,6 +81,7 @@ function stuckMarker(t) {
 // "unread msg 12m05s · " (or "unread 2 msgs 12m05s · ") when a running task has a message unread
 // past AGENT_ORCH_UNREAD_MINUTES; empty otherwise.
 function unreadMarker(t) {
+  if (t.inbox?.delivery?.how === "unconfirmed") return `${t.inbox.delivery.text} · `;
   if (!t.unreadWaiting) return "";
   const { count, ms } = t.unreadWaiting;
   return count > 1 ? `unread ${count} msgs ${formatElapsed(ms)} · ` : `unread msg ${formatElapsed(ms)} · `;

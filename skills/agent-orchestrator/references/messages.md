@@ -86,14 +86,15 @@ $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
   `~/.gemini/config/hooks.json`). A Codex agent gets it after its next tool call (`Bash` or
   `apply_patch`) when `orch-inbox.mjs` is registered in `~/.codex/hooks.json`, enabled with a
   matching `trusted_hash` in `~/.codex/config.toml`, and neither `--ignore-user-config` nor
-  `--clean-env` (without keeping `AGENT_ORCH_RUN`, `AGENT_ORCH_TASK`, and `AGENT_ORCH_HOME` when
-  set) disables it. Under `--sandbox`, per-run hook config (`profile.json` and `.agy-hooks/`) sits
+  `--clean-env` disables it. With `--clean-env`, keep `AGENT_ORCH_RUN`, `AGENT_ORCH_TASK` and
+  whichever variable sets the state directory (`AGENT_ORCH_HOME` or, if unset, `XDG_STATE_HOME`).
+  Under `--sandbox`, per-run hook config (`profile.json` and `.agy-hooks/`) sits
   outside the writable area; without `--sandbox`, file-tool and shell deny rules are best effort
   because an unsandboxed task can always write through its shell. Without an active hook, delivery
   is not guaranteed: the agent reads it only if it runs `$ORCH inbox <run> <task-id> --ack` on its
-  own (or `$ORCH inbox <run> <task-id>` for read-only Codex; any message a task fetches through its
-  own `inbox` command counts as read), so `send` says so and offers `--steer` or a stop-and-resume
-  with a delta brief.
+  own (or `$ORCH inbox <run> <task-id>` for read-only Codex). A message counts as read only
+  when the hook or `inbox` records a receipt. If a read-only sandbox has no active hook, `send`
+  and `status` show “delivery unconfirmed (this task cannot acknowledge)”.
 - Briefs tell agents to wait at most a few minutes with `$ORCH nap` or `wait` (both wake as soon as
   a message arrives; `nap` enforces `AGENT_ORCH_NAP_BUDGET`, default `10m`, inside tasks) and to
   park longer waits with `$ORCH park-until` and `PARKED:` (`references/monitor.md`, "Parked tasks").

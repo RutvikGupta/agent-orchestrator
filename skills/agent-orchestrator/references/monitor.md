@@ -76,7 +76,8 @@ untouched.
   - A running task with a message unread for more than `AGENT_ORCH_UNREAD_MINUTES` (default `5`;
     `0` turns it off; excludes the latest macOS sleep window when detected) wakes `wait` once per
     message (exit 5), with a line telling you to stop the task and resume it with the message as a
-    delta brief.
+    delta brief. A read-only sandbox without an active hook cannot record a receipt, so
+    `status` shows unconfirmed delivery and the message does not wake `wait`.
   - Other attention that was there when `wait` started is listed, but does not wake it.
   - **Items passed up to you.** When one of your tasks is not running (it was stopped, or it
     ended), an item of a task it started is yours: it would have gone to that task. `wait` lists it

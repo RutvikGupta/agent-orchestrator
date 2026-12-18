@@ -9,7 +9,7 @@ import { ORCHESTRATOR, mainSession, sessionGone } from "../addressee.mjs";
 import { callerTask, runById } from "../finish-notice.mjs";
 import { durationText, formatElapsed, shortText } from "../format.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
-import { CLAUDE_SETTINGS, REPLY_PREFIX, USER_FIRST, appendMessage, appendReply, briefNoted, childHint, fromAgent, inboxHookFor, inboxWake, markRead, markSteered, openQuestions, readInbox, readQuestions, readReplies, recordAnswers, replyHint, senderLabel, steeredNote, unreadAgeMs } from "../inbox.mjs";
+import { CLAUDE_SETTINGS, REPLY_PREFIX, UNCONFIRMED, USER_FIRST, appendMessage, appendReply, briefNoted, cannotAcknowledge, childHint, fromAgent, inboxHookFor, inboxWake, markRead, markSteered, openQuestions, readInbox, readQuestions, readReplies, recordAnswers, replyHint, senderLabel, steeredNote, unreadAgeMs } from "../inbox.mjs";
 import { actorLabel, guard, recordChange } from "../ownership.mjs";
 import { PARK_CHECK_FILE, attemptAgent, describe, interruptHeld, isParked, loadRun, loadTask, relayAlive, taskDir, validTask } from "../runs.mjs";
 import { adoptResume, awaitInterrupt, claimResume, heldBy, launchInterrupt, planSteer, shorten, stopCommand } from "../steer.mjs";
@@ -21,6 +21,8 @@ import { die, emit, parseDuration, readJson, writeJson } from "../util.mjs";
 // command of its own (`idle`): it reads the message only once that command ends.
 function delivery(run, task, row = null) {
   const resume = "stop it and resume it with a delta brief instead";
+  const hook = inboxHookFor(task, run);
+  if (cannotAcknowledge(task, hook)) return { delivery: UNCONFIRMED, reaches: briefNoted(task.outDir) };
   if (row?.idle && run) {
     const on = row.idle.background ? `background command \`${shorten(row.idle.background)}\`` : "background work";
     const held = heldBy(task);
@@ -31,7 +33,6 @@ function delivery(run, task, row = null) {
   }
   const will = (text) => ({ delivery: text, reaches: !text.includes("will not read it") });
   const name = agentName(task.agent);
-  const hook = inboxHookFor(task, run);
   if (hook.active) {
     if (task.agent === "gemini") return will("the orch-inbox PreInvocation hook injects it before Gemini's next model call");
     return will(`the orch-inbox hook adds it to ${name}'s context after its next tool call`);
