@@ -109,7 +109,7 @@ function primaryAttention(t, closed, now = Date.now()) {
   }
   if (t.limitHit || t.health === "dead" || t.health === "transient-error" || (t.phase ? t.phase === "failed" : !UNFAILED.has(t.state))) {
     const label = t.limitHit ? "usage limit" : t.health === "dead" ? "dead" : t.health === "transient-error" ? "transient error" : UNFAILED.has(t.state) ? "failed" : t.state;
-    return item("failed", label, firstLine(t.result?.error, 140) || firstLine(t.result?.finalMessage ?? t.finalMessage, 140) || t.now || "");
+    return item("failed", label, firstLine(t.autoBlocked, 140) || firstLine(t.result?.error, 140) || firstLine(t.result?.finalMessage ?? t.finalMessage, 140) || t.now || "");
   }
   if (t.state === "running" && t.idle && !t.idle.resuming && t.inbox?.unread > 0) {
     const n = t.inbox.unread, on = t.idle.background ? `command \`${shortText(t.idle.background, 80)}\`` : "work";

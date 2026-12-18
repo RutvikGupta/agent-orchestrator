@@ -2,6 +2,7 @@
 // status rows and text, and the session tree.
 
 import path from "node:path";
+import { refusalSummary } from "./claude.mjs";
 import { CLI_PATH } from "./config.mjs";
 import { compact, formatElapsed, shortText, table } from "./format.mjs";
 import { listNative, mainRow } from "./native.mjs";
@@ -52,8 +53,19 @@ function statusRows(tasks) {
     elapsed: t.elapsed,
     steps: t.steps,
     tokens: t.tokensIn || t.tokensOut ? `${t.tokensExact ? "" : "~"}${compact(t.tokensIn)}/${compact(t.tokensOut)}` : noTokens(t),
-    now: shortText(`${stuckMarker(t)}${unreadMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
+    now: shortText(`${refusalMarker(t)}${stuckMarker(t)}${unreadMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
   }));
+}
+
+// "auto refused 2 · " before a task's activity when permission refusals occurred (unless `now`
+// already leads with the refusal summary).
+function refusalMarker(t) {
+  const n = t.permissionDenials?.length || 0;
+  if (!n) return "";
+  const auto = t.auto || t.result?.permissionMode === "auto";
+  const summary = refusalSummary(t.permissionDenials, auto);
+  if (t.now === summary || t.now === `reported · ${summary}`) return "";
+  return `${auto ? "auto refused" : "refused"} ${n} · `;
 }
 
 // A running Gemini task can still be waiting for its first step count.

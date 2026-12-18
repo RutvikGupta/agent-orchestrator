@@ -116,3 +116,37 @@ test('agent web docs accurately describe offline, sandbox, and shell limits per 
   const agyPoll = fs.readFileSync(path.join(SKILL_DIR, '..', 'antigravity-delegate', 'references', 'dispatch-and-poll.md'), 'utf8').replace(/\s+/g, ' ');
   assert.match(agyPoll, /explicit `--allow` flags \(such as `WebFetch\(example\.org\)` or `execute_url\(\*\)`\)/);
 });
+
+test('codex-delegate, memory, tiers, and delegate result docs match verified relay and CLI behavior', () => {
+  const codexSkill = fs.readFileSync(path.join(SKILL_DIR, '..', 'codex-delegate', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(codexSkill, /--no-edit --sandbox workspace-write --network-access/);
+  assert.match(codexSkill, /"\/" = "write"/);
+  assert.match(codexSkill, /exits 2 on Windows/);
+
+  const codexPoll = fs.readFileSync(path.join(SKILL_DIR, '..', 'codex-delegate', 'references', 'dispatch-and-poll.md'), 'utf8');
+  const codexPollFlat = codexPoll.replace(/\s+/g, ' ');
+  assert.match(codexPollFlat, /macOS and Linux[^\n]*--no-edit --sandbox workspace-write --network-access/);
+  assert.match(codexPollFlat, /Windows \(`win32`\), `--no-edit` is not supported yet and exits 2 before dispatch.*--sandbox workspace-write --network-access.*`touchedFiles` came back empty/);
+
+  const codexResultSection = codexPoll.slice(codexPoll.indexOf('## The result'), codexPoll.indexOf('## Waiting for completion'));
+  assert.doesNotMatch(codexResultSection, /relay\.mjs --help/);
+  for (const field of ['schema', 'status', 'exitCode', 'codexVersion', 'threadId', 'touchedFiles', 'readOnlyViolation', 'subagentModel', 'ignoreUserConfig', 'keepEnv', 'stderrTail']) {
+    assert.match(codexResultSection, new RegExp(`\`${field}\``), `codex result docs include ${field}`);
+  }
+
+  const claudePoll = fs.readFileSync(path.join(SKILL_DIR, '..', 'claude-delegate', 'references', 'dispatch-and-poll.md'), 'utf8');
+  const claudeResultSection = claudePoll.slice(claudePoll.indexOf('## `result.json`'), claudePoll.indexOf('## Wait for completion'));
+  assert.doesNotMatch(claudeResultSection, /relay\.mjs --help/);
+  for (const field of ['schema', 'tool', 'status', 'exitCode', 'claudeVersion', 'permissionMode', 'sessionId', 'touchedFiles', 'readOnlyViolation', 'toolSurface', 'shellSandbox', 'settingsPath', 'stderrTail']) {
+    assert.match(claudeResultSection, new RegExp(`\`${field}\``), `claude result docs include ${field}`);
+  }
+
+  const memoryDoc = read('references/memory.md').replace(/\s+/g, ' ');
+  assert.match(memoryDoc, /busy lock never lets a task start uncounted/);
+  assert.match(memoryDoc, /lock cannot be read or written or the process start time cannot be read.*skipping the live-agent count check while keeping the memory check/);
+
+  const tiersDoc = read('references/tiers.md').replace(/\s+/g, ' ');
+  assert.match(tiersDoc, /`agents` and `start`'s missing-tier error hide measured figures/);
+  assert.match(tiersDoc, /`stats` still displays measured counts, acceptance, tokens, and dollar cost for smaller samples/);
+  assert.match(tiersDoc, /`pick` under default capability ranking blends in judged tasks from the first one/);
+});

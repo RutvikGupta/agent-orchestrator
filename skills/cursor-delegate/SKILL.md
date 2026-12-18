@@ -18,8 +18,8 @@ accepting it. Use the [brief guide](references/writing-the-brief.md) and the
 Use `--read-only` for review. It uses Cursor Plan mode, file-write denies, and a tripwire that checks
 git status, dirty and ignored files, and index entries. Cursor can still run shell commands in
 this mode. A tripwire result of `null` means coverage was incomplete.
-On Cursor 2026.11.22, `Write(**/*)` blocked file creation and StrReplace. `Write(**)` by itself
-allowed Markdown edits. Use `Write(/abs/file)` to block edits to a specific file.
+For custom `--deny` rules, use `Write(**/*)` for recursive write/edit blocks or `Write(/abs/file)`
+for one file, because `Write(**)` alone can still allow edits.
 
 The relay combines the user's, project's and caller's allow and deny lists in one profile.
 Cursor otherwise replaces the global lists with project lists. An invalid project config stops

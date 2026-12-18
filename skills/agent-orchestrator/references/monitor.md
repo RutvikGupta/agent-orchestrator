@@ -11,7 +11,6 @@ in `references/messages.md`; the dashboard is in `references/dashboard.md`.
   `sandbox_permissions: "require_escalated"`, with a one-line justification.
 - Block in `$ORCH wait <run> --timeout 9m`, with a shell timeout above that (such as
   `timeout_ms: 600000`). Call it again while it exits 3.
-- Ignore the delegate skills' advice to wait with `codex-background`: it does not run on macOS.
 
 ## Waiting from Antigravity
 
@@ -24,9 +23,10 @@ in `references/messages.md`; the dashboard is in `references/dashboard.md`.
   (`run_command`), `IsDaemon: false` (default), and a short `WaitMsBeforeAsync` (such as `500`),
   so it moves to the background at once. Keep its task id, continue working or stop calling tools
   to wait for the completion notification, handle what it reports, and start `wait` again.
-- **Never sleep-poll.** Do not run `sleep` loops or background `&`/`nohup` shells to check on tasks.
-  When idle, stop calling tools so the background `wait`'s completion wakes the turn (or use a
-  message-interruptible `schedule` timer if you need a periodic check-in).
+- **No sleep-polling.** Do not run `sleep` loops or background `&`/`nohup` shells to check on tasks,
+  because they waste turns and never notify cleanly; when idle, stop calling tools so the background
+  `wait`'s completion wakes the turn (or use a message-interruptible `schedule` timer if you need a
+  periodic check-in).
 - **Read and stop background commands through `manage_task`.** Read a background command's output
   with `manage_task` (`Action: "status"`, `TaskId: "<id>"`), and end a `wait` you no longer need
   with `manage_task` (`Action: "kill"`, `TaskId: "<id>"`).
@@ -103,12 +103,10 @@ marks the decision resolved. `resolve` moves the task to awaiting review, where 
 A task that a stop ended (`stopped`) has no unread result. It counts as finished, so `wait` returns
 once nothing else it watches runs, but it never wakes `wait` by itself.
 
-While a coordinator runs in the run, the run's other tasks report to it (`references/coordinator.md`,
-"Handing running tasks over"). The launching session's `wait <run>` and Stop hook then count only the
-coordinator: its result, its questions and attention on it. The coordinator's own `wait <run>` wakes
-for the other tasks' unread results, and exits 5 for their open questions to it or to the launching
-session until it answers them; their new questions, notices and notes reach its inbox. Once it ends, is stopped or is taken over, all of it
-counts for the launching session again at once.
+While a coordinator runs, the launching session's `wait <run>` and Stop hook track only the
+coordinator, while the coordinator receives and handles the other tasks' results, questions, and
+notices; everything reverts to the launching session as soon as the coordinator ends, stops, or is
+taken over (`references/coordinator.md`, "Handing running tasks over").
 
 For an idle Claude task, `wait` announces each turn that ends with an `orch-result` block once.
 A `done` outcome with no open decision wakes it with exit 0. A different or invalid outcome or
@@ -119,15 +117,11 @@ and its read and announcement receipts. A later report wakes `wait` again, even 
 
 ## How `wait` and `nap` idle
 
-On POSIX, with a Node version that supports `process.execve`, `wait` and `nap` spend idle time in a
-small shell. It checks watched PIDs and message and result files every second. It returns to Node on
-a change, at the deadline, or after `AGENT_ORCH_PARK_MAX` (default `30s`). Other attention, such as
-a task becoming silent, is checked at that maximum interval.
-
-Inside a Claude, Codex or Gemini task, `nap` also keeps a budget. Each nap adds its duration to a total for
-the attempt (`naps.json` in the attempt's folder). Once the total would pass `AGENT_ORCH_NAP_BUDGET`
-(default `10m`), `nap` refuses with exit 2 and a message that says to park with `park-until`
-(below). Outside a task, and in a command task, `nap` is unchanged (`references/messages.md`).
+`wait` and `nap` wake immediately on PID, message, or result changes, checking attention (such as
+`silent`) at least every `AGENT_ORCH_PARK_MAX` (default `30s`). Inside a Claude, Codex, or Gemini
+task, `nap` tracks cumulative duration per attempt and exits 2 once it would exceed
+`AGENT_ORCH_NAP_BUDGET` (default `10m`), directing you to park with `park-until` (outside tasks and
+in command tasks, `nap` is uncapped; `references/messages.md`).
 
 ## Parked tasks
 
@@ -154,31 +148,20 @@ Any Claude, Codex or Gemini task can park for a wait of more than a few minutes.
   written so still wakes the parent. When a child's notice has not come 2 minutes after it ended
   (its finish watcher is gone), the parent's watcher writes it. A `PARKED:` with neither does not park: the task ends
   `completed`, and `result` prints a line `not parked: ...` that says why. Command tasks never park.
-- **What the watcher does.** Every `--every` it runs the condition command in the folder
-  `park-until` ran in, with the task's own environment: the starter's environment, the user's
-  `agent-env.json`, the agent's `PATH`, and the task's `AGENT_ORCH_*` variables; for a Codex task
-  started with `--clean-env`, only what that option and its `--keep-env` names keep. One run may take
-  its interval, at least 10 seconds and at most 10 minutes, and never past `--for`; a run cut off
-  counts as not met. The deadline is checked every minute (`AGENT_ORCH_PARK_INTERVAL`), whatever
-  `--every` says. The output goes to `park-condition.log` in the attempt's folder.
-- **What wakes the task.** The watcher resumes the same session, at the same tier and with the same
-  relay options, when:
-  - the command exits 0;
-  - every process named with `--pid` has ended (or its PID was reused) while the command still exits
-    non-zero (the watcher checks the command once more after they end, then wakes the task naming
-    the PIDs so it can inspect the log);
-  - `--for` has passed;
-  - an unread message arrives;
-  - a task it started finishes (its finish notice is a message).
+- **What the watcher does (`scripts/lib/park.mjs`).** Every `--every` it runs the condition command
+  in `park-until`'s cwd with the task's environment (honoring Codex `--clean-env`/`--keep-env`),
+  logging to `park-condition.log`, capping each run to `--every` (clamped 10s–10m, never past
+  `--for`), and checking deadlines every `AGENT_ORCH_PARK_INTERVAL` (default 1m).
+- **What wakes the task.** The watcher resumes the same session, tier, and relay options (passing
+  `--sandbox workspace-write` when resuming a sandboxed online Codex task) when:
+  - the command exits 0, or cannot run (missing program/cwd);
+  - every `--pid` process has ended while the condition still exits non-zero (checked once more
+    after exit, naming the PIDs);
+  - `--for` expires, an unread message arrives, or a child task finishes.
 
-  A command that cannot run (a missing program, a folder that is gone) wakes the task with the error
-  instead of trying forever. A run that exited 0, could not run, or saw every `--pid` process end
-  without satisfying the condition stays the event until a resume delivers it, also when the machine
-  has no room for the resume at first. The resume brief says
-  which of these happened, gives the command's exit code and its last 40 lines of output when they
-  matter, with obvious secrets replaced by `[redacted]`, and says not to run the condition again to
-  check. A sandboxed Codex task with the network on resumes with its sandbox named
-  (`--sandbox workspace-write`), which the Codex relay needs to resume it.
+  The resume brief states which event woke the task, includes the exit code and last 40 redacted
+  lines of output when relevant, and tells the agent not to re-run the check. Wake events persist
+  until delivered even if admission initially defers the resume.
 - **How it shows.** `status`, `wait`, `recover` and the dashboard show the task as `parked`, with
   what it waits for (including any `--pid` PIDs).
   `wait` treats it as running. It takes no parallel slot and keeps its checkout. `stop` and `close`
@@ -227,7 +210,7 @@ to pick an option and stops your session until the user answers it. While it is 
 `wait` that exits stays queued, scheduled prompts do not fire, the `Stop` hook does not run, and
 messages wait. If the user is away, your tasks' results sit unread for hours.
 
-So while your tasks run, never stop to wait for the user:
+So while your tasks run, do not stop to wait for the user:
 
 - Ask in your reply instead: the question, the options and your recommendation. If the user may be
   away, also send them a message.
@@ -307,10 +290,10 @@ In a run with a plan, `status` also shows:
 
 ## Usage limits
 
-Never weigh any agent's usage when you delegate, choose an agent or tier, or schedule work: never
-defer a task, move it to another agent, or do it yourself because a window is nearly used up, and
-never mention usage in `--why`. Act only when a task stopped on a usage limit (`USAGE LIMIT` in
-`wait` or `result`), never on what `agents` shows, even a window at 100%: team plans add more. Then:
+Do not weigh any agent's usage when delegating, choosing an agent or tier, or scheduling work (do
+not defer tasks, move them, do them inline, or mention usage in `--why`), because team plans expand
+windows on demand and usage-based routing distorts measured records. Act only when a task stops on a
+usage limit (`USAGE LIMIT` in `wait` or `result`), not on what `agents` shows even at 100%. Then:
 
 1. Ping the user once per limit, with the agent and the error's reset time if it gives one: a Slack
    DM through the `post-on-slack` skill where it is available, otherwise in your reply.

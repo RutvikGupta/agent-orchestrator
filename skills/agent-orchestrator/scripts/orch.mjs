@@ -83,7 +83,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   (default <run-dir>/briefs/TASK.md) or --out, and refuses to
                                   overwrite it without --force
   start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3]
-        [--effort medium|high] [--persistent] [--cd DIR] [--read-only | --no-edit] [--sandbox] [--confine] [--offline]
+        [--effort medium|high] [--persistent] [--cd DIR] [--read-only | --no-edit] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--no-publish] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
                                   Launch the agent's relay in the background; returns at once.
                                   Machine agent count or critical memory refuses with exit 7.
@@ -101,6 +101,12 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --sandbox confines a task; --offline confines it and blocks the
                                   network (not for gemini, which uses Antigravity's terminal
                                   sandbox; --confine is Claude only).
+                                  --auto (Claude write or --no-edit only; refused for other agents,
+                                  --read-only, and --dangerously-skip-permissions) opts into Claude
+                                  Code's auto permission mode (--permission-mode auto
+                                  --permission-prompts none, classifyAllShell, no pre-approved bare
+                                  Bash, no $HOME in --add-dir). AGENT_ORCH_CLAUDE_AUTO=1 enables it
+                                  for every Claude write task; --no-auto overrides the variable.
                                   --read-only means: Claude plan mode (Read, Glob, and Grep only, no shell or web);
                                   Codex shell commands in an offline read-only sandbox; Gemini runs on Antigravity
                                   with file-tool writes denied and shell commands allowed (no commits,
@@ -137,7 +143,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   does not name needs --unplanned, which --force does not imply.
                                   Later attempts skip plan checks; parked tasks and command tasks
                                   hold no plan reservation.
-  start RUN TASK --coordinator --why TEXT --brief FILE [--cd DIR] [--sandbox] [--confine] [--offline]
+  start RUN TASK --coordinator --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--no-publish] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
         [-- RELAY_ARGS...]
                                   Launch a main-level coordinator task on Claude, with no --agent or
@@ -246,7 +252,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   reviews.jsonl, with the verifications since the last round.
                                   changes: the next attempt is a rework; reject: close the task
                                   as rejected
-  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full] [--whole] [--force-round] [--no-edit] [--timeout DUR]
+  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full|--fast] [--validate|--no-validate] [--whole] [--force-round] [--no-edit] [--timeout DUR]
                                   Start another model (Codex on Claude's or Gemini's work, Claude
                                   on Codex's; --agent names another) as a read-only reviewer (or a
                                   --no-edit reviewer when it must run tests or commands) of a
@@ -472,7 +478,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "persistent", "read-only", "no-edit", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier"], bool: ["coordinator", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "github", "force", "allow-nested", "no-publish", "no-escalate", "unplanned", "adopt"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
@@ -509,7 +515,7 @@ const specs = {
   accept: { value: ["commit", "note", "unverified"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
-  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "whole", "force-round", "no-edit"] },
+  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "validate", "no-validate", "whole", "force-round", "no-edit"] },
   rework: { value: ["from", "note", "tier", "why"], bool: ["adopt"] },
   resolve: { value: ["note"], bool: ["adopt"] },
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },
