@@ -137,7 +137,8 @@ export function cmdResult(args) {
     markReported(d, "read");
     d.reported.read = true;
   }
-  const denialFields = (!["running", "prepared"].includes(d.state) || d.reported) ? syncDenialFields(run, task, d) : {};
+  // A reported turn can still accumulate refusals before the relay exits.
+  const denialFields = !["running", "prepared"].includes(d.state) ? syncDenialFields(run, task, d) : {};
   const needsDenialSave = Boolean(
     Object.keys(denialFields).length &&
     (task.permissionDenials !== denialFields.permissionDenials ||

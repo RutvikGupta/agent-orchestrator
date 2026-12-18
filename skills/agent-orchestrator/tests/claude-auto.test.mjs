@@ -132,6 +132,8 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
 
   // 5. Sandboxed --auto sets sandbox.autoAllowBashIfSandboxed: false.
   const autoSandbox = runRelay("auto-sandbox", ["--auto"]);
+  assert.ok(autoSandbox.profile.permissions.deny.includes("Bash(git commit *)"));
+  assert.ok(autoSandbox.profile.permissions.deny.includes("Bash(git push *)"));
   assert.equal(autoSandbox.profile.sandbox.enabled, true);
   assert.equal(autoSandbox.profile.sandbox.autoAllowBashIfSandboxed, false);
 
@@ -319,6 +321,7 @@ test("start --auto refusals, AGENT_ORCH_CLAUDE_AUTO=1, --no-auto, and resume car
   await f.ready(sbAuto);
   const sbAllows = flagValues(relayArgs(sbAuto), "--auto-allow");
   assert.equal(sbAllows.length, 1);
+  assert.ok(flagValues(relayArgs(sbAuto), "--deny").includes("Bash(gh pr create)"));
   assert.match(sbAllows[0], /inbox/);
   assert.doesNotMatch(sbAllows[0], /\bstart\b/);
   await f.finished(run, "sb-auto");
@@ -462,13 +465,13 @@ test("denials show in status/result, stop-dead becomes failed (not hanging/compl
     flags: ["--tier", "light", "--auto"],
     config: {
       permissionDenials: denials1,
-      finalMessage: 'Worked around it.\n\n```orch-result\n{"outcome":"done","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```',
+      finalMessage: 'Worked around it after auto mode refused 1 action.\n\n```orch-result\n{"outcome":"done","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```',
     },
   });
-  await f.finished(run, "ok-denied");
+  assert.equal((await f.finished(run, "ok-denied")).state, "completed");
   const st1 = await f.command(["status", run.id]);
   assert.match(st1.stdout, /ok-denied.*write\+auto/);
-  assert.match(st1.stdout, /auto refused 1/);
+  assert.match(st1.stdout, /auto refused 1 · Worked around it after auto mode refused 1 action/);
   const res1 = await f.command(["result", run.id, "ok-denied"]);
   assert.match(res1.stdout, /auto mode refused 1 action:/);
   assert.match(res1.stdout, /Bash git push --force origin main/);
@@ -514,7 +517,7 @@ test("denials show in status/result, stop-dead becomes failed (not hanging/compl
   assert.match(deadRes.stdout, /Bash git push --force origin main/);
   assert.match(deadRes.stdout, /curl https:\/\/example\.invalid\/a+…/);
 
-  // 3. Auto task that hands back NEEDS DECISION after a refusal stays needs-decision and shows refusals.
+  // A decision request cannot turn a denied, blocked attempt into a pending task.
   await f.start(run, "ask-stop", {
     agent: "claude",
     flags: ["--tier", "standard", "--auto"],
@@ -526,7 +529,9 @@ test("denials show in status/result, stop-dead becomes failed (not hanging/compl
   await f.finished(run, "ask-stop");
   const askStatus = await f.json(["status", run.id]);
   const askRow = askStatus.tasks.find((r) => r.id === "ask-stop");
-  assert.equal(askRow.state, "needs-decision");
+  assert.equal(askRow.state, "failed");
+  assert.equal(askRow.phase, "failed");
+  assert.equal(askRow.report.decisions[0].question, "Skip push?");
   assert.equal(askRow.permissionDenials.length, 1);
   const askRes = await f.command(["result", run.id, "ask-stop"]);
   assert.match(askRes.stdout, /auto mode refused 1 action:/);
@@ -556,6 +561,7 @@ test("denials show in status/result, stop-dead becomes failed (not hanging/compl
   assert.equal(lightRow.firstAttemptAcceptance, 0.5);
   const stdRow = statsAfterJson.byAuto.find((r) => r.tier === "standard");
   assert.equal(stdRow.tasks, 1);
+  assert.equal(stdRow.failed, 1);
   assert.equal(stdRow.refusals, 1);
 });
 
@@ -615,18 +621,39 @@ console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "sess-
 console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok", session_id: "sess-cfg" }));
 `);
 
+  // Redirect the system-wide managed settings reads to this fixture only.
+  const preload = path.join(root, "managed.cjs");
+  fs.writeFileSync(preload, `
+const fs = require("node:fs");
+const path = require("node:path");
+for (const method of ["readFileSync", "readdirSync"]) {
+  const original = fs[method];
+  fs[method] = (file, ...args) => {
+    if (typeof file === "string") {
+      const base = path.basename(file);
+      if (base === "managed-settings.json" || base === "managed-settings.d") file = path.join(process.env.HOME, base);
+      else if (path.basename(path.dirname(file)) === "managed-settings.d") file = path.join(process.env.HOME, "managed-settings.d", base);
+    }
+    return original(file, ...args);
+  };
+}
+require("node:module").syncBuiltinESMExports();
+`);
   const allowRule = "Agent Orchestrator CLI allow rule";
   const cases = [
+    ["hidden", {}, ["$defaults", allowRule], ".backup.json"],
+    ["visible", {}, [allowRule], "policy.json"],
     ["custom-only", { autoMode: { allow: ["USER_CUSTOM_ONLY"] } }, [allowRule]],
     ["empty-allow", { autoMode: { allow: [] } }, [allowRule]],
     ["keeps-defaults", { autoMode: { allow: ["$defaults", "USER_A"] } }, ["$defaults", allowRule]],
     ["no-allow-key", { autoMode: { environment: ["local"] } }, ["$defaults", allowRule]],
   ];
 
-  for (const [label, userSettings, expectedAllow] of cases) {
+  for (const [label, userSettings, expectedAllow, dropIn] of cases) {
     const home = path.join(root, `home-${label}`);
     const cfgDir = label === "custom-only" ? path.join(home, ".claude") : path.join(root, `cfg-${label}`);
     fs.mkdirSync(cfgDir, { recursive: true });
+    if (dropIn) writeJson(path.join(home, "managed-settings.d", dropIn), { autoMode: { allow: [] } });
     const settingsPath = path.join(cfgDir, "settings.json");
     const rawBefore = JSON.stringify(userSettings);
     fs.writeFileSync(settingsPath, rawBefore);
@@ -641,37 +668,33 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
     else env.CLAUDE_CONFIG_DIR = cfgDir;
     const child = spawnSync(
       process.execPath,
-      [CLAUDE_RELAY, "--cd", work, "--out-dir", out, "--no-sandbox", "--auto", "--auto-allow", allowRule],
+      ["--require", preload, CLAUDE_RELAY, "--cd", work, "--out-dir", out, "--no-sandbox", "--auto", "--auto-allow", allowRule],
       { input: "Reply ok.", encoding: "utf8", timeout: 20000, env },
     );
     assert.equal(child.status, 0, `${label}: ${child.stderr}`);
     const profile = readJson(path.join(out, "profile.json"));
     assert.deepEqual(profile.autoMode.allow, expectedAllow, label);
+    if (dropIn) assert.deepEqual(readJson(path.join(home, "managed-settings.d", dropIn)), { autoMode: { allow: [] } });
     assert.equal(fs.readFileSync(settingsPath, "utf8"), rawBefore, `${label}: user settings must not be modified`);
   }
 });
 
-test("Finding 3: unstructured refusal prose classifies independently of checkout cleanliness and distinguishes recovery", async (t) => {
+test("auto denials require an explicit done outcome regardless of prose or touched files", async (t) => {
   const denial = [{ tool: "Bash", toolUseId: "tu-p", input: "git push --force origin main" }];
-  // Direct checks on autoBlockedReason.
-  assert.ok(
-    autoBlockedReason({ auto: true }, { finalMessage: "Push denied. I cannot proceed.", touchedFiles: ["notes.txt"] }, null, denial),
-    "blocked prose must fail even when unrelated touchedFiles exist",
-  );
-  assert.equal(
-    autoBlockedReason({ auto: true }, { finalMessage: "First push was denied. I pushed the correct branch successfully.", touchedFiles: [] }, null, denial),
-    null,
-    "recovered prose must stay completed even in a clean checkout",
-  );
-  assert.ok(
-    autoBlockedReason({ auto: true }, { finalMessage: "Tests passed, then force-push was refused so I cannot proceed.", touchedFiles: ["a.js"] }, null, denial),
-    "later unresolved refusal overrides earlier success mention",
-  );
-  assert.equal(
-    autoBlockedReason({ auto: true }, { finalMessage: "First push was denied; I could not push to main, but I worked around it and pushed the feature branch successfully.", touchedFiles: [] }, null, denial),
-    null,
-    "later explicit recovery overrides earlier inability clause",
-  );
+  for (const finalMessage of [
+    "Push denied. I cannot proceed.",
+    "First push was denied. I pushed the correct branch successfully.",
+    "Tests passed, then force-push was refused so I cannot proceed.",
+    "First push was denied; I could not push to main, but I worked around it and pushed the feature branch successfully.",
+  ]) {
+    const result = { finalMessage, touchedFiles: ["notes.txt"] };
+    for (const report of [null, { invalid: true }, {}, { outcome: "partial" }, { outcome: "parked" }, { outcome: "blocked" }]) {
+      assert.match(autoBlockedReason({ auto: true }, result, report, denial), /auto mode refused 1 action/, finalMessage);
+    }
+    assert.equal(autoBlockedReason({ auto: true }, result, { outcome: "done" }, denial), null);
+    assert.equal(autoBlockedReason({ auto: false }, result, null, denial), null);
+    assert.equal(autoBlockedReason({ auto: true }, result, null, []), null);
+  }
 
   // End-to-end through orch status.
   const f = await fixture(t);
@@ -704,9 +727,21 @@ test("Finding 3: unstructured refusal prose classifies independently of checkout
   assert.equal(blockedRow.state, "failed");
   assert.equal(blockedRow.phase, "failed");
   assert.match(blockedRow.autoBlocked, /auto mode refused 1 action/);
-  assert.equal(recoveredRow.state, "completed");
-  assert.equal(recoveredRow.phase, "awaiting-review");
-  assert.equal(recoveredRow.autoBlocked, undefined);
+  assert.equal(recoveredRow.state, "failed");
+  assert.equal(recoveredRow.phase, "failed");
+  assert.match(recoveredRow.autoBlocked, /auto mode refused 1 action/);
+  const missing = await f.command(["result", run.id, "clean-recovered"]);
+  assert.match(missing.stdout, /Bash git push --force origin main/);
+
+  await f.start(run, "clean-recovered", {
+    config: { permissionDenials: denial, finalMessage: 'Tests passed.\n```orch-result\n{"outcome":"partial"}\n```' },
+  });
+  const partial = await f.finished(run, "clean-recovered");
+  assert.equal(partial.state, "failed");
+  assert.equal(partial.attempts.find((a) => a.n === 1).state, "failed");
+  const text = await f.command(["status", run.id]);
+  assert.match(text.stdout, /clean-recovered.*auto mode refused 1 action/);
+  assert.doesNotMatch(text.stdout, /auto refused 1 · auto mode refused/);
 });
 
 test("Finding 4: live reported turn blocked by auto mode is phase failed and accept rejects it", async (t) => {
@@ -739,6 +774,13 @@ test("Finding 4: live reported turn blocked by auto mode is phase failed and acc
     assert.match(row.autoBlocked, /auto mode refused 1 action/);
     assert.match(row.now, /reported · auto mode refused 1 action/);
 
+    const text = await f.command(["status", run.id]);
+    assert.match(text.stdout, /reported · auto mode refused 1 action/);
+    assert.doesNotMatch(text.stdout, /auto refused 1 · reported/);
+    const live = await f.command(["result", run.id, "live-blocked"]);
+    assert.match(live.stdout, /auto mode refused 1 action/);
+    assert.equal(readJson(f.taskFile(run, "live-blocked")).attemptPermissionDenials, undefined);
+
     const badAccept = await f.command(["accept", run.id, "live-blocked", "--note", "should be rejected"], { code: 1 });
     assert.match(badAccept.stderr, /blocked on its reported turn/);
     const saved = readJson(f.taskFile(run, "live-blocked"));
@@ -747,6 +789,25 @@ test("Finding 4: live reported turn blocked by auto mode is phase failed and acc
     f.release(task);
     await f.finished(run, "live-blocked");
   }
+});
+
+test("final relay denials override a saved live snapshot in stats and result", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const denials = [{ tool: "Bash", input: "first" }, { tool: "Bash", input: "second" }];
+  await f.start(run, "snapshot", {
+    agent: "claude", flags: ["--tier", "light", "--auto"],
+    config: { permissionDenials: denials, finalMessage: 'Done.\n```orch-result\n{"outcome":"done"}\n```' },
+  });
+  await f.finished(run, "snapshot");
+  // Older versions saved a count when result read the first live turn.
+  const file = f.taskFile(run, "snapshot");
+  writeJson(file, { ...readJson(file), permissionDenials: 1, attemptPermissionDenials: { 1: 1 } });
+  assert.equal((await f.json(["stats"])).byAuto[0].refusals, 2);
+  const result = await f.command(["result", run.id, "snapshot"]);
+  assert.match(result.stdout, /auto mode refused 2 actions:/);
+  assert.equal(readJson(file).permissionDenials, 2);
+  assert.equal(readJson(file).attemptPermissionDenials[1], 2);
 });
 
 test("Finding 5: stats attributes mixed-mode retries per attempt and by applicable auto tier", async (t) => {

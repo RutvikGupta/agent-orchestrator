@@ -630,7 +630,7 @@ function managedSettingsPaths() {
   const paths = [join(base, "managed-settings.json")];
   const dropIn = join(base, "managed-settings.d");
   try {
-    for (const name of readdirSync(dropIn).filter((n) => n.endsWith(".json")).sort()) {
+    for (const name of readdirSync(dropIn).filter((n) => !n.startsWith(".") && n.endsWith(".json")).sort()) {
       paths.push(join(dropIn, name));
     }
   } catch {

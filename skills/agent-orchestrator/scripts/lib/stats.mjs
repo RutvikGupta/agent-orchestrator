@@ -158,9 +158,9 @@ function firstAttemptScores(task) {
 }
 
 function attemptRefusalCount(task, dir, n, result) {
+  if (Array.isArray(result?.permissionDenials)) return result.permissionDenials.length;
   const recorded = task.attemptPermissionDenials?.[n];
   if (typeof recorded === "number" && Number.isFinite(recorded)) return recorded;
-  if (Array.isArray(result?.permissionDenials)) return result.permissionDenials.length;
   if (task.attempt === 1 && typeof task.permissionDenials === "number" && Number.isFinite(task.permissionDenials)) {
     return task.permissionDenials;
   }
@@ -192,10 +192,7 @@ function taskAutoRecord(task, dir, results, finished, failed) {
   } else {
     const res = results[lastAuto];
     const rep = parseReport(res?.finalMessage);
-    const hasDecisions = Boolean(decisionsIn(res?.finalMessage) || (rep && !rep.invalid && rep.decisions?.length));
-    const blocked = res?.status === "completed" && !hasDecisions
-      ? autoBlockedReason({ auto: true }, res, rep, res.permissionDenials)
-      : null;
+    const blocked = autoBlockedReason({ auto: true }, res, rep);
     autoFailed = Number(!res || res.status !== "completed" || Boolean(blocked));
   }
   return { tier, refusals, accepted, firstAttemptAccepted, finished: autoFinished, failed: autoFailed };

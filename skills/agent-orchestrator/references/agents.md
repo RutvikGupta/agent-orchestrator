@@ -139,7 +139,7 @@ Opt-in trial for delegated Claude write (and `--no-edit` / `--coordinator`) task
 | Deny rules & orchestrator CLI | Existing `permissions.deny` rules | Same `permissions.deny` rules; per-run `autoMode.allow` adds `orch.mjs` subcommands only (including `"$defaults"` only when effective user settings keep them) |
 | Refusal reporting | None | Recorded from `permission_denied` / `permission_denials`; shown in `result`, marked in `status`, tallied per tier in `stats` |
 
-A task stopped dead by auto mode (refused with `outcome: "blocked"` or `terminal_reason: "blocking_limit"`) ends as `failed` with the refusal as its reason rather than hanging or passing.
+After a permission denial, a successful relay exit counts as `completed` only if the final `orch-result` block says `"outcome": "done"`. Otherwise the attempt fails. `status` and `result` show refusals in either case. A `blocking_limit` error still fails the relay.
 
 ## Stopping a task
 

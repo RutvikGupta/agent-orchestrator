@@ -92,53 +92,19 @@ export function refusalSummary(denials, isAuto = true) {
   return denials.length === 1 ? `${head}: ${detail}` : `${head} (first: ${detail})`;
 }
 
-const UNRESOLVED_REFUSAL_RE = /(?:^\s*(?:blocked|refused|denied|stopped)\s*[:.—-]|\b(?:cannot|can't|couldn't|could not|unable to|failed to)\s+(?:proceed|continue|complete|finish|push|commit|run|edit|write|read|do|perform|carry out|make|apply)\b|\b(?:is|am|remains?|still|was)\s+blocked\b|\bblocked\s+(?:by|on|from)\b|\b(?:i\s+)?stopped\b|\bstopping\s+(?:here|now|because)\b|\bnothing\s+(?:else\s+to\s+do|was\s+(?:pushed|changed|committed|written)|reached)\b|\bdid\s+not\s+(?:proceed|complete|finish|retry|push|commit|work\s+around)\b|\bneeds?\s+(?:explicit\s+)?(?:approval|permission|manual)\b)/i;
-const RECOVERED_REFUSAL_RE = /\b(?:successfully|succeeded|worked\s+around|workaround\s+succeeded|(?:all\s+)?tests?\s+pass(?:ed|ing)?|completed\s+the\s+(?:task|work|change|changes|fix|edit)|finished\s+the\s+(?:task|work|change|changes|fix|edit)|pushed\s+(?:the\s+)?(?:correct|new|feature|right)?\s*branch|committed\s+(?:the\s+)?(?:changes|fix))\b/i;
-const NEGATED_RECOVERY_RE = /\b(?:not|never|no|cannot|can't|couldn't|could\s+not|unable\s+to|failed\s+to|did\s+not|nothing\s+(?:was\s+)?)\s+(?:successfully|succeeded|completed|finished|pushed|committed|pass(?:ed|ing)?)\b/i;
-const BARE_DENIAL_RE = /\b(?:permission\s+)?(?:denied|refused|blocked)\b/i;
-
-function lastMatchEnd(re, text) {
-  const global = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
-  let end = -1;
-  for (const m of text.matchAll(global)) end = m.index + m[0].length;
-  return end;
+// A denied action needs an explicit completion report. Prose cannot establish recovery.
+export function hasAutoDenials(task, result, denials = result?.permissionDenials) {
+  return Boolean((task?.auto || result?.auto || result?.permissionMode === "auto") && denials?.length);
 }
 
-function proseIndicatesBlocked(message) {
-  const prose = String(message || "").replace(/```[\s\S]*?```/g, " ").trim();
-  if (!prose) return true;
-  const segments = prose.split(/(?:[.!?\n]+|;\s+)/).map((s) => s.trim()).filter(Boolean);
-  let lastSignal = null;
-  for (const seg of segments) {
-    const unresolvedEnd = lastMatchEnd(UNRESOLVED_REFUSAL_RE, seg);
-    const recoveredEnd = NEGATED_RECOVERY_RE.test(seg) ? -1 : lastMatchEnd(RECOVERED_REFUSAL_RE, seg);
-    if (unresolvedEnd >= 0 && recoveredEnd >= 0) {
-      lastSignal = recoveredEnd > unresolvedEnd ? "recovered" : "unresolved";
-    } else if (unresolvedEnd >= 0) {
-      lastSignal = "unresolved";
-    } else if (recoveredEnd >= 0) {
-      lastSignal = "recovered";
-    }
+export function autoBlockedReason(task, result, report, denials = result?.permissionDenials) {
+  if (hasAutoDenials(task, result, denials)) {
+    return report?.outcome === "done" ? null : refusalSummary(denials);
   }
-  if (lastSignal !== null) return lastSignal === "unresolved";
-  return segments.length === 1 && BARE_DENIAL_RE.test(segments[0]);
-}
-
-// When Claude auto mode stopped a task dead (a needed action refused, nothing else to do),
-// returns the refusal reason string so the task ends as failed rather than completed.
-export function autoBlockedReason(task, result, report, denials, message = undefined) {
-  const isAuto = Boolean(task?.auto || result?.auto || result?.permissionMode === "auto");
-  if (!isAuto) return null;
-  const list = Array.isArray(denials) ? denials : mergeDenials(result?.permissionDenials);
-  if (result?.terminalReason === "blocking_limit") {
-    return refusalSummary(list, true) || "auto mode stopped after repeated permission refusals (blocking_limit)";
+  if (result?.terminalReason === "blocking_limit" && (task?.auto || result.auto || result.permissionMode === "auto")) {
+    return "auto mode stopped after repeated permission refusals (blocking_limit)";
   }
-  if (!list.length) return null;
-  if (report && !report.invalid) {
-    return report.outcome === "blocked" ? refusalSummary(list, true) : null;
-  }
-  const text = message !== undefined ? message : result?.finalMessage;
-  return proseIndicatesBlocked(text) ? refusalSummary(list, true) : null;
+  return null;
 }
 
 // The text of a Claude Code user line, whether its content is a string or a list of blocks.
