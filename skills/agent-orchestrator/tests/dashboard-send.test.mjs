@@ -285,7 +285,7 @@ test('the board lists every message waiting for a task, who sent it, and when th
     [theirs.id, 'orchestrator', 'the launching session', 'From the session.'],
     [fromTask.id, 'orchestrator', 'task other-run/lead', 'From a task.'],
   ]);
-  assert.deepEqual(row.inbox.delivery, { how: 'inbox', text: 'The orch-inbox hook is not registered, so it reads them the next time it runs `inbox`, at its next gate run.' });
+  assert.deepEqual(row.inbox.delivery, { how: 'inbox', text: 'The orch-inbox hook is not registered, so it reads them only if it runs `inbox` on its own (not guaranteed).' });
   assert.equal(row.attention, null);
   assert.equal(JSON.parse(fs.readFileSync(path.join(run.dir, 'tasks', 'steer', 'task.json'), 'utf8')).attempt, 1);
   f.release(task);

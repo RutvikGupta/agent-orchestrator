@@ -70,6 +70,15 @@ export function holdAfterMs(value = process.env.AGENT_ORCH_HOLD_AFTER) {
   const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec(raw);
   return m ? Number(m[1]) * { ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2] || "s"] : HOLD_AFTER_MS;
 }
+export const UNREAD_AFTER_MS = 5 * 60000; // a running task with an unread message older than this is flagged
+// How long a message to a running task may sit unread before `status` marks it and `wait` exits 5:
+// AGENT_ORCH_UNREAD_MINUTES (minutes, e.g. 5 or 0.5; 0 turns it off), default 5.
+export function unreadAfterMs(value = process.env.AGENT_ORCH_UNREAD_MINUTES) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return UNREAD_AFTER_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n * 60000 : UNREAD_AFTER_MS;
+}
 // A session or sub-agent (Claude or Codex) whose transcript is silent this long, longer than a
 // tool call normally blocks, with its turn still open was cut off: its process was killed.
 export const TURN_SILENT_MS = 30 * 60000;

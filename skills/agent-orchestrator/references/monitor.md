@@ -73,6 +73,11 @@ untouched.
     options and recommendation: `$ORCH questions <run> <task-id>` (`references/messages.md`).
   - A finished task that has waited `AGENT_ORCH_REVIEW_REMIND` (default 10m) with no `accept`,
     `verdict` or `close` also wakes it, once per interval per task, and `wait` prints the commands.
+  - A running task with a message unread for more than `AGENT_ORCH_UNREAD_MINUTES` (default `5`;
+    `0` turns it off; excludes the latest macOS sleep window when detected) wakes `wait` once per
+    message (exit 5), with a line telling you to stop the task and resume it with the message as a
+    delta brief. A read-only sandbox without an active hook cannot record a receipt, so
+    `status` shows unconfirmed delivery and the message does not wake `wait`.
   - Other attention that was there when `wait` started is listed, but does not wake it.
   - **Items passed up to you.** When one of your tasks is not running (it was stopped, or it
     ended), an item of a task it started is yours: it would have gone to that task. `wait` lists it
@@ -269,7 +274,9 @@ timeout and a usage limit are never retried.
 ## What `status` shows
 
 `status` reads each session's event stream. Tokens add up across attempts, and a `~` marks partial
-counts. No cost is shown, because Codex reports none. `quiet 6m · ...` means no events for 6m.
+counts. No cost is shown, because Codex reports none. `quiet 6m · ...` means no events for 6m;
+`unread msg 6m00s · ...` (or `unread 2 msgs ...`) marks a running task with a message unread past
+`AGENT_ORCH_UNREAD_MINUTES` (default `5`).
 
 In a run with a plan, `status` also shows:
 

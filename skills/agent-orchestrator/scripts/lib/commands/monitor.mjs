@@ -5,12 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { NOTES_FILE, markNotesRead, noteMainWait, noteText, reviewRemindMs, unreadNotes } from "../addressee.mjs";
 import { callerTask, runById } from "../finish-notice.mjs";
-import { agoText, shortText, table } from "../format.mjs";
+import { agoText, formatElapsed, shortText, table } from "../format.mjs";
 import { INBOX_FILE, QUESTIONS_FILE, agentQuestion, inboxWake } from "../inbox.mjs";
 import { acceptedNow, lifecycleHints, phaseMap } from "../lifecycle.mjs";
 import { TASK_TYPES, manualMerge, planProgress, readPlan, waitsOnText } from "../plan.mjs";
 import { reviveParked } from "../park.mjs";
-import { heldHint, reportHints } from "../report.mjs";
+import { heldHint, reportHints, resumeCommand } from "../report.mjs";
 import { retryTask } from "../retry.mjs";
 import { taskAttention } from "../escalate.mjs";
 import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, nodeBin } from "../config.mjs";
@@ -206,6 +206,19 @@ function claimHoldNotice(runDir, taskId, attempt) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${JSON.stringify({ attempt, at: new Date().toISOString() })}\n`, { flag: "wx" });
+    return true;
+  } catch (error) {
+    if (error?.code === "EEXIST") return false;
+    throw error;
+  }
+}
+// An overdue unread message wakes `wait` once per message id, claimed atomically like hold notices.
+function claimUnreadNotice(runDir, taskId, messageId) {
+  const safe = String(messageId).replace(/[^A-Za-z0-9._-]/g, "_");
+  const file = path.join(runDir, "tasks", taskId, `unread-notice-${safe}.json`);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ message: messageId, at: new Date().toISOString() })}\n`, { flag: "wx" });
     return true;
   } catch (error) {
     if (error?.code === "EEXIST") return false;
@@ -440,11 +453,21 @@ export async function cmdWait(args, resumed = null) {
       return question ? [{ ...t, sessionQuestion: question }] : [];
     }) : [];
     const askedBelow = runningBelow.filter(({ t }) => t.sessionQuestion);
+    const claimedUnread = [];
+    if (may) {
+      for (const { run: r, t } of live) {
+        if (!t.unreadWaiting?.messages?.length) continue;
+        if (caller && caller.run === r.id && caller.task === t.id) continue;
+        for (const m of t.unreadWaiting.messages) {
+          if (claimUnreadNotice(r.dir, t.id, m.id)) claimedUnread.push({ run: r, t, message: m });
+        }
+      }
+    }
     const reportAttention = reports.filter(({ t }) => needsAnswer(t)).map(({ run: r, t }) => ({
       task: t.id, attempt: t.attempt, kind: "reported", label: "reported", reason: t.decisions?.[0] || `outcome: ${t.report.outcome || "unknown"}`,
       ...(r.id !== run.id ? { run: r.id } : {}),
     }));
-    const wakes = newAttention || reportAttention.length > 0 || due.length > 0 || asked.length > 0 || askedBelow.length > 0;
+    const wakes = newAttention || reportAttention.length > 0 || due.length > 0 || asked.length > 0 || askedBelow.length > 0 || claimedUnread.length > 0;
     if (wakes || done || message || noteWake || sessionWake || Date.now() >= deadline) {
       // A named task (`rename`) shows its name in place of its id; commands take either.
       const label = (id) => shownName(tasks.find((t) => t.id === id)) || id;
@@ -479,9 +502,13 @@ export async function cmdWait(args, resumed = null) {
       const openLine = (r, t, name) => `\n${name} asked you, ${agoText(Date.now() - Date.parse(t.sessionQuestion.time))} ago, and keeps working: "${shortText(t.sessionQuestion.text, 300)}"${t.sessionQuestion.open > 1 ? ` (+${t.sessionQuestion.open - 1} more)` : ""}. Answer it now with \`node ${CLI_PATH} send ${r.id} ${shownName(t)} "<answer>"\`: wait exits 5 until you do.\n  Read ${t.sessionQuestion.open > 1 ? "them" : "it"} in full, with the options and the recommendation: \`node ${CLI_PATH} questions ${r.id} ${shownName(t)}\``;
       const open = [...asked.map((t) => openLine(run, t, shownName(t))), ...askedBelow.map(({ run: r, t }) => openLine(r, t, `${r.id}/${shownName(t)}`))].join("");
       const askedNames = [...asked.map(shownName), ...askedBelow.map(({ run: r, t }) => `${r.id}/${shownName(t)}`)];
+      const unreadLine = (r, t, name, m) =>
+        `\n${name} has not read message ${m.id} after ${formatElapsed(m.ms)}: "${shortText(m.text, 300)}". Stop it (\`node ${CLI_PATH} stop ${r.id} ${shownName(t)}\`) and resume it with the message as a delta brief (\`${resumeCommand(r, t)}\`).`;
+      const unreadNoticeText = claimedUnread.map(({ run: r, t, message: m }) => unreadLine(r, t, r.id === run.id ? shownName(t) : `${r.id}/${shownName(t)}`, m)).join("");
+      const unreadWaitNames = [...new Set(claimedUnread.map(({ run: r, t }) => (r.id === run.id ? shownName(t) : `${r.id}/${shownName(t)}`)))];
       const exitCode = wakes ? 5 : done && (!sessionWake || finishedNow.length || reports.length) ? 0 : message || noteWake || sessionWake ? 6 : 3;
       const deliverSession = exitCode === 6 && sessionMessages.length > 0;
-      const tail = newAttention || reportAttention.length ? "\n(a task needs attention)" : due.length ? reminded : askedNames.length ? `\n(${askedNames.join(", ")} ${askedNames.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || deliverSession ? "" : "\n(still running: wait timed out)";
+      const tail = newAttention || reportAttention.length ? "\n(a task needs attention)" : due.length ? reminded : askedNames.length ? `\n(${askedNames.join(", ")} ${askedNames.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : unreadWaitNames.length ? `\n(${unreadWaitNames.join(", ")} ${unreadWaitNames.length > 1 ? "have" : "has"} unread messages waiting)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || deliverSession ? "" : "\n(still running: wait timed out)";
       const noted = notes.length ? `\n${notes.map(noteText).join("\n")}\n(${notes.length > 1 ? "notes" : "a note"} from your tasks, sent with \`tell\`: no answer needed)` : "";
       const answeredText = deliverSession ? `\n${sessionMessages.map(sessionMessageText).join("\n")}` : "";
       emit(args, {
@@ -491,8 +518,9 @@ export async function cmdWait(args, resumed = null) {
         ...(notes.length ? { notes } : {}),
         ...(deliverSession ? { inboxAnswers: sessionMessages } : {}),
         ...(askedNames.length ? { questions: [...asked.map((t) => ({ task: t.id, ...t.sessionQuestion })), ...askedBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, ...t.sessionQuestion }))] } : {}),
+        ...(claimedUnread.length ? { unreadMessages: claimedUnread.map(({ run: r, t, message: m }) => ({ ...(r.id !== run.id ? { run: r.id } : {}), task: t.id, id: m.id, time: m.time, waitedMs: m.ms, text: m.text })) } : {}),
         ...(unreadBelow.length ? { unreadBelow: unreadBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, state: t.state })) } : {}),
-      }, `${statusText(run, tasks, notices)}${hint}${open}${reportText}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${noted}`);
+      }, `${statusText(run, tasks, notices)}${hint}${open}${unreadNoticeText}${reportText}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${noted}`);
       if (message) {
         if (wakes || done) writeJson(wake.pendingPath, { id: message.id });
         else fs.rmSync(wake.pendingPath, { force: true });

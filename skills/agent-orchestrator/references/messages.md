@@ -79,10 +79,22 @@ found:
 $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
 ```
 
-- A Claude agent gets the message as context after its next tool call, through the user's
-  `PostToolUse` hook. A Gemini agent gets it before its next model call when the workspace registers
-  `orch-inbox.mjs PreInvocation` (`integrations/agy/hooks.example.json`). Otherwise a Codex or
-  Gemini agent reads it with `$ORCH inbox <run> <task-id> --ack` at each gate, as its brief tells it.
+- A Claude agent gets the message as context after its next tool call, through the `PostToolUse`
+  hook in its relay's per-run `--settings` (`profile.json`, or `~/.claude/settings.json`). A Gemini
+  agent gets it as a system message before its next model call, through the `PreInvocation` hook
+  that its relay passes via `--add-dir` (or workspace `.agents/hooks.json` /
+  `~/.gemini/config/hooks.json`). A Codex agent gets it after its next tool call (`Bash` or
+  `apply_patch`) when `orch-inbox.mjs` is registered in `~/.codex/hooks.json`, enabled with a
+  matching `trusted_hash` in `~/.codex/config.toml`, and neither `--ignore-user-config` nor
+  `--clean-env` disables it. With `--clean-env`, keep `AGENT_ORCH_RUN`, `AGENT_ORCH_TASK` and
+  whichever variable sets the state directory (`AGENT_ORCH_HOME` or, if unset, `XDG_STATE_HOME`).
+  Under `--sandbox`, per-run hook config (`profile.json` and `.agy-hooks/`) sits
+  outside the writable area; without `--sandbox`, file-tool and shell deny rules are best effort
+  because an unsandboxed task can always write through its shell. Without an active hook, delivery
+  is not guaranteed: the agent reads it only if it runs `$ORCH inbox <run> <task-id> --ack` on its
+  own (or `$ORCH inbox <run> <task-id>` for read-only Codex). A message counts as read only
+  when the hook or `inbox` records a receipt. If a read-only sandbox has no active hook, `send`
+  and `status` show “delivery unconfirmed (this task cannot acknowledge)”.
 - Briefs tell agents to wait at most a few minutes with `$ORCH nap` or `wait` (both wake as soon as
   a message arrives; `nap` enforces `AGENT_ORCH_NAP_BUDGET`, default `10m`, inside tasks) and to
   park longer waits with `$ORCH park-until` and `PARKED:` (`references/monitor.md`, "Parked tasks").
@@ -94,7 +106,8 @@ $ORCH send <run> <task-id> "<message>" [--steer]    # or --file FILE
   in parallel: the running agent reads messages only between steps, so everything queued on it
   waits behind its current work while other slots sit free. This holds even when the new work is on
   the branch that agent is writing (`references/plan.md`, "New work that arrives mid-run"). When
-  `send` finds earlier messages still unread, it prints a note with the count.
+  `send` finds earlier messages still unread, it prints a note with the count and how long each one
+  has waited.
 
 ### The interrupt
 
@@ -171,11 +184,12 @@ Codex agent that is not in a shell command resumes its thread the same way.
 
 `$ORCH inbox <run> <task-id>` (without `--ack` or `--all`), run by anyone but the agent itself,
 prints one line above the unread
-messages that says when the agent will read them: after its next tool call; when its current shell
-command ends; not until its background work ends (idle); when its watcher wakes it (parked);
-or at its next `inbox` (Codex and Gemini without the `PreInvocation` hook). Where an interrupt would deliver them now, a second line gives the
-command. The dashboard shows the same line above its message box. In `status --json`, a task row's
-`inbox.delivery` holds it as `{ how, text, steer }`.
+messages that says when the agent will read them: after its next tool call (Claude, or Codex with a
+trusted `PostToolUse` hook); before its next model call (Gemini with its `PreInvocation` hook); when
+its current shell command ends; not until its background work ends (idle); when its watcher wakes it
+(parked); or only if it runs `inbox` on its own when no hook is active. Where an interrupt would
+deliver them now, a second line gives the command. The dashboard shows the same line above its
+message box. In `status --json`, a task row's `inbox.delivery` holds it as `{ how, text, steer }`.
 
 ## Reaching another session
 
