@@ -21,6 +21,8 @@ symlinks into this checkout (`~/agent-orchestrator`), so a change here reaches e
 
 ## Rules
 
+- Pull requests run CI with public secret markers and the quick test lane.
+  Direct pushes to `main` still require the local checks below.
 - **Commit and push every change.** Commit coherent units of work on `main`, or on a branch merged
   into `main` with `--no-ff`, and push `main` to `origin` right after each commit or merge. Do not
   leave a change uncommitted or unpushed at the end of a task. Never force-push.
