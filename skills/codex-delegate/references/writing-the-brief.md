@@ -9,50 +9,26 @@ most common failure is a brief that assumes context Codex doesn't have.
 
 ## The shape that works
 
-Codex responds best to compact, block-structured prompts with XML tags rather
-than long prose. State the task, what "done" looks like, how to behave by default, and the few
-constraints that actually matter. Add a block only when the task needs it — don't ship empty ceremony.
+Use compact Markdown headings (or optional XML tags) covering only what the task needs — omit empty
+sections rather than adding ceremony:
 
-```xml
-<task>
-One or two sentences: the concrete job and where it lives. Then the specifics — current state, what to
-change, and explicitly what to leave untouched. The "leave untouched" list is what keeps Codex from
-wandering into unrelated refactors.
-</task>
+- **Task:** concrete job, where it lives, current vs. desired behavior, and explicitly what to leave
+  untouched so Codex does not wander into unrelated refactors.
+- **Verification:** exact test, lint, and build commands to run and make green, plus confirming `git
+  status` holds only intended changes.
+- **Scope and commit boundary:** keep changes scoped to the task; do not run `git add` or `git
+  commit` (Codex cannot reliably write `.git`, and the orchestrator commits after reviewing); leave
+  work uncommitted in the working tree.
+- **Web briefs (when searching/scraping):** try configured Firecrawl MCP search or scrape first and
+  fall back to built-in web tools if missing or unsuccessful (reporting the tool used; other
+  Firecrawl tools require an explicit request by name), because Firecrawl handles JS-rendered pages
+  cleanly while falling back avoids stalling on quota or auth errors.
+- **Report contract:** what changed and why, files touched, gate outcomes with counts, and anything
+  left open or needing a decision.
 
-<verification_loop>
-Run these before finishing and fix anything they surface, don't just report it:
-  <the project's real test command>
-  <the project's real lint/format command>
-  <the project's real build/typecheck command>
-Confirm the working tree shows only the intended changes afterward.
-</verification_loop>
-
-<action_safety>
-Keep changes scoped to the task. No unrelated refactors, renames, or cleanup unless required for
-correctness. Do NOT run git add or git commit — you cannot reliably write .git, and the orchestrator
-commits after reviewing. Leave the work uncommitted in the working tree.
-</action_safety>
-
-<structured_output_contract>
-End with a report in this exact shape:
-  1. What changed and why
-  2. Files touched
-  3. Gate outcomes (paste the test/lint counts)
-  4. Anything you deviated on, left open, or want a decision on
-</structured_output_contract>
-```
-
-That four-block skeleton covers most implementation tasks. Reach for the extra blocks when the task
-profile calls for them:
-
-- **Debugging / open-ended fixes** — add `<completeness_contract>` (resolve fully, don't stop at the
-  first plausible fix) and `<missing_context_gating>` (don't guess missing repo facts; find them or
-  state what's unknown).
-- **Review / diagnosis (read-only)** — add `<grounding_rules>` (ground every claim in evidence; label
-  inferences) and run with `--read-only` so Codex can't edit.
-- **Research / recommendations** — add `<research_mode>` (separate observed facts, inferences, open
-  questions).
+Add focused instructions only when needed: full root-cause fix and no guessing for debugging;
+evidence-backed claims and `--read-only` for diagnosis/review; separating observed facts, inferences,
+and open questions for research.
 
 ## Discover the real gates — don't hardcode
 
@@ -77,48 +53,42 @@ run → one commit keeps review and rollback clean, and lets a later task assume
 
 ## Premises freeze at dispatch
 
-The implementer starts from the brief's facts and there is no steering channel mid-run. Audit the
-fact block before sending — ownership, target branch, constraints, anything a judgment call rests
-on. If a premise turns out wrong while the run is live, stop the run and re-dispatch a corrected
-brief rather than discounting the output afterward; for a write-capable run, inspect the working
-tree and reconcile any partial or premise-contaminated edits — keep or revert them — before the
-re-dispatch.
+When running `relay.mjs` standalone, the implementer starts from the brief's facts with no steering
+channel mid-run. Audit the fact block before sending — ownership, target branch, constraints,
+anything a judgment call rests on. If a premise turns out wrong while the run is live, stop the run
+and re-dispatch a corrected brief rather than discounting the output afterward; for a write-capable
+run, inspect the working tree and reconcile any partial or premise-contaminated edits — keep or
+revert them — before the re-dispatch.
 
 ## Expect environment preamble in the reply
 
 Codex's final message may carry environment noise on top of your requested report — a banner injected
 by the repo's `AGENTS.md`, extra text from an MCP tool or extension you've configured, and similar
-local additions. That comes from your own Codex setup, not a relay defect. The
-`<structured_output_contract>` is your defense: ask for a clearly delimited report section so you can
-find the real output regardless of what wraps it.
+local additions. That comes from your own Codex setup, not a relay defect. Asking for a clearly
+delimited report section lets you find the real output regardless of what wraps it.
 
 ## A worked example
 
-```xml
-<task>
-In the payments service at services/billing/, the refund path double-charges when a refund is retried
-after a network timeout (the idempotency key isn't checked before re-submitting). Make the refund
-submission idempotent: check for an existing refund by idempotency key before creating a new one.
-Touch only services/billing/refund.py and its tests. Leave the charge path, the API routes, and the
-data models untouched.
-</task>
+```markdown
+## Task
+In services/billing/, the refund path double-charges when retried after a network timeout because
+the idempotency key is not checked before re-submitting. Check for an existing refund by idempotency
+key before creating a new one. Touch only services/billing/refund.py and its tests; leave the charge
+path, API routes, and data models untouched.
 
-<verification_loop>
-Run and make green before finishing:
-  pytest tests/billing/ -q
-  ruff check services/billing/
-Confirm git status shows only refund.py and its test file changed.
-</verification_loop>
+## Verification
+Run and make green:
+- `pytest tests/billing/ -q`
+- `ruff check services/billing/`
+Confirm `git status` shows only refund.py and its test file changed.
 
-<action_safety>
-Scope strictly to the refund idempotency fix. No unrelated refactors. Do NOT git add or commit; leave
+## Scope
+Scope to the refund idempotency fix with no unrelated refactors. Do not git add or commit; leave
 changes in the working tree for review.
-</action_safety>
 
-<structured_output_contract>
-Report: (1) the root cause and your fix, (2) files touched, (3) pytest + ruff outcomes with counts,
-(4) anything you left open or want decided.
-</structured_output_contract>
+## Report
+State: (1) root cause and fix, (2) files touched, (3) pytest and ruff outcomes with counts,
+(4) anything left open or needing a decision.
 ```
 
 Send this with `relay.mjs` (see [dispatch-and-poll.md](dispatch-and-poll.md)); review the result and

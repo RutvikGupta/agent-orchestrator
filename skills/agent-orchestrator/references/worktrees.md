@@ -4,10 +4,10 @@ Read this before you start a write task by hand, when a gate fails in a worktree
 folder is gone, when a worktree is refused for lack of disk space, and before you run `gc` or
 `cleanup`.
 
-**Remove every worktree you make by hand as soon as you are done with it**
+Remove every worktree you make by hand as soon as you are done with it
 (`git -C <repo> worktree remove <path>`), for example one made for a review. Each one can take
-hundreds of megabytes, and nothing collects it for you: the orchestrator collects only the
-worktrees under a run's folder. A disk filled with forgotten worktrees can crash the machine.
+hundreds of megabytes, and nothing collects it for you (the orchestrator collects only worktrees
+under a run's folder), so forgotten worktrees can fill the disk and crash the machine.
 
 ## Who gets a worktree
 
@@ -120,14 +120,10 @@ with the reason:
   made elsewhere with `worktree --path`, or reached through a link that leads out of the run
   folder, is kept with the reason "worktree is outside the run folder". `close`, `integrate` and
   `cleanup` still collect such a folder.
-- The folder is still the one that was checked. Just before removal, the path must lead to the
-  same real path, device and inode as at the first check, and removal names that real path. A
-  folder moved or swapped for a link meanwhile is kept, with "worktree folder changed while it
-  was being collected".
-
-A `git` check that runs longer than 30 seconds counts as failed, which keeps the worktree.
-Measuring the folder with `du` is not a safety check: when it fails or takes longer than 30
-seconds, the size is reported as unknown and the worktree is removed all the same.
+- Removal re-verifies the worktree's real path, device, and inode just before deleting so a moved or
+  symlink-swapped folder is skipped (`worktree folder changed while it was being collected`). A
+  `git` safety check timing out past 30s keeps the worktree, while size-measurement (`du`) failures
+  do not block removal.
 
 Before it removes a worktree, it runs the recipe's `teardown` there. A failed `teardown` is
 reported and does not keep the worktree. A `teardown` that leaves tracked changes does.
@@ -142,25 +138,11 @@ $ORCH gc [--dry-run] [--older-than DUR] [--auto] [--json]
   terminal, any run; in a session or a delegated agent, the runs it launched and their nested
   runs; with no identity, none.
 - It also collects, for any caller with an identity, a run whose launching session has certainly
-  ended. Nobody else is left to collect it. The report says "its session has ended" for such a
-  run. Other commands, such as `cleanup` or `close`, still refuse such a run without `--adopt`.
-  - A session has ended when its recorded process is gone (or that PID now runs something else),
-    and the host reports no other process for its session id: Claude Code's
-    `sessions/<pid>.json` files name no live Claude process for it, and no Codex process holds
-    the session's rollout file open. A session resumed under a new process is therefore alive.
-  - The host's report is read under the host root the run recorded: `new` and `--adopt` save the
-    launcher's Claude configuration folder or `CODEX_HOME` as `hostRoot` in `run.json`. A session
-    started with another `CLAUDE_CONFIG_DIR` or `CODEX_HOME` than the collector's is therefore
-    still found. A run recorded before this uses the collector's own root.
-  - An orch task that launched a nested run has ended when its relay's process is gone. For a
-    nested run, every launcher up its chain must have ended.
-  - When any of this cannot be read, the run is kept, as if alive: `ps` or `lsof` fails, a
-    recorded host root is missing or unreadable, a session file of a live process cannot be read
-    or parsed, a Codex date folder cannot be listed, `lsof` ends with an error (its list may be
-    cut short), a rollout's path does not resolve, no process was recorded, or the parent run is
-    gone.
-  - A run whose session is alive stays that session's to collect. A run launched from a terminal
-    never counts as ended.
+  ended ("its session has ended"; commands like `cleanup` or `close` still require `--adopt`). A
+  session counts as ended only when its recorded process is gone and host state under the run's
+  recorded `hostRoot` shows no resumed process (for nested runs, every launcher up the chain must
+  have ended). If liveness cannot be verified, or the run started from a terminal, it is kept as
+  live (see `scripts/lib/worktree-gc.mjs`).
 - A run is collected only when no task in it runs or is parked and it has had no activity for 24
   hours. `--older-than DUR` changes that (`12h`, `7d`). For any other run `gc` keeps every
   worktree and says why: `ownership refused`, `run has running tasks` or `run is too recent`.
