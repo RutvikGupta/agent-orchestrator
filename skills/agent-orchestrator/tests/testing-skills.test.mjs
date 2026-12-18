@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fixture, writeJson } from './helpers.mjs';
 
-const INSTRUCTION = 'Before you report done, decide which of these skills applies to your change. Read its SKILL.md and use it to test the change with synthetic data or an end-to-end run, within what this environment allows. Report what you ran and the result as a check. Name the skill in `cmd`. If none applies or it cannot run here, mark the check `not-run` and explain why in one line in `note`.';
+const INSTRUCTION = 'Before you report done, decide which of these skills applies to your change. Read its SKILL.md and use it to test the change with synthetic data or an end-to-end run, within what this environment allows. Report what you ran and the result as a check. If none applies or it cannot run here, say why in one line.';
 const OWNS = ['services/ledger/', 'clients/acme/'];
 const GOAL = "Acme's Ledger feed parses REFUND messages.";
 
@@ -134,7 +134,7 @@ test('the section is left out without testing skills, and a long list ends with 
   assert.equal(lines[25], '- Less likely to apply: `mock-26`, `mock-27` (in .claude/skills/ or .agents/skills/)');
 });
 
-test('reviews check that the skill ran, research gets no section, and only applicable briefs ask for the check', async (t) => {
+test('reviews check that the skill ran, research gets no section, and hand-written briefs still ask for the check', async (t) => {
   const f = await fixture(t);
   skills(f);
   const run = await f.newRun('variants');
@@ -151,6 +151,7 @@ test('reviews check that the skill ran, research gets no section, and only appli
 
   const debug = await draft(f, run, 'debug-feed');
   assert.ok(section(debug.text).includes(INSTRUCTION));
+  assert.doesNotMatch(debug.text, /Name the skill in |List the testing-skill/);
   assert.match(section(debug.text), /Use an applicable skill to reproduce the symptom and test any fix/);
 
   for (const [id, extra] of [['research-feed', []]]) {
@@ -161,10 +162,9 @@ test('reviews check that the skill ran, research gets no section, and only appli
     assert.doesNotMatch(out.text, /## Testing skills|\{\{/, id);
   }
 
-  // A brief without testing skills does not ask for a synthetic check.
+  // The repository has testing skills even when a hand-written brief has no section.
   const started = await f.start(run, 'note-check', { flags: ['--unplanned'] }); // the run has a plan, which does not name it
   const sent = fs.readFileSync(path.join(started.outDir, 'orch-brief.md'), 'utf8');
-  assert.match(sent, /- `checks`: one object per check/);
-  assert.doesNotMatch(sent, /List the testing-skill|Name the skill in `cmd`/);
+  assert.match(sent, /- `checks`: one object per check[^\n]*\n {2}- List the testing-skill or synthetic end-to-end check you ran \(name the skill in its `cmd`\), or one marked `not-run` with the reason in its `note`\.\n/);
   await f.finished(run, 'note-check');
 });

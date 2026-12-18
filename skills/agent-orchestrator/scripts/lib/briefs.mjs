@@ -126,7 +126,7 @@ This task runs in \`--no-edit\` mode:
 }
 
 // Only agents that can write orchestrator state can ask and park.
-export function decisionNote(agent, { readOnly = false, noEdit = false, attemptReason, canWriteState = true, focusedTests = false } = {}) {
+export function decisionNote(agent, { readOnly = false, noEdit = false, attemptReason, canWriteState = true, shell = true, focusedTests = false } = {}) {
   const codex = agent === "codex";
   const editing = !readOnly && !noEdit;
   const afterReport = agent === "claude" && !readOnly ? "After your final report, if a background command you left running ends, leave it alone and end your turn at once unless a message from your orchestrator asks otherwise.\n\n" : "";
@@ -172,7 +172,8 @@ End your final message with this fenced JSON block (including when blocked or ha
 - \`outcome\`: \`done\`, \`partial\`, or \`blocked\`, according to whether the requested work is complete.
 - \`changed\`: paths of files you changed, relative to your working directory.
 - \`checks\`: one object per check with its \`cmd\`, \`result\` (\`pass\`, \`fail\`, or \`not-run\`), and a short \`note\` with counts or the reason it did not run; use your actual commands.
-- \`decisions\`: questions beyond this brief, each as {"question":"...","options":["..."],"recommendation":"..."}; use [] when none. A choice you already made is not one: put it in the message. A non-empty list also requires the \`NEEDS DECISION:\` first line above.
+${shell ? `  - List the testing-skill or synthetic end-to-end check you ran (name the skill in its \`cmd\`), or one marked \`not-run\` with the reason in its \`note\`.
+` : ""}- \`decisions\`: questions beyond this brief, each as {"question":"...","options":["..."],"recommendation":"..."}; use [] when none. A choice you already made is not one: put it in the message. A non-empty list also requires the \`NEEDS DECISION:\` first line above.
 - \`unresolved\`: remaining problems or unfinished work as strings; use [] when none.
 `;
 }

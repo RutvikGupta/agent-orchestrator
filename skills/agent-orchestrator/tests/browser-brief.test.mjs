@@ -88,6 +88,7 @@ test('start appends only usable instructions across agents and modes, and no bri
       assert.match(brief, /inbox .*codex-ro`.*exit code 143.*orch\.mjs nap/);
     }
     assert.equal(brief.includes('Run only focused tests'), shell, id);
+    assert.equal(brief.split('List the testing-skill or synthetic end-to-end check').length - 1, shell ? 1 : 0, id);
   }
 
   const cmd = await f.json([

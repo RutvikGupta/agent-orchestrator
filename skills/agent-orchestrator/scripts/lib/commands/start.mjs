@@ -576,7 +576,7 @@ function prepareStart(args, extra = {}) {
       const web = offline || (key === "gemini" && sandbox) ? "\nStay offline. Do not use web tools or remote MCP servers.\n"
         : !shell ? "" : webNote(policy?.firecrawl, key);
       const network = readOnly && key === "codex" && !offline ? "\nThe shell is offline. Use only available hosted tools for web access.\n" : "";
-      const decisions = decisionNote(key, { readOnly, noEdit, attemptReason, canWriteState, focusedTests: shell && !isCoordinator });
+      const decisions = decisionNote(key, { readOnly, noEdit, attemptReason, canWriteState, shell, focusedTests: shell && !isCoordinator });
       const children = canWriteState ? waitingChildrenNote(childrenWaitingOn(run, id)) : "";
       // The inbox note stays last: agents and tests find it at the end of the brief.
       fs.appendFileSync(brief, decisions + network + web + (shell ? browserNote() : "") + costText + children + inboxNote(run, id, key, { readOnly, shell, canWriteState }));

@@ -318,7 +318,7 @@ function testingSection(type, skills) {
   const intro =
     type === "review"
       ? `These are the repository's own skills for testing or verifying a change, most relevant first. The implementer was told to decide which one applies, use it to test the change with synthetic data or an end-to-end run, and report what it ran as a check, or say in one line why none applies or can run here. Check that it did, and that the result supports the change.${required}`
-      : `These are the repository's own skills for testing or verifying a change, most relevant first.${type === "debug" ? " Use an applicable skill to reproduce the symptom and test any fix." : ""} Before you report done, decide which of these skills applies to your change. Read its SKILL.md and use it to test the change with synthetic data or an end-to-end run, within what this environment allows. Report what you ran and the result as a check. Name the skill in \`cmd\`. If none applies or it cannot run here, mark the check \`not-run\` and explain why in one line in \`note\`.${required ? `${required} Use it unless it cannot run here.` : ""}`;
+      : `These are the repository's own skills for testing or verifying a change, most relevant first.${type === "debug" ? " Use an applicable skill to reproduce the symptom and test any fix." : ""} Before you report done, decide which of these skills applies to your change. Read its SKILL.md and use it to test the change with synthetic data or an end-to-end run, within what this environment allows. Report what you ran and the result as a check. If none applies or it cannot run here, say why in one line.${required ? `${required} Use it unless it cannot run here.` : ""}`;
   return `## Testing skills\n\n${intro}\n\n${lines.join("\n")}`;
 }
 
