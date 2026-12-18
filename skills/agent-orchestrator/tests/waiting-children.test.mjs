@@ -24,11 +24,21 @@ test("a new attempt's brief lists the tasks it started that still wait on its re
   await f.command(['accept', child.id, 'accepted', '--note', 'read it'], { env: as(parent, 'lead') });
   await f.command(['close', child.id, 'closed'], { env: as(parent, 'lead') });
 
-  const again = await f.start(parent, 'lead', { flags: ['--read-only'] });
+  // A restricted attempt must still see missed notices, even if it cannot act on them.
+  for (const agent of ['claude', 'codex']) {
+    const restricted = await f.start(parent, 'lead', { agent, flags: ['--read-only'] });
+    const notice = fs.readFileSync(path.join(restricted.outDir, 'orch-brief.md'), 'utf8');
+    assert.ok(notice.includes('`unseen` in run `' + child.id + '` (completed, awaiting your review)'));
+    assert.doesNotMatch(notice, /orch\.mjs result|`accept`|`close`|`accepted`|`closed`/);
+    await f.finished(parent, 'lead');
+  }
+
+  const again = await f.start(parent, 'lead');
   const brief = fs.readFileSync(path.join(again.outDir, 'orch-brief.md'), 'utf8');
   const section = brief.slice(brief.indexOf('## Tasks you started that wait on you'));
   assert.ok(brief.includes('## Tasks you started that wait on you'), 'the brief does not list the waiting tasks');
   assert.match(section, new RegExp(`- \`unseen\` in run \`${child.id}\` \\(completed, awaiting your review\\): \`node .*orch\\.mjs result ${child.id} unseen\``));
+  assert.match(section, /Read each result, then `accept` it .*resume it, or `close`/);
   assert.doesNotMatch(section, /`accepted`|`closed`/);
   await f.finished(parent, 'lead');
 
