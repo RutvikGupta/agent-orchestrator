@@ -20,7 +20,7 @@ import { CACHE_PATH, CLI_PATH, TASK_ID } from "../config.mjs";
 import { attemptReasonOf, reviewRoundsOf, reviewsPath, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { recipeFor } from "../lessons.mjs";
 import { callerIdentity, guard, mayAct, ownershipOf, recordChange, runNamed } from "../ownership.mjs";
-import { COMMAND_AGENT, POLICY_AGENTS, loadPolicy, peerAgent, tierOrder } from "../policy.mjs";
+import { COMMAND_AGENT, POLICY_AGENTS, readPolicy, peerAgent, tierOrder } from "../policy.mjs";
 import { describe, listRuns, loadRun, loadTask, relayAlive, taskDir, validTask } from "../runs.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { sinceDuration, taskStats } from "../stats.mjs";
@@ -125,7 +125,7 @@ export function cmdReview(args) {
 
   const file = path.join(run.dir, "reviews", `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change: reviewChange, focus, root: reviewChange.cwd || run.repo, full, noEdit, rules, risks, q }));
+  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change: reviewChange, focus, root: reviewChange.cwd || run.repo, full, noEdit, rules, risks, q, validate }));
 
   // Keep the same delta for the validator even if the checkout moves.
   if (validate) fs.writeFileSync(path.join(run.dir, "reviews", `${name}.diff`), change.text);
@@ -688,20 +688,25 @@ function riskyPaths(files, owners = "", patterns) {
   for (const line of owners.split("\n")) {
     const [pattern, ...names] = line.split("#")[0].trim().split(/\s+/);
     if (!pattern || pattern.startsWith("!") || pattern.includes("[")) continue;
-    rules.push({ match: pathRule(pattern), owners: names });
+    // A default owner is not a risk signal. Keep it for paths flagged by the recipe.
+    const fallback = /^\/?(?:\*\*\/)*\*+$/.test(pattern);
+    rules.push({ match: pathRule(pattern), owners: names, fallback });
   }
   const recipe = Array.isArray(patterns) ? patterns.filter((p) => typeof p === "string" && p.trim()).map(pathRule) : [];
   const risks = [];
   for (const file of new Set(files.flatMap((f) => f.from ? [f.from, f.path] : [f.path]))) {
-    const names = rules.findLast((r) => r.match.test(file))?.owners || [];
-    if (names.length || recipe.some((rule) => rule.test(file))) risks.push({ path: file, owners: names });
+    const specific = rules.findLast((r) => !r.fallback && r.match.test(file));
+    if (specific?.owners.length || recipe.some((pattern) => pattern.test(file))) {
+      const owner = rules.findLast((r) => r.match.test(file));
+      risks.push({ path: file, owners: owner?.owners || [] });
+    }
   }
   return risks;
 }
 
 const riskLine = (risk) => `Risky path ${code(risk.path)} (${risk.owners.join(", ") || "recipe"})`;
 
-function reviewBrief({ run, author, row, agent, change, focus, root, full, noEdit, rules, risks, q }) {
+function reviewBrief({ run, author, row, agent, change, focus, root, full, noEdit, rules, risks, q, validate }) {
   const id = author.id;
   const s = [];
   s.push("You are a delegated reviewer working in this directory. Do not modify any file, commit, push, open pull requests, or start other agents. Report your findings in your final message.");
@@ -799,6 +804,7 @@ Report at most 5 defects, only ones that break behavior (a wrong result with a c
 Say plainly when you found none. Put everything else worth flagging in one list of at most 5 one-line notes under a \`## For the human reviewer\` heading, and do not expand on them. Then list the commands you ran, and what you could not check.
 
 List each defect (not the notes for the human reviewer) in one line under \`unresolved\` in the \`orch-result\` block, and leave \`changed\` empty. Just before that block, put your verdict on a line of its own: \`VERDICT: changes\` when you report at least one defect, or \`VERDICT: clean\` when you report none.`);
+  if (validate) s.push("Use a separate ## Finding N heading for each defect in unresolved order. Include the file, line and suggested fix in each unresolved entry so it can be acted on independently.");
   if (q.changed) s.push("(In the quoted text above, a zero-width space follows the `<` of each `<fill in:`, so that it is not read as a part of this brief left to fill in.)");
   return `${s.join("\n\n")}\n`;
 }
@@ -890,14 +896,21 @@ function reviewerVerdict(reviewer) {
   return verdict ? { verdict, message: result.finalMessage } : null;
 }
 
-// Use pick's review policy, excluding both participants before ranking candidates.
+// Prefer a third provider. A new task without --session is independent even on a two-provider setup.
 function validatorFor(author, reviewer) {
-  const policy = loadPolicy();
-  const eligible = POLICY_AGENTS.filter((a) => a !== author.agent && a !== reviewer.agent && policy[a]?.tiers?.standard);
-  const readiness = agentReadiness(eligible, { env: effectiveAgentEnv() });
-  for (const agent of [author.agent, reviewer.agent]) readiness[agent] = { ok: false, reason: "already participated" };
+  const policy = readPolicy();
+  const standard = POLICY_AGENTS.filter((a) => policy[a]?.tiers?.standard);
+  const peers = standard.filter((a) => a !== author.agent && a !== reviewer.agent);
+  const env = effectiveAgentEnv();
+  const readiness = agentReadiness(peers, { env });
+  const participants = standard.filter((a) => !peers.includes(a));
+  if (peers.some((a) => readiness[a].ok)) {
+    for (const a of participants) readiness[a] = { ok: false, reason: "already participated" };
+  } else {
+    Object.assign(readiness, agentReadiness(participants, { env }));
+  }
   const cutoff = Date.now() - sinceDuration();
-  const stats = eligible.length > 1
+  const stats = standard.filter((a) => readiness[a].ok).length > 1
     ? taskStats(listRuns().filter((r) => Date.parse(r.createdAt) >= cutoff), { policy, currentTierOnly: true }) : {};
   const choice = chooseAgent({ type: "review", tier: "standard", policy, readiness, ...stats });
   if (!choice.ok) throw new Error(choice.error);
@@ -907,10 +920,16 @@ function validatorFor(author, reviewer) {
 function startValidation(run, reviewer, id, findings, message) {
   const author = loadTask(run, reviewer.reviews.task);
   if (author.attempt !== reviewer.reviews.attempt) throw new Error("the author has moved to another attempt");
+  const { agent, tier, why } = validatorFor(author, reviewer);
   const folder = path.join(run.dir, "reviews");
   const file = path.join(folder, `${id}.md`);
   // Two commands can discover the same verdict before either start has saved task.json.
   const lock = file + ".lock";
+  // A command may exit without running finally. Only reclaim an abandoned launch.
+  const prior = fs.statSync(lock, { throwIfNoEntry: false });
+  if (prior && Date.now() - prior.mtimeMs > 60_000 && !loadTask(run, id)) {
+    fs.rmSync(lock, { force: true });
+  }
   try {
     fs.writeFileSync(lock, "", { flag: "wx" });
   } catch (error) {
@@ -919,7 +938,6 @@ function startValidation(run, reviewer, id, findings, message) {
   }
   try {
     if (loadTask(run, id)) return;
-    const { agent, tier, why } = validatorFor(author, reviewer);
     const snapshot = path.join(folder, `${reviewer.id}.diff`);
     const diff = fs.readFileSync(snapshot, "utf8");
     const fence = fenceFor(diff);
@@ -963,10 +981,8 @@ function checkedReview(run, reviewer, message) {
       if (item != null && String(item).trim()) findings.push(typeof item === "string" ? item : JSON.stringify(item));
     }
   }
-  if (!findings.length) {
-    if (verdict === "changes") throw new Error("no structured findings to validate; resume the reviewer with one unresolved entry per finding");
-    return { verdict, unresolved, other, message };
-  }
+  // Prose-only reviews have no numbered entries to check. Keep their original rework path.
+  if (!findings.length) return { verdict, unresolved, other, message };
   const recorded = reviewRoundsOf(run, reviewer.reviews.task).findLast((r) =>
     r.reviewer === reviewer.id && r.validation?.reviewerAttempt === reviewer.attempt);
   if (recorded) return validatedFindings(recorded.validation);
@@ -978,8 +994,7 @@ function checkedReview(run, reviewer, message) {
     startValidation(run, reviewer, id, findings, message);
     throw new Error(`validation pending; wait for ${id}`);
   }
-  if (task.validates?.reviewer !== reviewer.id || task.validates.attempt !== reviewer.attempt ||
-      task.agent === reviewer.agent || task.agent === loadTask(run, reviewer.reviews.task).agent) {
+  if (task.validates?.reviewer !== reviewer.id || task.validates.attempt !== reviewer.attempt || !task.readOnly) {
     throw new Error(`${id} is not an independent validator of this review`);
   }
   const result = readJson(path.join(task.outDir, "result.json"));
@@ -992,9 +1007,13 @@ function checkedReview(run, reviewer, message) {
     throw new Error(`${id} failed or returned incomplete validation; resume it with evidence for each finding`);
   }
   const validation = { validator: id, reviewerAttempt: reviewer.attempt, confirmed: [], notConfirmed: [] };
+  // Never forward the entire report when only some findings were confirmed.
+  const prose = findingsProse(message);
+  const sections = sectionsOf(prose, /^Finding +\d+\b/i);
   checks.forEach((check, i) => {
     const group = check.status === "confirmed" ? validation.confirmed : validation.notConfirmed;
-    group.push({ finding: findings[i], evidence: check.evidence });
+    const detail = sections.find((section) => Number(section.match(/\d+/)[0]) === check.id) || (findings.length === 1 ? prose : "");
+    group.push({ finding: findings[i], evidence: check.evidence, ...(detail && check.status === "confirmed" ? { detail } : {}) });
   });
   return validatedFindings(validation);
 }
@@ -1003,7 +1022,7 @@ function validatedFindings(validation) {
   return {
     verdict: validation.confirmed.length ? "changes" : "clean", validation, other: [],
     unresolved: validation.confirmed.map((v) => v.finding),
-    message: validation.confirmed.map((v) => v.evidence).join("\n"),
+    message: validation.confirmed.flatMap((v) => [v.detail, v.evidence]).filter(Boolean).join("\n\n"),
   };
 }
 

@@ -658,7 +658,7 @@ test('full validation records one round and passes only confirmed findings to re
   await f.finished(run, 'work');
   write(f.repo, 'before.txt', 'original change\n');
   await commit(f, f.repo, 'First attempt');
-  const finalMessage = verdict('Do not forward this rejected claim', 'changes', ['real defect', 'false alarm']);
+  const finalMessage = verdict('## Finding 1\nbefore.txt:7 — return early for empty input.\n\n## Finding 2\nDo not forward this rejected claim', 'changes', ['real defect', 'false alarm']);
   f.env.FAKE_RELAY_CONFIG = validationReport({ id: 1, status: 'confirmed', evidence: 'empty input fails' },
     { id: 2, status: 'not reproduced', evidence: 'guard handles zero' });
   const review = await f.json(['review', run.id, 'work', '--full', '--focus', controls({ finalMessage })]);
@@ -675,6 +675,7 @@ test('full validation records one round and passes only confirmed findings to re
   const rework = await f.json(['rework', run.id, 'work']);
   assert.deepEqual(rework.findings, ['real defect']);
   assert.match(briefOf(rework.started), /empty input fails/);
+  assert.match(briefOf(rework.started), /before.txt:7 — return early for empty input/);
   assert.doesNotMatch(briefOf(rework.started), /false alarm|guard handles zero|rejected claim/);
   await f.finished(run, 'work');
   write(f.repo, 'after.txt', 'delta\n');
@@ -744,4 +745,82 @@ test('pending validation blocks rework and only rejected findings yield one clea
   assert.match((await f.command(['rework', run.id, 'work'], { code: 1 })).stderr, /no confirmed findings/);
   assert.deepEqual(roundsOf(run, 'work').map((r) => r.verdict), ['clean']);
   assert.equal(readJson(f.taskFile(run, validator.id)).attempt, 1);
+});
+
+test('with only two providers validation uses a fresh session and rework can proceed', async (t) => {
+  const f = await fixture(t);
+  write(f.root, 'probe-bin/agy', '#!/bin/sh\nexit 1\n');
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+  const finalMessage = verdict('change.txt:1 — remove the duplicate.', 'changes', ['duplicate']);
+  f.env.FAKE_RELAY_CONFIG = validationReport({ id: 1, status: 'confirmed', evidence: 'two copies' });
+  const review = await f.json(['review', run.id, 'work', '--full', '--focus', controls({ finalMessage })]);
+  await f.finished(run, review.review);
+  const validator = await f.finished(run, 'validate-work');
+  assert.ok(['claude', 'codex'].includes(validator.agent));
+  assert.equal(validator.tier, 'standard');
+  const { argv } = readJson(path.join(validator.outDir, 'invocation.json'));
+  assert.ok(argv.includes('--read-only'));
+  assert.ok(!argv.includes('--session'));
+  const rework = await f.json(['rework', run.id, 'work']);
+  assert.match(briefOf(rework.started), /change.txt:1 — remove the duplicate/);
+  await f.finished(run, 'work');
+});
+
+test('a full review with prose alone records changes and reworks without validation', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+  const finalMessage = verdict('change.txt:1 — restore the prefix.', 'changes', []);
+  const review = await f.json(['review', run.id, 'work', '--full', '--focus', controls({ finalMessage })]);
+  await f.finished(run, review.review);
+  await f.json(['result', run.id, 'work']);
+  assert.deepEqual(roundsOf(run, 'work').map((r) => r.verdict), ['changes']);
+  const rework = await f.json(['rework', run.id, 'work']);
+  assert.match(briefOf(rework.started), /restore the prefix/);
+  assert.equal(fs.existsSync(f.taskFile(run, 'validate-work')), false);
+  await f.finished(run, 'work');
+});
+
+test('a stale validation lock without a task is recovered on verdict sync', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+  const lock = path.join(run.dir, 'reviews', 'validate-work.md.lock');
+  write(run.dir, 'reviews/validate-work.md.lock', '');
+  fs.utimesSync(lock, new Date(0), new Date(0));
+  const finalMessage = verdict('defect', 'changes', ['duplicate']);
+  f.env.FAKE_RELAY_CONFIG = validationReport({ id: 1, status: 'confirmed', evidence: 'two copies' });
+  const review = await f.json(['review', run.id, 'work', '--full', '--focus', controls({ finalMessage })]);
+  await f.finished(run, review.review);
+  await f.finished(run, 'validate-work');
+  await f.json(['result', run.id, 'work']);
+  assert.equal(fs.existsSync(lock), false);
+  assert.equal(roundsOf(run, 'work')[0].validation.confirmed[0].finding, 'duplicate');
+});
+
+test('catch-all CODEOWNERS entries alone do not escalate root or nested paths', async (t) => {
+  const f = await fixture(t);
+  const upstream = path.join(f.root, 'upstream');
+  await f.git(['clone', '-q', f.repo, upstream]);
+  await f.git(['remote', 'add', 'origin', upstream]);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'readme.txt', 'change\n');
+  write(f.repo, 'docs/guide.txt', 'change\n');
+  for (const pattern of ['*', '/**', '**/*']) {
+    write(upstream, 'CODEOWNERS', pattern + ' @everyone\n/src/ @specific\n');
+    await commit(f, upstream, 'Update default owner');
+    const review = await f.json(['review', run.id, 'work']);
+    await f.finished(run, review.review);
+    assert.deepEqual([review.mode, review.tier], ['fast', 'standard']);
+    assert.doesNotMatch(briefOf(review.started), /Risky path/);
+  }
 });
