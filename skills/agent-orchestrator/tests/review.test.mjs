@@ -72,7 +72,8 @@ test('a Claude reviewer of Codex work gets the diff in its brief; a large diff g
   await f.finished(run, 'big');
   write(f.repo, 'table.txt', numbered(200));
 
-  const first = await f.json(['review', run.id, 'big']);
+  const clean = controls({ finalMessage: verdict('Looks good.', 'clean', []) });
+  const first = await f.json(['review', run.id, 'big', '--focus', clean]);
   assert.deepEqual([first.review, first.agent, first.tier, first.size.lines, first.size.files, first.mode, first.timeout], ['review-big', 'claude', 'strong', 200, 1, 'fast', '20m']);
   assert.match(first.started.why, /200 changed lines in 1 file, more than the standard tier's 150 lines in 3 files \(fast pass\): strong tier$/);
   const brief = briefOf(first.started);
@@ -81,13 +82,17 @@ test('a Claude reviewer of Codex work gets the diff in its brief; a large diff g
   assert.doesNotMatch(brief, /git -C /);
 
   await f.finished(run, 'review-big');
-  const second = await f.json(['review', run.id, 'big', '--full']);
+  const second = await f.json(['review', run.id, 'big', '--full', '--focus', clean]);
   assert.deepEqual([second.review, second.round, second.tier, second.size.tier, second.mode, second.timeout], ['review-big-2', 2, 'complex', 'complex', 'full', undefined]);
   assert.match(second.started.why, /200 changed lines in 1 file, more than the standard tier's 150 lines in 3 files: complex tier$/);
   assert.deepEqual(readJson(f.taskFile(run, 'review-big-2')).reviews, { task: 'big', attempt: 1, round: 2 });
 
   await f.finished(run, 'review-big-2');
-  const third = await f.json(['review', run.id, 'big', '--full', '--tier', 'standard']);
+  const invalid = await f.command(['review', run.id, 'big', '--agent', 'robot'], { code: 2 });
+  assert.match(invalid.stderr, /--agent must name the reviewing agent/);
+  const refused = await f.command(['review', run.id, 'big', '--full'], { code: 1 });
+  assert.match(refused.stderr, /limit reached.*accept.*--full.*ask the user.*--force-round/);
+  const third = await f.json(['review', run.id, 'big', '--full', '--force-round', '--tier', 'standard']);
   assert.deepEqual([third.review, third.round, third.tier, third.size.tier], ['review-big-3', 3, 'standard', 'complex']);
   assert.match(third.started.why, /complex tier; --tier standard given$/);
 });
@@ -360,7 +365,7 @@ test("a reviewer's brief names the user's review method only with --full when it
   await f.finished(run, 'review-work-2');
   assert.doesNotMatch(briefOf(readJson(f.taskFile(run, 'review-work-2'))), /review method/, 'fast pass does not include the review method');
 
-  await f.json(['review', run.id, 'work', '--full'], { env: { AGENT_ORCH_REVIEW_METHOD: method } });
+  await f.json(['review', run.id, 'work', '--full', '--force-round'], { env: { AGENT_ORCH_REVIEW_METHOD: method } });
   await f.finished(run, 'review-work-3');
   const brief = briefOf(readJson(f.taskFile(run, 'review-work-3')));
   assert.match(brief, /## The user's review method/);
@@ -396,7 +401,7 @@ test('review defaults to a fast-pass brief with a 20m timeout, and --full restor
   const customArgv = readJson(path.join(customTimeout.started.outDir, 'invocation.json')).argv;
   assert.equal(customArgv[customArgv.indexOf('--timeout') + 1], '12m', 'caller --timeout overrides the 20m default');
 
-  const full = await f.json(['review', run.id, 'work', '--full']);
+  const full = await f.json(['review', run.id, 'work', '--full', '--force-round']);
   await f.finished(run, 'review-work-3');
   const fullArgv = readJson(path.join(full.started.outDir, 'invocation.json')).argv;
   assert.equal(fullArgv.includes('--timeout'), false, '--full sets no default timeout');
@@ -466,4 +471,150 @@ test('rework sends only defects, not For the human reviewer notes, and result on
   const resultJson = await f.json(['result', run.id, 'work']);
   assert.deepEqual(resultJson.humanReviewerNotes, [note1, note2]);
   assert.equal(rework.from, 'review-work');
+});
+
+test('review fetches REVIEW.md from the remote default and flags the cached copy offline', async (t) => {
+  const f = await fixture(t);
+  const upstream = path.join(f.root, 'upstream');
+  await f.git(['clone', '-q', f.repo, upstream]);
+  await f.git(['-C', upstream, 'switch', '-qc', 'stable']);
+  write(upstream, 'REVIEW.md', '# Cached contract.\n');
+  await commit(f, upstream, 'Cached rules');
+  await f.git(['remote', 'add', 'origin', upstream]);
+  await f.git(['fetch', 'origin']);
+  await f.git(['remote', 'set-head', 'origin', 'stable']);
+  const before = await f.git(['rev-parse', 'origin/stable', 'FETCH_HEAD']);
+  write(upstream, 'REVIEW.md', '# Check the stable contract.\n');
+  await commit(f, upstream, 'Publish review rules');
+  write(f.repo, 'REVIEW.md', 'Branch rule.\n');
+  await commit(f, f.repo, 'Different rules on the local branch');
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'feature.txt', 'feature\n');
+  const first = await f.json(['review', run.id, 'work']);
+  await f.finished(run, first.review);
+  assert.equal(await f.git(['rev-parse', 'origin/stable', 'FETCH_HEAD']), before);
+  assert.equal(await f.git(['for-each-ref', 'refs/orch']), '');
+  assert.match(briefOf(first.started), /From `origin\/HEAD`\.\s+### Check the stable contract\./);
+  assert.doesNotMatch(briefOf(first.started), /Branch rule/);
+
+  await f.git(['remote', 'set-url', 'origin', path.join(f.root, 'offline')]);
+  const full = await f.json(['review', run.id, 'work', '--full']);
+  await f.finished(run, full.review);
+  assert.match(briefOf(full.started), /Fetch failed.*local ref `origin\/stable`.*\s+### Cached contract\./);
+  assert.doesNotMatch(briefOf(full.started), /Branch rule/);
+
+  await f.git(['remote', 'set-url', 'origin', upstream]);
+  await f.git(['-C', upstream, 'rm', '-q', 'REVIEW.md']);
+  await commit(f, upstream, 'Remove the rules');
+  // Observe the timeout without a timed wait. The real git still runs against the fixture.
+  const probe = path.join(f.root, 'fetch-probe.cjs');
+  const trace = path.join(f.root, 'fetch.log');
+  fs.writeFileSync(probe, `
+    const child = require('node:child_process');
+    const run = child.spawnSync;
+    child.spawnSync = (bin, args, options) => {
+      if (bin === 'git' && args.some(a => a === 'fetch' || a === 'ls-remote')) {
+        require('node:fs').appendFileSync(process.env.FETCH_LOG, options.timeout + '\\n');
+      }
+      return run(bin, args, options);
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  const absent = await f.json(['review', run.id, 'work'], {
+    env: { NODE_OPTIONS: `--require=${JSON.stringify(probe)}`, FETCH_LOG: trace },
+  });
+  await f.finished(run, absent.review);
+  assert.doesNotMatch(briefOf(absent.started), /Repository review rules|Branch rule|stable contract|Cached contract/);
+  assert.equal(fs.readFileSync(trace, 'utf8'), '5000\n', 'one network call with a five-second timeout');
+});
+
+test('after rework the diff starts at the reviewed commit unless --whole is given', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work', { config: { finalMessage: report('Added the feature.') } });
+  await f.finished(run, 'work');
+  write(f.repo, 'first.txt', 'initial change\n');
+  await commit(f, f.repo, 'First version');
+  const reviewed = await f.git(['rev-parse', 'HEAD']);
+  const first = await f.json(['review', run.id, 'work', '--focus', controls({ finalMessage: verdict('Missing fix.', 'changes', ['Missing fix.']) })]);
+  await f.finished(run, first.review);
+  write(f.repo, 'between.txt', 'before rework\n');
+  await commit(f, f.repo, 'Move HEAD before rework');
+  await f.json(['rework', run.id, 'work']);
+  await f.finished(run, 'work');
+  write(f.repo, 'fix.txt', 'fixed\n');
+  await commit(f, f.repo, 'Fix');
+  const second = await f.json(['review', run.id, 'work']);
+  await f.finished(run, second.review);
+  const brief = briefOf(second.started);
+  assert.ok(brief.includes('Review only the changes since the last reviewed commit `' + reviewed + '`'));
+  assert.equal(second.size.files, 2);
+  assert.match(brief, /^\+before rework$/m);
+  assert.match(brief, /^\+fixed$/m);
+  assert.doesNotMatch(brief, /^\+initial change$/m);
+  const whole = await f.json(['review', run.id, 'work', '--force-round', '--whole']);
+  await f.finished(run, whole.review);
+  assert.equal(whole.size.files, 3);
+  assert.match(briefOf(whole.started), /^\+initial change$/m);
+});
+
+test('only completed reviews with a verdict count toward the limit', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'feature.txt', 'feature\n');
+  const clean = verdict('Reviewed.', 'clean', []);
+  for (const [status, finalMessage] of [
+    ['failed', clean], ['timeout', 'Timed out.'], ['stopped', 'Stopped.'],
+    ['completed', 'No verdict.'], ['completed', clean], ['completed', clean],
+  ]) {
+    const review = await f.json(['review', run.id, 'work', '--focus', controls({ status, finalMessage })]);
+    await f.finished(run, review.review);
+    if (status !== 'completed') {
+      const retry = await f.command(['rework', run.id, 'work'], { code: 1 });
+      assert.match(retry.stderr, /review work again/);
+    }
+  }
+  assert.equal(roundsOf(run, 'work').length, 2);
+  const refused = await f.command(['review', run.id, 'work'], { code: 1 });
+  assert.match(refused.stderr, /limit reached/);
+});
+
+test('empty rework points to --whole for the original diff', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'original.txt', 'original\n');
+  await commit(f, f.repo, 'Original change');
+  const first = await f.json(['review', run.id, 'work', '--focus', controls({ finalMessage: verdict('Fix this.', 'changes', ['Fix this.']) })]);
+  await f.finished(run, first.review);
+  await f.json(['rework', run.id, 'work']);
+  await f.finished(run, 'work');
+  const empty = await f.command(['review', run.id, 'work'], { code: 1 });
+  assert.match(empty.stderr, /no changes since [0-9a-f]{12}.*--whole/);
+  const whole = await f.json(['review', run.id, 'work', '--whole']);
+  await f.finished(run, whole.review);
+  assert.match(briefOf(whole.started), /^\+original$/m);
+});
+
+test('offline without a remote HEAD uses local main, never the reviewed branch or checkout', async (t) => {
+  const f = await fixture(t);
+  write(f.repo, 'REVIEW.md', 'Local main rules.\n');
+  await commit(f, f.repo, 'Local rules');
+  await f.git(['switch', '-qc', 'feature']);
+  write(f.repo, 'REVIEW.md', 'Feature rules.\n');
+  await commit(f, f.repo, 'Feature rules');
+  await f.git(['remote', 'add', 'origin', path.join(f.root, 'offline')]);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'feature.txt', 'feature\n');
+  const review = await f.json(['review', run.id, 'work']);
+  await f.finished(run, review.review);
+  assert.match(briefOf(review.started), /Fetch failed.*local ref `main`.*\s+Local main rules/);
+  assert.doesNotMatch(briefOf(review.started), /Feature rules/);
 });

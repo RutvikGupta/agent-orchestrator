@@ -12,6 +12,7 @@
 // commands that read or act on review rounds (syncReviewVerdicts), and `rework` before it resumes.
 
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -72,15 +73,24 @@ export function cmdReview(args) {
   if (notReviewable) die(notReviewable, 2);
   const row = describe(run, author);
   if (row.state === "running" || row.state === "prepared") die(`task ${id} is ${row.state}; review it once it finishes (${CLI} wait ${run.id} ${id})`);
-  const live = reviewTasks(run, id).find((t) => relayAlive(t.pid, t.startedAt, t.outDir));
+  const previous = reviewTasks(run, id);
+  const live = previous.find((t) => relayAlive(t.pid, t.startedAt, t.outDir));
   if (live) die(`${live.id} is still reviewing ${id}; wait for it (${CLI} wait ${run.id} ${live.id}), or stop it first`);
 
-  const change = changeOf(run, author);
-  if (!change.files.length) die(`${id} has no changes since ${short(change.base)} (committed, uncommitted or new files), so there is nothing to review`);
   const agent = reviewerOf(author, args.agent);
+  if (!args["force-round"] && previous.filter(reviewerVerdict).length >= 2) {
+    die(`review limit reached for ${id} (two rounds). Run accept, escalate with --full, or ask the user. Another round requires --force-round.`);
+  }
+  const from = author.reworkFrom?.[row.attempt];
+  const prior = !args.whole && from && previous.find((t) => t.id === from);
+  const change = changeOf(run, author, prior ? reviewedCommit(run, prior) : null);
+  if (!change.files.length) {
+    const hint = change.delta ? ". Use --whole to review the entire change" : "";
+    die(`${id} has no changes since ${short(change.base)} (committed, uncommitted or new files), so there is nothing to review${hint}`);
+  }
   const size = sizeOf(change, { full, agent });
   const tier = args.tier || size.tier;
-  const { round, name } = nextReview(run, id);
+  const { round, name } = nextReview(run, id, previous);
   const chosen = args.agent === undefined ? "the other model" : "chosen with --agent";
   const why = `${agent} reviews ${id}'s ${author.agent} work, ${chosen}; ${size.text}${args.tier && args.tier !== size.tier ? `; --tier ${args.tier} given` : ""}`;
   // When the author's checkout is gone and the reviewer needs --no-edit (to run tests or commands
@@ -89,7 +99,7 @@ export function cmdReview(args) {
   let reviewWorktree = null;
   let reviewChange = change;
   if (noEdit && !change.dir && change.repo && change.ref) {
-    const revSha = gitOut(change.repo, ["rev-parse", "--verify", `${change.ref}^{commit}`]).trim();
+    const revSha = change.head;
     const wtPath = path.join(run.dir, "worktrees", name);
     fs.mkdirSync(path.dirname(wtPath), { recursive: true });
     gitOut(change.repo, ["worktree", "add", "--detach", wtPath, revSha]);
@@ -105,6 +115,9 @@ export function cmdReview(args) {
   const file = path.join(run.dir, "reviews", `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change: reviewChange, focus, root: reviewChange.cwd || run.repo, full, noEdit }));
+
+  // Ordinary reviewers share a checkout whose HEAD can move before the verdict arrives.
+  if (!reviewWorktree) fs.writeFileSync(path.join(run.dir, "reviews", `${name}.commit`), change.head + "\n");
 
   let started;
   try {
@@ -177,10 +190,16 @@ function reviewTasks(run, id) {
     .sort((a, b) => (a.reviews.round || 0) - (b.reviews.round || 0) || String(a.startedAt).localeCompare(String(b.startedAt)));
 }
 
+function reviewedCommit(run, reviewer) {
+  if (reviewer.worktree?.reviewedCommit) return reviewer.worktree.reviewedCommit;
+  const file = path.join(run.dir, "reviews", `${reviewer.id}.commit`);
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : null;
+}
+
 // The next round's number and reviewer name: `review-TASK`, then `review-TASK-2` and on. A name
 // another task already has is skipped.
-function nextReview(run, id) {
-  let round = Math.max(0, ...reviewTasks(run, id).map((t) => t.reviews.round || 0)) + 1;
+function nextReview(run, id, previous) {
+  let round = Math.max(0, ...previous.map((t) => t.reviews.round || 0)) + 1;
   for (;; round++) {
     const name = round === 1 ? `review-${id}` : `review-${id}-${round}`;
     if (!TASK_ID.test(name)) die(`task id ${id} is too long to name its reviewer (${name} does not match ${TASK_ID}); write a review brief and start it by hand`, 2);
@@ -238,20 +257,28 @@ function countLines(file) {
   return { lines, binary: false, bytes: buf.length };
 }
 
-// The work under review: what changed since the task's work started, in its checkout (committed
+// The work under review: what changed since the last review or task start, in its checkout (committed
 // and uncommitted changes and new files), or, once that checkout is gone, on its branch.
-// { base, mergeBase, dir, cwd, repo, ref, files: [{ path, from, added, deleted, binary, isNew }],
+// { base, mergeBase, head, delta, dir, cwd, repo, ref, files: [{ path, from, added, deleted, binary, isNew }],
 // text, unshown, commands }. `dir` is where the author worked, null once it is gone; `cwd` the top
 // of its checkout, where every git command runs so that all paths are relative to the same folder,
 // null for a branch; `repo` and `ref` hold the branch, null for a checkout. `unshown` lists the new
 // files left out of `text` to keep the brief short, as { path, bytes }.
-function changeOf(run, task) {
-  const base = task.worktree?.from || run.baseCommit || die(`run ${run.id} records no base commit, so ${task.id}'s work has nothing to be compared with`);
+function changeOf(run, task, since) {
+  const original = task.worktree?.from || run.baseCommit || die(`run ${run.id} records no base commit, so ${task.id}'s work has nothing to be compared with`);
   const authorDir = task.cd || task.worktree?.path || null;
   const top = authorDir && fs.existsSync(authorDir) ? gitRun(authorDir, ["rev-parse", "--show-toplevel"]) : null;
-  if (top?.status === 0 && top.stdout.trim()) {
-    const dir = top.stdout.trim();
-    const mergeBase = gitRun(dir, ["merge-base", base, "HEAD"]).stdout?.trim() || die(`cannot find where the work in ${dir} parts from ${short(base)}`);
+  const dir = top?.status === 0 && top.stdout.trim();
+  const branch = task.worktree?.branch || `orch/${run.id}/${task.id}`;
+  if (!dir && gitRun(run.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).status !== 0) {
+    die(`${task.id}'s checkout is gone (${authorDir || "none recorded"}) and it has no branch ${branch}, so there is no diff to review`);
+  }
+  const repo = dir || run.repo;
+  const head = gitOut(repo, ["rev-parse", "--verify", dir ? "HEAD" : `refs/heads/${branch}`]).trim();
+  const delta = Boolean(since && gitRun(repo, ["merge-base", "--is-ancestor", since, head]).status === 0);
+  const base = delta ? since : original;
+  if (dir) {
+    const mergeBase = gitRun(dir, ["merge-base", base, head]).stdout?.trim() || die(`cannot find where the work in ${dir} parts from ${short(base)}`);
     const files = parseNumstat(gitOut(dir, ["diff", "--numstat", "-z", "-M", mergeBase])).map((f) => ({ ...f, isNew: !existsAt(dir, mergeBase, f.from || f.path) }));
     const parts = [gitOut(dir, ["diff", "--no-color", "--no-ext-diff", "-M", mergeBase])];
     let newChars = 0;
@@ -271,19 +298,15 @@ function changeOf(run, task) {
       newChars += diff.length;
     }
     return {
-      base, mergeBase, dir: authorDir, cwd: dir, repo: null, ref: null, files, text: parts.join(""), unshown,
+      base, mergeBase, head, delta, dir: authorDir, cwd: dir, repo: null, ref: null, files, text: parts.join(""), unshown,
       commands: [`git -C ${quote(dir)} diff ${mergeBase}`, `git -C ${quote(dir)} status --short`],
     };
   }
-  const branch = task.worktree?.branch || `orch/${run.id}/${task.id}`;
-  if (gitRun(run.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).status !== 0) {
-    die(`${task.id}'s checkout is gone (${authorDir || "none recorded"}) and it has no branch ${branch}, so there is no diff to review`);
-  }
-  const mergeBase = gitRun(run.repo, ["merge-base", base, branch]).stdout?.trim() || die(`cannot find where ${branch} parts from ${short(base)}`);
-  const files = parseNumstat(gitOut(run.repo, ["diff", "--numstat", "-z", "-M", mergeBase, branch])).map((f) => ({ ...f, isNew: !existsAt(run.repo, mergeBase, f.from || f.path) }));
+  const mergeBase = gitRun(run.repo, ["merge-base", base, head]).stdout?.trim() || die(`cannot find where ${branch} parts from ${short(base)}`);
+  const files = parseNumstat(gitOut(run.repo, ["diff", "--numstat", "-z", "-M", mergeBase, head])).map((f) => ({ ...f, isNew: !existsAt(run.repo, mergeBase, f.from || f.path) }));
   return {
-    base, mergeBase, dir: null, cwd: null, repo: run.repo, ref: branch, files, unshown: [],
-    text: gitOut(run.repo, ["diff", "--no-color", "--no-ext-diff", "-M", mergeBase, branch]),
+    base, mergeBase, head, delta, dir: null, cwd: null, repo: run.repo, ref: branch, files, unshown: [],
+    text: gitOut(run.repo, ["diff", "--no-color", "--no-ext-diff", "-M", mergeBase, head]),
     commands: [`git -C ${quote(run.repo)} diff ${short(base)}...${branch}`],
   };
 }
@@ -584,6 +607,43 @@ export function reviewMethodPath(env = process.env) {
   try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
 }
 
+// Fetch HEAD directly: one request, even when the default branch has changed. An empty
+// refmap keeps the fetch out of the user's tracking refs. Do not overwrite FETCH_HEAD.
+function repositoryReview(root, q, taskBranch) {
+  const remotes = gitRun(root, ["remote"]).stdout.trim().split("\n").filter(Boolean);
+  const remote = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : null;
+  const temporary = `refs/orch/review-${randomUUID()}`;
+  const fetched = remote && spawnSync("git", ["-C", root, "fetch", "--no-tags", "--no-recurse-submodules",
+    "--no-write-fetch-head", "--refmap=", "--", remote, `HEAD:${temporary}`], {
+    timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  }).status === 0;
+  try {
+    const ref = fetched ? temporary : localDefault(root, remote, taskBranch);
+    if (!ref) return "";
+    const rules = gitRun(root, ["show", `${ref}:REVIEW.md`]);
+    if (rules.status !== 0 || !rules.stdout.trim()) return "";
+    const source = code(fetched ? `${remote}/HEAD` : ref.replace(/^refs\/(remotes|heads)\//, ""));
+    const reason = remote ? "Fetch failed" : "No default remote";
+    const note = fetched ? `From ${source}.` : `${reason}. Using the local ref ${source}, which may be stale.`;
+    return `## Repository review rules (REVIEW.md)\n\n${note}\n\n${demote(q.text(rules.stdout.trim()), 2)}`;
+  } finally {
+    if (remote) gitRun(root, ["update-ref", "-d", temporary]);
+  }
+}
+
+function localDefault(root, remote, taskBranch) {
+  const prefix = remote && `refs/remotes/${remote}/`;
+  const cached = prefix && gitRun(root, ["symbolic-ref", "-q", prefix + "HEAD"]).stdout.trim();
+  const configured = gitRun(root, ["config", "--get", "init.defaultBranch"]).stdout.trim();
+  const names = cached?.startsWith(prefix) ? [cached.slice(prefix.length)] : [configured, "main", "master"];
+  const current = taskBranch || gitRun(root, ["branch", "--show-current"]).stdout.trim();
+  for (const name of names.filter(Boolean)) {
+    if (prefix && gitRun(root, ["show-ref", "--verify", "--quiet", prefix + name]).status === 0) return prefix + name;
+    if (name !== current && gitRun(root, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).status === 0) return `refs/heads/${name}`;
+  }
+  return null;
+}
+
 function reviewBrief({ run, author, row, agent, change, focus, root, full = false, noEdit = false }) {
   const q = quoter();
   const id = author.id;
@@ -592,6 +652,9 @@ function reviewBrief({ run, author, row, agent, change, focus, root, full = fals
   s.push(full
     ? `## Goal\n\nReview the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code.`
     : `## Goal\n\nThis is a fast pass before a human reviews. Spend about 15 minutes reviewing the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it. Report at most 5 defects, and only ones that break behavior: a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed.`);
+  if (change.delta) s.push(`Review only the changes since the last reviewed commit ${code(change.base)} through ${code(change.head)}, including any uncommitted work. Leave unchanged code out of your findings.`);
+  const rules = repositoryReview(root, q, change.ref || author.worktree?.branch);
+  if (rules) s.push(rules);
   const { text: diff, missing } = inlineDiff(change);
   if (missing.length) s.push(missingSection(missing, change, agent, noEdit));
   if (focus) s.push(`## Focus\n\nYour orchestrator asks you to look hardest at:\n\n${q.text(focus)}`);
@@ -762,6 +825,12 @@ function recordRound(run, g, reviewer, authorId, attempt, verdict, note) {
 
 const recordedText = (reviewer, authorId, r) => `recorded ${reviewer}'s verdict on ${authorId}: round ${r.round} (attempt ${r.attempt}), ${r.verdict}`;
 
+function reviewerVerdict(reviewer) {
+  const result = reviewer.outDir && readJson(path.join(reviewer.outDir, "result.json"));
+  const verdict = result?.status === "completed" ? verdictIn(result.finalMessage) : null;
+  return verdict ? { verdict, message: result.finalMessage } : null;
+}
+
 // Record the verdict line of every reviewer task of the run that finished since the last call. Runs
 // before the commands that read or act on review rounds (orch.mjs), for a caller that may change
 // the run: anyone else's command records nothing. Never fails the command it runs before.
@@ -773,14 +842,13 @@ export function syncReviewVerdicts(ref) {
   for (const reviewer of reviewTasks(run)) {
     if (!reviewer.attempt || !reviewer.outDir) continue;
     if (fs.existsSync(path.join(taskDir(run, reviewer.id), `attempt-${reviewer.attempt}`, VERDICT_FILE))) continue;
-    const result = readJson(path.join(reviewer.outDir, "result.json"));
-    const verdict = result?.status === "completed" ? verdictIn(result.finalMessage) : null;
+    const { verdict, message } = reviewerVerdict(reviewer) || {};
     if (!verdict || !loadTask(run, reviewer.reviews.task)) continue;
     // An explicit caller keeps this decision out of guard()'s memo, which the command's own guard
     // (with its --adopt) fills.
     if (g === undefined) g = mayAct(ownershipOf(run)) ? guard(run, `record ${reviewer.id}'s verdict in run ${run.id}`, { caller: callerIdentity() }) : null;
     if (!g) break;
-    const r = recordRound(run, g, reviewer, reviewer.reviews.task, reviewer.reviews.attempt, verdict, roundNote(verdict, unresolvedIn(result.finalMessage)));
+    const r = recordRound(run, g, reviewer, reviewer.reviews.task, reviewer.reviews.attempt, verdict, roundNote(verdict, unresolvedIn(message)));
     if (r) {
       recorded.push(r);
       process.stderr.write(`orch: ${recordedText(reviewer.id, reviewer.reviews.task, r)}\n`);

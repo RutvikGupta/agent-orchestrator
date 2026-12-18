@@ -56,7 +56,7 @@ for that at every step:
 | `scores` | Optional `{ scope, knowledge, ambiguity }` (each 1, 2 or 3; `references/tiers.md`, "Task scores"); `plan` validates it and `dispatch` passes it to `start` |
 | `persistent` | Optional boolean (`true` only on Codex `complex` with `codex` `0.177.1` or newer). Opts the task into Codex Persistent mode (`--effort persistent`; never flagged `silent` or `held` while alive); `plan` validates it and `dispatch` passes it to `start` |
 | `memory` | The user's memory notes this task's agent needs, by file name; `brief` copies them into the brief (`references/briefing.md`, "The user's memory") |
-| `check` | How the task's result will be verified: the command, test or comparison that tells a right result from a wrong one, fast and local where possible. `plan` names the write tasks that have none. Without a reliable check, keep the task small and name what to verify: agents move only as fast as their work can be verified |
+| `check` | How the task's result will be verified: the command, test or comparison that tells a right result from a wrong one, fast and local where possible. `brief` copies it into the draft's done criteria. `plan` names the write tasks that have none. Without a reliable check, keep the task small and name what to verify: agents move only as fast as their work can be verified |
 | `brief` | The brief file, relative to the run directory |
 
 ## How to split the work
