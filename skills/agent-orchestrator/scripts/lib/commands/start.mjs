@@ -622,7 +622,7 @@ function prepareStart(args, extra = {}) {
         : !shell ? "" : webNote(policy?.firecrawl, key);
       const network = readOnly && key === "codex" && !offline ? "\nThe shell is offline. Use only available hosted tools for web access.\n" : "";
       const decisions = decisionNote(key, { readOnly, noEdit, attemptReason, canWriteState, shell, focusedTests: shell && !isCoordinator });
-      const children = canWriteState ? waitingChildrenNote(childrenWaitingOn(run, id)) : "";
+      const children = waitingChildrenNote(childrenWaitingOn(run, id), { canWriteState });
       const protectionText = protectionBriefNote({
         protect, untrusted, strictAllowlist, allowDomains, scrubEnv, verifyOnStop, verifyOnStopSkipped,
       });

@@ -506,6 +506,7 @@ export function cmdAccept(args) {
   computeEvidence();
   const acceptNote = args.note === undefined ? null : String(args.note).trim() || die("--note needs text: why the result is accepted", 2);
   const unverifiedReason = args.unverified === undefined ? null : String(args.unverified).trim() || die("--unverified needs a nonblank reason", 2);
+  const allowScopeReason = args["allow-scope"] === undefined ? null : String(args["allow-scope"]).trim() || die("--allow-scope needs a nonblank reason", 2);
   const run = loadRun(args._[0]);
   const id = validTask(args._[1]);
   const task = loadTask(run, id) || die(`no task ${id} in run ${run.id}`);
@@ -527,22 +528,11 @@ export function cmdAccept(args) {
   if (row.reported && row.autoBlocked) {
     die(`task ${id} is blocked on its reported turn (${row.autoBlocked}); only a completed task can be accepted`);
   }
-  const checks = row.report?.checks || [];
-  const passing = checks.filter((check) => check?.result === "pass");
-  const warnings = checks.map(evidenceWarning).filter(Boolean);
-  if (row.report?.invalid) warnings.unshift(`invalid orch-result report: ${row.report.error}`);
-  else if (row.report && !passing.length) warnings.unshift("report has no passing checks");
+  // Classify finished work using the plan recorded when the task started, so replacing plan.json
+  // later cannot retroactively exempt an implement task or block a research task.
   const nonEditing = Boolean(task.readOnly || task.noEdit);
-  const protViolations = Array.isArray(row.protectedViolations) ? row.protectedViolations : [];
-  if (!nonEditing && protViolations.length && !unverifiedReason) {
-    die(`cannot accept ${id}: task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}\nRevert the protected path edits or use --unverified <reason> to accept anyway.`);
-  }
-  if (protViolations.length) warnings.push(`task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}`);
-  const failed = passing.some(({ evidence }) => evidence?.ran && evidence.exitCode != null && evidence.exitCode !== 0);
-  if (!nonEditing && failed && !unverifiedReason) {
-    die(`cannot accept ${id}: a passing check matched a failed run.${warnings.length ? `\n  ${warnings.join("\n  ")}` : ""}\nUse --unverified <reason> to accept anyway.`);
-  }
-  if (warnings.length) process.stderr.write(`${warnings.map((warning) => `WARNING: ${warning}`).join("\n")}\n`);
+  const researchTask = (task.plan?.type || task.type) === "research";
+  const writeTask = !nonEditing && task.agent !== "command" && !researchTask && !task.coordinator;
   const cwd = row.cd || run.repo;
   const checkoutGone = !fs.existsSync(cwd);
   const inGit = !checkoutGone && gitOk(cwd, ["rev-parse", "--is-inside-work-tree"]);
@@ -560,18 +550,89 @@ export function cmdAccept(args) {
   } else if (inGit) {
     commit = git(cwd, ["rev-parse", "HEAD"]);
   }
+  const checks = row.report?.checks || [];
+  const passing = checks.filter((check) => check?.result === "pass");
+  const warnings = checks.map(evidenceWarning).filter(Boolean);
+  if (!row.report) {
+    if (writeTask) warnings.unshift("missing orch-result report");
+  } else if (row.report.invalid) {
+    warnings.unshift(`invalid orch-result report: ${row.report.error}`);
+  } else if (!passing.length) {
+    warnings.unshift("report has no passing checks");
+  }
+  const failed = passing.some(({ evidence }) => evidence?.ran && evidence.exitCode != null && evidence.exitCode !== 0);
+  const verifiedPass = passing.some(({ evidence }) => evidence?.ran && evidence.exitCode === 0);
   const attempt = task.attempt || 0;
   // The receipts behind the acceptance: the verifications since the last review round,
   // whether this attempt's latest round found it clean, and whether another model agent reviewed it.
   const rounds = reviewRoundsOf(run, id);
   const acceptVerifications = unlinkedVerifications(verificationsOf(run, id), rounds);
   const attemptRounds = rounds.filter((r) => r.attempt === attempt);
-  const cleanVerdict = attemptRounds.at(-1)?.verdict === "clean";
-  const otherAgentReviewed = attemptRounds.some((r) => {
-    if (!r.verdict || !r.reviewer || r.reviewer === "coordinator" || r.reviewer === id) return false;
-    const rev = loadTask(run, r.reviewer);
-    return Boolean(rev && POLICY_AGENTS.includes(rev.agent) && (rev.attempt > 0 || rev.pid));
-  });
+  const isOtherAgent = (reviewer, forAttempt = attempt) => {
+    if (!reviewer || reviewer === "coordinator" || reviewer === id) return false;
+    const rev = loadTask(run, reviewer);
+    if (!rev || !POLICY_AGENTS.includes(rev.agent) || !(rev.attempt > 0 || rev.pid)) return false;
+    if (rev.reviews && (rev.reviews.task !== id || rev.reviews.attempt !== forAttempt)) return false;
+    return true;
+  };
+  const latestRound = attemptRounds.at(-1);
+  const cleanVerdict = latestRound?.verdict === "clean";
+  const otherAgentReviewed = attemptRounds.some((r) => Boolean(r.verdict) && isOtherAgent(r.reviewer));
+  const lastNonClean = attemptRounds.findLastIndex((r) => r.verdict && r.verdict !== "clean");
+  const peerCleanVerdict = cleanVerdict && attemptRounds.slice(lastNonClean + 1).some((r) => r.verdict === "clean" && isOtherAgent(r.reviewer));
+  const empty = !nonEditing && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
+  const violations = row.scopeViolations || [];
+  const protViolations = Array.isArray(row.protectedViolations) ? row.protectedViolations : [];
+  if (protViolations.length) warnings.push(`task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}`);
+  const nonProtectedViolations = violations.filter((file) => !protViolations.includes(file));
+  if (!nonEditing && !writeTask && protViolations.length && !unverifiedReason) {
+    die(`cannot accept ${id}: task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}\nRevert the protected path edits or use --unverified "<reason>" to accept anyway.`);
+  }
+  if (!nonEditing && !writeTask && failed && !unverifiedReason) {
+    die(`cannot accept ${id}: a passing check matched a failed run.${warnings.length ? `\n  ${warnings.join("\n  ")}` : ""}\nUse --unverified "<reason>" to accept anyway.`);
+  }
+  if (writeTask && !unverifiedReason) {
+    const blockers = [];
+    if (protViolations.length) {
+      blockers.push(`task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}; revert the protected path edits`);
+    }
+    if (failed) {
+      blockers.push(`a passing check matched a failed run${warnings.length ? `:\n    ${warnings.join("\n    ")}` : ""}; fix and rerun checks (resume or \`${CLI} rework ${run.id} ${id}\`)`);
+    } else if (!row.report) {
+      blockers.push(`missing orch-result report; resume the task (or run \`${CLI} rework ${run.id} ${id}\`) so it reports its checks`);
+    } else if (row.report.invalid) {
+      blockers.push(`invalid orch-result report (${row.report.error}); resume the task (or run \`${CLI} rework ${run.id} ${id}\`) with a valid report`);
+    } else if (!verifiedPass) {
+      blockers.push(`orch-result lists no check whose passing run is in the task's log${warnings.length ? `:\n    ${warnings.join("\n    ")}` : ""}; run checks and update the report (resume or \`${CLI} rework ${run.id} ${id}\`)`);
+    }
+    if (!peerCleanVerdict) {
+      if (empty) {
+        blockers.push(`no other agent's clean review for attempt ${attempt} (${task.worktree.branch} has no commits beyond where it started); commit changes and run \`${CLI} review ${run.id} ${id}\``);
+      } else if (otherAgentReviewed && !cleanVerdict) {
+        blockers.push(`attempt ${attempt}'s latest review verdict is "${latestRound?.verdict}", not clean; fix the findings with \`${CLI} rework ${run.id} ${id}\``);
+      } else if (!cleanVerdict && attemptRounds.length) {
+        blockers.push(`attempt ${attempt}'s latest review verdict is "${latestRound?.verdict}", not a clean review from another agent; address it with \`${CLI} rework ${run.id} ${id}\` and \`${CLI} review ${run.id} ${id}\``);
+      } else if (cleanVerdict) {
+        blockers.push(`attempt ${attempt} has no clean review verdict from another agent (latest verdict is by ${latestRound?.reviewer || "coordinator"}); run \`${CLI} review ${run.id} ${id}\` (or \`${CLI} verdict ${run.id} ${id} clean --reviewer <review-task>\`)`);
+      } else if (rounds.some((r) => r.attempt !== attempt && r.verdict === "clean" && isOtherAgent(r.reviewer, r.attempt))) {
+        blockers.push(`no other agent's clean review for attempt ${attempt} (earlier attempt reviews do not cover attempt ${attempt}); run \`${CLI} review ${run.id} ${id}\` (or \`${CLI} verdict ${run.id} ${id} clean --reviewer <review-task>\`)`);
+      } else {
+        blockers.push(`no other agent's clean review for attempt ${attempt}; run \`${CLI} review ${run.id} ${id}\` (or \`${CLI} verdict ${run.id} ${id} clean --reviewer <review-task>\`)`);
+      }
+    }
+    if (nonProtectedViolations.length && !allowScopeReason) {
+      blockers.push(`unexplained scope violations (${nonProtectedViolations.join(", ")}); drop them with \`${CLI} rework ${run.id} ${id}\` or pass --allow-scope "<reason>"`);
+    }
+    if (blockers.length) {
+      const body = blockers.length === 1 ? ` ${blockers[0]}` : `\n  - ${blockers.join("\n  - ")}`;
+      const scopeOnly = blockers.length === 1 && nonProtectedViolations.length && !allowScopeReason && !protViolations.length;
+      const hint = scopeOnly
+        ? `\nUse --allow-scope "<reason>" to explain the scope violations, or --unverified "<reason>" to accept anyway.`
+        : `\nUse --unverified "<reason>" to accept anyway.`;
+      die(`cannot accept ${id}:${body}${hint}`);
+    }
+  }
+  if (warnings.length) process.stderr.write(`${warnings.map((warning) => `WARNING: ${warning}`).join("\n")}\n`);
   // The relay can start another turn or be steered into a new attempt during the checks.
   const latest = row.reported ? loadTask(run, id) : task;
   if (row.reported && (latest?.attempt !== attempt || describe(run, latest).reported?.turn !== liveTurn)) {
@@ -579,7 +640,7 @@ export function cmdAccept(args) {
   }
   const accepted = {
     ...latest, ...syncDenialFields(run, latest, row), acceptedAt: new Date().toISOString(), acceptedAttempt: attempt, acceptedCommit: commit, acceptedTurn: liveTurn,
-    acceptedBy: "coordinator", acceptedActor: g.actor, acceptNote, acceptVerifications, unverifiedReason, acceptedCheckoutGone: !nonEditing && checkoutGone,
+    acceptedBy: "coordinator", acceptedActor: g.actor, acceptNote, acceptVerifications, unverifiedReason, allowScopeReason, acceptedCheckoutGone: !nonEditing && checkoutGone,
     // Accepting overrides an earlier `reject` of this attempt; reviews.jsonl keeps that round.
     ...(task.rejectedAt ? { rejectedAt: null, rejectedAttempt: null } : {}),
   };
@@ -591,12 +652,12 @@ export function cmdAccept(args) {
   saveTask(run, accepted);
   recordChange(run, g, { task: id, attempt, action: "accepted" });
   if (!row.reported) reclaimTask(run, task);
-  const empty = !nonEditing && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
-  const writeTask = !nonEditing && task.agent !== "command";
   emit(
     args,
-    { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedTurn: liveTurn, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, otherAgentReviewed, unverifiedReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone, ...(protViolations.length ? { protectedViolations: protViolations } : {}) },
+    { id, acceptedAt: accepted.acceptedAt, acceptedAttempt: attempt, acceptedTurn: liveTurn, acceptedCommit: commit, acceptedBy: "coordinator", acceptNote, acceptVerifications, cleanVerdict, otherAgentReviewed, peerCleanVerdict, unverifiedReason, allowScopeReason, acceptedCheckoutGone: accepted.acceptedCheckoutGone, ...(protViolations.length ? { protectedViolations: protViolations } : {}) },
     `accepted ${id}${commit ? ` at ${short(commit)}` : ""} (attempt ${attempt}${row.reported ? `, turn ${liveTurn}` : ""})${empty ? `\nnote: ${task.worktree.branch} has no commits beyond where it started, so integrating it changes nothing` : ""}` +
+      `${unverifiedReason ? `\nunverified: ${unverifiedReason}` : ""}` +
+      `${allowScopeReason ? `\nscope allowed: ${allowScopeReason}` : ""}` +
       `${cleanVerdict ? "" : `\nnote: no clean verdict is recorded for attempt ${attempt} (${CLI} verdict ${run.id} ${id} clean records one)`}` +
       `${writeTask && !empty && !otherAgentReviewed ? `\nnote: no other agent reviewed this work for attempt ${attempt} (${CLI} review ${run.id} ${id} starts one)` : ""}\nnext: ${CLI} integrate ${run.id} ${id}`,
   );

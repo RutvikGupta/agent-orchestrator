@@ -394,7 +394,7 @@ for (const closure of ['result', 'legacy']) test(`round two: idle gc collects ${
   assert.equal(recreated.restored, true);
   assert.equal(await f.git(['-C', recreated.path, 'rev-parse', 'HEAD']), tip);
   assert.equal(fs.readFileSync(path.join(recreated.path, 'change.txt'), 'utf8'), 'Unique committed work.\n');
-  await f.command(['accept', run.id, 'restore']);
+  await f.command(['accept', run.id, 'restore', '--unverified', 'test fixture']);
 });
 
 test('round two: collected branch restoration rejects --from and allows a separately named branch', async (t) => {
@@ -462,7 +462,7 @@ test('round three: restored task keeps its original start point through accept a
   assert.equal(restored.from, wt.from);
   assert.equal(restored.restoredCommit, tip);
   assert.ok(restored.restoredAt);
-  const accepted = await f.command(['accept', run.id, 'feature']);
+  const accepted = await f.command(['accept', run.id, 'feature', '--unverified', 'test fixture']);
   assert.doesNotMatch(accepted.stdout, /has no commits beyond where it started/);
   assert.equal(await f.git(['rev-list', '--count', `${restored.from}..${tip}`]), '1');
   assert.equal((await f.json(['cleanup', run.id])).removed.length, 0, 'acceptance alone does not release a restored folder');
@@ -498,7 +498,7 @@ test('round three: restored previously integrated work needs fresh acceptance an
   const wt = await worktree(f, run, 'feature');
   const tip = await commit(f, wt);
   finished(f, run, 'feature', 1);
-  await f.command(['accept', run.id, 'feature']);
+  await f.command(['accept', run.id, 'feature', '--unverified', 'test fixture']);
   await f.command(['integrate', run.id, 'feature']);
   assert.equal(fs.existsSync(wt.path), false);
   const restored = await f.json(['worktree', run.id, 'feature', '--no-prep']);
@@ -507,7 +507,7 @@ test('round three: restored previously integrated work needs fresh acceptance an
   assert.equal((await f.json(['cleanup', run.id])).removed.length, 0);
   const stale = await f.json(['integrate', run.id, 'feature']);
   assert.equal(stale.cleanup.removed.length, 0);
-  await f.command(['accept', run.id, 'feature']);
+  await f.command(['accept', run.id, 'feature', '--unverified', 'test fixture']);
   assert.equal((await f.json(['cleanup', run.id])).removed.length, 0);
   const confirmed = await f.json(['integrate', run.id, 'feature']);
   assert.equal(confirmed.cleanup.removed.length, 1);

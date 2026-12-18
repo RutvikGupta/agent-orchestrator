@@ -404,7 +404,7 @@ test('failed verify gates and reported checks drive hints without counting or au
     const first = await f.start(run, source, { flags: ['--tier', 'light'], config: source === 'report' ? { finalMessage: failedReport } : {} });
     await f.finished(run, source);
     if (source === 'verify') await f.command(['verify', run.id, source, '--', 'node', '-e', 'process.exit(1)'], { code: 1 });
-    await f.command(['accept', run.id, source, '--note', 'Known check failure accepted for this fixture']);
+    await f.command(['accept', run.id, source, '--note', 'Known check failure accepted for this fixture', '--unverified', 'test fixture']);
     assert.equal((await f.json(['result', run.id, source])).failureCount, 0);
     const second = await f.command(['start', run.id, source, '--agent', 'claude', '--brief', f.brief(`${source}-again`, { finalMessage: failedReport })]);
     const reason = source === 'verify' ? 'failed a verify gate' : 'reported a failing check';

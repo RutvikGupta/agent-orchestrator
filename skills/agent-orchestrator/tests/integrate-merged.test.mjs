@@ -27,7 +27,7 @@ async function setup(t, { detached = false, accepted = true, finalMessage } = {}
   await f.git(['add', 'work.txt']);
   await f.git(['commit', '-qm', 'Reviewed change']);
   const tip = await f.git(['rev-parse', 'HEAD']);
-  if (accepted) await f.command(['accept', run.id, 'writer']);
+  if (accepted) await f.command(['accept', run.id, 'writer', '--unverified', 'test fixture']);
 
   // An isolated PATH makes it impossible to invoke the user's gh, even on a failing test.
   const bin = path.join(f.root, 'bin');

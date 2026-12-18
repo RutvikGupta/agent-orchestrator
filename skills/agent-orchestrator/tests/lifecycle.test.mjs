@@ -184,7 +184,7 @@ test('dispatch starts ready tasks in worktrees; accept and integrate unblock the
   const dirty = await f.command(['accept', run.id, 'api'], { code: 1 });
   assert.match(dirty.stderr, /uncommitted changes in .*api.*\n.*src\//);
   const head = await commit(f, api.cd, 'src/api/index.js', 'export const api = 1;\n');
-  const accepted = await f.json(['accept', run.id, 'api']);
+  const accepted = await f.json(['accept', run.id, 'api', '--unverified', 'test fixture']);
   assert.equal(accepted.acceptedCommit, head);
   const apiTask = readJson(f.taskFile(run, 'api'));
   assert.equal(apiTask.acceptedCommit, head);
@@ -267,17 +267,17 @@ test('accept and integrate refuse unfinished work, report conflicts without chan
   await f.command(['result', run.id, 'left']);
   assert.match((await f.command(['wait', run.id, '--timeout', '1s'])).stdout, /awaiting review: right \(0m\);/);
   assert.match((await f.command(['integrate', run.id, 'left'], { code: 1 })).stderr, /left is awaiting-review, not accepted: .* accept /);
-  const empty = await f.command(['accept', run.id, 'left']);
+  const empty = await f.command(['accept', run.id, 'left', '--unverified', 'test fixture']);
   assert.match(empty.stdout, /has no commits beyond where it started, so integrating it changes nothing/);
   assert.doesNotMatch(empty.stdout, /no other agent reviewed/);
   const left = await commit(f, worktrees.left, 'README.md', 'Left version.\n');
   await commit(f, worktrees.right, 'README.md', 'Right version.\n');
   assert.match((await f.command(['accept', run.id, 'right', '--commit', 'deadbeef'], { code: 2 })).stderr, /no commit deadbeef/);
-  const reaccepted = await f.command(['accept', run.id, 'left']);
+  const reaccepted = await f.command(['accept', run.id, 'left', '--unverified', 'test fixture']);
   assert.doesNotMatch(reaccepted.stdout, /no commits beyond/);
   assert.match(reaccepted.stdout, /no other agent reviewed this work/);
   assert.equal(readJson(f.taskFile(run, 'left')).acceptedCommit, left);
-  await f.command(['accept', run.id, 'right']);
+  await f.command(['accept', run.id, 'right', '--unverified', 'test fixture']);
   await f.command(['integrate', run.id, 'left']);
   const before = await f.git(['rev-parse', 'HEAD']);
   for (const extra of [['--dry-run'], []]) {
@@ -294,7 +294,7 @@ test('accept and integrate refuse unfinished work, report conflicts without chan
   await f.git(['-C', worktrees.right, '-c', 'core.hooksPath=/dev/null', 'merge', '-q', 'main']).catch(() => {}); // stops on the conflict
   const resolved = await commit(f, worktrees.right, 'README.md', 'Both versions.\n');
   assert.match((await f.command(['integrate', run.id, 'right'], { code: 1 })).stderr, /is at .* but right was accepted at .*: review the newer commits/);
-  assert.equal((await f.json(['accept', run.id, 'right'])).acceptedCommit, resolved);
+  assert.equal((await f.json(['accept', run.id, 'right', '--unverified', 'test fixture'])).acceptedCommit, resolved);
   await f.command(['integrate', run.id, 'right']);
   assert.equal(fs.readFileSync(path.join(f.repo, 'README.md'), 'utf8'), 'Both versions.\n');
 
@@ -302,7 +302,7 @@ test('accept and integrate refuse unfinished work, report conflicts without chan
   await f.start(run, 'inline', { config: { finalMessage: 'Edited in place.' } });
   await f.finished(run, 'inline');
   const inlineCommit = await commit(f, f.repo, 'inline.txt', 'Inline work.\n');
-  await f.command(['accept', run.id, 'inline']);
+  await f.command(['accept', run.id, 'inline', '--unverified', 'test fixture']);
   const inline = await f.command(['integrate', run.id, 'inline']);
   assert.match(inline.stdout, /recorded inline as integrated at main @ .* \(it ran without a branch of its own\)/);
   assert.equal(readJson(f.taskFile(run, 'inline')).integratedCommit, inlineCommit);
@@ -438,7 +438,7 @@ async function acceptedTask(f, run, id, file = `${id}.txt`) {
   await f.start(run, id);
   await f.finished(run, id);
   const sha = await commit(f, wt.path, file, `${id} work\n`);
-  await f.command(['accept', run.id, id]);
+  await f.command(['accept', run.id, id, '--unverified', 'test fixture']);
   return { path: wt.path, branch: wt.branch, commit: sha };
 }
 
@@ -560,7 +560,7 @@ test('dispatch refuses a prepared worktree that lacks a prerequisite\'s integrat
   await f.command(['dispatch', run.id]);
   await f.finished(run, 'producer');
   await commit(f, readJson(f.taskFile(run, 'producer')).cd, 'src/producer/api.js', 'export const api = 1;\n');
-  await f.command(['accept', run.id, 'producer']);
+  await f.command(['accept', run.id, 'producer', '--unverified', 'test fixture']);
   await f.command(['integrate', run.id, 'producer']);
   const integrated = readJson(f.taskFile(run, 'producer')).integratedCommit;
 
@@ -598,7 +598,7 @@ test('dispatch refuses a read-only task whose checkout lacks work integrated int
   await f.command(['dispatch', run.id]);
   await f.finished(run, 'producer');
   await commit(f, readJson(f.taskFile(run, 'producer')).cd, 'producer.txt', 'API\n');
-  await f.command(['accept', run.id, 'producer']);
+  await f.command(['accept', run.id, 'producer', '--unverified', 'test fixture']);
   await f.git(['checkout', '-qb', 'integration']);
   await f.command(['integrate', run.id, 'producer', '--into', 'integration']);
   const integrated = readJson(f.taskFile(run, 'producer')).integratedCommit;
