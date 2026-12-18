@@ -11,7 +11,11 @@
   (`helium-xhigh`); `tierFirst` at `strong` is now Neon 40%, Helium `xhigh` 25%, Claude 20%, with
   Codex taking the remaining 15%. Gemini readiness now leaves out only the tiers and variants whose
   model `agy models` does not list (`agents` shows them), and is `no-models` only when the command
-  fails or lists none of the policy's models.
+  fails or lists none of the policy's models. `start` refuses a model its CLI does not list on every
+  path (dispatch, resume, rework, retry, park wake, review). Under `AGENT_ORCH_MAX_EFFORT` below a
+  variant's effort, `pick` leaves the variant out and `start --variant` refuses it. Review
+  validation falls back to the author's or reviewer's agent when the third agent cannot run its
+  standard model, and starts the variant it picks. `stats` keeps a variant apart in its model table.
 
 - Routed Gemini `light` (`low`) and `standard` (`high`) to `gemini-helium` (keeping `gemini-4-neon`
   at `strong` and `complex`), priced `gemini-helium` in `prices.json` while keeping

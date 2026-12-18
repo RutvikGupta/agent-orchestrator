@@ -2,9 +2,9 @@
 // and model"), and print a ready `--why` line.
 import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
-import { SCORE_NAMES, codingFirstFor, loadPolicy, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierFirstFor, tierForScores, tierText, validScores } from "../policy.mjs";
+import { SCORE_NAMES, codingFirstFor, loadPolicy, lowerEffort, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierFirstFor, tierForScores, tierText, validScores } from "../policy.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
-import { listRuns } from "../runs.mjs";
+import { isCoordinatorCaller, listRuns } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
 import { cliModelId, die, emit } from "../util.mjs";
 
@@ -63,9 +63,34 @@ function byCostAndTime(a, b) {
   return left * (a.timePerAcceptedMs / 60000) - right * (b.timePerAcceptedMs / 60000);
 }
 
-// Pure decision rule: given { type, tier, scores, needs, policy, byAgentTierType, tasks, readiness },
-// returns either { ok: true, result } or { ok: false, error }.
-export function chooseAgent({ type, tier, scores = null, needs = [], policy, byAgentTierType = [], tasks = null, readiness = null }) {
+// The effort ceiling a start from this process applies (AGENT_ORCH_MAX_EFFORT), as start applies it:
+// none for a coordinator's starts.
+export const effortCeiling = () => (isCoordinatorCaller() ? null : process.env.AGENT_ORCH_MAX_EFFORT || null);
+
+// The runs of `agent`'s `tier` it can start: the tier's own model, then each of its variants
+// (policy.json `variants`). A model the agent's CLI does not list (`status.missingModels`) leaves out
+// only the tier or variant that runs it. A variant whose effort is above the effort ceiling is left
+// out too: it runs its own model and effort, so start refuses to lower it, as it lowers a tier's.
+// Returns { runs, left } with each run left out and why.
+export function tierRuns(policy, agent, tier, status = null, maxEffort = null) {
+  const spec = policy[agent].tiers[tier];
+  const unlisted = new Set(status?.missingModels || []);
+  const runs = [];
+  const left = [];
+  for (const [variant, run] of [[null, spec], ...(Array.isArray(spec.variants) ? spec.variants.map((v) => [v.id, v]) : [])]) {
+    const id = cliModelId(run.model, run.effort);
+    const reason = unlisted.has(id) ? `${AGENTS[agent].bin} does not list ${id}`
+      : variant && run.effort && lowerEffort(run.effort, maxEffort) !== run.effort ? `effort ${run.effort} is above AGENT_ORCH_MAX_EFFORT=${maxEffort}`
+        : null;
+    if (reason) left.push({ agent: nameOf({ agent, variant }), reason });
+    else runs.push({ agent, variant, spec: run, tierSpec: spec });
+  }
+  return { runs, left };
+}
+
+// Pure decision rule: given { type, tier, scores, needs, policy, byAgentTierType, tasks, readiness,
+// maxEffort }, returns either { ok: true, result } or { ok: false, error }.
+export function chooseAgent({ type, tier, scores = null, needs = [], policy, byAgentTierType = [], tasks = null, readiness = null, maxEffort = null }) {
   const allTiers = availableTiers(policy);
   let normalizedScores = null;
   let derivedTier = null;
@@ -121,23 +146,15 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
       remaining.push(agent);
     }
   }
-  // Each ready agent's tier, then each of the tier's variants (policy.json `variants`): a variant is a
-  // candidate of its own, with its own record and share. A model the agent's CLI does not list leaves
-  // out only the tier or variant that runs it.
+  // Each ready agent's tier, then each of the tier's variants: a variant is a candidate of its own,
+  // with its own record and share (tierRuns).
   const runs = [];
   for (const agent of remaining) {
-    const spec = policy[agent].tiers[tier];
-    const unlisted = new Set(readiness?.[agent]?.missingModels || []);
-    for (const [variant, run] of [[null, spec], ...(Array.isArray(spec.variants) ? spec.variants.map((v) => [v.id, v]) : [])]) {
-      const id = cliModelId(run.model, run.effort);
-      if (unlisted.has(id)) {
-        const reason = `${AGENTS[agent].bin} does not list ${id}`;
-        const name = nameOf({ agent, variant });
-        excluded.push({ agent: name, reason: `not ready: ${reason}` });
-        notReady.push({ agent: name, reason, hint: `no (${reason})` });
-      } else {
-        runs.push({ agent, variant, spec: run, tierSpec: spec });
-      }
+    const own = tierRuns(policy, agent, tier, readiness?.[agent], maxEffort);
+    runs.push(...own.runs);
+    for (const { agent: name, reason } of own.left) {
+      excluded.push({ agent: name, reason: reason.startsWith("effort ") ? reason : `not ready: ${reason}` });
+      notReady.push({ agent: name, reason, hint: `no (${reason})` });
     }
   }
   if (!remaining.length || !runs.length) {
@@ -379,6 +396,7 @@ export function cmdPick(args) {
     byAgentTierType,
     tasks,
     readiness,
+    maxEffort: effortCeiling(),
   });
   if (!choice.ok) die(choice.error, 2);
   const res = choice.result;

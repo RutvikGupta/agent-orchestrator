@@ -235,8 +235,11 @@ record, share and turns; when it picks one, its `pick:` line and flags line carr
 keeps the agent and tier keeps it (resume, rework, retry, park wake, interrupt); another tier or
 agent drops it. A plan entry takes `"variant": "<id>"`, and a `tierFirst` or `codingFirst` entry pins
 a variant the same way. A variant takes no `--effort` and cannot run in Persistent mode. Ceilings
-treat it as its tier. Readiness checks every model id: a model the agent's CLI does not list leaves
-out only the tiers and variants that run it. Gemini `strong` has one variant, `helium-xhigh`. Helium
+treat it as its tier. Under `AGENT_ORCH_MAX_EFFORT` below a variant's effort, `pick` leaves the
+variant out and `start --variant` refuses it, because a lowered effort would not count toward its
+record. Readiness checks every model id: a model the agent's CLI does not list leaves out only the
+tiers and variants that run it, and `start` refuses to launch it on every path (dispatch, resume,
+rework, retry, park wake, review). Gemini `strong` has one variant, `helium-xhigh`. Helium
 has no coding score, so while it is a candidate `strong` compares general scores for every task type.
 
 ## Why Gemini 4 Neon for coding

@@ -77,10 +77,10 @@ export function requiredGeminiModels() {
 // Whether an agent's CLI (at `binPath`) is logged in and able to run its models, as { auth,
 // missingModels }. auth is "ok", "logged-out", "no-models" (signed in, but its model list failed or
 // lacks every policy model), or "unknown" for an agent with no login check. missingModels lists the
-// policy model ids the CLI does not list while it lists others: only the tiers and variants that run
-// them are out (pick leaves them out). The output of agy login --status names the account, so
+// policy model ids, and the extra ids in `models`, that the CLI does not list while it lists others: only the tiers and variants
+// that run them are out (pick leaves them out, start refuses them). The output of agy login --status names the account, so
 // discard it; capture agy models only to check model ids and never print or store its output.
-export function agentAccess(key, binPath, env = process.env) {
+export function agentAccess(key, binPath, env = process.env, models = []) {
   const meta = AGENTS[key];
   if (!meta?.authCmd) return { auth: "unknown", missingModels: [] };
   const r = spawnSync(binPath, meta.authCmd, { encoding: "utf8", timeout: 20000, env, stdio: meta.authExitOnly ? "ignore" : ["ignore", "pipe", "pipe"] });
@@ -99,7 +99,7 @@ export function agentAccess(key, binPath, env = process.env) {
         .map((line) => line.trim().split(/\s+/)[0])
         .filter(Boolean),
     );
-    const required = [...new Set(key === "gemini" ? requiredGeminiModels() : [])];
+    const required = [...new Set([...(key === "gemini" ? requiredGeminiModels() : []), ...models])];
     const missingModels = required.filter((id) => !available.has(id));
     if (required.length && missingModels.length === required.length) return { auth: "no-models", missingModels };
     return { auth: "ok", missingModels };

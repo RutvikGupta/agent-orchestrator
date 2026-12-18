@@ -25,7 +25,8 @@ import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } fr
 import { normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
-import { die, emit, findRelay, parseDuration, readJson, writeJson } from "../util.mjs";
+import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
+import { cliModelId, die, emit, findRelay, parseDuration, readJson, writeJson } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
 // A model task whose --why says it waits: waiting needs no model. A word match cannot tell "waits
@@ -132,6 +133,20 @@ function callerTier() {
 // A delegated agent never starts a stronger model than its own: it was given its task at a tier
 // chosen for that task, and handing the work to a stronger model defeats that choice. A coordinator
 // holds main-session standing and has no rank cap or inherited ceiling.
+// A model the agent's CLI does not list never starts. Every start goes through here (start, dispatch,
+// rework, resume, automatic retry, park wake, interrupt and review), so this checks the exact model and
+// effort the attempt would run, with the readiness check pick uses (its cache, or a fresh check for a
+// model id policy.json does not name).
+function refuseUnlisted(key, model, effort) {
+  if (!AGENTS[key]?.modelsCmd || !model) return;
+  const id = cliModelId(model, effort);
+  const status = agentReadiness([key], { env: effectiveAgentEnv(), models: [id] })[key];
+  if (status.missingModels?.includes(id)) {
+    refuse(`${AGENTS[key].bin} does not list ${id}, so it cannot run here; start another tier, variant or agent (pick leaves it out)`, 2);
+  }
+  if (status.auth === "no-models") refuse(`${AGENTS[key].bin} cannot run ${id}: it lists none of its models here (${status.missing})`, 2);
+}
+
 function refuseStronger(key, tier, variant = null) {
   if (isCoordinatorCaller()) return;
   try {
@@ -434,7 +449,14 @@ function prepareStart(args, extra = {}) {
         }
         choice.effort = "persistent";
       } else if (!callerIsCoordinator && process.env.AGENT_ORCH_MAX_EFFORT !== undefined) {
-        choice.effort = lowerEffort(choice.effort, process.env.AGENT_ORCH_MAX_EFFORT);
+        // A variant runs its own model and effort, and only that effort counts toward its record, so a
+        // start that names one is refused above the ceiling (pick leaves it out there) rather than
+        // lowered. A later attempt that inherits a variant is lowered, as a tier's is.
+        const lowered = lowerEffort(choice.effort, process.env.AGENT_ORCH_MAX_EFFORT);
+        if (args.variant !== undefined && choice.variant && lowered !== choice.effort) {
+          refuse(`--variant ${choice.variant} runs at effort ${choice.effort}, above AGENT_ORCH_MAX_EFFORT=${process.env.AGENT_ORCH_MAX_EFFORT}; omit --variant to run the tier's own model`, 2);
+        }
+        choice.effort = lowered;
       }
     } catch (error) {
       // A refused start, not an exit: `dispatch` goes on with its other tasks.
@@ -455,6 +477,7 @@ function prepareStart(args, extra = {}) {
   const effort = keep && !isCoordinator && !rawRetired ? (prev.effort ?? null) : choice.effort;
   if (!isCoordinator && !escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
   if (!isCoordinator) refuseStronger(key, tier, choice.variant || null);
+  if (!isCoordinator) refuseUnlisted(key, model, effort);
   const callerHasSession = passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
   const candidate = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
   const freshGemini = key === "gemini" && candidate && candidate.attempt < (prev.firstAntigravityAttempt ?? Infinity);

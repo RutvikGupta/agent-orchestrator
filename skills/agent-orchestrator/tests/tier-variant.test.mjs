@@ -27,11 +27,11 @@ const near = (counts, want, what) => {
   assert.deepEqual(Object.keys(counts).sort(), Object.keys(want).sort(), what);
   for (const [name, n] of Object.entries(want)) assert.ok(Math.abs(counts[name] - n) <= 2, `${what}: ${name} near ${n}, got ${JSON.stringify(counts)}`);
 };
-function rotate(type, n, { policy: p = policy, readiness } = {}) {
+function rotate(type, n, { policy: p = policy, readiness, maxEffort } = {}) {
   const tasks = [];
   const counts = {};
   for (let i = 0; i < n; i++) {
-    const res = chooseAgent({ type, tier: 'strong', policy: p, readiness, byAgentTierType: [], tasks }).result;
+    const res = chooseAgent({ type, tier: 'strong', policy: p, readiness, maxEffort, byAgentTierType: [], tasks }).result;
     counts[nameOf(res)] = (counts[nameOf(res)] || 0) + 1;
     tasks.push({ agent: res.agent, ...(res.variant ? { variant: res.variant } : {}), tier: 'strong', type, startedMs: (i + 1) * 1000 });
   }
@@ -227,6 +227,12 @@ test('start --variant runs the variant\'s model and effort and records it; witho
   const stats = await f.json(['stats']);
   const groups = stats.byAgentTierType.filter((g) => g.agent === 'gemini' && g.tier === 'strong');
   assert.deepEqual(groups.map((g) => [g.variant ?? null, g.tasks]).sort(), [[null, 1], ['helium-xhigh', 1]]);
+  // The model table keeps the variant too: under five finished tasks it shows the variant's public
+  // time, as the tier table does, not one task's measured time.
+  const model = stats.byAgent.find((g) => g.modelLabel === 'helium xhigh');
+  assert.deepEqual([model.tier, model.variant, model.publicTimePerTaskMinutes], ['strong', 'helium-xhigh', 11]);
+  const statsText = (await f.command(['stats'])).stdout;
+  assert.match(statsText, /^\s*gemini helium xhigh \(strong\).*11 min per index task \(public\)/m);
   const evidence = (await f.json(['agents'])).tierEvidence.find((e) => e.agent === 'gemini' && e.tier === 'strong');
   assert.equal(evidence.tasks, 1, 'the tier\'s evidence counts only the tier\'s own model');
 
@@ -425,4 +431,147 @@ test('an invalid variant in policy.json stops pick with the validation message',
   const out = cli(['pick', '--type', 'implement', '--tier', 'strong']);
   assert.notEqual(out.status, 0);
   assert.match(out.stderr, /tierFirst\[2\]\.variant "helium-max" is not a variant of gemini at tier "strong"/);
+});
+
+// A Gemini CLI that lists only Neon's models: no Helium, so neither Gemini light and standard nor
+// the strong variant can run. `agents` refreshes the readiness cache that start and pick read.
+const NEON_ONLY = '#!/bin/sh\ncase "$1" in --version) echo 1.5.30-fixture ;; login) exit 0 ;; models) printf "gemini-4-neon-medium\\ngemini-4-neon-xhigh\\n" ;; *) exit 1 ;; esac\n';
+async function neonOnly(f) {
+  fs.writeFileSync(path.join(f.root, 'probe-bin', 'agy'), NEON_ONLY, { mode: 0o755 });
+  await f.command(['agents']);
+}
+const UNLISTED = /agy does not list gemini-helium-(xhigh|high)/;
+
+test('a model the CLI does not list never starts: start with and without --variant, dispatch, resume, rework, automatic retry and park wake', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  // Started while agy lists every model: a variant task to resume and rework, one to retry, one to park.
+  await f.start(run, 'resumed', { agent: 'gemini', flags: VARIANT_FLAGS });
+  await f.finished(run, 'resumed');
+  fs.writeFileSync(path.join(readJson(f.taskFile(run, 'resumed')).cd, 'change.txt'), 'work\n');
+  const rev = await f.json(['review', run.id, 'resumed', '--agent', 'claude', '--tier', 'light']);
+  await f.finished(run, rev.started.id);
+  const revResult = path.join(rev.started.outDir, 'result.json');
+  writeJson(revResult, { ...readJson(revResult), finalMessage: 'VERDICT: changes\n- handle edge case\n' });
+  await f.start(run, 'retried', { agent: 'gemini', flags: [...VARIANT_FLAGS, '--read-only'], config: { status: 'failed', error: 'HTTP 503 provider unavailable' } });
+  await f.finished(run, 'retried');
+  const parkedMsg = 'PARKED: waits for build\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+  const parked = await f.start(run, 'parked', { agent: 'gemini', flags: [...VARIANT_FLAGS, '--read-only'], config: { hold: true, finalMessage: parkedMsg } });
+  await f.ready(parked);
+  await f.command(['park-until', '--every', '30s', '--why', 'build ready', '--', process.execPath, '-e', 'process.exit(0)'], {
+    env: { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'parked' },
+  });
+  const parkFile = path.join(parked.outDir, 'park-until.json');
+  writeJson(parkFile, { ...readJson(parkFile), every: 500 });
+  const plan = path.join(f.root, 'plan.json');
+  const entry = (id, extra = {}) => ({
+    id, goal: `Build ${id}`, type: 'implement', owns: [`src/${id}/`], files: 2, dependsOn: [],
+    agent: 'gemini', tier: 'strong', why: 'Fixture variant plan', readOnly: false, checkpoint: `${id} slice committed`, brief: f.brief(id), ...extra,
+  });
+  const planned = await f.newRun('planned');
+  writeJson(plan, { goal: 'Dispatch with Helium unlisted', tasks: [entry('helium', { variant: 'helium-xhigh' }), entry('neon')] });
+  await f.command(['plan', planned.id, plan]);
+
+  await neonOnly(f);
+  const refused = async (args, what) => {
+    const r = await f.command(args, { code: 2 });
+    assert.match(r.stderr, UNLISTED, what);
+  };
+  // start with --variant, and without it on a tier whose own model is Helium; nothing is recorded.
+  await refused(['start', run.id, 'fresh', '--agent', 'gemini', ...VARIANT_FLAGS, '--why', 'Unlisted', '--brief', f.brief('fresh')], 'start --variant');
+  await refused(['start', run.id, 'plain', '--agent', 'gemini', '--tier', 'standard', '--why', 'Unlisted', '--brief', f.brief('plain')], 'start without --variant');
+  for (const id of ['fresh', 'plain']) assert.equal(fs.existsSync(f.taskFile(run, id)), false, id);
+  // A tier whose model agy lists still starts.
+  const neon = await f.start(run, 'neon', { agent: 'gemini', flags: ['--tier', 'strong'] });
+  assert.deepEqual([neon.model, neon.effort], ['gemini-4-neon', 'medium']);
+  await f.finished(run, 'neon');
+  // resume and rework keep the variant, so they are refused and the task stays at its attempt.
+  await refused(['start', run.id, 'resumed', '--agent', 'gemini', '--brief', f.brief('resumed-2')], 'resume');
+  await refused(['rework', run.id, 'resumed', '--note', 'fix edge case'], 'rework');
+  assert.equal(readJson(f.taskFile(run, 'resumed')).attempt, 1);
+  // The automatic retry of a transient failure starts nothing.
+  await f.json(['wait', run.id, 'retried', '--timeout', '10s']);
+  assert.equal(readJson(f.taskFile(run, 'retried')).attempt, 1);
+  // A park wake is refused, and the watcher records why.
+  f.release(parked);
+  const checkFile = path.join(parked.outDir, 'park-check.json');
+  const waiting = await eventually(() => fs.existsSync(checkFile) && readJson(checkFile).waiting, 'the park watcher did not record the refusal', 15_000);
+  assert.match(waiting, UNLISTED);
+  assert.equal(readJson(f.taskFile(run, 'parked')).attempt, 1);
+  // dispatch refuses the variant entry and starts the other.
+  const dispatched = await f.command(['dispatch', planned.id], { code: 1 });
+  assert.match(dispatched.stdout, /could not start helium: agy does not list gemini-helium-xhigh/);
+  // The plan keeps its record of the task; no attempt started.
+  const helium = readJson(f.taskFile(planned, 'helium'));
+  assert.deepEqual([helium.attempt ?? 0, helium.pid ?? null], [0, null]);
+  await f.finished(planned, 'neon');
+});
+
+test('under AGENT_ORCH_MAX_EFFORT below its effort, pick leaves the variant out and start refuses it', async (t) => {
+  const f = await fixture(t);
+  const env = { AGENT_ORCH_MAX_EFFORT: 'high' };
+  const res = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env });
+  assert.deepEqual(shares(res), [['gemini', 53], ['claude', 27], ['codex', 20]]);
+  assert.deepEqual(res.excluded, [{ agent: 'gemini/helium-xhigh', reason: 'effort xhigh is above AGENT_ORCH_MAX_EFFORT=high' }]);
+  // Picks in a row never reach the variant: none runs it at a lowered effort and drops out of the record.
+  assert.equal(rotate('implement', 40, { maxEffort: 'high' })['gemini/helium-xhigh'], undefined);
+  // At or above its effort the ceiling changes nothing.
+  assert.deepEqual(shares(await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env: { AGENT_ORCH_MAX_EFFORT: 'xhigh' } })),
+    shares(await f.json(['pick', '--type', 'implement', '--tier', 'strong'])));
+  const run = await f.newRun();
+  const r = await f.command(['start', run.id, 'capped', '--agent', 'gemini', ...VARIANT_FLAGS, '--why', 'Above the effort ceiling', '--brief', f.brief('capped')], { code: 2, env });
+  assert.match(r.stderr, /--variant helium-xhigh runs at effort xhigh, above AGENT_ORCH_MAX_EFFORT=high; omit --variant/);
+  assert.equal(fs.existsSync(f.taskFile(run, 'capped')), false);
+  // The tier's own model starts as before.
+  const own = await f.json(['start', run.id, 'own', '--agent', 'gemini', '--tier', 'strong', '--why', 'Under the effort ceiling', '--brief', f.brief('own')], { env });
+  assert.deepEqual([own.model, own.effort, 'variant' in own], ['gemini-4-neon', 'medium', false]);
+  await f.finished(run, 'own');
+});
+
+const reviewBlock = (unresolved) => `\`\`\`orch-result\n${JSON.stringify({ outcome: 'done', changed: [], checks: [], decisions: [], unresolved })}\n\`\`\`\n`;
+const reviewControls = (finalMessage) => `<!-- fake-relay ${JSON.stringify({ finalMessage }).replaceAll('-->', '--\\u003e')} -->`;
+const changesVerdict = reviewControls(`change.txt:1 — remove the duplicate.\n\nVERDICT: changes\n\n${reviewBlock(['duplicate'])}`);
+
+test('review validation falls back to the participants when the third agent cannot run its standard model', async (t) => {
+  const f = await fixture(t);
+  await neonOnly(f);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  fs.writeFileSync(path.join(f.repo, 'change.txt'), 'change\n');
+  const review = await f.json(['review', run.id, 'work', '--full', '--focus', changesVerdict]);
+  await f.finished(run, review.review);
+  const validator = await f.finished(run, 'validate-work');
+  assert.ok(['claude', 'codex'].includes(validator.agent), validator.agent);
+  assert.equal(validator.tier, 'standard');
+});
+
+test('review validation starts the standard-tier variant it picks', async (t) => {
+  const f = await fixture(t);
+  const custom = structuredClone(policy);
+  custom.gemini.tiers.standard.variants = [{ id: 'extra', model: 'gemini-extra', effort: 'medium', use: 'a second standard model, for this test', timePerTask: 5, capability: { general: 40 } }];
+  custom.tierFirst = custom.tierFirst.map((e) => (e.agent === 'gemini' && !e.variant && e.tiers.includes('standard') ? { ...e, variant: 'extra' } : e));
+  assert.deepEqual(policyProblems(custom), []);
+  const ids = [...Object.values(custom.gemini.tiers).map((tier) => `${tier.model}-${tier.effort}`), VARIANT.model + '-' + VARIANT.effort, 'gemini-extra-medium'];
+  fs.writeFileSync(path.join(f.root, 'probe-bin', 'agy'), `#!/bin/sh\ncase "$1" in --version) echo 1.5.30-fixture ;; login) exit 0 ;; models) printf "${ids.join('\\n')}\\n" ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
+  const cli = cliWithPolicy(f, 'extra', custom);
+  const json = (args) => {
+    const out = cli([...args, '--json']);
+    assert.equal(out.status, 0, out.stderr);
+    return JSON.parse(out.stdout);
+  };
+  const finished = (run, id) => eventually(() => {
+    const row = json(['status', run.id]).tasks.find((task) => task.id === id);
+    return row?.result && !['running', 'prepared'].includes(row.state) ? row : null;
+  }, `${id} did not finish`);
+  const run = await f.newRun();
+  json(['start', run.id, 'work', '--agent', 'claude', '--tier', 'complex', '--why', 'Author', '--brief', f.brief('work')]);
+  await finished(run, 'work');
+  fs.writeFileSync(path.join(f.repo, 'change.txt'), 'change\n');
+  const review = json(['review', run.id, 'work', '--full', '--focus', changesVerdict]);
+  await finished(run, review.review);
+  await finished(run, 'validate-work');
+  const validator = readJson(f.taskFile(run, 'validate-work'));
+  assert.deepEqual([validator.agent, validator.tier, validator.variant, validator.model, validator.effort], ['gemini', 'standard', 'extra', 'gemini-extra', 'medium']);
+  assert.deepEqual([valueOf(argvOf(validator), '--model'), valueOf(argvOf(validator), '--effort')], ['gemini-extra', 'medium']);
 });

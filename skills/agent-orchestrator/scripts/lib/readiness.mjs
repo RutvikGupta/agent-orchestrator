@@ -36,13 +36,13 @@ export function effectiveAgentEnv(baseEnv = process.env) {
   return merged;
 }
 
-function envFingerprint(key, env = process.env) {
+function envFingerprint(key, env = process.env, models = []) {
   const agentRe = AGENT_ENV[key];
   const entries = Object.entries(env)
     .filter(([k, v]) => v !== undefined && (COMMON_ENV.test(k) || (agentRe && agentRe.test(k))))
     .sort(([a], [b]) => a.localeCompare(b));
   const payload = key === "gemini"
-    ? { env: entries, models: [...new Set(requiredGeminiModels())].sort() }
+    ? { env: entries, models: [...new Set([...requiredGeminiModels(), ...models])].sort() }
     : entries;
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
 }
@@ -115,13 +115,14 @@ function writeAgentEntry(file, entry, refresh) {
   }
 }
 
-export function agentReadiness(keys = Object.keys(AGENTS), { refresh = false, env = process.env } = {}) {
+// `models`: model ids to check besides policy.json's, such as the one a start is about to run.
+export function agentReadiness(keys = Object.keys(AGENTS), { refresh = false, env = process.env, models = [] } = {}) {
   const now = Date.now();
   const out = {};
   for (const key of keys) {
     if (!Object.hasOwn(AGENTS, key)) continue;
     const relay = findRelay(key);
-    const file = path.join(CACHE_DIR(), `${key}-${envFingerprint(key, env)}.json`);
+    const file = path.join(CACHE_DIR(), `${key}-${envFingerprint(key, env, models)}.json`);
     const cached = !refresh ? readJson(file) : null;
     if (isFresh(cached, relay, now)) {
       out[key] = formatStatus(key, { bin: cached.bin, relay, auth: cached.auth, probed: false, missingModels: Array.isArray(cached.missingModels) ? cached.missingModels : [] });
@@ -129,7 +130,7 @@ export function agentReadiness(keys = Object.keys(AGENTS), { refresh = false, en
     }
     const startedAt = Date.now();
     const bin = which(AGENTS[key].bin, env);
-    const { auth, missingModels } = bin ? agentAccess(key, bin, env) : { auth: "-", missingModels: [] };
+    const { auth, missingModels } = bin ? agentAccess(key, bin, env, models) : { auth: "-", missingModels: [] };
     const checkedAt = Date.now();
     writeAgentEntry(file, { startedAt, checkedAt, bin: bin || null, relay: relay || null, auth, ...(missingModels.length ? { missingModels } : {}) }, refresh);
     out[key] = formatStatus(key, { bin, relay, auth, probed: true, missingModels });

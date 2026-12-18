@@ -24,7 +24,7 @@ import { COMMAND_AGENT, POLICY_AGENTS, readPolicy, peerAgent, tierOrder } from "
 import { describe, listRuns, loadRun, loadTask, relayAlive, taskDir, validTask } from "../runs.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { sinceDuration, taskStats } from "../stats.mjs";
-import { chooseAgent } from "./pick.mjs";
+import { chooseAgent, effortCeiling, tierRuns } from "./pick.mjs";
 import { die, emit, readJson } from "../util.mjs";
 import { lessonsSection, reviewTestingSection } from "./brief.mjs";
 import { StartRefused, startTask } from "./start.mjs";
@@ -904,7 +904,9 @@ function validatorFor(author, reviewer) {
   const env = effectiveAgentEnv();
   const readiness = agentReadiness(peers, { env });
   const participants = standard.filter((a) => !peers.includes(a));
-  if (peers.some((a) => readiness[a].ok)) {
+  const maxEffort = effortCeiling();
+  // A peer counts only when it can run a standard model: its CLI lists one (tierRuns).
+  if (peers.some((a) => readiness[a].ok && tierRuns(policy, a, "standard", readiness[a], maxEffort).runs.length)) {
     for (const a of participants) readiness[a] = { ok: false, reason: "already participated" };
   } else {
     Object.assign(readiness, agentReadiness(participants, { env }));
@@ -912,7 +914,7 @@ function validatorFor(author, reviewer) {
   const cutoff = Date.now() - sinceDuration();
   const stats = standard.filter((a) => readiness[a].ok).length > 1
     ? taskStats(listRuns().filter((r) => Date.parse(r.createdAt) >= cutoff), { policy, currentTierOnly: true }) : {};
-  const choice = chooseAgent({ type: "review", tier: "standard", policy, readiness, ...stats });
+  const choice = chooseAgent({ type: "review", tier: "standard", policy, readiness, maxEffort, ...stats });
   if (!choice.ok) throw new Error(choice.error);
   return choice.result;
 }
@@ -920,7 +922,7 @@ function validatorFor(author, reviewer) {
 function startValidation(run, reviewer, id, findings, message) {
   const author = loadTask(run, reviewer.reviews.task);
   if (author.attempt !== reviewer.reviews.attempt) throw new Error("the author has moved to another attempt");
-  const { agent, tier, why } = validatorFor(author, reviewer);
+  const { agent, tier, variant, why } = validatorFor(author, reviewer);
   const folder = path.join(run.dir, "reviews");
   const file = path.join(folder, `${id}.md`);
   // Two commands can discover the same verdict before either start has saved task.json.
@@ -961,7 +963,7 @@ ${fence}
 `;
     fs.writeFileSync(file, quoter().text(brief));
     startTask({
-      _: [run.dir, id], agent, tier, why, brief: file, cd: reviewer.cd || run.repo,
+      _: [run.dir, id], agent, tier, ...(variant ? { variant } : {}), why, brief: file, cd: reviewer.cd || run.repo,
       "read-only": true, unplanned: true, title: `validate findings of ${reviewer.id}`, passthrough: [],
     }, { validates: { reviewer: reviewer.id, attempt: reviewer.attempt } });
   } finally {

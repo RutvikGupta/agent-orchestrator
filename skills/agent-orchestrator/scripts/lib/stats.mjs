@@ -224,6 +224,8 @@ function taskItems(runs, policy = null) {
       startedMs: Number.isFinite(startedMs) ? startedMs : 0,
       modelLabel: modelLabel(task),
       currentTier: task.coordinator ? "coordinator" : task.tier || "unknown",
+      // The tier variant the task runs now (start --variant), which names its model's record.
+      ...(typeof task.variant === "string" && task.variant ? { currentVariant: task.variant } : {}),
       tier: task.coordinator ? "coordinator" : task.attemptTiers?.[1] || task.tier || "unknown",
       first: task.coordinator ? null : firstAttempt(task, results[1], firstSummary, policy || tierPolicy()),
       // Older records may hold the retired "babysit" plan type; treat them as ordinary tasks.
@@ -300,7 +302,8 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
       firstAttemptAcceptance: g.accepted ? g.firstAttemptAccepted / g.accepted : null,
     }))
     .sort((a, b) => (autoOrder[a.tier] ?? 99) - (autoOrder[b.tier] ?? 99) || a.tier.localeCompare(b.tier));
-  return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
+  return { byAgent: group(items, ({ agent, currentTier, currentVariant, modelLabel }) =>
+    ({ agent, tier: currentTier, ...(currentVariant ? { variant: currentVariant } : {}), modelLabel })),
     byType: group(items, ({ type }) => ({ type })), byAgentTierType,
     ...(byScores.length ? { byScores } : {}),
     ...(byAuto.length ? { byAuto } : {}),
