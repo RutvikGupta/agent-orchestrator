@@ -328,7 +328,16 @@ function prepareStart(args, extra = {}) {
   }
   const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
   if (args.handover && !isCoordinator) refuse("--handover applies to --coordinator only", 2);
-  const handover = isCoordinator ? Boolean(args.handover || (previous?.attempt && previous.handover)) : false;
+  // A legacy coordinator started before `--handover` existed has no `handover` marker on its task
+  // record: while live (park wake, interrupt resume, or automatic retry) it keeps whole-run scope;
+  // a fresh start after it ends gets the new default unless `--handover` is passed.
+  const legacyLiveResume = Boolean(
+    previous?.attempt && previous.handover === undefined &&
+    (args.parkClaim || extra.attemptReason === "retry" || extra.attemptReason === "interrupt")
+  );
+  const handover = isCoordinator
+    ? Boolean(args.handover || (previous?.attempt && previous.handover === true) || legacyLiveResume)
+    : false;
   // One coordinator runs in a run at a time: --force does not override this. `launch` checks again
   // under the machine lock, for a start that waited for it.
   const oneCoordinator = () => {
@@ -731,8 +740,7 @@ function prepareStart(args, extra = {}) {
     const task = {
       ...prev,
       ...priorDenials,
-      ...(isCoordinator ? { coordinator: true } : {}),
-      ...(isCoordinator && handover ? { handover: true } : {}),
+      ...(isCoordinator ? { coordinator: true, handover } : {}),
       ...(recordAttemptModels ? { attemptModels: { ...priorAttemptModels, [attempt]: launchModel } } : {}),
       ...(recordAttemptEfforts ? { attemptEfforts: { ...priorAttemptEfforts, [attempt]: launchEffort ?? null } } : {}),
       agent: key,
@@ -860,7 +868,7 @@ function prepareStart(args, extra = {}) {
         delete run.handover;
       }
       returnReclaimed(run, id);
-      if (handover) watchHandedOver(run, id);
+      watchHandedOver(run, id);
     }
     // Started once the record is saved, so the watcher always reads this attempt. A delegated task,
     // a task that started tasks, and a task that reports to a coordinator get one: when its attempt

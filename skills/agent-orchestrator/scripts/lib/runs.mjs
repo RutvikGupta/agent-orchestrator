@@ -1313,11 +1313,13 @@ export function coordinatorLive(run, task, alive = relayAlive) {
 }
 
 // Whether coordinator task `task` of `run` holds whole-run handover (`start --coordinator --handover`).
-// Recorded on both `task.json` (`handover: true`) and `run.json` (`handover: { task, at }`).
+// Every coordinator started after this change records an explicit boolean `handover` on `task.json`.
+// A legacy coordinator already running before this change has no `handover` field at all and keeps
+// the old whole-run scope while it runs, until it ends or is taken over.
 export function isHandoverCoordinator(run, task) {
   if (!task?.coordinator) return false;
-  if (task.handover) return true;
-  return Boolean(run?.handover?.task && run.handover.task === task.id);
+  if (typeof task.handover === "boolean") return task.handover;
+  return true;
 }
 
 // The coordinator that runs in `run` now (coordinatorLive), other than task `except`, or null.

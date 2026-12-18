@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { eventually, fixture, jsonl, readJson } from './helpers.mjs';
+import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
 
 const hook = fileURLToPath(new URL('../scripts/hooks/orch-stop.mjs', import.meta.url));
 const SLOW = 20_000;
@@ -236,4 +236,208 @@ test('start --handover validates --coordinator, records handover on run.json, pr
   await f.json(['takeover', run.id, 'coord'], { env });
   assert.equal(readJson(path.join(run.dir, 'run.json')).handover, undefined);
   assert.equal((await f.json(['status', run.id], { env })).handover, undefined);
+});
+
+test('default coordinator can plan when no foreign plan exists, update its own plan, and dispatch; refuses replacing another owner\'s plan', async (t) => {
+  const f = await fixture(t);
+
+  // Part 1: no plan exists yet -> default coordinator can record a plan, update it, and dispatch.
+  const run1 = await f.newRun('coord-plan-own');
+  const env1 = launcher(f, run1, 'claude-plan-own');
+  const coord1 = await f.json([
+    'start', run1.id, 'coord', '--coordinator', '--why', 'Plans and dispatches its own tasks',
+    '--brief', f.brief('coord-plan-own', { hold: true }),
+  ], { env: env1 });
+  await f.ready(coord1);
+  const coord1Env = coordinatorEnv(run1, coord1);
+
+  const planEntry = (id) => ({
+    id, goal: `Check ${id}`, type: 'research', agent: 'claude', tier: 'light',
+    why: 'Fixture planned task', readOnly: true, owns: [], brief: f.brief(id),
+  });
+  const planFile1 = path.join(f.root, 'coord-plan-1.json');
+  writeJson(planFile1, { goal: 'Coord plan v1', tasks: [planEntry('p1')] });
+  await f.command(['plan', run1.id, planFile1], { env: coord1Env });
+  assert.deepEqual(readJson(path.join(run1.dir, 'run.json')).planBy, {
+    agent: 'delegated-agent', run: run1.id, task: 'coord',
+  });
+
+  // Coordinator can replace its own plan and dispatch ready tasks (which record it as startedBy).
+  const planFile2 = path.join(f.root, 'coord-plan-2.json');
+  writeJson(planFile2, { goal: 'Coord plan v2', tasks: [planEntry('p1'), planEntry('p2')] });
+  await f.command(['plan', run1.id, planFile2], { env: coord1Env });
+  const dispatched1 = await f.json(['dispatch', run1.id], { env: coord1Env });
+  assert.deepEqual(dispatched1.started.map((s) => s.id).sort(), ['p1', 'p2']);
+  await f.finished(run1, 'p1');
+  await f.finished(run1, 'p2');
+  assert.deepEqual(readJson(f.taskFile(run1, 'p1')).startedBy, { run: run1.id, task: 'coord' });
+  // Dispatched tasks report to the coordinator, not to the launcher's wait.
+  await f.command(['wait', run1.id, '--timeout', '1s'], { code: 3, env: env1 });
+  const coordWoke = await f.json(['wait', run1.id, '--timeout', '10s'], { code: 0, env: coord1Env });
+  assert.deepEqual(coordWoke.tasks.map((x) => x.id).sort(), ['p1', 'p2']);
+  f.release(coord1);
+  await f.finished(run1, 'coord');
+
+  // Part 2: launcher recorded a plan -> default coordinator cannot replace it, but can dispatch ready tasks.
+  const run2 = await f.newRun('coord-plan-foreign');
+  const env2 = launcher(f, run2, 'claude-plan-foreign');
+  const foreignPlan = path.join(f.root, 'foreign-plan.json');
+  writeJson(foreignPlan, { goal: 'Launcher plan', tasks: [planEntry('existing'), planEntry('next')] });
+  await f.command(['plan', run2.id, foreignPlan], { env: env2 });
+  const existing = await f.start(run2, 'existing', { config: { hold: true }, flags: ['--read-only'], env: env2 });
+  await f.ready(existing);
+  const coord2 = await f.json([
+    'start', run2.id, 'coord', '--coordinator', '--unplanned', '--why', 'Dispatches beside existing task',
+    '--brief', f.brief('coord-plan-foreign', { hold: true }),
+  ], { env: env2 });
+  await f.ready(coord2);
+  const coord2Env = coordinatorEnv(run2, coord2);
+
+  const attemptPlan = path.join(f.root, 'coord-override.json');
+  writeJson(attemptPlan, { goal: 'Should be refused', tasks: [planEntry('existing')] });
+  const refused = await f.command(['plan', run2.id, attemptPlan], { code: 4, env: coord2Env });
+  assert.match(refused.stderr, /plan recorded by someone else/, refused.stderr);
+  assert.equal(readJson(path.join(run2.dir, 'plan.json')).goal, 'Launcher plan');
+  await f.command(['cleanup', run2.id], { code: 4, env: coord2Env });
+
+  // Dispatching the remaining ready task works and attributes it to the coordinator.
+  const dispatched2 = await f.json(['dispatch', run2.id], { env: coord2Env });
+  assert.deepEqual(dispatched2.started.map((s) => s.id), ['next']);
+  await f.finished(run2, 'next');
+  assert.deepEqual(readJson(f.taskFile(run2, 'next')).startedBy, { run: run2.id, task: 'coord' });
+  f.release(existing);
+  f.release(coord2);
+  await f.finished(run2, 'existing');
+  await f.finished(run2, 'coord');
+});
+
+test('migration: a running coordinator with no handover marker keeps old whole-run scope until it ends, and new starts record explicit boolean handover', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('coord-legacy-migration');
+  const env = launcher(f, run, 'claude-legacy-migration');
+
+  const builder = await f.start(run, 'builder', { config: { hold: true }, flags: ['--read-only'], env });
+  await f.ready(builder);
+  const coord = await f.json([
+    'start', run.id, 'coord', '--coordinator', '--why', 'Legacy coordinator simulation',
+    '--brief', f.brief('legacy-coord', { hold: true }),
+  ], { env });
+  await f.ready(coord);
+  // Every new coordinator start explicitly records boolean handover (false here).
+  assert.equal(readJson(f.taskFile(run, 'coord')).handover, false);
+
+  // Strip the handover field to simulate a coordinator started before this change was installed.
+  const coordFile = f.taskFile(run, 'coord');
+  const { handover: _stripped, ...legacyRecord } = readJson(coordFile);
+  writeJson(coordFile, legacyRecord);
+  assert.equal('handover' in readJson(coordFile), false);
+
+  // While running, the legacy coordinator keeps whole-run scope: ask, status, wait, and ownership.
+  const asked = await f.json(['ask', 'Which schema?'], { env: taskEnv(run, 'builder') });
+  assert.equal(asked.to, `agent:${run.id}/coord`);
+  assert.match((await f.command(['status', run.id], { env })).stdout, /handed over to coordinator coord/);
+  assert.equal((await f.json(['status', run.id], { env })).handover?.active, true);
+
+  f.release(builder);
+  await f.finished(run, 'builder');
+  const quiet = await f.json(['wait', run.id, '--timeout', '1s'], { code: 3, env });
+  assert.deepEqual(quiet.tasks.map((x) => x.id), ['coord']);
+  const coordEnv = coordinatorEnv(run, coord);
+  const coordWoke = await f.json(['wait', run.id, '--timeout', '10s'], { code: 0, env: coordEnv });
+  assert.ok(coordWoke.tasks.some((x) => x.id === 'builder' && x.state === 'completed'));
+
+  // Once the legacy coordinator ends, builder's unread result reverts to the launcher.
+  f.release(coord);
+  await f.finished(run, 'coord');
+  const back = await f.json(['wait', run.id, '--timeout', '10s'], { code: 0, env });
+  assert.ok(back.tasks.some((x) => x.id === 'builder' && x.state === 'completed'));
+  await f.command(['result', run.id, 'builder'], { env });
+  await f.command(['result', run.id, 'coord'], { env });
+
+  // A manual start of that coordinator after it ended records explicit handover: false (new default).
+  const restarted = await f.json([
+    'start', run.id, 'coord', '--brief', f.brief('legacy-coord-2', { hold: true }),
+  ], { env });
+  await f.ready(restarted);
+  assert.equal(readJson(coordFile).handover, false);
+  const after = await f.start(run, 'after', { config: { hold: true }, flags: ['--read-only'], env });
+  await f.ready(after);
+  assert.equal((await f.json(['ask', 'Who gets this?'], { env: taskEnv(run, 'after') })).to, 'orchestrator');
+  f.release(after);
+  f.release(restarted);
+  await f.finished(run, 'after');
+  await f.finished(run, 'coord');
+});
+
+test('a resumed default coordinator receives one-time finish notices for its own children that ended while it was stopped, and none for launcher tasks', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('coord-resume-notices');
+  const env = launcher(f, run, 'claude-resume-notices');
+
+  const own = await f.start(run, 'own', { config: { hold: true }, flags: ['--read-only'], env });
+  await f.ready(own);
+  const coord = await f.json([
+    'start', run.id, 'coord', '--coordinator', '--why', 'Resumes to collect its own child',
+    '--brief', f.brief('resume-coord-1', { hold: true }),
+  ], { env });
+  await f.ready(coord);
+  const coordEnv = coordinatorEnv(run, coord);
+  const child = await f.start(run, 'child', { config: { hold: true }, flags: ['--read-only'], env: coordEnv });
+  await f.ready(child);
+
+  // Coordinator ends before either child or own finishes.
+  f.release(coord);
+  await f.finished(run, 'coord');
+  f.release(child);
+  f.release(own);
+  await f.finished(run, 'child');
+  await f.finished(run, 'own');
+  await eventually(() => {
+    const file = path.join(child.outDir, 'parent-notice.json');
+    return fs.existsSync(file) ? readJson(file)?.skipped : null;
+  }, 'child finish notice was not skipped while coordinator was ended', SLOW);
+  assert.equal(inboxOf(run, 'coord').filter((m) => m.kind === 'finished').length, 0);
+
+  // Resuming the coordinator delivers child's finish notice once, and leaves own's result alone.
+  const coord2 = await f.json([
+    'start', run.id, 'coord', '--brief', f.brief('resume-coord-2', { hold: true }),
+  ], { env });
+  await f.ready(coord2);
+  const childNotices = inboxOf(run, 'coord').filter((m) => m.kind === 'finished' && m.about?.task === 'child');
+  assert.equal(childNotices.length, 1, JSON.stringify(inboxOf(run, 'coord')));
+  assert.equal(inboxOf(run, 'coord').filter((m) => m.about?.task === 'own').length, 0);
+  f.release(coord2);
+  await f.finished(run, 'coord');
+});
+
+test('a default coordinator waiting before starting any task waits instead of dying, and wakes on inbox messages', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('coord-empty-wait');
+  const env = launcher(f, run, 'claude-empty-wait');
+
+  const own = await f.start(run, 'own', { config: { hold: true }, flags: ['--read-only'], env });
+  await f.ready(own);
+  const coord = await f.json([
+    'start', run.id, 'coord', '--coordinator', '--why', 'Waits before starting tasks',
+    '--brief', f.brief('empty-wait-coord', { hold: true }),
+  ], { env });
+  await f.ready(coord);
+  const coordEnv = coordinatorEnv(run, coord);
+
+  // Even with launcher's own task running, coord's wait watches no tasks yet and times out (exit 3), not exit 1.
+  const timedOut = await f.json(['wait', run.id, '--timeout', '300ms'], { code: 3, env: coordEnv });
+  assert.equal(timedOut.finished, false);
+  assert.deepEqual(timedOut.tasks, []);
+
+  // An incoming message wakes the empty wait with exit 6.
+  const msgWake = await f.waitAfterPoll([run.id, '--timeout', '20s', '--json'], async () => {
+    await f.command(['send', run.id, 'coord', 'Start task alpha now.'], { env });
+  }, { code: 6, env: coordEnv });
+  const parsed = JSON.parse(msgWake.stdout);
+  assert.match(parsed.message.text, /Start task alpha now\./);
+
+  f.release(own);
+  f.release(coord);
+  await f.finished(run, 'own');
+  await f.finished(run, 'coord');
 });

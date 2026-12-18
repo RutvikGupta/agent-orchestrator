@@ -14,9 +14,9 @@ import { taskPullRequest, viewPullRequest } from "../github.mjs";
 import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { MAX_TASK_FILES, MAX_TASK_OWNS, SPLIT_HINT, briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
 import { POLICY_AGENTS, scoresProblem } from "../policy.mjs";
-import { guard, launcherLabel, ownershipOf, readOnlyMark, recordChange, touchOwner } from "../ownership.mjs";
+import { guard, launcherLabel, ownershipOf, ownsTask, readOnlyMark, recordChange, touchOwner } from "../ownership.mjs";
 import { delegateDepth, describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, syncDenialFields, taskLastActivity, validTask } from "../runs.mjs";
-import { die, emit, git, parseDuration, writeJson } from "../util.mjs";
+import { die, emit, git, parseDuration, readJson, writeJson } from "../util.mjs";
 import { retryTask } from "../retry.mjs";
 import { reviveParked } from "../park.mjs";
 import { taskAttention } from "../escalate.mjs";
@@ -80,6 +80,9 @@ export function cmdPlan(args) {
 
   if (!args.check) {
     writeJson(planPath(run.dir), plan);
+    const runFile = path.join(run.dir, "run.json");
+    const currentRun = readJson(runFile);
+    if (currentRun) writeJson(runFile, { ...currentRun, planBy: g.actor });
     recordChange(run, g, { action: "plan replaced" });
   }
   const kept = dropped.filter((id) => rows.has(id)).map((id) => `${id} (${rows.get(id).state})`);
@@ -416,6 +419,7 @@ export async function cmdDispatch(args) {
     const planned = new Set((readPlan(run.dir)?.tasks || []).map((task) => task.id));
     let running = rows.filter((row) => planned.has(row.id) && row.state === "running" && row.phase !== "parked").length;
     for (const row of rows) {
+      if (!ownsTask(run, loadTask(run, row.id))) continue;
       // A resumed planned task occupies the same slot as a newly dispatched one.
       if (planned.has(row.id) && args.max !== undefined && running >= Number(args.max)) continue;
       const retried = retryTask(run, row);

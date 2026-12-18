@@ -672,19 +672,28 @@ export function gateCommand(command, args) {
         const coordId = caller.record.parentTask;
         const self = loadTask(run, coordId);
         if (!isHandoverCoordinator(run, self)) {
-          if (["plan", "dispatch", "cleanup"].includes(command)) {
+          if (command === "cleanup") {
             const own = ownershipOf(run, caller);
             die(`refusing to run \`${command}\` on run ${run.id}: coordinator ${coordId} owns only the tasks it started (run ${run.id} belongs to ${ownerText(own)}).\n  Pass --handover when starting the coordinator to manage the whole run, or create a nested run with \`new\`.\n  Nothing was changed.`, REFUSED);
           }
-          const targets = ["stop", "close"].includes(command) ? args._.slice(1) : args._[1] ? [args._[1]] : [];
-          const selfOk = ["rename", "inbox", "reply"].includes(command);
-          const unowned = targets.filter((rawId) => {
-            if (selfOk && rawId === coordId) return false;
-            const rec = NAME.test(rawId) ? loadTask(run, rawId) : null;
-            return Boolean(rec && !coordOwnsTask(run.id, coordId, rec));
-          });
-          if (unowned.length) {
-            die(`refusing to run \`${command}\` on ${unowned.length === 1 ? `task ${unowned[0]}` : `tasks ${unowned.join(", ")}`} of run ${run.id}: coordinator ${coordId} owns only the tasks it started.\n  Pass --handover when starting the coordinator to take over the run's other tasks.\n  Nothing was changed.`, REFUSED);
+          if (command === "plan") {
+            const hasPlan = fs.existsSync(path.join(run.dir, "plan.json"));
+            const byMe = run.planBy?.agent === "delegated-agent" && run.planBy.run === run.id && run.planBy.task === coordId;
+            if (hasPlan && !byMe) {
+              const own = ownershipOf(run, caller);
+              die(`refusing to run \`plan\` on run ${run.id}: a plan recorded by someone else already exists, and coordinator ${coordId} owns only the tasks it started (run ${run.id} belongs to ${ownerText(own)}).\n  Pass --handover when starting the coordinator to replace the run's plan, or create a nested run with \`new\`.\n  Nothing was changed.`, REFUSED);
+            }
+          } else if (command !== "dispatch") {
+            const targets = ["stop", "close"].includes(command) ? args._.slice(1) : args._[1] ? [args._[1]] : [];
+            const selfOk = ["rename", "inbox", "reply"].includes(command);
+            const unowned = targets.filter((rawId) => {
+              if (selfOk && rawId === coordId) return false;
+              const rec = NAME.test(rawId) ? loadTask(run, rawId) : null;
+              return Boolean(rec && !coordOwnsTask(run.id, coordId, rec));
+            });
+            if (unowned.length) {
+              die(`refusing to run \`${command}\` on ${unowned.length === 1 ? `task ${unowned[0]}` : `tasks ${unowned.join(", ")}`} of run ${run.id}: coordinator ${coordId} owns only the tasks it started.\n  Pass --handover when starting the coordinator to take over the run's other tasks.\n  Nothing was changed.`, REFUSED);
+            }
           }
         }
       }

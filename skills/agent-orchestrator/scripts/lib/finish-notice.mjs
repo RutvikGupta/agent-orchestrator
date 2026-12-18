@@ -99,6 +99,8 @@ function underCoordinator(run, task, parent) {
 export function watchHandedOver(run, coordinatorId) {
   for (const task of listTaskRecords(run)) {
     if (task.id === coordinatorId || task.closedAt || !task.pid || !task.outDir) continue;
+    const parent = attemptParent(run, task, task.attempt);
+    if (parent?.run !== run.id || parent.task !== coordinatorId) continue;
     if (relayAlive(task.pid, task.startedAt, task.outDir)) ensureFinishWatcher(run, task);
     else handOverResult(run, task, coordinatorId);
   }

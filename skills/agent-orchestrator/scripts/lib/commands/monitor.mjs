@@ -116,8 +116,12 @@ export function cmdStatus(args) {
   const unplannedTasks = plan ? tasks.filter((t) => !plan.tasks.some((p) => p.id === t.id)).map((t) => t.id) : [];
   const shown = new Map(tasks.map((t) => [t.id, shownName(t)]));
   const manualMerges = manualMergesOf(run, tasks);
-  const activeHandover = run.handover?.task ? tasks.find((t) => t.id === run.handover.task && t.coordinator && !t.takenOver && t.state === "running") : null;
-  const handover = run.handover ? { ...run.handover, active: Boolean(activeHandover) } : null;
+  const activeHandover = tasks.find((t) => t.coordinator && t.handover && !t.takenOver && t.state === "running") || null;
+  const handover = run.handover
+    ? { ...run.handover, active: Boolean(activeHandover && activeHandover.id === run.handover.task) }
+    : activeHandover
+      ? { task: activeHandover.id, at: activeHandover.startedAt || null, active: true }
+      : null;
   emit(
     args,
     { run: run.id, dir: run.dir, tasks, plannedTasks, unplannedTasks, manualMerges, ownership, ...(handover ? { handover } : {}), ...(notices.length ? { changedByOthers: notices.map((n) => ({ ...n, text: noticeText(n) })) } : {}) },
@@ -421,7 +425,8 @@ export async function cmdWait(args, resumed = null) {
     }
     const sessionMessages = main ? unreadSessionMessages(run) : [];
     const sessionInboxOpen = main && !ids.length && hasOpenSessionInbox(run);
-    if (!tasks.length && !(main && !ids.length && (sessionInboxOpen || sessionMessages.length > 0))) {
+    const coordWaitingEmpty = coordSelf && !leads && !ids.length;
+    if (!tasks.length && !(main && !ids.length && (sessionInboxOpen || sessionMessages.length > 0)) && !coordWaitingEmpty) {
       die(ids.length ? `no tasks named ${ids.join(", ")}` : "no started tasks in this run");
     }
     // Snapshot before retries, so attention already present at entry never wakes a repeated wait.
@@ -577,6 +582,7 @@ export async function cmdWait(args, resumed = null) {
       // A held note is read again at the next poll; only a wait that a note ends watches the file.
       const files = [
         ...wake.files,
+        ...(coordWaitingEmpty ? [path.join(run.dir, "tasks")] : []),
         ...(main && wakeOnNotes ? [run, ...adopted].map((r) => path.join(r.dir, NOTES_FILE)) : []),
         ...(main ? [path.join(run.dir, SESSION_INBOX_FILE)] : []),
       ];
