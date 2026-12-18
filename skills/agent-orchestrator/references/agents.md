@@ -55,7 +55,7 @@ These are hard limits of the relays on this machine:
 | --- | --- | --- | --- |
 | Model and effort | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them (`SKILL.md`, "Choose the agent and model") | `--tier` picks them, with no `--model` or `--effort` override |
 | Loads project instructions | `CLAUDE.md` (not `AGENTS.md`) | `AGENTS.md` (not `CLAUDE.md`) | Not checked |
-| Write mode (default) | `acceptEdits`; file tools can read and write home and the agent's `$TMPDIR`; Read, Glob, Grep, Edit, Write, shell and web tools; no shell sandbox, shell pre-approved; publishes as `SKILL.md` ("Guardrails") allows, and nested `claude` is denied; `--no-publish` denies `git commit`, `git push` and `gh` writes | `danger-full-access`: no sandbox, full network; nothing denied beyond the brief | Antigravity terminal sandbox off. Credential and shell rules apply (below). `--no-publish` also denies commits, pushes and GitHub writes |
+| Write mode (default) | `acceptEdits`; file tools can read and write home and the agent's `$TMPDIR`; Read, Glob, Grep, Edit, Write, shell and web tools; no shell sandbox, shell pre-approved; publishes as `SKILL.md` ("Guardrails") allows, and nested `claude` is denied; irreversible git/publish/merge commands denied by default (`--allow-merge` lifts non-admin PR merges); `--no-publish` denies `git commit`, `git push` and `gh` writes | `danger-full-access`: no sandbox, full network; irreversible git/publish/merge commands denied via shared `PreToolUse` hook (`block-destructive.sh`) when registered in `~/.codex/hooks.json` | Antigravity terminal sandbox off. Credential and irreversible/dangerous shell rules apply (below; `--allow-merge` lifts non-admin PR merges). `--no-publish` also denies commits, pushes and GitHub writes |
 | `--read-only` | `plan` mode with Read, Glob, and Grep across home and the agent's `$TMPDIR` (no shell, web tools, or MCP), including with `--offline` or `--sandbox`; reports `readOnlyViolation` | `read-only` sandbox, enforced by Codex; shell commands such as `git diff` and tests still run (shell offline; `-- --web-search live` still works) | Antigravity with file-tool writes denied and shell commands allowed (Firecrawl/built-in web active unless `--sandbox`). Commits, pushes and GitHub writes are denied. The relay reports checkout changes as `readOnlyViolation` |
 | `--no-edit` (not supported on Windows yet) | Shell and network as in write mode, with writes allowed under the attempt output folder, `$TMPDIR`, and paths outside a git checkout; `Edit`, `Write`, `NotebookEdit` denied on the repository checkout; `git commit`, `git push`, `gh pr create`, and `gh pr merge` denied (`gh pr edit`, `gh pr comment`, and `gh` reads stay allowed unless `--no-publish` is also passed); shell commands can still write files, so a git tripwire reports `readOnlyViolation` | Codex permission profile (`default_permissions="noedit"`) with network on, writes allowed outside the checkout, and the repository checkout + `.git` read-only (enforced by Codex for tools and shell, blocking file edits and `git commit`); Codex has no CLI deny rules for `git push` or `gh` writes, so those rely on the brief note, and a git tripwire reports `readOnlyViolation` | Shell and network as in write mode. File tools cannot write to the checkout. Rules deny commits, pushes, `gh pr create` and `gh pr merge`. PR comments and edits stay allowed unless held by `--no-publish` or `--sandbox` |
 | Session id (for `-- --session`; a follow-up's tier: `references/review.md`, "Escalate a tier") | `sessionId` | `threadId` | `sessionId`. Use `-- --session ID` for an Antigravity conversation. Start a fresh task for sessions from the previous relay |
@@ -141,6 +141,34 @@ Opt-in trial for delegated Claude write (and `--no-edit` / `--coordinator`) task
 | Refusal reporting | None | Recorded from `permission_denied` / `permission_denials`; shown in `result`, marked in `status`, tallied per tier in `stats` |
 
 After a permission denial, a successful relay exit counts as `completed` only if the final `orch-result` block says `"outcome": "done"`. Otherwise the attempt fails. `status` and `result` show refusals in either case. A `blocking_limit` error still fails the relay.
+
+## Irreversible command denies and secret files
+
+Delegated tasks deny commands that cannot be undone by default, and repositories can opt in to denying `.env*` and similar secret files:
+
+- **Denied by default on delegated tasks**
+  - **Uncommitted-work destruction:** `git reset --hard`, whole-tree `git checkout -- .` / `git checkout .` / `git checkout -f`, whole-tree working-tree `git restore .` (`git restore --staged` and single-file restores stay allowed), `git clean -f` (`git clean -n` / `--dry-run` stay allowed), `git stash drop` and `git stash clear`, and force pushes (`--force`, `-f`, `--force-with-lease`, `+refspec`).
+  - **Package and image publishes:** `npm`/`pnpm`/`yarn` (`yarn npm`)/`bun`/`cargo`/`uv`/`poetry`/`flit`/`hatch` `publish`, `twine upload` (`python -m twine upload`), `gem push`, `dotnet nuget push`, `docker`/`podman`/`helm` `push` (plus `gh release`, already denied).
+  - **Pull request merges:** `gh pr merge` and merge API calls through `gh api` (`/pulls/<n>/merge`, `/merges`, GraphQL `mergePullRequest` and `enablePullRequestAutoMerge`).
+- **Opting into PR merge (`--allow-merge`):** pass `start --allow-merge` or set `"allowMerge": true` on a write task in `plan.json` (`plan` validates, `dispatch` passes it). It lifts **only** non-admin PR merges (`gh pr merge` and `gh api` merge) for that task and never passes to child tasks. `gh pr merge --admin`, force pushes, uncommitted-work commands, and package publishes stay denied. Refused (exit 2) with `--read-only`, `--no-edit`, `--no-publish`, `--sandbox`, `--offline`, or `--agent command`. Recorded on the task and shown in `status` (`write+allow-merge`) and `result` (`merge: allowed`).
+- **Opting into secret-file denies (`denyEnv`, off by default):** turn on per repository by adding `"denyEnv": true` to the repository's recipe (`~/.agents/orch-recipes/<repo>.json`, `references/worktrees.md`) or to `plan.json` (top-level `"denyEnv": true` for all tasks in the run, or per-task `"denyEnv": true`). Denies reading/editing `.env*` (`.env`, `.env.local`, `.env.production`, `.envrc`, etc.) and similar secret files (`.npmrc`, `.pypirc`, `.netrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_ed25519`, `.secrets`, `.secrets.*`, `secrets.{json,yml,yaml}`, `credentials.json`). If `.worktreeinclude` copies `.env`, switch tests to a non-secret fake env fixture before enabling `denyEnv`.
+- **How the checks run**
+  - **Codex** needs the shared Bash hook in `integrations/codex/hooks.example.json` registered in
+    `~/.codex/hooks.json`. Without it, neither command denies nor `denyEnv` apply. `--clean-env`
+    preserves the task identity and policy flags.
+  - **Claude** uses per-run shell and file rules. The relay also adds the shared `orch-deny.mjs`
+    hook to the delegated Bash profile. Claude's `*` can match spaces, so the hook handles commands
+    with variable arguments such as `npm --workspace pkg publish` and `git -C repo checkout -f main`.
+  - **Gemini** matches command prefixes one word at a time. Its file rules cover repository-root
+    secret names and matching files found during the startup scan. They do not cover new nested
+    files or shell reads. Register `scripts/hooks/orch-deny.mjs` as an Antigravity `PreToolUse`
+    hook for shell parsing.
+- **Known gaps** — Static rules cover common spellings. Multiple global options, attached global
+  values such as `npm --workspace=pkg publish`, unusual flag orders and API field layouts can
+  require the hook. A matching prefix can still block a later override such as `git clean -f -n`.
+  The hook checks literal arguments and known options. It cannot resolve aliases, variable expansion,
+  commands inside other programs or GraphQL loaded from a file. File-tool rules alone do not prevent
+  an unsandboxed child process from reading secrets.
 
 ## Stopping a task
 
@@ -277,7 +305,7 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
   its `--done` and `--timeout`, unless a new command follows `--`.
 - **Read-only for review.** Its work is never committed, so `accept` takes it as a read-only task,
   and it does not hold its folder as a writer. It is not sandboxed, though. It refuses `--brief`,
-  `--tier`, `--model`, `--effort`, `--sandbox`, `--confine`, `--offline` and `--no-publish`.
+  `--tier`, `--model`, `--effort`, `--sandbox`, `--confine`, `--offline`, `--no-publish` and `--allow-merge`.
 - **Never silent.** A script often prints nothing while the agent it started works, so a command
   task is never flagged silent. Give one that may hang a `--timeout`.
 - **Model ceiling.** `--max-tier <tier>` caps the agents the command starts ("Model ceilings").

@@ -146,7 +146,7 @@ test('a gemini write task runs the antigravity-delegate relay at its tier, outsi
     `Read(${home}/.ssh/**)`, `Write(${home}/.ssh/**)`, `Read(${home}/.netrc)`, `Write(${home}/.docker/config.json)`,
     `Read(${f.claude}/.credentials*)`, `Write(${f.codex}/auth.json)`, `Read(${f.state}/dashboard-token)`,
     // What no task runs: force pushes, admin merges, secrets, token reads.
-    'Shell(git push --force*)', 'Shell(git * push -f*)', 'Shell(gh pr merge --admin*)', 'Shell(gh secret)', 'Shell(gh secret *)',
+    'Shell(git push --force*)', 'Shell(git -C <arg> push -f)', 'Shell(gh pr merge --admin)', 'Shell(gh secret)', 'Shell(gh secret *)',
     'Shell(gh auth token)', 'Shell(gh auth status *--show-token*)',
   ]) assert.ok(rules.includes(rule), rule);
   // A write task publishes unless told not to.

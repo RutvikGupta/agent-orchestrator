@@ -50,6 +50,7 @@ run, and run it in a command task (or a `--no-edit` task) before `accept`.
 | `port` | `true` gives each worktree its own free port, as `ORCH_PORT` |
 | `notes` | Printed after preparation, for example which gates work in a worktree |
 | `testing` | Testing-skill pins, `[{"skill": "<name>", "when": ["<path prefix or glob>"], "note": "how to use it here"}]`. `brief` marks a pin's skill required when the task's owned paths match `when`, or always when it has none (`references/briefing.md`) |
+| `denyEnv` | Optional boolean (off by default). `true` denies reading `.env*` and similar secret files for every task started in this repository (`references/agents.md`, "Irreversible command denies and secret files") |
 
 When worktree gates fail on missing dependencies or ignored files, list the files in the
 repository's `.worktreeinclude`, or add them or the setup to the user's recipe, so the next worktree

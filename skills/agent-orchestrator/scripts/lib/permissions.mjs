@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR } from "./config.mjs";
+import { REPO_SECRET_EXTENSIONS, REPO_SECRET_LITERAL_FILES, isSecretFilePath } from "./deny-guard.mjs";
 
 // Network access for one task. Delegated agents get the network by default, as sub-agents inside
 // an unsandboxed session do; `--offline` turns it off. Claude's shell sandbox then allows every
@@ -73,10 +74,78 @@ const PUBLISH_GH_DENY = [
 // A --no-edit task also denies GitHub writes that change code (pr create, pr merge), while
 // keeping pr edit, pr comment and reads allowed unless --no-publish is also passed.
 const NO_EDIT_GH_DENY = [...PUBLISH_GH_DENY, "pr create", "pr merge"];
-const FORCE_PUSH_DENY = [
-  "git push --force*", "git push * --force*", "git push -f", "git push -f *", "git push * -f", "git push * -f *",
-  "git push *+*", "git * push --force*", "git * push * --force*", "git * push -f*", "git * push * -f*",
-  "gh pr merge --admin*", "gh pr merge * --admin*",
+// Prefixes end at a known action. <arg> consumes one word (or part of one)
+// and <operand> a non-option word in Antigravity. Claude's * spans spaces,
+// so its profile uses the command hook for those forms instead.
+const TREE_PATHS = [".", "./", ":/"];
+const CLEAN_FORCE = ["-f", "-fd", "-df", "-ff", "-ffd", "-fdx", "-fdX", "-xf", "-Xf", "-dxf", "-xdf", "-dXf", "-Xdf", "--force"];
+const GIT_DENY = [
+  "reset --hard*", "reset -q --hard*", "reset --quiet --hard*",
+  "checkout -f", "checkout --force",
+  ...TREE_PATHS.flatMap((path) => [
+    `checkout ${path}`, `checkout -- ${path}`, `checkout <operand> -- ${path}`,
+    `restore ${path}`, `restore -- ${path}`,
+  ]),
+  ...["--worktree", "-W", "-SW", "-WS", "--staged --worktree", "--worktree --staged",
+    "-s <arg>", "-s<arg>", "--source <arg>", "--source=<arg>"].flatMap((opt) =>
+    [`restore ${opt} .`, `restore ${opt} -- .`]),
+  ...["", "-d ", "-x ", "-X ", "-q ", "-e<arg> ", "-e <arg> ", "--exclude <arg> ", "--exclude=<arg> "]
+    .flatMap((opt) => CLEAN_FORCE.map((force) => `clean ${opt}${force}`)),
+  "stash drop", "stash clear",
+  ...["", "-u ", "--set-upstream ", "--dry-run "].flatMap((opt) =>
+    ["", "<operand> ", "<operand> <operand> "].flatMap((args) =>
+      ["--force*", "-f", "+<arg>"].map((force) => `push ${opt}${args}${force}`))),
+];
+
+const PACKAGE_PUBLISH = [
+  "npm publish", "npm --workspaces publish", "pnpm publish", "pnpm -r publish", "pnpm --recursive publish",
+  "yarn publish", "yarn npm publish", "bun publish", "cargo publish",
+  "twine upload", "python -m twine upload", "python3 -m twine upload",
+  "uv publish", "poetry publish", "flit publish", "hatch publish",
+  "gem push", "dotnet nuget push", "docker push", "docker image push", "docker manifest push",
+  "podman push", "podman image push", "podman manifest push", "helm push",
+  "npm -w <arg> publish", "npm --workspace <arg> publish", "npm --prefix <arg> publish",
+  "npm -C <arg> publish", "npm --registry <arg> publish",
+  "pnpm -F <arg> publish", "pnpm --filter <arg> publish", "pnpm -C <arg> publish", "pnpm --dir <arg> publish",
+  "yarn --cwd <arg> publish", "yarn --cwd <arg> npm publish", "bun --cwd <arg> publish",
+  "cargo --manifest-path <arg> publish", "cargo -C <arg> publish",
+  "uv --directory <arg> publish", "uv --project <arg> publish",
+  "poetry -C <arg> publish", "poetry --directory <arg> publish",
+  "docker --context <arg> push", "docker -H <arg> push",
+];
+
+const ADMIN_FLAGS = ["--admin", "--admin=true", "--admin=True", "--admin=TRUE", "--admin=1", "--admin=t", "--admin=T"];
+const ADMIN_MERGE = ["", "<operand> "].flatMap((target) =>
+  ["", "--squash ", "--merge ", "--rebase ", "--auto ", "-s ", "-m ", "-r "].flatMap((mode) =>
+    ADMIN_FLAGS.map((flag) => `pr merge ${target}${mode}${flag}`)));
+const MERGE_API = [
+  "gh api <arg>/merge", "gh api <arg>/merges", "gh api -X PUT <arg>/merge", "gh api -X POST <arg>/merges",
+  ...["-f", "-F", "--field", "--raw-field"].flatMap((flag) => [
+    `gh api graphql ${flag} <arg>mergePullRequest<arg>`,
+    `gh api graphql ${flag} <arg>enablePullRequestAutoMerge<arg>`,
+  ]),
+];
+
+function irreversibleRules(gemini, liftMerge) {
+  const git = gemini ? ["git", "git -C <arg>", "git -c <arg>"] : ["git"];
+  const gh = gemini ? ["gh", "gh -R <arg>", "gh --repo <arg>"] : ["gh"];
+  const merges = liftMerge ? ADMIN_MERGE : ["pr merge", "pr merge --admin"];
+  const prefixes = [
+    ...git.flatMap((tool) => GIT_DENY.map((action) => `${tool} ${action}`)),
+    ...PACKAGE_PUBLISH,
+    ...gh.flatMap((tool) => merges.map((action) => `${tool} ${action}`)),
+    ...(liftMerge ? [] : MERGE_API),
+  ];
+  if (gemini) return prefixes;
+  return prefixes.filter((cmd) => !cmd.includes("<")).flatMap((cmd) =>
+    cmd.endsWith("*") ? [cmd] : [cmd, `${cmd} *`]);
+}
+
+// Repository secret file patterns for opt-in D3 ("denyEnv": true in recipe or plan).
+export const REPO_SECRET_PATTERNS = [
+  ".env*", ".secrets", ".secrets.*",
+  ...REPO_SECRET_LITERAL_FILES.filter((f) => f !== ".secrets"),
+  ...REPO_SECRET_EXTENSIONS.map((ext) => `*${ext}`),
 ];
 
 // Developer tools keep caches and state under the home directory, outside the task's working
@@ -216,14 +285,9 @@ function relaySafetyProfile({ key, relay, readOnly, noEdit = false, offline, san
     return { ...net, note, sandboxed: true, httpsGit: net.network === "on" };
   }
   const allowPublish = publish && !noEdit;
-  const deny = allowPublish
-    ? [...PUBLISH_GH_DENY.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`)]
-    : noEdit && publish
-      ? [...NO_EDIT_GH_DENY.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`)]
-      : [...GH_WRITE_COMMANDS.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...GH_API_WRITE_RULES];
   return {
     network: "on",
-    args: ["--no-sandbox", ...(confine ? ["--confine"] : []), ...(allowPublish ? ["--allow-publish"] : []), ...deny.flatMap((r) => ["--deny", r])],
+    args: ["--no-sandbox", ...(confine ? ["--confine"] : []), ...(allowPublish ? ["--allow-publish"] : [])],
     note: null,
     sandboxed: false,
     httpsGit: false,
@@ -259,25 +323,107 @@ export function credentialFiles(env = process.env) {
   return [...new Set(all)];
 }
 
+// Repository roots whose secret files D3 protects: `cd` (and its git checkout root if inside one)
+// plus `repo` (the main checkout when a task runs in a linked worktree).
+function secretRoots(cd, repo = null) {
+  const dirs = [];
+  for (const dir of [cd, repo]) {
+    if (!dir) continue;
+    const resolved = path.resolve(dir);
+    dirs.push(resolved);
+    try { dirs.push(fs.realpathSync(resolved)); } catch {}
+    const checked = inspectGitCheckout(resolved);
+    if (checked.ok) dirs.push(...checked.roots);
+  }
+  return [...new Set(dirs.map((p) => p.replaceAll("\\", "/").replace(/\/+$/, "")))];
+}
+
+// Claude Read/Edit/Write deny rules for opt-in D3 ("denyEnv": true).
+function claudeSecretFileArgs(cd, repo = null) {
+  const rules = new Set();
+  const roots = secretRoots(cd, repo);
+  for (const pat of REPO_SECRET_PATTERNS) {
+    for (const rel of [pat, `**/${pat}`]) {
+      for (const tool of ["Read", "Edit", "Write"]) rules.add(`${tool}(${rel})`);
+    }
+    for (const root of roots) {
+      const absRoot = `//${root.replace(/^\/+/, "")}`;
+      for (const abs of [`${absRoot}/${pat}`, `${absRoot}/**/${pat}`]) {
+        for (const tool of ["Read", "Edit", "Write"]) rules.add(`${tool}(${abs})`);
+      }
+    }
+  }
+  return [...rules].flatMap((r) => ["--deny", r]);
+}
+
+const SECRET_SCAN_SKIP = new Set([".git", "node_modules", ".venv", "venv", "target", "vendor", "dist", "build", ".next", ".cache", "__pycache__"]);
+
+// Bounded scan for existing secret files in `root` so Antigravity's literal file rules cover nested
+// `.env*` and `*.pem`/`*.key` files already present in the repository at task start.
+function scanExistingSecretFiles(root, { maxFiles = 200, maxDepth = 5, maxEntries = 5000 } = {}) {
+  const found = [];
+  const queue = [{ dir: root, depth: 0 }];
+  let scanned = 0;
+  while (queue.length && found.length < maxFiles && scanned < maxEntries) {
+    const { dir, depth } = queue.shift();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (scanned >= maxEntries || found.length >= maxFiles) break;
+      scanned += 1;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < maxDepth && !SECRET_SCAN_SKIP.has(entry.name)) queue.push({ dir: full, depth: depth + 1 });
+        continue;
+      }
+      if (isSecretFilePath(entry.name)) found.push(full.replaceAll("\\", "/"));
+    }
+  }
+  return found;
+}
+
+// Antigravity Read/Write deny rules for opt-in D3 ("denyEnv": true).
+function geminiSecretFileRules(cd, repo = null) {
+  const rules = new Set();
+  for (const root of secretRoots(cd, repo)) {
+    rules.add(`Read(${root}/.env*)`);
+    rules.add(`Write(${root}/.env*)`);
+    for (const name of REPO_SECRET_LITERAL_FILES) {
+      rules.add(`Read(${root}/${name})`);
+      rules.add(`Write(${root}/${name})`);
+    }
+    for (const existing of scanExistingSecretFiles(root)) {
+      rules.add(`Read(${existing})`);
+      rules.add(`Write(${existing})`);
+    }
+  }
+  return [...rules];
+}
+
 // The shell commands a task may not run, as Claude's Bash(...) rules: with `publishing`, the
-// dangerous ones (force pushes, admin merges, secrets, creating or deleting repositories, token
-// reads); in `noEdit` (without `--no-publish` or sandboxing), also `gh pr create` and `gh pr merge`
-// while leaving `gh pr edit` and `gh pr comment` allowed; without publishing otherwise, every gh
-// write command as well. Claude and gemini share this list.
-function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishing } = {}) {
+// dangerous ones (force pushes, uncommitted-work destruction, package publishes, PR merges unless
+// `allowMerge`, admin merges, secrets, creating or deleting repositories, token reads); in `noEdit`
+// (without `--no-publish` or sandboxing), also `gh pr create` and `gh pr merge` while leaving
+// `gh pr edit` and `gh pr comment` allowed; without publishing otherwise, every gh write command
+// as well. Claude and gemini share this list.
+function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishing, allowMerge = false, gemini = false } = {}) {
   const commands = publishing ? PUBLISH_GH_DENY : (noEdit && !fullNoPublish) ? NO_EDIT_GH_DENY : GH_WRITE_COMMANDS;
-  return [
+  const liftMerge = Boolean(allowMerge && publishing && !noEdit && !fullNoPublish);
+  return [...new Set([
     ...commands.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]),
     ...(!publishing && !(noEdit && !fullNoPublish) ? GH_API_WRITE_RULES : []),
-    ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`),
+    ...irreversibleRules(gemini, liftMerge).map((r) => `Bash(${r})`),
     ...GH_TOKEN_DENY,
-  ];
+  ])];
 }
 
 // What start refuses for an agent before it builds the relay's arguments, or null. `passthrough` is
 // the words after `--`: start sets Antigravity's sandbox mode itself and records it, so a gemini task's
 // own --sandbox there would run a mode other than the recorded one.
-export function unsupportedMode({ key, offline, confine, auto = false, readOnly = false, relay = null, passthrough = [] }) {
+export function unsupportedMode({ key, offline, confine, auto = false, readOnly = false, noEdit = false, noPublish = false, sandbox = false, allowMerge = false, relay = null, passthrough = [] }) {
+  if (allowMerge && (readOnly || noEdit || noPublish || sandbox || offline)) {
+    return "--allow-merge applies to unsandboxed write tasks that may publish (cannot combine with --read-only, --no-edit, --no-publish, --sandbox, or --offline)";
+  }
   if (auto) {
     if (key !== "claude") return `--auto applies to Claude tasks only (not ${key})`;
     if (readOnly) return "cannot combine --auto and --read-only: read-only Claude tasks stay in plan mode";
@@ -300,16 +446,17 @@ export function unsupportedMode({ key, offline, confine, auto = false, readOnly 
 // The Antigravity relay translates Shell, Read and Write rules for agy. Read-only still
 // allows shell commands, so it can also request the terminal sandbox. Sandboxed tasks
 // cannot publish. --no-edit denies checkout writes through file tools and runs the tripwire.
-function geminiSafety({ cd, readOnly, noEdit = false, sandbox, publish = true, env = process.env }) {
+function geminiSafety({ cd, repo = null, readOnly, noEdit = false, sandbox, publish = true, allowMerge = false, denyEnv = false, env = process.env }) {
   const publishing = !readOnly && !noEdit && !sandbox && publish;
   const fullNoPublish = readOnly || sandbox || !publish;
   const shell = [
-    ...shellDenyRules(publishing, { noEdit, fullNoPublish }).map((rule) => rule.replace(/^Bash\(/, "Shell(")),
+    ...shellDenyRules(publishing, { noEdit, fullNoPublish, allowMerge, gemini: true }).map((rule) => rule.replace(/^Bash\(/, "Shell(")),
     ...(publishing ? [] : GIT_PUBLISH_DENY.map((c) => `Shell(${c})`)),
   ];
   const files = [
     ...credentialFiles(env).flatMap((p) => [`Read(${p})`, `Write(${p})`]),
     ...(noEdit ? gitCheckoutRoots(cd).map((p) => `Write(${p}/**)`) : []),
+    ...(denyEnv ? geminiSecretFileRules(cd, repo) : []),
   ];
   const mode = sandbox ? ["--sandbox", "enabled"] : readOnly ? [] : ["--sandbox", "disabled"];
   return {
@@ -327,12 +474,13 @@ export function relaySafetyArgs(options) {
   if (options.key !== "claude") return profile;
   const publishing = profile.args.includes("--allow-publish");
   const fullNoPublish = Boolean(options.readOnly || options.sandbox || options.offline || options.publish === false || profile.sandboxed);
-  const rules = shellDenyRules(publishing, { noEdit: Boolean(options.noEdit), fullNoPublish });
+  const rules = shellDenyRules(publishing, { noEdit: Boolean(options.noEdit), fullNoPublish, allowMerge: Boolean(options.allowMerge) });
   const existingRules = new Set(profile.args.filter((_, i) => profile.args[i - 1] === "--deny"));
   const extraRules = rules.filter((rule) => !existingRules.has(rule));
   const noEditFiles = options.noEdit ? noEditClaudeFileArgs(options.cd) : [];
+  const secretFiles = options.denyEnv ? claudeSecretFileArgs(options.cd, options.repo) : [];
   const autoArgs = options.auto && !options.readOnly
     ? ["--auto", "--auto-allow", autoAllowRule({ canDelegate: Boolean(options.canDelegate) })]
     : [];
-  return { ...profile, args: [...profile.args, ...autoArgs, ...credentialRelayArgs(options.env), ...noEditFiles, ...extraRules.flatMap((r) => ["--deny", r])] };
+  return { ...profile, args: [...profile.args, ...autoArgs, ...credentialRelayArgs(options.env), ...noEditFiles, ...secretFiles, ...extraRules.flatMap((r) => ["--deny", r])] };
 }

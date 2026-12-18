@@ -91,7 +91,7 @@ export function cmdPlan(args) {
   const listed = plan.tasks.map((t) => ({
     id: t.id,
     agent: `${t.agent}${t.tier ? ` ${t.tier}` : ""}`,
-    mode: `${t.readOnly ? "read-only" : t.noEdit ? "no-edit" : "write"}${t.auto ? "+auto" : ""}`,
+    mode: `${t.readOnly ? "read-only" : t.noEdit ? "no-edit" : "write"}${t.auto ? "+auto" : ""}${t.allowMerge ? "+allow-merge" : ""}`,
     after: (t.dependsOn || []).join(", ") || "-",
   }));
   const readOnly = plan.tasks.filter((t) => t.readOnly).length;
@@ -115,10 +115,11 @@ export function cmdPlan(args) {
   const whole = plan.tasks.filter((t) => writes(t) && typeof t.whole === "string" && t.whole.trim()).map((t) => ({ id: t.id, whole: t.whole.trim() }));
   emit(
     args,
-    { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },
+    { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, ...(plan.denyEnv ? { denyEnv: true } : {}), dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },
     [
       `plan for ${run.id}: ${plural(plan.tasks.length, "task")}${modeCounts ? ` (${modeCounts})` : ""}, no conflicts`,
       `goal: ${plan.goal}`,
+      plan.denyEnv ? "secret files: denied (.env* and similar files; denyEnv)" : null,
       table(listed, ["id", "agent", "mode", "after"]),
       whole.length ? `kept whole:\n${whole.map((w) => `  ${w.id}: ${w.whole}`).join("\n")}` : null,
       args.check ? "checked only (--check): nothing recorded" : `recorded ${planPath(run.dir)}`,
@@ -309,7 +310,7 @@ function dispatchWave(args, until = null) {
         started.push({ id: entry.id, where: how.where });
         if (entry.agent !== "command") projectedAgents++;
         reserved.push(entry);
-        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.persistent ? ", persistent" : ""}${entry.auto ? ", auto" : ""})` : ""}, ${how.where}`);
+        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.persistent ? ", persistent" : ""}${entry.auto ? ", auto" : ""}${entry.allowMerge ? ", allow-merge" : ""})` : ""}, ${how.where}`);
         continue;
       }
       const { task, text, warnings = [] } = startTask(
@@ -320,6 +321,7 @@ function dispatchWave(args, until = null) {
           ...(entry.scores ? { scope: entry.scores.scope, knowledge: entry.scores.knowledge, ambiguity: entry.scores.ambiguity } : {}),
           ...(entry.persistent ? { persistent: true } : {}),
           ...(entry.auto === true ? { auto: true } : entry.auto === false ? { "no-auto": true } : {}),
+          ...(entry.allowMerge ? { "allow-merge": true } : {}),
           why: entry.why,
           brief: briefPath(run.dir, entry.brief),
           cd: how.cd,
