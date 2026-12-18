@@ -105,6 +105,18 @@ with `result <run> <review-task>` (the reviewer id `review` or `wait` returned, 
 `review-<task-id>` or `review-<task-id>-2`), and check its findings against the brief and report
 before you act on them.
 
+- **Risky paths.** The first CODEOWNERS file in `.github/`, the root or `docs/` on the default
+  branch supplies owners. The last matching rule wins. Catch-all rules such as `*` and `/**`
+  supply owners but do not trigger a full review. Your repository recipe can also list
+  `"riskyPaths": ["checks/**", "src/**/auth.js"]`. A match on either side of a rename or any
+  other changed path selects a full review at `complex`, overriding `--tier`. The brief and
+  the author's `result` list the paths and owners. Use `--fast` to override this once.
+- **Second check.** Full reviews validate findings by default. Use `--validate` on a fast pass
+  or `--no-validate` to opt out. For structured findings, `result` or `status` starts a fresh
+  `standard` session, preferring a third provider. Prose-only findings go straight to rework.
+  Wait for the validation task when present, then read the author's
+  `result`. Only confirmed findings go to `rework`. The same round keeps the others under
+  “Not confirmed” with evidence. An incomplete check blocks rework until you resume the validator.
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
 - **Fast pass by default.** Without `--full`, `review` runs a fast pass before a human reviews:
