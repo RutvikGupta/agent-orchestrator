@@ -127,6 +127,21 @@ These are hard limits of the relays on this machine:
   `wait` with exit 5. An explicit `--timeout` still applies, and a dead process with no result
   still flags `dead`. When to use it and what it costs: `references/tiers.md`, "Codex Persistent mode".
 
+## Claude auto mode (--auto)
+
+Opt-in trial for delegated Claude write (and `--no-edit` / `--coordinator`) tasks; the default stays `acceptEdits`. Pass `--auto` on `start`, set `"auto": true` on a plan task (validated by `plan --check`, passed by `dispatch`), or export `AGENT_ORCH_CLAUDE_AUTO=1` for a shell session (`--no-auto` overrides the variable). Refused for Codex, Gemini, command tasks, `--read-only`, and `--dangerously-skip-permissions`.
+
+| Setting | Default write mode | `--auto` |
+| --- | --- | --- |
+| Permission mode | `--permission-mode acceptEdits` | `--permission-mode auto --permission-prompts none` |
+| Shell pre-approval | Bare `Bash` in `--allowedTools` | Not pre-approved; `autoMode.classifyAllShell: true` and `permissions.denyInsteadOfPrompting: true` |
+| Working directories (`--add-dir`) | `$HOME` and `$TMPDIR` | `$TMPDIR` only (plus `outDir` under `--no-edit`); no `$HOME` |
+| Sandbox auto-allow | Enabled under `--sandbox` | `sandbox.autoAllowBashIfSandboxed: false` under `--sandbox` |
+| Deny rules & orchestrator CLI | Existing `permissions.deny` rules | Same `permissions.deny` rules; per-run `autoMode.allow` adds `orch.mjs` subcommands only (including `"$defaults"` only when effective user settings keep them) |
+| Refusal reporting | None | Recorded from `permission_denied` / `permission_denials`; shown in `result`, marked in `status`, tallied per tier in `stats` |
+
+After a permission denial, a successful relay exit counts as `completed` only if the final `orch-result` block says `"outcome": "done"`. Otherwise the attempt fails. `status` and `result` show refusals in either case. A `blocking_limit` error still fails the relay.
+
 ## Stopping a task
 
 `stop <run> <task>` ends a task on purpose, for example to free memory.

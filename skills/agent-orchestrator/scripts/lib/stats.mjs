@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { decisionsIn } from "./briefs.mjs";
+import { autoBlockedReason } from "./claude.mjs";
 import { RUNS_DIR, STATE_ROOT } from "./config.mjs";
 import { attemptCost, attemptModel, usdText } from "./cost.mjs";
 import { summarizeEvents } from "./events.mjs";
@@ -9,7 +10,7 @@ import { compact, formatElapsed } from "./format.mjs";
 import { phaseOf } from "./lifecycle.mjs";
 import { TASK_TYPES } from "./plan.mjs";
 import { COMMAND_AGENT, POLICY_AGENTS, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores } from "./policy.mjs";
-import { reportFields } from "./report.mjs";
+import { parseReport, reportFields } from "./report.mjs";
 import { attemptAgent, describe, relayAlive } from "./runs.mjs";
 import { die, readJson, writeJson } from "./util.mjs";
 
@@ -40,11 +41,22 @@ function median(values) {
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 
+function attemptIsAuto(task, n, result) {
+  if (task.attemptAuto && Object.hasOwn(task.attemptAuto, n)) return Boolean(task.attemptAuto[n]);
+  if (result && typeof result.auto === "boolean") return result.auto;
+  if (result?.permissionMode) return result.permissionMode === "auto";
+  if (n === task.attempt && typeof task.auto === "boolean") return task.auto;
+  return false;
+}
+
 function outcome(run, task, dir, results) {
   const result = results[task.attempt];
   // Local paths matter for archived/copied runs, whose task.outDir can point at live state.
   const local = { ...task, outDir: path.join(dir, `attempt-${task.attempt}`) };
-  if (result?.status !== "completed") return describe(run, local);
+  const isAuto = attemptIsAuto(task, task.attempt, result);
+  if (result?.status !== "completed" || (isAuto && ((Array.isArray(result?.permissionDenials) && result.permissionDenials.length) || task.attemptPermissionDenials?.[task.attempt] > 0))) {
+    return describe(run, local);
+  }
   let tokensIn = 0, tokensOut = 0, costUsd = null, costPartial = false;
   for (let n = 1; n <= task.attempt; n++) {
     const agent = attemptAgent(task, n);
@@ -145,6 +157,47 @@ function firstAttemptScores(task) {
   return validScores(task.scores) || validScores(task.plan?.scores) || null;
 }
 
+function attemptRefusalCount(task, dir, n, result) {
+  if (Array.isArray(result?.permissionDenials)) return result.permissionDenials.length;
+  const recorded = task.attemptPermissionDenials?.[n];
+  if (typeof recorded === "number" && Number.isFinite(recorded)) return recorded;
+  if (task.attempt === 1 && typeof task.permissionDenials === "number" && Number.isFinite(task.permissionDenials)) {
+    return task.permissionDenials;
+  }
+  const s = summarizeEvents(attemptAgent(task, n), path.join(dir, `attempt-${n}`, "events.jsonl"), task.cd);
+  return s.permissionDenials?.length || 0;
+}
+
+// Per-attempt Claude auto mode stats for a task: only attempts that actually ran under auto mode
+// qualify, only their refusals are counted, and the task aggregates under its first auto attempt's tier.
+function taskAutoRecord(task, dir, results, finished, failed) {
+  const autoAttempts = [];
+  for (let n = 1; n <= task.attempt; n++) {
+    if (attemptIsAuto(task, n, results[n])) autoAttempts.push(n);
+  }
+  if (!autoAttempts.length) return null;
+  let refusals = 0;
+  for (const n of autoAttempts) refusals += attemptRefusalCount(task, dir, n, results[n]);
+  const firstAuto = autoAttempts[0];
+  const lastAuto = autoAttempts[autoAttempts.length - 1];
+  const tier = task.coordinator
+    ? "coordinator"
+    : task.attemptTiers?.[firstAuto] || (firstAuto === task.attempt ? task.tier : null) || task.attemptTiers?.[1] || task.tier || "unknown";
+  const accepted = Number(Boolean(task.acceptedAt && autoAttempts.includes(task.acceptedAttempt)));
+  const firstAttemptAccepted = Number(Boolean(accepted && task.acceptedAttempt === firstAuto));
+  const autoFinished = lastAuto < task.attempt ? true : finished;
+  let autoFailed;
+  if (lastAuto === task.attempt) {
+    autoFailed = failed;
+  } else {
+    const res = results[lastAuto];
+    const rep = parseReport(res?.finalMessage);
+    const blocked = autoBlockedReason({ auto: true }, res, rep);
+    autoFailed = Number(!res || res.status !== "completed" || Boolean(blocked));
+  }
+  return { tier, refusals, accepted, firstAttemptAccepted, finished: autoFinished, failed: autoFailed };
+}
+
 // One record per task, with the numbers the stats groups add up.
 function taskItems(runs, policy = null) {
   const items = [];
@@ -164,7 +217,10 @@ function taskItems(runs, policy = null) {
         ?? Date.parse(task.createdAt || task.startedAt || run.createdAt || "");
     }
     const scores = firstAttemptScores(task);
-    items.push({ ...baseItem(task, Object.values(results)), finished: !["running", "prepared"].includes(row.state),
+    const finished = !["running", "prepared"].includes(row.state);
+    const failed = Number(!["completed", "needs-decision", "running", "prepared"].includes(row.state));
+    const autoRecord = taskAutoRecord(task, dir, results, finished, failed);
+    items.push({ ...baseItem(task, Object.values(results)), finished,
       startedMs: Number.isFinite(startedMs) ? startedMs : 0,
       modelLabel: modelLabel(task),
       currentTier: task.coordinator ? "coordinator" : task.tier || "unknown",
@@ -173,8 +229,9 @@ function taskItems(runs, policy = null) {
       // Older records may hold the retired "babysit" plan type; treat them as ordinary tasks.
       type: (TASK_TYPES.includes(task.plan?.type) ? task.plan.type : null) || (task.readOnly ? "read-only" : task.noEdit ? "no-edit" : "write"),
       ...(scores ? { scores } : {}),
+      ...(autoRecord ? { auto: true, autoRecord, refusals: autoRecord.refusals } : {}),
       integrated: Number(Boolean(task.integratedAt) || row.phase === "integrated"),
-      failed: Number(!["completed", "needs-decision", "running", "prepared"].includes(row.state)),
+      failed,
       limitHits: Number(Boolean(row.limitHit)), transientErrors: Number(row.health === "transient-error" || task.retries > 0),
       reviewWaitMs: task.acceptedAt ? interval(results[task.acceptedAttempt]?.finishedAt, task.acceptedAt) : null,
       tokensIn: row.tokensIn, tokensOut: row.tokensOut, costUsd: row.costUsd ?? null, costPartial: Boolean(row.costPartial) });
@@ -220,9 +277,32 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     }))
     .sort((a, b) => (tierOrder[a.derivedTier] ?? 99) - (tierOrder[b.derivedTier] ?? 99)
       || a.scope - b.scope || a.knowledge - b.knowledge || a.ambiguity - b.ambiguity);
+  const autoOrder = { light: 1, standard: 2, strong: 3, complex: 4, frontier: 5, coordinator: 6 };
+  const autoMap = new Map();
+  for (const item of items) {
+    if (!item.autoRecord) continue;
+    const ar = item.autoRecord;
+    const tier = ar.tier;
+    if (!autoMap.has(tier)) autoMap.set(tier, { tier, tasks: 0, finished: 0, accepted: 0, firstAttemptAccepted: 0, failed: 0, refusals: 0 });
+    const g = autoMap.get(tier);
+    g.tasks += 1;
+    if (ar.finished) g.finished += 1;
+    g.accepted += ar.accepted;
+    g.firstAttemptAccepted += ar.firstAttemptAccepted;
+    g.failed += ar.failed;
+    g.refusals += ar.refusals;
+  }
+  const byAuto = [...autoMap.values()]
+    .map((g) => ({
+      ...g,
+      refusalsPerTask: g.tasks ? Number((g.refusals / g.tasks).toFixed(2)) : 0,
+      firstAttemptAcceptance: g.accepted ? g.firstAttemptAccepted / g.accepted : null,
+    }))
+    .sort((a, b) => (autoOrder[a.tier] ?? 99) - (autoOrder[b.tier] ?? 99) || a.tier.localeCompare(b.tier));
   return { byAgent: group(items, ({ agent, currentTier, modelLabel }) => ({ agent, tier: currentTier, modelLabel })),
     byType: group(items, ({ type }) => ({ type })), byAgentTierType,
     ...(byScores.length ? { byScores } : {}),
+    ...(byAuto.length ? { byAuto } : {}),
     ...(currentTierOnly ? { tasks } : {}) };
 }
 

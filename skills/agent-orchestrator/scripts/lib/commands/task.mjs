@@ -15,7 +15,7 @@ import { COMMAND_AGENT, scoresLabel, tierForScores } from "../policy.mjs";
 import { eventLog } from "../event-log.mjs";
 import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter, stripControlChars } from "../remote.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
-import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, taskDir, validTask, waitForExit } from "../runs.mjs";
+import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, tail } from "../util.mjs";
 
 const short = (sha) => String(sha || "").slice(0, 12);
@@ -111,6 +111,22 @@ function reviewText(run, row, humanNotes = []) {
   return lines.length ? lines.join("\n") : null;
 }
 
+function refusalBlock(row) {
+  const denials = row.permissionDenials;
+  if (!Array.isArray(denials) || !denials.length) return null;
+  const n = denials.length;
+  const lead = row.auto || row.result?.permissionMode === "auto" ? "auto mode" : "permissions";
+  const lines = [`${lead} refused ${n} action${n === 1 ? "" : "s"}:`];
+  for (const d of denials.slice(0, 20)) {
+    const tool = d.tool || "unknown";
+    const target = d.input ? ` ${shortText(d.input, 100)}` : "";
+    const reason = d.reason ? ` (${shortText(d.reason, 80)})` : d.unchecked ? ` (${d.unchecked})` : "";
+    lines.push(`  - ${tool}${target}${reason}`);
+  }
+  if (denials.length > 20) lines.push(`  … and ${denials.length - 20} more`);
+  return lines.join("\n");
+}
+
 export function cmdResult(args) {
   computeEvidence();
   const run = loadRun(args._[0]);
@@ -126,11 +142,21 @@ export function cmdResult(args) {
     markReported(d, "read");
     d.reported.read = true;
   }
+  // A reported turn can still accumulate refusals before the relay exits.
+  const denialFields = !["running", "prepared"].includes(d.state) ? syncDenialFields(run, task, d) : {};
+  const needsDenialSave = Boolean(
+    Object.keys(denialFields).length &&
+    (task.permissionDenials !== denialFields.permissionDenials ||
+      JSON.stringify(task.attemptPermissionDenials || {}) !== JSON.stringify(denialFields.attemptPermissionDenials || {})),
+  );
   if (mine && !["running", "prepared", "needs-decision"].includes(d.state) && !task.closedAt) {
-    saveTask(run, { ...task, closedAt: new Date().toISOString() });
+    saveTask(run, { ...task, ...denialFields, closedAt: new Date().toISOString() });
     reclaimTask(run, task);
+  } else if (mine && d.state === "needs-decision" && (task.decisionSeenAttempt !== d.attempt || needsDenialSave)) {
+    saveTask(run, { ...task, ...denialFields, decisionSeenAttempt: d.attempt });
+  } else if (mine && needsDenialSave) {
+    saveTask(run, { ...task, ...denialFields });
   }
-  if (mine && d.state === "needs-decision" && task.decisionSeenAttempt !== d.attempt) saveTask(run, { ...task, decisionSeenAttempt: d.attempt });
   const r = d.result;
   const session = d.session;
   // A named task (`rename`) shows its name, then its id and the names it had before.
@@ -151,6 +177,7 @@ export function cmdResult(args) {
     d.compactWindow ? `compact window: ${d.compactWindow.value ? `${d.compactWindow.value} tokens (${d.compactWindow.from === "default" ? "the default of AGENT_ORCH_CLAUDE_COMPACT_WINDOW" : `from ${d.compactWindow.from}`})` : `Claude Code's default (${d.compactWindow.from})`}` : null,
     d.limitHit ? `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")` : null,
     d.decisions ? `NEEDS DECISION: decide what the user's request covers and ${d.legacyGemini ? "start a fresh task" : "resume this session"} with the answer; ask the user only about scope, security posture, or cost${d.decisions.map((q) => `\n  - ${q}`).join("")}` : null,
+    refusalBlock(d),
     Array.isArray(r?.touchedFiles) ? `touched (${r.touchedFiles.length}):${r.touchedFiles.map((f) => `\n  ${f}`).join("")}` : null,
     r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; the ${task.noEdit ? "no-edit" : "read-only"} run changed files` : null,
     `artifacts: ${d.outDir}`,
@@ -469,10 +496,12 @@ export function closeTask(run, task, extra = {}) {
   // Closing a task that handed back a decision means the orchestrator dealt with it without
   // resuming the task, so the decision shows as resolved instead of still waiting.
   const row = describe(run, task);
+  const latest = loadTask(run, task.id) || task;
+  const denialFields = syncDenialFields(run, latest, row);
   const decision = row.state === "needs-decision"
     ? { decisionResolvedAt: now, decisionResolvedAttempt: row.attempt, decisionNote: "closed by the orchestrator without resuming the task" }
     : {};
-  saveTask(run, { ...(loadTask(run, task.id) || task), ...decision, ...extra, closedAt: now });
+  saveTask(run, { ...latest, ...denialFields, ...decision, ...extra, closedAt: now });
   reclaimTask(run, task);
   return `${note}${row.state === "needs-decision" ? "; its decision is marked resolved" : ""}`;
 }

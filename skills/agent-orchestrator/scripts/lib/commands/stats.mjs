@@ -36,11 +36,21 @@ export function cmdStats(args) {
     "first try": g.firstAttemptAcceptance === null ? "-" : `${Math.round(g.firstAttemptAcceptance * 100)}%`,
   }));
   const scoreColumns = ["scores", "derived tier", "finished", "first accepted", "first try"];
+  const autoRows = (entries) => entries.map((g) => ({
+    tier: g.tier,
+    tasks: g.tasks,
+    refusals: g.refusals,
+    "refusals/task": g.refusalsPerTask.toFixed(2),
+    "first accepted": `${g.firstAttemptAccepted}/${g.accepted}`,
+    "first try": g.firstAttemptAcceptance === null ? "-" : `${Math.round(g.firstAttemptAcceptance * 100)}%`,
+  }));
+  const autoColumns = ["tier", "tasks", "refusals", "refusals/task", "first accepted", "first try"];
   const text = groups.byAgent.length ? [
     "By agent and model", table(rows(groups.byAgent, (g) => `${g.agent} ${g.modelLabel}${g.tier && g.tier !== "unknown" ? ` (${g.tier})` : ""}`), columns),
     "By task type", table(rows(groups.byType, (g) => g.type), columns),
     "By agent, tier and task type", table(rows(groups.byAgentTierType, (g) => `${g.agent} ${g.tier} ${g.type}${g.modelLabel ? ` (${g.modelLabel})` : ""}`), columns),
     ...(groups.byScores?.length ? ["By task scores", table(scoreRows(groups.byScores), scoreColumns)] : []),
+    ...(groups.byAuto?.length ? ["Claude auto mode (by tier)", table(autoRows(groups.byAuto), autoColumns)] : []),
   ].join("\n") : "no tasks in range";
   emit(args, groups, text);
 }

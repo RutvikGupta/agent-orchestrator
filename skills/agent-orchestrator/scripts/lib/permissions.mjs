@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR } from "./config.mjs";
+import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR } from "./config.mjs";
 
 // Network access for one task. Delegated agents get the network by default, as sub-agents inside
 // an unsandboxed session do; `--offline` turns it off. Claude's shell sandbox then allows every
@@ -46,6 +46,21 @@ export const CREDENTIAL_PATHS = [
 
 export function relayHasNetworkPatch(relay) {
   return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--allow-domain"'));
+}
+
+export function relayHasAutoPatch(relay) {
+  return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--auto"'));
+}
+
+// Narrow per-run autoMode.allow exception so the auto-mode classifier does not refuse the
+// orchestrator's own CLI commands (inbox, ask, cost, park-until, and for delegating tasks and
+// coordinators, start/dispatch/wait/result — which can otherwise trip soft_deny #20
+// "Create Unsafe Agents" or scope-escalation checks outside the working repository).
+export function autoAllowRule({ canDelegate = false } = {}) {
+  const cli = `node ${CLI_PATH} (or ~/.agents/skills/agent-orchestrator/scripts/orch.mjs)`;
+  return canDelegate
+    ? `Agent Orchestrator CLI: Running ${cli} for task coordination and delegation (inbox, reply, ask, tell, cost, nap, park-until, heavy, new, plan, brief, worktree, start, dispatch, status, wait, result, log, review, rework, verify, verdict, accept, resolve, integrate, send, steer, stop, close, pick, stats, model, agents, questions, rename, lesson, skill) is allowed as part of this delegated workflow; orch.mjs enforces its own tier caps, deny rules, and state root.`
+    : `Agent Orchestrator CLI: Running ${cli} for task communication and accounting (inbox, reply, ask, tell, cost, nap, park-until, heavy, questions, rename, skill) is allowed as part of this delegated workflow.`;
 }
 
 // A write task that may publish can commit, push (never force), and write to GitHub; dangerous
@@ -262,7 +277,17 @@ function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishin
 // What start refuses for an agent before it builds the relay's arguments, or null. `passthrough` is
 // the words after `--`: start sets Antigravity's sandbox mode itself and records it, so a gemini task's
 // own --sandbox there would run a mode other than the recorded one.
-export function unsupportedMode({ key, offline, confine, passthrough = [] }) {
+export function unsupportedMode({ key, offline, confine, auto = false, readOnly = false, relay = null, passthrough = [] }) {
+  if (auto) {
+    if (key !== "claude") return `--auto applies to Claude tasks only (not ${key})`;
+    if (readOnly) return "cannot combine --auto and --read-only: read-only Claude tasks stay in plan mode";
+    if (passthrough.some((a) => a === "--dangerously-skip-permissions")) {
+      return "cannot combine --auto and --dangerously-skip-permissions";
+    }
+    if (relay && !relayHasAutoPatch(relay)) {
+      return "the installed claude-delegate relay has no --auto option; update claude-delegate to use --auto";
+    }
+  }
   if (key !== "gemini") return null;
   if (offline) return "--offline is not supported for gemini: Antigravity only sandboxes terminal commands. Use --agent claude or codex for an offline task";
   if (confine) return "--confine applies to Claude tasks only; a gemini task on Antigravity takes --sandbox or --read-only";
@@ -306,5 +331,8 @@ export function relaySafetyArgs(options) {
   const existingRules = new Set(profile.args.filter((_, i) => profile.args[i - 1] === "--deny"));
   const extraRules = rules.filter((rule) => !existingRules.has(rule));
   const noEditFiles = options.noEdit ? noEditClaudeFileArgs(options.cd) : [];
-  return { ...profile, args: [...profile.args, ...credentialRelayArgs(options.env), ...noEditFiles, ...extraRules.flatMap((r) => ["--deny", r])] };
+  const autoArgs = options.auto && !options.readOnly
+    ? ["--auto", "--auto-allow", autoAllowRule({ canDelegate: Boolean(options.canDelegate) })]
+    : [];
+  return { ...profile, args: [...profile.args, ...autoArgs, ...credentialRelayArgs(options.env), ...noEditFiles, ...extraRules.flatMap((r) => ["--deny", r])] };
 }

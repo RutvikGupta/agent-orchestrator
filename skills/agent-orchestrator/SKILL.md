@@ -154,6 +154,7 @@ Draft each brief with `$ORCH brief <run> <task-id>` and replace every `<fill in:
 $ORCH dispatch <run> [--follow] [--max N] [--dry-run]
 $ORCH start <run> <task-id> --agent claude|codex|gemini --tier <tier> --why "<assessment>" --brief <brief-file> \
   [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--persistent] [--read-only | --no-edit] [--timeout 2h] [-- <agent-specific relay flags>]
+# Claude opt-in auto mode: pass --auto (or --no-auto over AGENT_ORCH_CLAUDE_AUTO=1); see references/agents.md
 ```
 
 Run `dispatch --follow` in Claude Code's background once initial briefs are ready (`references/dispatch.md`
