@@ -547,6 +547,10 @@ function prepareStart(args, extra = {}) {
     // told to hand slow side work to them; a coordinator always gets its coordinator note and fixed
     // hand-back, adapted when started in a restricted mode.
     const childDepth = dDepth + 1;
+    const shell = !(readOnly && key === "claude");
+    // Codex can read its inbox but cannot write questions, replies or wake conditions.
+    const canWriteState = shell && !(readOnly && key === "codex");
+    const canDelegate = !readOnly && !noEdit && !offline && !sandbox && (isCoordinator || childDepth < MAX_NEST_DEPTH);
     try {
       owner();
       fs.mkdirSync(outDir, { recursive: true });
@@ -555,7 +559,7 @@ function prepareStart(args, extra = {}) {
       if (args.briefData) fs.appendFileSync(brief, `\n${String(args.briefData).trim()}\n`);
       if (isCoordinator) {
         fs.appendFileSync(brief, coordinatorNote({ readOnly, noEdit, offline, sandbox }));
-      } else if (!readOnly && !noEdit && !offline && !sandbox && childDepth < MAX_NEST_DEPTH) {
+      } else if (canDelegate) {
         fs.appendFileSync(brief, nestingNote(childDepth));
       }
       if (noEdit) {
@@ -568,11 +572,14 @@ function prepareStart(args, extra = {}) {
       // a start never reads the tier summary, which goes through every finished task.
       let defaultBudget = null;
       try { defaultBudget = tier ? readPolicy()[key]?.tiers?.[tier]?.budget ?? null : null; } catch { defaultBudget = null; }
-      const costText = launchModel ? costNote({ agent: key, tier: tier || "no tier", model: launchModel, price: priceOf(launchModel), defaultBudget, coordinator: isCoordinator }) : "";
+      const costText = launchModel ? costNote({ agent: key, tier: tier || "no tier", model: launchModel, price: priceOf(launchModel), defaultBudget, coordinator: isCoordinator, shell, canDelegate }) : "";
       const web = offline || (key === "gemini" && sandbox) ? "\nStay offline. Do not use web tools or remote MCP servers.\n"
-        : key === "claude" && readOnly ? "" : webNote(policy?.firecrawl, key);
+        : !shell ? "" : webNote(policy?.firecrawl, key);
+      const network = readOnly && key === "codex" && !offline ? "\nThe shell is offline. Use only available hosted tools for web access.\n" : "";
+      const decisions = decisionNote(key, { readOnly, noEdit, attemptReason, canWriteState, shell, focusedTests: shell && !isCoordinator });
+      const children = canWriteState ? waitingChildrenNote(childrenWaitingOn(run, id)) : "";
       // The inbox note stays last: agents and tests find it at the end of the brief.
-      fs.appendFileSync(brief, decisionNote(key) + web + browserNote() + costText + waitingChildrenNote(childrenWaitingOn(run, id)) + inboxNote(run, id, key));
+      fs.appendFileSync(brief, decisions + network + web + (shell ? browserNote() : "") + costText + children + inboxNote(run, id, key, { readOnly, shell, canWriteState }));
       // Files the brief points to, such as the messages a parked task's watcher delivers in full.
       for (const [name, text] of Object.entries(args.attemptFiles || {})) fs.writeFileSync(path.join(outDir, path.basename(name)), text);
     } catch (error) {

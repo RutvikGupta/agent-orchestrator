@@ -23,8 +23,6 @@
 
 ## Method
 
-- When web access is allowed and the brief enables Firecrawl, try its MCP search or scrape first. If missing or any call fails (credits, payment, plan, rate limit, sign-in, timeout), retry at most once. Do not stop or ask because Firecrawl failed. Use built-in web tools for the rest of the task. Report the tool used and any Firecrawl failure with brief error text and the replacement tool.
-
 - Prefer primary sources: official documentation, specifications, source code, and release notes.
   Note each source's date or version.
 - Keep what a source states apart from what you infer.
@@ -32,25 +30,6 @@
 
 ## Report contract
 
-Use at most about 25 lines before the `orch-result` block; that block is not counted. Give one
-line per changed file, the gate results, the decisions you took, and what is unresolved. Put long
-evidence (logs, tables, reproductions) in a file outside the repository, for example under
-`$TMPDIR`, and give its path.
-
-End with a final message that starts with the answer, in a few lines. Then give the evidence: each
-claim with its source link, its date or version, and how confident you are. Then list the open
-questions.
-
-Finish the message with this block, filled in:
-
-```orch-result
-{"outcome": "done | partial | blocked",
- "changed": [],
- "checks": [{"cmd": "...", "result": "pass | fail | not-run", "note": "..."}],
- "decisions": [{"question": "...", "options": ["..."], "recommendation": "..."}],
- "unresolved": ["..."]}
-```
-
-`outcome` is `done` when the question is answered, and `partial` when only part of it is.
-`changed` stays empty. `checks` lists any command you ran to verify a claim. `decisions` lists only
-the questions you hand back (see "Decisions" below). `unresolved` lists the open questions.
+Start with the answer in a few lines. Give each claim's source link, date or version and confidence.
+List open questions under `unresolved` and verification commands under `checks`. Keep `changed` empty.
+Use `done` for a complete answer and `partial` for a partial one.
