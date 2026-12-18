@@ -25,7 +25,7 @@ import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } fr
 import { normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
-import { die, emit, findRelay, parseDuration } from "../util.mjs";
+import { die, emit, findRelay, parseDuration, readJson, writeJson } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
 // A model task whose --why says it waits: waiting needs no model. A word match cannot tell "waits
@@ -327,11 +327,22 @@ function prepareStart(args, extra = {}) {
     if (hasScoreFlags) refuse(`task ${id} is a coordinator and follows the main session's model; omit score flags (--scope, --knowledge, --ambiguity)`, 2);
   }
   const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
-  // One coordinator at a time takes a run's tasks (finish-notice.mjs, parentOf): --force does not
-  // override this. `launch` checks again under the machine lock, for a start that waited for it.
+  if (args.handover && !isCoordinator) refuse("--handover applies to --coordinator only", 2);
+  // A legacy coordinator started before `--handover` existed has no `handover` marker on its task
+  // record: while live (park wake, interrupt resume, or automatic retry) it keeps whole-run scope;
+  // a fresh start after it ends gets the new default unless `--handover` is passed.
+  const legacyLiveResume = Boolean(
+    previous?.attempt && previous.handover === undefined &&
+    (args.parkClaim || extra.attemptReason === "retry" || extra.attemptReason === "interrupt")
+  );
+  const handover = isCoordinator
+    ? Boolean(args.handover || (previous?.attempt && previous.handover === true) || legacyLiveResume)
+    : false;
+  // One coordinator runs in a run at a time: --force does not override this. `launch` checks again
+  // under the machine lock, for a start that waited for it.
   const oneCoordinator = () => {
     const other = isCoordinator ? liveCoordinator(run, { except: id }) : null;
-    if (other) refuse(`coordinator ${shownName(other)} already runs in run ${run.id}, and one coordinator at a time takes a run's tasks; send it the new work, or take it over (takeover) or wait for it to end before starting another`);
+    if (other) refuse(`coordinator ${shownName(other)} already runs in run ${run.id}, and one coordinator runs in a run at a time; send it the new work, or take it over (takeover) or wait for it to end before starting another`);
   };
   oneCoordinator();
   const effectiveArgs = isCoordinator ? { ...args, agent: "claude", coordinator: true } : args;
@@ -729,7 +740,7 @@ function prepareStart(args, extra = {}) {
     const task = {
       ...prev,
       ...priorDenials,
-      ...(isCoordinator ? { coordinator: true } : {}),
+      ...(isCoordinator ? { coordinator: true, handover } : {}),
       ...(recordAttemptModels ? { attemptModels: { ...priorAttemptModels, [attempt]: launchModel } } : {}),
       ...(recordAttemptEfforts ? { attemptEfforts: { ...priorAttemptEfforts, [attempt]: launchEffort ?? null } } : {}),
       agent: key,
@@ -841,9 +852,21 @@ function prepareStart(args, extra = {}) {
     if (parkClaim) Object.assign(task, endedSince(since, loadTask(run, id)) || {});
     saveTask(run, task);
     parkClaim?.done(task);
-    // A coordinator running again gets back the runs its launcher used while it had ended, and takes
-    // the reports of its run's other running tasks: each gets a finish watcher.
+    // A coordinator running again gets back the runs its launcher used while it had ended.
+    // With `--handover`, record whole-run handover on run.json and hand existing tasks over.
     if (isCoordinator && !task.closedAt && !task.stoppedAt) {
+      const runFile = path.join(run.dir, "run.json");
+      const currentRun = readJson(runFile);
+      if (handover) {
+        const at = currentRun?.handover?.task === id && currentRun.handover.at ? currentRun.handover.at : new Date().toISOString();
+        const record = { task: id, at };
+        if (currentRun) writeJson(runFile, { ...currentRun, handover: record });
+        run.handover = record;
+      } else if (currentRun?.handover?.task && currentRun.handover.task !== id) {
+        const { handover: _removed, ...rest } = currentRun;
+        writeJson(runFile, rest);
+        delete run.handover;
+      }
       returnReclaimed(run, id);
       watchHandedOver(run, id);
     }
@@ -872,7 +895,12 @@ function prepareStart(args, extra = {}) {
     const netLabel = strictAllowlist ? (allowDomains.length ? `, strict allowlist (${allowDomains.join(", ")})` : ", strict allowlist (network off)") : allowDomains.length ? `, allowlist (${allowDomains.join(", ")})` : "";
     const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? `, sandboxed${netLabel || ", network on"}` : key === "gemini" ? `, sandboxed${netLabel || ", no terminal network"}` : `, sandboxed${netLabel || ", offline"}`) : ", no sandbox";
     const modeLine = (task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "")
-      + (task.denyEnv ? "\n  secrets: .env* and secret files denied (denyEnv)" : "");
+      + (task.denyEnv ? "\n  secrets: .env* and secret files denied (denyEnv)" : "")
+      + (isCoordinator
+        ? handover
+          ? "\n  owns: whole run (--handover): every other task of this run reports to it while it runs"
+          : "\n  owns: only the tasks it starts (pass --handover to take over the whole run)"
+        : "");
     const extraNotes = [
       net.note ? `\nnote: ${net.note}` : "",
       verifyOnStopSkipped ? `\nnote: --verify-on-stop ${verifyOnStopSkipped}` : "",

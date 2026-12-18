@@ -4,8 +4,9 @@
 // they have a session id.
 //
 // Only tasks that report to the session count: those it started itself (no `startedBy`), and those
-// a coordinator started that has ended or was taken over. While a coordinator runs in a run, that
-// run's other tasks report to it (finish-notice.mjs, parentOf), so only the coordinator counts there.
+// a coordinator started that has ended or was taken over. While a handover coordinator (`--handover`)
+// runs in a run, that run's other tasks report to it (finish-notice.mjs, parentOf), so only that
+// coordinator counts there.
 // For each run it lists the tasks that run or are parked, and whether a `wait` on the run is live. It
 // also lists the items that address the session: an open question for it from a task that runs (or
 // for a coordinator that has ended or was taken over), an unread result, and a decision it read but
@@ -23,7 +24,7 @@ import { CLI_PATH, RUNS_DIR } from "./config.mjs";
 import { summarizeEvents } from "./events.mjs";
 import { answerOf, readInbox, readQuestions } from "./inbox.mjs";
 import { acceptedNow } from "./lifecycle.mjs";
-import { attemptAgent, coordinatorGone, describe, endedByStop, hasReportedReceipts, isParked, liveCoordinator } from "./runs.mjs";
+import { attemptAgent, coordinatorGone, describe, endedByStop, hasReportedReceipts, isHandoverCoordinator, isParked, liveHandoverCoordinator } from "./runs.mjs";
 import { readJson } from "./util.mjs";
 
 export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a run, task or session id, never a path
@@ -62,12 +63,12 @@ export function sessionWork(sessionId, { deadline = Infinity, agent = null } = {
   const runs = sessionRuns(sessionId, { agent });
   if (!runs.length) return { runs: [], items: [] };
   return collectWork(runs, (run, relayAlive) => {
-    // While a coordinator runs in the run, every task but it reports to it; otherwise a task another
-    // task started reports to that task, unless that task is a coordinator that has ended.
-    const coordinator = liveCoordinator(run, { alive: relayAlive });
+    // While a handover coordinator runs in the run, every task but it reports to it; otherwise a task
+    // another task started reports to that task, unless that task is a coordinator that has ended.
+    const handover = liveHandoverCoordinator(run, { alive: relayAlive });
     const starterGone = (by) => coordinatorGone(run, `agent:${by.run}/${by.task}`, relayAlive);
     return {
-      counts: (id, task) => (coordinator ? id === coordinator.id : !task.startedBy || starterGone(task.startedBy)),
+      counts: (id, task) => (handover ? id === handover.id : !task.startedBy || starterGone(task.startedBy)),
       // Its open questions for this session, and those for a coordinator that has ended.
       takes: (q) => q.to === ORCHESTRATOR || coordinatorGone(run, q.to, relayAlive),
     };
@@ -89,10 +90,12 @@ export function coordinatorWork(me, { deadline = Infinity } = {}) {
   if (!self?.coordinator || self.takenOver || self.attempt !== Number(me.attempt)) return none;
   const run = { ...record, id: record.id || me.run, dir };
   const to = `agent:${run.id}/${me.task}`;
+  const handover = isHandoverCoordinator(run, self);
   const byCoordinator = (by) => by.run === run.id && NAME.test(by.task || "") && readJson(path.join(dir, "tasks", by.task, "task.json"))?.coordinator;
+  const byMe = (by) => by.run === run.id && by.task === me.task;
   const work = collectWork([run], (r, relayAlive) => ({
-    counts: (id, task) => id !== me.task && !task.coordinator && (!task.startedBy || byCoordinator(task.startedBy)),
-    takes: (q) => q.to === to || q.to === ORCHESTRATOR || coordinatorGone(run, q.to, relayAlive),
+    counts: (id, task) => id !== me.task && !task.coordinator && (handover ? (!task.startedBy || byCoordinator(task.startedBy)) : Boolean(task.startedBy && byMe(task.startedBy))),
+    takes: (q) => q.to === to || (handover && (q.to === ORCHESTRATOR || coordinatorGone(run, q.to, relayAlive))),
   }), { deadline });
   return work && { runs: [], items: work.items };
 }

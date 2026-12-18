@@ -9,7 +9,7 @@ import { isClosedPreparation, verificationsOf } from "../lifecycle.mjs";
 import { computeEvidence, evidenceText, evidenceWarning } from "../report.mjs";
 import { endPark, hasActivePark } from "../park.mjs";
 import { stopResume } from "../steer.mjs";
-import { guard, ownershipOf, recordChange } from "../ownership.mjs";
+import { guard, ownershipOf, ownsTask, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
 import { COMMAND_AGENT, scoresLabel, tierForScores } from "../policy.mjs";
 import { eventLog } from "../event-log.mjs";
@@ -138,7 +138,7 @@ export function cmdResult(args) {
   // handed back a decision stays open until it is resumed, resolved or closed, but reading it
   // marks the decision seen, so `wait` stops waking for it. That is the owner's to do: for anyone
   // else `result` only reads, and the owner's `wait` still wakes for the task.
-  const mine = ownershipOf(run).mine;
+  const mine = ownsTask(run, task);
   if (mine && d.reported && !d.reported.read) {
     markReported(d, "read");
     d.reported.read = true;
@@ -412,7 +412,9 @@ export async function cmdClose(args) {
   const run = loadRun(args._[0]);
   const rows = args.all ? listTasks(run) : null;
   const self = args.all && process.env.AGENT_ORCH_RUN === run.id && isCoordinatorCaller() ? process.env.AGENT_ORCH_TASK : null;
-  const ids = rows ? rows.filter((t) => t.id !== self).map((t) => t.id) : args._.slice(1).map(validTask);
+  const ids = rows
+    ? rows.filter((t) => t.id !== self && (!self || ownsTask(run, loadTask(run, t.id)))).map((t) => t.id)
+    : args._.slice(1).map(validTask);
   if (!ids.length && !self) die("name the tasks to close, or pass --all", 2);
   const tasks = ids.map((id) => loadTask(run, id) || die(`no task ${id} in run ${run.id}`));
   const g = guard(run, `close ${args.all ? "every task" : ids.length === 1 ? `task ${ids[0]}` : "tasks"} of run ${run.id}`, {

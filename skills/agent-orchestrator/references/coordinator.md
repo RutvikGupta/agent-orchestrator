@@ -53,12 +53,16 @@ Inside the coordinator, `start` and `dispatch` work as in a main session:
   (`park-until`) has neither its standing nor its ownership: a wake condition only tests. A command
   in it that changes a run (`start`, `close`, `accept`) is refused. Let the condition exit 0, and
   start the review, or act otherwise, once you are resumed.
-- While its attempt runs, it owns the run it is a task of and the runs below it, as its launcher
-  does: it can rework, start, accept, integrate and close that run's other tasks, including ones
-  the launcher started before it. It owns none of the launcher's other runs. There,
-  `close --all` skips its own task and `wait` leaves its own hold notice for the launcher.
-  To hand existing tasks over, start the coordinator in the same run and name them in its brief
-  (see "Handing running tasks over").
+- By default, while its attempt runs, a coordinator owns only the tasks it starts (`startedBy`,
+  in its containing run or in runs it creates) and the runs below those tasks. `start --coordinator`
+  prints one line naming its ownership scope. There, `close --all` closes only its own tasks, its
+  `wait` and Stop hook track only its own tasks, and the launching session's `wait` and Stop hook
+  still track the launcher's own tasks alongside the coordinator.
+- Pass `--handover` (`start <run> <task> --coordinator --handover`) to hand the whole containing run
+  and its descendants over to the coordinator while it runs: it can rework, start, accept, integrate
+  and close that run's other tasks, including ones the launcher started before it (`close --all`
+  skips only its own task, and `wait` leaves its own hold notice for the launcher). It still owns
+  none of the launcher's other runs. See "Handing running tasks over".
 
 The coordinator's brief gets a coordinator note in place of the delegated nesting note. It works
 through `SKILL.md` (plan, dispatch, review, integrate, pull request, bigger-PR review), must close
@@ -66,15 +70,23 @@ its agents before finishing, and ends with a fixed hand-back.
 
 ## Handing running tasks over
 
-To hand tasks you already started to a coordinator, start it in the same run and name them in its
-brief. It needs no `--force`: a coordinator holds no owned path of the run's plan, so it never
-conflicts with the run's tasks, and they never conflict with it. Pass `--unplanned` when the run has
-a plan. One coordinator runs in a run at a time: `start` refuses a second one while the first runs,
-even with `--force`, also when two starts wait for a place on the machine at once.
+By default, a task's parent is whoever started it (`startedBy`): starting `--coordinator` in a run
+with existing tasks does not take over the launcher's tasks. The launcher's `wait <run>` and Stop
+hook still track the launcher's own tasks plus the coordinator, while tasks the coordinator starts
+report to the coordinator (and revert to the launcher if the coordinator ends, stops, or is taken
+over).
 
-While the coordinator runs (its attempt runs, is parked or is being resumed, and it was not taken
-over), every other task of its run reports to it: the tasks you started before it or beside it, and
-the tasks it starts.
+To hand tasks you already started to a coordinator, start it in the same run with `--handover` and
+name them in its brief (`$ORCH start <run> <task-id> --coordinator --handover ...`). Handover is
+recorded on `run.json` (`handover`) and shown in `status` while the coordinator runs. It needs no
+`--force`: a coordinator holds no owned path of the run's plan, so it never conflicts with the run's
+tasks, and they never conflict with it. Pass `--unplanned` when the run has a plan. One coordinator
+runs in a run at a time: `start` refuses a second one while the first runs, even with `--force`,
+also when two starts wait for a place on the machine at once.
+
+While a `--handover` coordinator runs (its attempt runs, is parked or is being resumed, and it was
+not taken over), every other task of its run reports to it: the tasks you started before it or
+beside it, and the tasks it starts.
 
 - Their `ask` questions, finish notices and `tell` notes go to its inbox. A task that had already
   finished when it started, with its result unread, gets its finish notice sent to it once, then.

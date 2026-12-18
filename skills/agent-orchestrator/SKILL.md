@@ -239,8 +239,9 @@ part of shipping (`references/review.md`, "Reviewing a bigger pull request").
 
 ## Guardrails
 
-- **Only your own runs:** you own runs you launch and their descendants; a running coordinator also owns its
-  containing run and descendants. Changing another session's or the user's run exits 4 (`references/ownership.md`).
+- **Only your own runs:** you own runs you launch and their descendants; a running coordinator also owns the tasks it
+  starts in its containing run (or the whole run and its descendants with `--handover`). Changing another session's or
+  the user's run exits 4 (`references/ownership.md`).
 - **Stopping processes:** stop tasks with `$ORCH stop`/`close`, and host waits/sub-agents via host tools
   (Claude task-stop; Antigravity `manage_task` `kill`; Codex interrupt/`interrupt_agent`, no `followup_task`).
   Do not run `pkill`, `killall`, or `kill $(pgrep ...)`, because patterns reach unrelated processes and macOS

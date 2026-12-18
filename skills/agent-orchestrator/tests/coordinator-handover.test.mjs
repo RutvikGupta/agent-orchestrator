@@ -11,9 +11,9 @@ const hook = fileURLToPath(new URL('../scripts/hooks/orch-stop.mjs', import.meta
 const finishWatcher = fileURLToPath(new URL('../scripts/lib/finish-notice.mjs', import.meta.url));
 const SLOW = 20_000; // a watcher's check is a fresh Node process, slow on a loaded machine
 
-// A coordinator started in a run whose launcher already runs tasks takes those tasks over: their
-// questions, finish notices, notes and unread results go to the coordinator while it runs, and back
-// to the launcher once it ends (references/coordinator.md, "Handing running tasks over").
+// A coordinator started with `--handover` in a run whose launcher already runs tasks takes those
+// tasks over: their questions, finish notices, notes and unread results go to the coordinator while
+// it runs, and back to the launcher once it ends (references/coordinator.md, "Handing running tasks over").
 
 // A run launched by a fake main Claude session whose transcript names a model, as `start
 // --coordinator` needs; returns that session's environment.
@@ -47,7 +47,7 @@ async function handedOver(f, name, builders = ['builder'], coordConfig = {}) {
     tasks[id] = await f.start(run, id, { config: { hold: true }, flags: ['--cd', cd], env });
     await f.ready(tasks[id]);
   }
-  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--why', 'Takes over the running builders',
+  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--handover', '--why', 'Takes over the running builders',
     '--brief', f.brief(`${name}-coord`, { hold: true, finalMessage: 'Coordinator hand-back.', ...coordConfig })], { env });
   await f.ready(coord);
   return { run, env, coord, tasks };
@@ -146,7 +146,7 @@ test('a question the launcher was asked before the coordinator started is the co
   const builder = await f.start(run, 'builder', { config: { hold: true }, flags: ['--cd', cd], env });
   await f.ready(builder);
   assert.equal((await f.json(['ask', 'Which table name?'], { env: taskEnv(run, 'builder') })).to, 'orchestrator');
-  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--why', 'Takes over the running builder',
+  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--handover', '--why', 'Takes over the running builder',
     '--brief', f.brief('handover-open-coord', { hold: true })], { env });
   await f.ready(coord);
 
@@ -195,7 +195,7 @@ test('a coordinator starts beside running tasks of the plan without --force; a s
   const first = await f.start(run, 'first', { config: { hold: true }, flags: ['--cd', cd], env });
   await f.ready(first);
 
-  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--unplanned', '--why', 'Takes over the planned job',
+  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--handover', '--unplanned', '--why', 'Takes over the planned job',
     '--brief', f.brief('handover-plan-coord', { hold: true })], { env });
   await f.ready(coord);
   // The coordinator holds no owned path: the next planned task starts beside it.
@@ -260,7 +260,7 @@ test('a result left unread before the coordinator started reaches it once, and i
   f.release(builder);
   await f.finished(run, 'builder');
 
-  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--why', 'Takes over the finished builder',
+  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--handover', '--why', 'Takes over the finished builder',
     '--brief', f.brief('handover-unread-coord', { hold: true })], { env });
   await f.ready(coord);
   const notices = () => inboxOf(run, 'coord').filter((m) => m.kind === 'finished' && m.about?.task === 'builder');
@@ -294,7 +294,7 @@ test('a result the launcher\'s wait announced but nobody read still reaches the 
   f.release(builder);
   await f.finished(run, 'builder');
 
-  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--why', 'Takes over the reported builder',
+  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--handover', '--why', 'Takes over the reported builder',
     '--brief', f.brief('handover-announced-coord', { hold: true })], { env });
   await f.ready(coord);
   const notices = inboxOf(run, 'coord').filter((m) => m.kind === 'finished' && m.about?.task === 'builder');

@@ -9,7 +9,7 @@ import { listNative, mainRow } from "./native.mjs";
 import { noticeText, ownershipOf, readOnlyMark, unseenNotices } from "./ownership.mjs";
 import { reviveParked } from "./park.mjs";
 import { scoresLabel, sharedModelEffort } from "./policy.mjs";
-import { listRuns, listTasks, shownName } from "./runs.mjs";
+import { listRuns, listTasks, liveHandoverCoordinator, shownName } from "./runs.mjs";
 
 export function totals(tasks) {
   const t = { running: 0, finished: 0, tokensIn: 0, tokensOut: 0, costUsd: null, exact: true };
@@ -106,7 +106,7 @@ export function statusText(run, tasks, notices = unseenNotices(run)) {
   const revived = own.mine ? reviveParked(run, tasks) : [];
   const cols = ["id", "agent", "model", "mode", "state", "elapsed", "steps", "tokens", "now"];
   return [
-    `run ${run.id}${orchestratorLabel(run)}${readOnlyMark(own)}`,
+    `run ${run.id}${orchestratorLabel(run)}${handoverLabel(run, tasks)}${readOnlyMark(own)}`,
     ...(main ? [`main session (whole session, not in the totals): ${main.modelLabel} · ${paint(main.state, main.state, process.stdout.isTTY && main.state === "ended")} · tokens ${main.tokensExact ? "" : "~"}${compact(main.tokensIn)}/${compact(main.tokensOut)} · ${shortText(main.now, 70)}`] : []),
     tasks.length ? table(statusRows(tasks), cols) : "(no orch.mjs tasks)",
     ...(native.length ? ["native sub-agents (started with the host's own tool, not orch.mjs):", table(statusRows(native), cols)] : []),
@@ -150,6 +150,16 @@ function acceptedOverrideLines(tasks) {
     ].filter(Boolean);
     return notes.length ? [`  ${shownName(t)}: accepted (${notes.join("; ")})`] : [];
   });
+}
+
+function handoverLabel(run, tasks) {
+  const row = run?.handover?.task
+    ? tasks.find((t) => !t.main && !t.native && t.id === run.handover.task)
+    : tasks.find((t) => !t.main && !t.native && t.coordinator && t.handover && !t.takenOver && t.state === "running");
+  const coord = row
+    ? (row.coordinator && !row.takenOver && row.state === "running" ? row : null)
+    : (run?.handover?.task ? liveHandoverCoordinator(run) : null);
+  return coord ? ` · handed over to coordinator ${shownName(coord)}` : "";
 }
 
 function orchestratorLabel(run) {
@@ -237,7 +247,7 @@ export function renderTree(runs, tty) {
     const tasks = treeOrder([...(main ? [main] : []), ...described, ...listNative(run, described)]);
     const counted = tasks.filter((t) => !t.main);
     const repo = path.basename(run.repo || "");
-    out.push(`run ${run.id}${orchestratorLabel(run)}${readOnlyMark(ownershipOf(run))} · ${repo}${run.baseBranch ? ` @ ${run.baseBranch}` : ""}`);
+    out.push(`run ${run.id}${orchestratorLabel(run)}${handoverLabel(run, described)}${readOnlyMark(ownershipOf(run))} · ${repo}${run.baseBranch ? ` @ ${run.baseBranch}` : ""}`);
     if (run.goal) out.push(`   goal: ${shortText(run.goal, 90)}`);
     const rows = statusRows(tasks).map((row, i) => ({
       ...row,

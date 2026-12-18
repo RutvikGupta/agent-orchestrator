@@ -1157,6 +1157,7 @@ export function describe(run, task, status = taskStatus(task)) {
     ...(task.auto || permissionDenials.length ? { permissionDenials } : {}),
     ...(autoBlocked ? { autoBlocked } : {}),
     ...(task.coordinator ? { coordinator: true } : {}),
+    ...(task.coordinator && isHandoverCoordinator(run, task) ? { handover: true } : {}),
     ...(task.takenOver ? { takenOver: task.takenOver } : {}),
     startedAt: task.startedAt || null,
     lastActiveMs,
@@ -1311,10 +1312,18 @@ export function coordinatorLive(run, task, alive = relayAlive) {
     (alive(task.pid, task.startedAt, task.outDir) || isParked(run, task) || interruptHeld(task)));
 }
 
-// The coordinator that runs in `run` now (coordinatorLive), other than task `except`, or null. While
-// it runs, it takes the reports of the run's other tasks that would go to the launching session
-// (finish-notice.mjs, parentOf), and that session's `wait` and Stop hook leave them to it. `start`
-// refuses a second one in the same run.
+// Whether coordinator task `task` of `run` holds whole-run handover (`start --coordinator --handover`).
+// Every coordinator started after this change records an explicit boolean `handover` on `task.json`.
+// A legacy coordinator already running before this change has no `handover` field at all and keeps
+// the old whole-run scope while it runs, until it ends or is taken over.
+export function isHandoverCoordinator(run, task) {
+  if (!task?.coordinator) return false;
+  if (typeof task.handover === "boolean") return task.handover;
+  return true;
+}
+
+// The coordinator that runs in `run` now (coordinatorLive), other than task `except`, or null.
+// `start` refuses a second running coordinator in the same run.
 export function liveCoordinator(run, { except = null, alive = relayAlive } = {}) {
   let ids = [];
   try {
@@ -1328,6 +1337,15 @@ export function liveCoordinator(run, { except = null, alive = relayAlive } = {})
     if (coordinatorLive(run, task, alive)) return task;
   }
   return null;
+}
+
+// The coordinator that holds whole-run handover (`start --coordinator --handover`) and runs in
+// `run` now (coordinatorLive), other than task `except`, or null. While it runs, it takes the
+// reports of the run's other tasks that would go to the launching session (finish-notice.mjs,
+// parentOf), and that session's `wait` and Stop hook watch it alone.
+export function liveHandoverCoordinator(run, { except = null, alive = relayAlive } = {}) {
+  const coord = liveCoordinator(run, { except, alive });
+  return coord && isHandoverCoordinator(run, coord) ? coord : null;
 }
 
 // Whether a question's addressee `to` ("agent:<run>/<task>") is a coordinator of `run` itself that no

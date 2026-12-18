@@ -22,7 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, RUNS_DIR } from "./config.mjs";
-import { agentOfCommand, detectOrchestrator, exists, interruptHeld, isCoordinatorCaller, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
+import { agentOfCommand, detectOrchestrator, exists, interruptHeld, isCoordinatorCaller, isHandoverCoordinator, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
 import { die, parseDuration, readJson, writeJson } from "./util.mjs";
 import { SendError, deliverMessage } from "./commands/inbox.mjs";
 
@@ -466,13 +466,49 @@ function orphanState(links, broken) {
   return { orphaned, why: orphaned ? `${top.why}, and no owner has used the run since ${top.seenAt}` : null, recent };
 }
 
-// A RUN argument can be a directory. Scope coordinator standing to this state root even if a
-// different directory holds a run with the same id. Accept symlinks to the actual run.
-function coordinatorOwns(run, links, caller) {
-  if (caller.kind !== "task" || !links.some((l) => l.run.id === caller.record.parentRun) || !isCoordinatorCaller()) return false;
+function sameRunDir(run) {
   const dir = path.join(RUNS_DIR, run.id);
   if (run.dir === dir) return true;
   try { return fs.realpathSync(run.dir) === fs.realpathSync(dir); } catch { return false; }
+}
+
+// Tasks a running non-handover coordinator owns in its containing run: only tasks it started
+// (`startedBy`), worktrees it prepared before any attempt started, or tasks not yet recorded.
+function coordOwnsTask(runId, coordId, task) {
+  if (!task) return true;
+  if (task.startedBy?.run === runId && task.startedBy.task === coordId) return true;
+  if (!task.attempt && task.worktreeBy?.agent === "delegated-agent" && task.worktreeBy.run === runId && task.worktreeBy.task === coordId) return true;
+  return false;
+}
+
+// A RUN argument can be a directory. Scope coordinator standing to this state root even if a
+// different directory holds a run with the same id. Accept symlinks to the actual run.
+// Without `--handover`, a coordinator owns its containing run (for its own tasks) and descendant
+// runs created under tasks it started; with `--handover`, it owns every descendant run too.
+function coordinatorOwns(run, links, caller) {
+  if (caller.kind !== "task" || !links.some((l) => l.run.id === caller.record.parentRun) || !isCoordinatorCaller()) return false;
+  if (!sameRunDir(run)) return false;
+  const parentId = caller.record.parentRun;
+  const coordId = caller.record.parentTask;
+  if (run.id === parentId) return true;
+  const parentRun = runById(parentId);
+  const self = parentRun ? loadTask(parentRun, coordId) : null;
+  if (isHandoverCoordinator(parentRun, self)) return true;
+  const childLink = links.find((l) => l.launcher?.agent === "delegated-agent" && l.launcher.parentRun === parentId);
+  const sibling = childLink && parentRun ? loadTask(parentRun, childLink.launcher.parentTask) : null;
+  return Boolean(sibling && coordOwnsTask(parentId, coordId, sibling));
+}
+
+// Whether `caller` owns `task` of `run` (for `result` receipts/closing, `wait` side effects, and
+// `close --all`). Matches `ownershipOf(run).mine`, except that a non-handover coordinator on its
+// containing run owns only the tasks it started (or prepared worktrees for).
+export function ownsTask(run, task, caller = callerIdentity()) {
+  const own = ownershipOf(run, caller);
+  if (!own.mine) return false;
+  if (own.matched || caller.kind !== "task" || !isCoordinatorCaller() || caller.record.parentRun !== run.id) return true;
+  const self = loadTask(run, caller.record.parentTask);
+  if (isHandoverCoordinator(run, self)) return true;
+  return coordOwnsTask(run.id, caller.record.parentTask, task);
 }
 
 // Who owns `run`, as seen by `caller`: `links` are the run and its parent runs up the chain, each
@@ -626,13 +662,48 @@ export function gateCommand(command, args) {
   if (!OPEN_COMMANDS.has(command) && command !== "takeover" && (command === "send" || !GUARDED_COMMANDS[command]?.open?.(args))) reclaimEnded(runNamed(args._[0]));
   if (!OPEN_COMMANDS.has(command)) {
     const rule = GUARDED_COMMANDS[command] || {};
-    if (!rule.open?.(args) && (!rule.self || rule.ownTask)) {
+    if (!rule.open?.(args)) {
       const run = runNamed(args._[0]);
-      // A command on neither list that names no run has nothing to check ownership against.
-      if (!run && !(command in GUARDED_COMMANDS)) die(`\`${command}\` is on neither list of lib/ownership.mjs (OPEN_COMMANDS, GUARDED_COMMANDS), so it runs only on a RUN its caller owns`, REFUSED);
-      // An unknown run is the command's own error to report.
-      const ownTask = rule.ownTask && run && callerIdentity().kind === "task" && callerIdentity().record.parentRun === run.id && callerIdentity().record.parentTask === args._[1];
-      if (run && !ownTask) g = guard(run, `run \`${command}\` on run ${run.id}${rule.ownTask && args._[1] ? ` for task ${args._[1]}` : ""}`, { adopt: args.adopt });
+      const caller = callerIdentity();
+      // Without `--handover`, a coordinator on its containing run owns only the tasks it started:
+      // refuse whole-run mutations and commands targeting tasks it did not start.
+      if (run && command !== "takeover" && command !== "gc" && !(command === "close" && args.all) &&
+          caller.kind === "task" && caller.record.parentRun === run.id && isCoordinatorCaller() && sameRunDir(run)) {
+        const coordId = caller.record.parentTask;
+        const self = loadTask(run, coordId);
+        if (!isHandoverCoordinator(run, self)) {
+          if (command === "cleanup") {
+            const own = ownershipOf(run, caller);
+            die(`refusing to run \`${command}\` on run ${run.id}: coordinator ${coordId} owns only the tasks it started (run ${run.id} belongs to ${ownerText(own)}).\n  Pass --handover when starting the coordinator to manage the whole run, or create a nested run with \`new\`.\n  Nothing was changed.`, REFUSED);
+          }
+          if (command === "plan") {
+            const hasPlan = fs.existsSync(path.join(run.dir, "plan.json"));
+            const byMe = run.planBy?.agent === "delegated-agent" && run.planBy.run === run.id && run.planBy.task === coordId;
+            if (hasPlan && !byMe) {
+              const own = ownershipOf(run, caller);
+              die(`refusing to run \`plan\` on run ${run.id}: a plan recorded by someone else already exists, and coordinator ${coordId} owns only the tasks it started (run ${run.id} belongs to ${ownerText(own)}).\n  Pass --handover when starting the coordinator to replace the run's plan, or create a nested run with \`new\`.\n  Nothing was changed.`, REFUSED);
+            }
+          } else if (command !== "dispatch") {
+            const targets = ["stop", "close"].includes(command) ? args._.slice(1) : args._[1] ? [args._[1]] : [];
+            const selfOk = ["rename", "inbox", "reply"].includes(command);
+            const unowned = targets.filter((rawId) => {
+              if (selfOk && rawId === coordId) return false;
+              const rec = NAME.test(rawId) ? loadTask(run, rawId) : null;
+              return Boolean(rec && !coordOwnsTask(run.id, coordId, rec));
+            });
+            if (unowned.length) {
+              die(`refusing to run \`${command}\` on ${unowned.length === 1 ? `task ${unowned[0]}` : `tasks ${unowned.join(", ")}`} of run ${run.id}: coordinator ${coordId} owns only the tasks it started.\n  Pass --handover when starting the coordinator to take over the run's other tasks.\n  Nothing was changed.`, REFUSED);
+            }
+          }
+        }
+      }
+      if (!rule.self || rule.ownTask) {
+        // A command on neither list that names no run has nothing to check ownership against.
+        if (!run && !(command in GUARDED_COMMANDS)) die(`\`${command}\` is on neither list of lib/ownership.mjs (OPEN_COMMANDS, GUARDED_COMMANDS), so it runs only on a RUN its caller owns`, REFUSED);
+        // An unknown run is the command's own error to report.
+        const ownTask = rule.ownTask && run && caller.kind === "task" && caller.record.parentRun === run.id && caller.record.parentTask === args._[1];
+        if (run && !ownTask) g = guard(run, `run \`${command}\` on run ${run.id}${rule.ownTask && args._[1] ? ` for task ${args._[1]}` : ""}`, { adopt: args.adopt });
+      }
     }
   }
   const run = !["nap", "park-until", "ask", "tell", "heavy", "reclaim", "dashboard", "agents", "new", "runs", "pick"].includes(command) ? runNamed(args._[0]) : null;

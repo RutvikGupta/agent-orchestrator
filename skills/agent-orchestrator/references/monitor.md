@@ -104,10 +104,13 @@ marks the decision resolved. `resolve` moves the task to awaiting review, where 
 A task that a stop ended (`stopped`) has no unread result. It counts as finished, so `wait` returns
 once nothing else it watches runs, but it never wakes `wait` by itself.
 
-While a coordinator runs, the launching session's `wait <run>` and Stop hook track only the
-coordinator, while the coordinator receives and handles the other tasks' results, questions, and
-notices; everything reverts to the launching session as soon as the coordinator ends, stops, or is
-taken over (`references/coordinator.md`, "Handing running tasks over").
+By default, while a coordinator runs without `--handover`, the launching session's `wait <run>` and
+Stop hook still track the launcher's own tasks alongside the coordinator, while tasks the
+coordinator started report to the coordinator (and revert to the launcher if the coordinator ends,
+stops, or is taken over). Only when the coordinator was started with `--handover` do the launching
+session's `wait <run>` and Stop hook track the coordinator alone while the coordinator receives the
+other tasks' results, questions, and notices; everything reverts to the launching session as soon as
+the coordinator ends, stops, or is taken over (`references/coordinator.md`, "Handing running tasks over").
 
 For an idle Claude task, `wait` announces each turn that ends with an `orch-result` block once.
 A `done` outcome with no open decision wakes it with exit 0. A different or invalid outcome or

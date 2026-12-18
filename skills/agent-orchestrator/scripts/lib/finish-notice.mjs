@@ -25,7 +25,7 @@ import { startDetached } from "./detach.mjs";
 import { firstLine } from "./format.mjs";
 import { acceptedNow } from "./lifecycle.mjs";
 import { spawnParkWatcher } from "./park.mjs";
-import { NOTICE_FILE, attemptAgent, describe, endedByStop, listTaskRecords, liveCoordinator, loadTask, parkBasis, parkedSignal, processStarted, relayAlive, resumeFile, retiredParkedNotice, taskDir } from "./runs.mjs";
+import { NOTICE_FILE, attemptAgent, coordinatorLive, describe, endedByStop, listTaskRecords, liveHandoverCoordinator, loadTask, parkBasis, parkedSignal, processStarted, relayAlive, resumeFile, retiredParkedNotice, taskDir } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 import { SendError, deliverMessage } from "./commands/inbox.mjs";
 
@@ -56,7 +56,7 @@ export function runById(id) {
 
 // Who a task reports to: the orch task that started its current attempt, recorded by `start`. A
 // task started before `startedBy` existed falls back to the task that created its run. Null means
-// the user's own session. A coordinator running in the run comes first (underCoordinator).
+// the user's own session. A live handover coordinator (`--handover`) comes first (underCoordinator).
 export function parentOf(run, task) {
   if (task && "startedBy" in task) return underCoordinator(run, task, handedBack(run, task.startedBy || null));
   const o = run.orchestrator || {};
@@ -69,18 +69,26 @@ function attemptParent(run, task, n) {
   return map && Object.hasOwn(map, n) ? underCoordinator(run, task, handedBack(run, map[n] || null)) : parentOf(run, task);
 }
 
-// While a coordinator runs in the run (runs.mjs, liveCoordinator), it takes the reports of the run's
-// tasks that would otherwise go to the launching session, or to a coordinator of the same run that
-// has ended: from the tasks the launcher started before it or beside it, and from the tasks it
-// started itself. Once it ends, is stopped or is taken over, they go to the launching session again.
-// A coordinator's own reports always go to its launcher, and a task another orch task started keeps
-// reporting to that task. This covers the coordinator's own run only: a task in another run reports
-// to whoever started it, a coordinator that has ended included.
+// While a handover coordinator (`start --coordinator --handover`) runs in the run (runs.mjs,
+// liveHandoverCoordinator), it takes the reports of the run's tasks that would otherwise go to the
+// launching session, or to a coordinator of the same run that has ended: from the tasks the launcher
+// started before it or beside it, and from the tasks it started itself. Without `--handover`, a
+// task's parent is whoever started it: launcher-started tasks (`!parent`) stay with the launching
+// session, and tasks a coordinator started in its own run report to that coordinator while it runs
+// and revert to the launching session once it ends, is stopped or is taken over. A coordinator's
+// own reports always go to its launcher, and a task another orch task started keeps reporting to
+// that task. This covers the coordinator's own run only: a task in another run reports to whoever
+// started it, a coordinator that has ended included.
 function underCoordinator(run, task, parent) {
   if (!task || task.coordinator || !run?.dir) return parent;
   if (parent && !(parent.run === run.id && loadTask(run, parent.task)?.coordinator)) return parent;
-  const live = liveCoordinator(run, { except: task.id });
-  return live ? { run: run.id, task: live.id } : null;
+  const handover = liveHandoverCoordinator(run, { except: task.id });
+  if (handover) return { run: run.id, task: handover.id };
+  if (parent) {
+    const starter = loadTask(run, parent.task);
+    return starter && coordinatorLive(run, starter) ? parent : null;
+  }
+  return null;
 }
 
 // A coordinator that starts an attempt takes the reports of the run's other tasks (parentOf). Each
@@ -91,6 +99,8 @@ function underCoordinator(run, task, parent) {
 export function watchHandedOver(run, coordinatorId) {
   for (const task of listTaskRecords(run)) {
     if (task.id === coordinatorId || task.closedAt || !task.pid || !task.outDir) continue;
+    const parent = attemptParent(run, task, task.attempt);
+    if (parent?.run !== run.id || parent.task !== coordinatorId) continue;
     if (relayAlive(task.pid, task.startedAt, task.outDir)) ensureFinishWatcher(run, task);
     else handOverResult(run, task, coordinatorId);
   }
@@ -131,9 +141,10 @@ function deliverOnce(run, id, attempt, to, toRun, text) {
   }
 }
 
-// Whether a task reports to a coordinator running in its run (underCoordinator) rather than to the
-// task that started it: its new attempt then needs a finish watcher, as a delegated task's does.
-export const underLiveCoordinator = (run, task) => Boolean(!task.coordinator && liveCoordinator(run, { except: task.id }));
+// Whether a task reports to a handover coordinator running in its run (underCoordinator) rather
+// than to the task that started it: its new attempt then needs a finish watcher, as a delegated
+// task's does.
+export const underLiveCoordinator = (run, task) => Boolean(!task.coordinator && liveHandoverCoordinator(run, { except: task.id }));
 
 // A coordinator whose job its launcher took back (`takeover`, or a run re-parented from it, which
 // records `takenOverFrom`) takes no more reports: they go to the launching session, as a task the

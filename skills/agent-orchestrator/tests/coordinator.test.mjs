@@ -285,7 +285,7 @@ test('a running coordinator manages its own run and its descendants and survives
   const workerEnv = { AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'worker' };
   const nested = await f.newRun('from-worker', workerEnv);
   const coord = await f.json([
-    'start', run.id, 'coord', '--coordinator', '--why', 'Manage existing tasks',
+    'start', run.id, 'coord', '--coordinator', '--handover', '--why', 'Manage existing tasks',
     '--brief', f.brief('coord', { hold: true }),
   ], { env });
   await f.ready(coord);
@@ -332,7 +332,7 @@ test('a coordinator waiting on its run claims a held sibling and leaves its own 
   const worker = await f.start(run, 'worker', { env, config: { hold: true } });
   await f.ready(worker);
   const coord = await f.json([
-    'start', run.id, 'coord', '--coordinator', '--why', 'Manage the worker',
+    'start', run.id, 'coord', '--coordinator', '--handover', '--why', 'Manage the worker',
     '--brief', f.brief('coord', { hold: true }),
   ], { env });
   await f.ready(coord);
