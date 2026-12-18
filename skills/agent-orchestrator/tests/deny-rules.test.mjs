@@ -459,6 +459,13 @@ test("start --allow-merge, plan allowMerge, status/result reporting, child non-i
   });
   const planned = await f.command(["plan", planRun.id, goodPlan]);
   assert.match(planned.stdout, /write\+allow-merge/);
+  for (const mode of ["sandbox", "untrusted"]) {
+    const plan = readJson(goodPlan);
+    plan.tasks[0][mode] = true;
+    writeJson(badPlan, plan);
+    const invalid = await f.command(["plan", planRun.id, badPlan, "--check"], { code: 1 });
+    assert.match(invalid.stderr, /cannot set allowMerge on a sandboxed or untrusted task/);
+  }
   const dry = await f.command(["dispatch", planRun.id, "--dry-run"]);
   assert.match(dry.stdout, /allow-merge/);
   await f.command(["dispatch", planRun.id]);
