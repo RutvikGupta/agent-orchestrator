@@ -7,7 +7,7 @@ Reusing a directory replaces the previous artifacts.
 ```sh
 node /path/to/antigravity-delegate/scripts/relay.mjs \
   --brief /path/to/brief.md --cd /path/to/worktree --out-dir /path/to/attempt-1 \
-  --model gemini-4-hydrogen --effort low --sandbox disabled --timeout 20m
+  --model gemini-helium --effort low --sandbox disabled --timeout 20m
 ```
 
 Omit `--brief` to read standard input. The relay sends the whole brief to `agy` as one JSON

@@ -141,7 +141,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --tier picks the model from policy.json and is
                                   required for a new task: Claude light|standard|strong|complex|frontier, Codex
                                   light|standard|strong|complex, Gemini light|standard|strong|complex
-                                  (Gemini 4 Hydrogen and Neon, run through Antigravity's agy CLI).
+                                  (Gemini Helium and Gemini 4 Neon, run through Antigravity's agy CLI).
                                   Only frontier takes --effort (medium or high).
                                   --persistent opts a Codex complex task into Persistent mode
                                   (passes --effort persistent to the relay; refused elsewhere and

@@ -213,22 +213,25 @@ task type":
 4. Write the deciding numbers in `--why`; `$ORCH pick` skips unready agents and prints the choice
    and omitted reasons.
 
-**Pinned coding shares (`codingFirst`).** For coding work (implementation, debugging, code review),
-`codingFirst` in `../policy.json` pins per-tier agent shares by user choice; when a candidate is
-unavailable (not ready or `--offline`), remaining weights scale to 100%. Remove `codingFirst` to
-rank by score alone. Research (`--type research`) ranks all ready agents by `general` score without
-`codingFirst` pinning. Gemini is excluded from `frontier` and `--offline`. There is no default agent
-because past task mixes vary heavily across agents; building per-type records compares like with
-like (`references/agents.md`, "Practical notes").
+**Pinned shares (`tierFirst`, `codingFirst`).** `tierFirst` in `../policy.json` pins per-tier agent
+shares across every task type by user choice (Gemini at 50% for `standard` and 60% for `strong`);
+`codingFirst` pins per-tier agent shares for coding work (implementation, debugging, code review) at
+`complex`. When a candidate is unavailable (not ready or `--offline`), remaining weights scale to
+100%. Remove `tierFirst` or `codingFirst` to rank by score alone. Research (`--type research`) ranks
+all ready agents by `general` score without `codingFirst` pinning (`tierFirst` still applies at
+`standard` and `strong`). Gemini is excluded from `frontier` and `--offline`. There is no default
+agent because past task mixes vary heavily across agents; building per-type records compares like
+with like (`references/agents.md`, "Practical notes").
 
 ## Why Gemini 4 Neon for coding
 
-By user choice, Gemini tiers use Gemini 4 only (`../policy.json` holds exact models, efforts, scores,
-budgets, and `timePerTask`): Neon takes `strong` (`medium`) and `complex` (`xhigh`, where higher
-coding/intelligence scores outweigh slower first-token latency and extra verbosity on costly work),
-while Hydrogen takes `light` (`low`) and `standard` (`high`); Carbon and Argon are unused because
-Neon scores higher and runs faster or cheaper. Check `$ORCH stats` and `$ORCH cost` for measured
-first-try acceptance, dollars, and run time on your actual work.
+By user choice, Gemini 4 Neon remains the main Gemini model and Gemini Helium replaces Hydrogen as
+the fast model (`../policy.json` holds exact models, efforts, scores, budgets, and `timePerTask`):
+Neon takes `strong` (`medium`) and `complex` (`xhigh`, where higher coding/intelligence scores
+outweigh slower first-token latency and extra verbosity on costly work), while Helium takes `light`
+(`low`) and `standard` (`high`); Carbon and Argon are unused because Neon scores higher and runs
+faster or cheaper. Check `$ORCH stats` and `$ORCH cost` for measured first-try acceptance, dollars,
+and run time on your actual work.
 
 ## Why `frontier`
 

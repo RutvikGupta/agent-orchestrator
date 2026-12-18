@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Routed Gemini `light` (`low`) and `standard` (`high`) to `gemini-helium` (keeping `gemini-4-neon`
+  at `strong` and `complex`), priced `gemini-helium` in `prices.json` while keeping
+  `gemini-4-hydrogen` for finished-task pricing, and retired `gemini-4-hydrogen` to `gemini-helium`
+  so resumes, reworks, retries, park wakes and ceilings move to Helium. Added `tierFirst` in
+  `policy.json` (validated alongside `codingFirst`) so Gemini ranks first for every task type where
+  it is a candidate at `standard` (50% share) and `strong` (60% share), while `complex` remains
+  coding-only in `codingFirst`.
+
 - Gemini readiness (`agents`, `pick`, and usage-limit hand-over text) now also runs `agy models`
   after `agy login --status` passes, marking Gemini not ready (`no-models`) when the command fails
   or lacks a policy tier's `<model>-<effort>` id, with a generic hint for application-default

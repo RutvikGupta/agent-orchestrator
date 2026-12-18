@@ -201,41 +201,53 @@ export function policyProblems(policy) {
     }
   }
   if (policy.prefer !== undefined && !["capability", "cost"].includes(policy.prefer)) problems.push('prefer must be "capability" or "cost"');
-  const first = policy.codingFirst;
-  if (first !== undefined) {
-    const isList = Array.isArray(first);
-    if (!isList && !isObject(first)) {
-      problems.push("codingFirst must be { agent, share } or a list of { agent, share, tiers? } entries");
-    } else {
-      const entries = isList ? first : [first];
-      const knownTiers = new Set(policyAgents(policy).flatMap((key) => Object.keys(policy[key]?.tiers || {})));
-      const byTier = new Map();
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        const at = isList ? `codingFirst[${i}]` : "codingFirst";
-        if (!isObject(entry) || !Object.hasOwn(AGENTS, entry.agent) || typeof entry.share !== "number" || !Number.isFinite(entry.share) || entry.share <= 0 || entry.share >= 100) {
-          problems.push(`${at} must be { agent, share${isList ? ", tiers?" : ""} }: an agent's name, and its share of coding tasks in percent (above 0, below 100)`);
+  const knownTiers = new Set(policyAgents(policy).flatMap((key) => Object.keys(policy[key]?.tiers || {})));
+  const validateFirst = (key, value, defaultTiers, label) => {
+    const byTier = new Map();
+    if (value === undefined) return byTier;
+    const isList = Array.isArray(value);
+    if (!isList && !isObject(value)) {
+      problems.push(`${key} must be { agent, share } or a list of { agent, share, tiers? } entries`);
+      return byTier;
+    }
+    const entries = isList ? value : [value];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const at = isList ? `${key}[${i}]` : key;
+      if (!isObject(entry) || !Object.hasOwn(AGENTS, entry.agent) || typeof entry.share !== "number" || !Number.isFinite(entry.share) || entry.share <= 0 || entry.share >= 100) {
+        problems.push(`${at} must be { agent, share${isList ? ", tiers?" : ""} }: an agent's name, and its share of ${label} in percent (above 0, below 100)`);
+        continue;
+      }
+      if (entry.tiers !== undefined) {
+        if (!Array.isArray(entry.tiers) || !entry.tiers.length || entry.tiers.some((t) => typeof t !== "string" || !knownTiers.has(t))) {
+          problems.push(`${at}.tiers must be a non-empty list of known tier names`);
           continue;
         }
-        if (entry.tiers !== undefined) {
-          if (!Array.isArray(entry.tiers) || !entry.tiers.length || entry.tiers.some((t) => typeof t !== "string" || !knownTiers.has(t))) {
-            problems.push(`${at}.tiers must be a non-empty list of known tier names`);
-            continue;
-          }
-        }
-        const tiers = entry.tiers ?? DEFAULT_CODING_FIRST_TIERS;
-        for (const t of tiers) {
-          const state = byTier.get(t) || { agents: new Set(), total: 0 };
-          if (state.agents.has(entry.agent)) problems.push(`codingFirst pins ${entry.agent} more than once at tier "${t}"`);
-          state.agents.add(entry.agent);
-          state.total += entry.share;
-          byTier.set(t, state);
-        }
       }
-      for (const [t, { total }] of byTier) {
-        if (total >= 100) problems.push(`codingFirst shares at tier "${t}" total ${total}%, which must be below 100`);
+      const tiers = entry.tiers ?? defaultTiers;
+      for (const t of tiers) {
+        const state = byTier.get(t) || { agents: new Set(), total: 0 };
+        if (state.agents.has(entry.agent)) problems.push(`${key} pins ${entry.agent} more than once at tier "${t}"`);
+        state.agents.add(entry.agent);
+        state.total += entry.share;
+        byTier.set(t, state);
       }
     }
+    for (const [t, { total }] of byTier) {
+      if (total >= 100) problems.push(`${key} shares at tier "${t}" total ${total}%, which must be below 100`);
+    }
+    return byTier;
+  };
+  const codingFirstByTier = validateFirst("codingFirst", policy.codingFirst, DEFAULT_CODING_FIRST_TIERS, "coding tasks");
+  const tierFirstByTier = validateFirst("tierFirst", policy.tierFirst, [...knownTiers], "tasks");
+  for (const [t, tierState] of tierFirstByTier) {
+    const codingState = codingFirstByTier.get(t);
+    if (!codingState) continue;
+    for (const agent of tierState.agents) {
+      if (codingState.agents.has(agent)) problems.push(`codingFirst and tierFirst both pin ${agent} at tier "${t}"`);
+    }
+    const combined = tierState.total + codingState.total;
+    if (combined >= 100) problems.push(`codingFirst and tierFirst shares at tier "${t}" total ${combined}%, which must be below 100`);
   }
   return problems;
 }
@@ -283,6 +295,16 @@ export function codingFirstFor(policy, tier) {
   const entries = Array.isArray(first) ? first : isObject(first) ? [first] : [];
   return entries
     .filter((entry) => (Array.isArray(entry?.tiers) ? entry.tiers : DEFAULT_CODING_FIRST_TIERS).includes(tier))
+    .map(({ agent, share }) => ({ agent, share }));
+}
+
+// Pinned all-type entries that apply to `tier`, in order: [{ agent, share }].
+export function tierFirstFor(policy, tier) {
+  const first = policy?.tierFirst;
+  if (!first) return [];
+  const entries = Array.isArray(first) ? first : isObject(first) ? [first] : [];
+  return entries
+    .filter((entry) => !Array.isArray(entry?.tiers) || entry.tiers.includes(tier))
     .map(({ agent, share }) => ({ agent, share }));
 }
 

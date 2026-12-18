@@ -294,6 +294,22 @@ test('a bad policy.json stops start with a message that names the problem', asyn
       /codingFirst shares at tier "complex" total 100%, which must be below 100/],
     [JSON.stringify({ ...policy, codingFirst: [{ agent: 'codex', share: 30, tiers: ['complex'] }, { agent: 'codex', share: 20, tiers: ['complex'] }] }),
       /codingFirst pins codex more than once at tier "complex"/],
+    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'robot', share: 50, tiers: ['standard'] }] }),
+      /tierFirst\[0\] must be \{ agent, share, tiers\? \}/],
+    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'gemini', share: 100, tiers: ['standard'] }] }),
+      /tierFirst\[0\] must be \{ agent, share, tiers\? \}/],
+    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'gemini', share: 50, tiers: ['imaginary'] }] }),
+      /tierFirst\[0\]\.tiers must be a non-empty list of known tier names/],
+    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'gemini', share: 60, tiers: ['standard'] }, { agent: 'claude', share: 40, tiers: ['standard'] }] }),
+      /tierFirst shares at tier "standard" total 100%, which must be below 100/],
+    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'gemini', share: 30, tiers: ['standard'] }, { agent: 'gemini', share: 20, tiers: ['standard'] }] }),
+      /tierFirst pins gemini more than once at tier "standard"/],
+    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'gemini', share: 40, tiers: ['complex'] }] }),
+      /codingFirst and tierFirst both pin gemini at tier "complex"/],
+    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'claude', share: 20, tiers: ['complex'] }] }),
+      /codingFirst and tierFirst shares at tier "complex" total 105%, which must be below 100/],
+    [JSON.stringify({ ...policy, gemini: { ...policy.gemini, tiers: { ...policy.gemini.tiers, light: { ...policy.gemini.tiers.light, model: 'gemini-4-hydrogen' } } } }),
+      /gemini\.tiers\.light\.model "gemini-4-hydrogen" is retired \(use "gemini-helium"\)/],
   ]) {
     fs.writeFileSync(path.join(copy, 'policy.json'), content);
     const result = spawnSync(process.execPath, [cli, 'start', run.id, 'bad', '--agent', 'claude', '--why', 'Policy regression',
@@ -528,7 +544,7 @@ test('every shipped tier has its public index and minutes, and custom tiers may 
   for (const [agent, expected] of Object.entries({
     claude: [[35, 9.8], [50, 14.6], [52, 9.2], [58, 15.5], [62, 15.4]],
     codex: [[43, 0.9], [43, 0.9], [57, 2.3], [61, 4.2]],
-    gemini: [[27, 1.3], [51, 7.8], [55, 7.3], [62, 20.8]],
+    gemini: [[25, 1.1], [50, 6.4], [55, 7.3], [62, 20.8]],
   })) assert.deepEqual(tiersOf(agent).map(([, tier]) => [tier.capability.general, tier.timePerTask]), expected);
   const custom = structuredClone(policy);
   delete custom.codex.tiers.light.timePerTask;

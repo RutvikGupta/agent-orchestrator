@@ -133,9 +133,9 @@ test('pick --type research ranks all three agents by general score and names eac
     assert.equal(res.rule, 'capability');
     assert.deepEqual(res.excluded, []);
     assert.deepEqual(res.candidates.map((c) => [c.agent, c.sharePct]), [
-      ['codex', 50],
-      ['gemini', 30],
-      ['claude', 20],
+      ['gemini', 60],
+      ['codex', 25],
+      ['claude', 15],
     ]);
     picked.push(res.agent);
     seedTask(run, `res-${i}`, { agent: res.agent, tier: 'strong', type: 'research', startedAt: new Date(baseMs + i * 60_000).toISOString(), policy });
@@ -261,6 +261,7 @@ test('under a capability preference, work is shared by capability rank: 50%, 30%
   const policy = structuredClone(base);
   policy.prefer = 'capability';
   delete policy.codingFirst;
+  delete policy.tierFirst;
   const scores = { claude: 58.2, codex: 45.4, gemini: 58.6 };
   for (const agent of Object.keys(scores)) policy[agent].tiers.strong.capability = { general: 50, coding: scores[agent] };
   const counts = { claude: 0, codex: 0, gemini: 0 };
@@ -291,7 +292,7 @@ test('pick follows the policy by default, and --prefer cost goes back to the cos
   const byDefault = await f.json(['pick', '--type', 'implement', '--tier', 'strong']);
   assert.equal(byDefault.rule, 'capability');
   assert.equal(byDefault.agent, 'gemini');
-  assert.match(byDefault.why, /over the last 20 tasks among the agents ranked for implement work by benchmark and record \(gemini first for coding, by the user's choice\): gemini 60% \(0 of last 20; score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 25%/);
+  assert.match(byDefault.why, /over the last 20 tasks among the agents ranked for implement work by benchmark and record \(gemini first, by the user's choice\): gemini 60% \(0 of last 20; score 75: coding benchmark 58\.6, no record yet; 0 finished\), claude 25%/);
   assert.equal((await f.json(['pick', '--prefer', 'cost', '--type', 'implement', '--tier', 'strong'])).rule, 'alternate');
   const bad = await f.command(['pick', '--prefer', 'speed', '--type', 'implement', '--tier', 'strong'], { code: 2 });
   assert.match(bad.stderr, /--prefer must be "capability" or "cost"/);
@@ -301,6 +302,7 @@ test('history takes over from the benchmark as an agent finishes judged tasks of
   const policy = structuredClone(loadPolicy());
   policy.prefer = 'capability';
   delete policy.codingFirst;
+  delete policy.tierFirst;
   const scores = { claude: 58.2, codex: 45.4, gemini: 58.6 };
   for (const agent of Object.keys(scores)) policy[agent].tiers.strong.capability = { general: 50, coding: scores[agent] };
   const row = (agent, tasks, rate) => ({ agent, tier: 'strong', type: 'debug', tasks, accepted: tasks, firstAttemptAcceptance: rate, costPerAccepted: 2 });
@@ -321,6 +323,7 @@ test('codingFirst ranks its agent first for coding at strong and complex, with i
   const policy = structuredClone(loadPolicy());
   policy.prefer = 'capability';
   policy.codingFirst = { agent: 'gemini', share: 60 };
+  delete policy.tierFirst;
   const scores = { claude: 58.2, codex: 45.4, gemini: 40 };
   for (const agent of Object.keys(scores)) policy[agent].tiers.strong.capability = { general: scores[agent], coding: scores[agent] };
   const counts = { claude: 0, codex: 0, gemini: 0 };
@@ -376,7 +379,7 @@ test('codingFirst list pins astra 45% and Neon 40% at complex, keeps Neon 60% at
     ['claude', 25],
     ['codex', 15],
   ]);
-  assert.match(strong.why, /\(gemini first for coding, by the user's choice\)/);
+  assert.match(strong.why, /\(gemini first, by the user's choice\)/);
 
   // Non-coding work at complex uses the capability rule (no codingFirst pinning):
   // Gemini Neon xhigh (62) leads Codex astra high (61) and Claude Opus xhigh (58).
@@ -416,6 +419,72 @@ test('codingFirst list pins astra 45% and Neon 40% at complex, keeps Neon 60% at
     ['gemini', 47],
   ]);
   assert.match(noClaude.why, /\(codex, then gemini first for coding, by the user's choice\)/);
+});
+
+test('tierFirst pins Gemini first for every task type at standard (50%) and strong (60%), falls back to general score when Helium lacks coding, and leaves complex coding-only', async (t) => {
+  const f = await fixture(t);
+  const policy = loadPolicy();
+
+  // At standard, Gemini Helium has no coding score so coding types fall back to general benchmark;
+  // tierFirst still ranks Gemini first at 50% (Claude 31%, Codex 19%) for both coding and non-coding types.
+  for (const type of ['implement', 'debug', 'review', 'research', 'write']) {
+    const res = await f.json(['pick', '--type', type, '--tier', 'standard']);
+    assert.equal(res.rule, 'capability');
+    assert.equal(res.agent, 'gemini');
+    assert.equal(res.model, 'gemini-helium');
+    assert.equal(res.effort, 'high');
+    assert.deepEqual(res.candidates.map((c) => [c.agent, c.sharePct]), [
+      ['gemini', 50],
+      ['claude', 31],
+      ['codex', 19],
+    ]);
+    assert.match(res.why, /\(gemini first, by the user's choice\): gemini 50% \(0 of last 20; score 75: general benchmark 50/);
+    assert.doesNotMatch(res.why, /first for coding/);
+  }
+
+  // Over 100 standard tasks (coding and research), shares match 50 / 31 / 19.
+  for (const type of ['implement', 'research']) {
+    const counts = { gemini: 0, claude: 0, codex: 0 };
+    const rows = () => Object.entries(counts).map(([agent, tasks]) => ({ agent, tier: 'standard', type, tasks, firstAttemptAcceptance: 0.7, costPerAccepted: 2 }));
+    for (let i = 0; i < 100; i++) {
+      counts[chooseAgent({ type, tier: 'standard', policy, byAgentTierType: rows() }).result.agent] += 1;
+    }
+    assert.deepEqual(counts, { gemini: 50, claude: 31, codex: 19 }, type);
+  }
+
+  // At strong, tierFirst pins Gemini Neon at 60% for every task type; the remaining 40% splits 25%/15% by score
+  // (Claude 25% / Codex 15% on coding benchmark; Codex 25% / Claude 15% on general benchmark).
+  const strongCoding = chooseAgent({ type: 'implement', tier: 'strong', policy, byAgentTierType: [] }).result;
+  assert.equal(strongCoding.agent, 'gemini');
+  assert.equal(strongCoding.model, 'gemini-4-neon');
+  assert.deepEqual(strongCoding.candidates.map((c) => [c.agent, c.sharePct]), [['gemini', 60], ['claude', 25], ['codex', 15]]);
+  assert.match(strongCoding.why, /\(gemini first, by the user's choice\): gemini 60% \(score 75: coding benchmark 58\.6/);
+
+  const strongResearch = chooseAgent({ type: 'research', tier: 'strong', policy, byAgentTierType: [] }).result;
+  assert.equal(strongResearch.agent, 'gemini');
+  assert.deepEqual(strongResearch.candidates.map((c) => [c.agent, c.sharePct]), [['gemini', 60], ['codex', 25], ['claude', 15]]);
+  assert.match(strongResearch.why, /\(gemini first, by the user's choice\): gemini 60% \(score [\d.]+: general benchmark 55/);
+
+  // When Gemini is excluded (--needs offline), standard coding uses coding scores (both Claude & Codex have them)
+  // and shares re-split 63% / 38% without a user-choice pin; non-coding at standard and strong also drop the pin.
+  const stdOfflineCoding = chooseAgent({ type: 'implement', tier: 'standard', needs: ['offline'], policy, byAgentTierType: [] }).result;
+  assert.equal(stdOfflineCoding.agent, 'claude');
+  assert.deepEqual(stdOfflineCoding.candidates.map((c) => [c.agent, c.sharePct]), [['claude', 63], ['codex', 38]]);
+  assert.match(stdOfflineCoding.why, /coding benchmark 56\.3/);
+  assert.doesNotMatch(stdOfflineCoding.why, /by the user's choice/);
+
+  const stdOfflineResearch = chooseAgent({ type: 'research', tier: 'standard', needs: ['offline'], policy, byAgentTierType: [] }).result;
+  assert.deepEqual(stdOfflineResearch.candidates.map((c) => [c.agent, c.sharePct]), [['claude', 63], ['codex', 38]]);
+  assert.doesNotMatch(stdOfflineResearch.why, /by the user's choice/);
+
+  const strongOfflineResearch = chooseAgent({ type: 'research', tier: 'strong', needs: ['offline'], policy, byAgentTierType: [] }).result;
+  assert.deepEqual(strongOfflineResearch.candidates.map((c) => [c.agent, c.sharePct]), [['codex', 63], ['claude', 38]]);
+  assert.doesNotMatch(strongOfflineResearch.why, /by the user's choice/);
+
+  // Light stays unpinned (Codex 43 > Claude 35 > Gemini Helium 25), frontier stays Claude-only.
+  const light = chooseAgent({ type: 'implement', tier: 'light', policy, byAgentTierType: [] }).result;
+  assert.deepEqual(light.candidates.map((c) => [c.agent, c.sharePct]), [['codex', 50], ['claude', 30], ['gemini', 20]]);
+  assert.doesNotMatch(light.why, /by the user's choice/);
 });
 
 test('pick compares dollars × minutes per accepted task, then uses the existing tie-breaks', () => {

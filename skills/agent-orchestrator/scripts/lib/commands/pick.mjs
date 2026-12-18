@@ -2,7 +2,7 @@
 // and model"), and print a ready `--why` line.
 import { AGENTS } from "../config.mjs";
 import { usdText } from "../cost.mjs";
-import { SCORE_NAMES, codingFirstFor, loadPolicy, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierForScores, tierText, validScores } from "../policy.mjs";
+import { SCORE_NAMES, codingFirstFor, loadPolicy, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierFirstFor, tierForScores, tierText, validScores } from "../policy.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { listRuns } from "../runs.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
@@ -176,6 +176,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
   }
   let shared = null;
   let pinned = null;
+  let pinnedScope = null;
   if (policy.prefer === "capability" && records.length > 1 && records.every((c) => c.capability !== null)) {
     const top = Math.max(...records.map((c) => c.capability));
     // The score is an expected first-try acceptance, in percent. The public score sets where an agent
@@ -194,19 +195,23 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
       || b.capability - a.capability
       || byCostAndTime(a, b)
       || a.agent.localeCompare(b.agent));
-    // policy.json `codingFirst` (the user's choice): for coding work, each pinned agent for this
-    // tier ranks first in order with its stated weight; unpinned agents present split 100 minus the
-    // weights of all agents pinned at this tier (present or not) in the usual proportions, and
-    // everything scales to 100%.
-    const pinnedEntries = CODING_TYPES.has(type) ? codingFirstFor(policy, tier) : [];
+    // policy.json `tierFirst` (all task types) and `codingFirst` (coding work) (the user's choice):
+    // each pinned agent for this tier ranks first in order with its stated weight; unpinned agents
+    // present split 100 minus the weights of all agents pinned at this tier (present or not) in the
+    // usual proportions, and everything scales to 100%.
+    const pinnedEntries = [
+      ...tierFirstFor(policy, tier).map((entry) => ({ ...entry, scope: "all" })),
+      ...(CODING_TYPES.has(type) ? codingFirstFor(policy, tier).map((entry) => ({ ...entry, scope: "coding" })) : []),
+    ];
     const pinnedWeight = pinnedEntries.reduce((n, entry) => n + entry.share, 0);
     const presentPinned = [];
     for (const entry of pinnedEntries) {
       const at = ranked.findIndex((c) => c.agent === entry.agent);
-      if (at >= 0) presentPinned.push({ candidate: ranked.splice(at, 1)[0], share: entry.share });
+      if (at >= 0) presentPinned.push({ candidate: ranked.splice(at, 1)[0], share: entry.share, scope: entry.scope });
     }
     if (presentPinned.length) ranked.unshift(...presentPinned.map((p) => p.candidate));
     pinned = presentPinned.map((p) => p.candidate.agent);
+    pinnedScope = presentPinned.some((p) => p.scope === "all") ? "all" : "coding";
     const rest = ranked.slice(presentPinned.length).map((_, i) => SHARES[Math.min(i, SHARES.length - 1)]);
     const restTotal = rest.reduce((a, b) => a + b, 0);
     const restShare = 100 - pinnedWeight;
@@ -234,7 +239,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
     winner = records.find((c) => c.agent === next.agent);
     const list = shared.map((c) => `${c.agent} ${c.sharePct}% (${windowed ? `${c.recent} of last ${rotationWindow}; ` : ""}score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
-    why = `${winner.agent} ${tier}: its turn${windowed ? ` over the last ${rotationWindow} tasks` : ""} among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first for coding, by the user's choice)` : ""}: ${list}`;
+    why = `${winner.agent} ${tier}: its turn${windowed ? ` over the last ${rotationWindow} tasks` : ""} among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first${pinnedScope === "coding" ? " for coding" : ""}, by the user's choice)` : ""}: ${list}`;
   } else if (alternate) {
     const sorted = [...pool].sort((a, b) => {
       if (a.finished !== b.finished) return a.finished - b.finished;

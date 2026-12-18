@@ -20,9 +20,9 @@ const close = (actual, expected, what) => assert.ok(Math.abs(actual - expected) 
 const argvOf = (task) => readJson(path.join(task.outDir, 'invocation.json')).argv;
 const valueOf = (argv, flag) => argv[argv.indexOf(flag) + 1];
 const denies = (argv) => argv.filter((_, i) => argv[i - 1] === '--deny');
-// What the fake relay's single model call costs at gemini-4-hydrogen's prices (prices.json): 100 fresh
+// What the fake relay's single model call costs at gemini-helium's prices (prices.json): 100 fresh
 // input tokens at the input rate, 20 cache reads and 30 output tokens.
-const HYDROGEN_CALL = (100 * 1.5 + 20 * 0.075 + 30 * 7.5) / 1e6;
+const HELIUM_CALL = (100 * 1.5 + 20 * 0.075 + 30 * 7.5) / 1e6;
 // The same call at any model's prices in prices.json.
 const prices = readJson(new URL('../prices.json', import.meta.url));
 const callCost = (model) => (100 * prices[model].input + 20 * prices[model].cacheRead + 30 * prices[model].output) / 1e6;
@@ -133,7 +133,7 @@ test('a gemini write task runs the antigravity-delegate relay at its tier, outsi
   assert.equal((await f.finished(run, 'impl')).state, 'completed', 'the relay accepted every flag');
 
   const argv = argvOf(started);
-  assert.deepEqual([valueOf(argv, '--model'), valueOf(argv, '--effort'), valueOf(argv, '--sandbox')], ['gemini-4-hydrogen', 'high', 'disabled']);
+  assert.deepEqual([valueOf(argv, '--model'), valueOf(argv, '--effort'), valueOf(argv, '--sandbox')], ['gemini-helium', 'high', 'disabled']);
   assert.equal(argv.includes('--read-only'), false);
   for (const flag of ['--no-sandbox', '--allow-publish', '--confine', '--allow-domain', '--allow-write', '--subagent-model']) {
     assert.equal(argv.includes(flag), false, `${flag} is Claude's`);
@@ -242,21 +242,21 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   const row = await f.finished(run, 'impl');
   assert.deepEqual([row.state, row.session, row.tokensIn, row.tokensCached, row.tokensOut, row.tokensExact, row.steps, row.limitHit],
     ['completed', 'fixture-gemini', 120, 20, 30, true, 1, false]);
-  close(row.costUsd, HYDROGEN_CALL, 'cost from the result event at the input rate');
+  close(row.costUsd, HELIUM_CALL, 'cost from the result event at the input rate');
   assert.equal(row.costExact, false, 'estimated from tokens: the relay reports no cost');
   const status = (await f.command(['status', run.id])).stdout;
-  assert.match(status, /impl\s+gemini\s+4-hydrogen high\s+write\s+completed\s+.*\s1\s+120\/30\s/);
+  assert.match(status, /impl\s+gemini\s+helium high\s+write\s+completed\s+.*\s1\s+120\/30\s/);
   assert.doesNotMatch(status, /pending/);
   const waited = await f.json(['wait', run.id, '--timeout', '1s']);
   assert.deepEqual([waited.finished, waited.tasks[0].tokensIn, waited.tasks[0].agent], [true, 120, 'gemini']);
   const result = (await f.command(['result', run.id, 'impl'])).stdout;
   assert.match(result, /Gemini finished ✓/);
-  assert.match(result, /1 steps · tokens 120 in \(20 cached\) \/ 30 out · model gemini-4-hydrogen/);
+  assert.match(result, /1 steps · tokens 120 in \(20 cached\) \/ 30 out · model gemini-helium/);
   assert.doesNotMatch(result, /waiting for Gemini usage/);
 
   // cost: the task's estimate against its tier's default budget, and the tier table with Gemini's rows.
   const cost = await f.json(['cost', run.id, 'impl']);
-  close(cost.usd, HYDROGEN_CALL, 'cost');
+  close(cost.usd, HELIUM_CALL, 'cost');
   assert.deepEqual([cost.tasks, cost.budget, cost.over], [1, tiers.standard.budget, false]);
   const table = (await f.command(['cost'])).stdout;
   for (const [tier, choice] of Object.entries(tiers)) assert.match(table, new RegExp(`^gemini ${tier}\\s+${choice.model} ${choice.effort}\\s+\\$`, 'm'));
@@ -279,7 +279,7 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   assert.equal(valueOf(again, '--model'), tiers.standard.model);
   assert.equal(again.includes('--json'), false);
   assert.deepEqual([second.attempt, second.session, second.tokensIn], [2, 'fixture-gemini', 240]);
-  close(second.costUsd, 2 * HYDROGEN_CALL, 'both attempts');
+  close(second.costUsd, 2 * HELIUM_CALL, 'both attempts');
 
   // At another tier, each attempt keeps its own model's price: Antigravity's events name the model with
   // its effort, which has no price, and the attempt's result.json names the model it ran.
@@ -287,7 +287,7 @@ test('a gemini task shows steps, activity, tokens and cost, and a resume continu
   const third = await f.json(['start', run.id, 'impl', '--agent', 'gemini', '--tier', 'strong', '--why', 'A harder part', '--brief', f.brief('harder'), '--', '--session', row.session]);
   assert.equal(third.model, tiers.strong.model);
   const last = await f.finished(run, 'impl');
-  close(last.costUsd, 2 * HYDROGEN_CALL + callCost(tiers.strong.model), 'two attempts at hydrogen and one at the strong tier');
+  close(last.costUsd, 2 * HELIUM_CALL + callCost(tiers.strong.model), 'two attempts at helium and one at the strong tier');
   close((await f.json(['cost', run.id, 'impl'])).usd, last.costUsd, 'cost agrees');
 });
 
@@ -300,7 +300,7 @@ test('Gemini keeps step usage when the final event has no totals', async (t) => 
   await f.ready(task);
   const checkUsage = (row) => {
     assert.deepEqual([row.tokensIn, row.tokensCached, row.tokensOut, row.tokensExact, row.costExact], [120, 20, 30, false, false]);
-    close(row.costUsd, HYDROGEN_CALL, 'step estimate');
+    close(row.costUsd, HELIUM_CALL, 'step estimate');
   };
   checkUsage((await f.json(['status', run.id])).tasks[0]);
   assert.match((await f.command(['result', run.id, 'live'])).stdout, /tokens ~120 in \(20 cached\) \/ 30 out/);
@@ -376,7 +376,7 @@ test('legacy Gemini attempts remain readable but their sessions cannot resume on
     assert.doesNotMatch(result.stdout, /--session/);
     await f.json(['stats', run.id]);
     const cost = await f.json(['cost', run.id, 'legacy']);
-    if (state === 'completed') close(cost.usd, HYDROGEN_CALL, 'legacy cost');
+    if (state === 'completed') close(cost.usd, HELIUM_CALL, 'legacy cost');
     await eventually(async () => {
       const shown = (await board.json('/api/state')).flatMap((section) => section.tasks).find((row) => row.id === 'legacy');
       return shown?.state === state;
@@ -409,7 +409,7 @@ test('a stopped gemini attempt, whose relay reports no usage, has unknown tokens
   await f.json(['start', run.id, 'halted', '--agent', 'gemini', '--brief', f.brief('again'), '--', '--session', 'fixture-gemini']);
   const resumed = await f.finished(run, 'halted');
   assert.deepEqual([resumed.state, resumed.tokensIn, resumed.tokensExact, resumed.costExact], ['completed', 120, false, false]);
-  close(resumed.costUsd, HYDROGEN_CALL, 'only the attempt with a reading');
+  close(resumed.costUsd, HELIUM_CALL, 'only the attempt with a reading');
 });
 
 test('a gemini task that the relay ends with an error is a failed attempt, and its stderr tail is kept', async (t) => {
