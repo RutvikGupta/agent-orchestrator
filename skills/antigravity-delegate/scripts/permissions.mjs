@@ -121,12 +121,12 @@ export function settings(opts, root, { hookDir = null } = {}) {
     try { targets.add(fs.realpathSync(hookDir)); } catch {}
     for (const target of targets) {
       deny.add(`write_file(${target})`);
-      const esc = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const esc = target.replace(/[*+?^${}()|[\]\\]/g, "\\$&").replaceAll(".", "[.]");
       for (const rule of [
         `command(regex:rm ${esc}(?:/.*)?)`,
-        `command(regex:rm -[^ ]+ ${esc}(?:/.*)?)`,
+        `command(regex:rm -.+ ${esc}(?:/.*)?)`,
         `command(regex:mv ${esc}(?:/.*)?)`,
-        `command(regex:mv -[^ ]+ ${esc}(?:/.*)?)`,
+        `command(regex:mv -.+ ${esc}(?:/.*)?)`,
         `command(regex:tee ${esc}/.*)`,
         `command(regex:tee -a ${esc}/.*)`,
       ]) deny.add(rule);
