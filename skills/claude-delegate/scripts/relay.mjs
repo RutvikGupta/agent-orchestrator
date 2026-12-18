@@ -90,7 +90,8 @@
  *   --untrusted                       Untrusted-repo isolation: passes --setting-sources user
  *                                     (skips repo .claude/settings*.json and hooks) and enables
  *                                     strict allowlist when sandboxed.
- *   --stop-hook <command>             Register a per-run Stop hook command in profile.json.
+ *   --stop-hook <command>             Register a per-run Stop hook command in profile.json
+ *                                     (requires --no-sandbox; forbidden under --untrusted).
  *   --allow-go-tls                    macOS: let Go tools (gh, gcloud, terraform)
  *                                     verify TLS certificates in the sandbox
  *                                     (sandbox.enableWeakerNetworkIsolation).
@@ -428,8 +429,23 @@ function parseArgs(argv) {
   if (opts.untrusted && opts.dangerouslySkipPermissions) {
     fail("--untrusted and --dangerously-skip-permissions are mutually exclusive");
   }
-  if (opts.stopHook !== null && !String(opts.stopHook).trim()) {
-    fail("--stop-hook requires a non-empty command");
+  if (opts.untrusted && opts.allowPublish) {
+    fail("--untrusted cannot be combined with --allow-publish");
+  }
+  if (opts.untrusted && opts.allowWrite.length) {
+    fail("--untrusted cannot be combined with --allow-write");
+  }
+  if (opts.noEdit && opts.allowPublish) {
+    fail("--no-edit cannot be combined with --allow-publish");
+  }
+  if ((opts.untrusted || opts.strictAllowlist) && opts.allowGoTls) {
+    fail("--allow-go-tls cannot be combined with --strict-allowlist or --untrusted");
+  }
+  if (opts.stopHook !== null) {
+    if (!String(opts.stopHook).trim()) fail("--stop-hook requires a non-empty command");
+    if (!opts.noSandbox || opts.untrusted) {
+      fail("--stop-hook cannot be combined with the shell sandbox or --untrusted: Claude Stop hooks run outside the sandbox");
+    }
   }
   for (const host of opts.allowDomains) {
     if (host !== "*" && !/^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(host)) fail(`--allow-domain "${host}" is not a host name or "*"`);

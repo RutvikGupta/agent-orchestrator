@@ -17,6 +17,7 @@ import { commandRuns, newSummary, shellNow, summarizeEvents, summarizeRollout } 
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
 import { COMMAND_AGENT, modelLabel, validScores } from "./policy.mjs";
 import { REMOTE_FILE, readRemote, remoteCost, remoteModelLabel, remoteNow } from "./remote.mjs";
+import { isSandboxedOrUntrusted } from "./sandbox.mjs";
 import { die, readJson, tailText, writeJson } from "./util.mjs";
 
 export function resolveRunDir(ref) {
@@ -552,7 +553,8 @@ export function retiredParkedNotice(childRun, record, own, notice, attempt = rec
 // read only after this attempt ended. A child can end after its parent has decided to park but
 // before the parent's result is written: its unread notice is then the event that wakes the parent.
 export function parkBasis(run, task, result, n = task.attempt) {
-  const condition = readJson(path.join(taskDir(run, task.id), `attempt-${n}`, PARK_UNTIL_FILE));
+  // Sandboxed and untrusted tasks may not schedule external wake commands on the host.
+  const condition = isSandboxedOrUntrusted(task) ? null : readJson(path.join(taskDir(run, task.id), `attempt-${n}`, PARK_UNTIL_FILE));
   if (Array.isArray(condition?.command) && condition.command.length) return { condition };
   const ended = Date.parse(result?.finishedAt) || Date.now();
   const children = [];

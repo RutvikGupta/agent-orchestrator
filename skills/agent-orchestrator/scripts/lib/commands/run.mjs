@@ -6,6 +6,7 @@ import path from "node:path";
 import { RUNS_DIR } from "../config.mjs";
 import { compact, firstLine, slug, stamp, table } from "../format.mjs";
 import { REFUSED, guard, recordChange, withHostRoot } from "../ownership.mjs";
+import { readPlan } from "../plan.mjs";
 import { detectOrchestrator, listRuns, listTasks, loadRun, loadTask, saveTask, validTask } from "../runs.mjs";
 import { die, emit, git, writeJson } from "../util.mjs";
 import { totals } from "../views.mjs";
@@ -114,12 +115,21 @@ export async function createWorktree(run, id, { from, branch, path: worktreePath
 export async function cmdWorktree(args) {
   const run = loadRun(args._[0]);
   const g = guard(run, `create a worktree in run ${run.id}`, { adopt: args.adopt, refused: args._[1] ? [args._[1]] : [] });
-  let task = await createWorktree(run, args._[1], { from: args.from, branch: args.branch, path: args.path, prep: !args["no-prep"] });
+  const taskId = args._[1] ? validTask(args._[1]) : null;
+  const planEntry = taskId ? readPlan(run.dir)?.tasks?.find((t) => t.id === taskId) : null;
+  const existingTask = taskId ? loadTask(run, taskId) : null;
+  const untrusted = Boolean(planEntry?.untrusted || existingTask?.untrusted);
+  const prepSkipped = untrusted ? "untrusted task" : null;
+  let task = await createWorktree(run, args._[1], { from: args.from, branch: args.branch, path: args.path, prep: !args["no-prep"] && !untrusted });
   task = { ...(loadTask(run, task.id) || task), worktreeBy: g.actor };
   saveTask(run, task);
   recordChange(run, g, { task: task.id, attempt: task.attempt || null, action: "worktree created" });
   const { path: wt, branch, from, prep } = task.worktree;
-  emit(args, task.worktree, `worktree ${wt}\nbranch   ${branch} (from ${from.slice(0, 12)})${prep ? prepSummary(prep) : ""}`);
+  emit(
+    args,
+    { ...task.worktree, ...(prepSkipped ? { prepSkipped } : {}) },
+    `worktree ${wt}\nbranch   ${branch} (from ${from.slice(0, 12)})${prep ? prepSummary(prep) : prepSkipped ? `\nprep     skipped (${prepSkipped})` : ""}`,
+  );
 }
 
 export async function cmdCleanup(args) {

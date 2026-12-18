@@ -46,7 +46,7 @@ import { sendFinishNotice, watchForFinish } from "./finish-notice.mjs";
 import { lowerCeiling, lowerEffort, readPolicy, resolveRetiredEnv } from "./policy.mjs";
 import { CHILDREN_FILE, PARK_CHECK_FILE, PARK_UNTIL_FILE, attemptAgent, commandText, exists, isParked, lateNotices, loadTask, parkClaim, parkClaimFile, parkProcessTable, parkWatcher, parkWatcherAlive, parkWatcherFile, parkedOf, processStarted, relayAlive, saveTask, taskDir } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
-import { scrubSecretEnv } from "./sandbox.mjs";
+import { isSandboxedOrUntrusted, scrubSecretEnv } from "./sandbox.mjs";
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const LOG = "park-watcher.log";
@@ -132,7 +132,7 @@ export function spawnParkWatcher(run, task, { by = "park", table = null } = {}) 
     // Every interval (AGENT_ORCH_PARK_INTERVAL) the check reads the wake condition's deadline; it
     // runs the condition itself only every --every (checkPark), and more often when --every is
     // shorter than the interval.
-    const condition = readJson(path.join(dir, PARK_UNTIL_FILE));
+    const condition = isSandboxedOrUntrusted(task) ? null : readJson(path.join(dir, PARK_UNTIL_FILE));
     const every = Number(condition?.every) > 0 ? Math.max(1, Math.round(condition.every / 1000)) : null;
     const seconds = Math.min(parkInterval(), every || Infinity);
     const inbox = path.join(taskDir(run, task.id), INBOX_FILE);
@@ -523,6 +523,9 @@ const shownOutput = (log) => redactSecrets(tailLines(log, Infinity, 1024 * 1024)
 // wakes the task rather than trying forever.
 export function runCondition(run, task, dir, condition, agentEnv = {}) {
   const ranAt = new Date().toISOString();
+  if (isSandboxedOrUntrusted(task)) {
+    return { ranAt, error: "external wake commands are refused for sandboxed or untrusted tasks" };
+  }
   const [program, ...args] = condition.command;
   const cwd = condition.cwd || task.cd || run.repo;
   if (!cwd || !fs.existsSync(cwd)) return { ranAt, error: `its folder ${cwd} is gone` };
@@ -673,7 +676,7 @@ export async function checkPark(dir, generation) {
   // machine refuses now is tried again at the next check, without running the condition again.
   let wake = null;
   const conditionEvents = [];
-  const condition = readJson(path.join(dir, PARK_UNTIL_FILE));
+  const condition = isSandboxedOrUntrusted(task) ? null : readJson(path.join(dir, PARK_UNTIL_FILE));
   if (Array.isArray(condition?.command) && condition.command.length) {
     const last = previous?.condition || null;
     const initialMet = !last && condition.met?.ranAt ? { ...condition.met, met: true } : null;

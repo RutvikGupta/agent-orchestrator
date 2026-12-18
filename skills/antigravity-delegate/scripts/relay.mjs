@@ -76,6 +76,22 @@ function parseArgs(argv) {
   if (opts.session && !/^[\w][\w.:-]*$/.test(opts.session)) throw new Error("invalid --session");
   opts.allow = opts.allow.flatMap((rule) => translateRule(rule, opts.cd, false));
   opts.deny = opts.deny.flatMap((rule) => translateRule(rule, opts.cd, true));
+  const strict = Boolean(opts.strictAllowlist || opts.untrusted);
+  if (strict && opts.allow.includes("read_url(*)")) {
+    throw new Error("--strict-allowlist and --untrusted forbid WebFetch(*)");
+  }
+  if (strict && opts.allow.includes("execute_url(*)")) {
+    throw new Error("--strict-allowlist and --untrusted forbid execute_url(*)");
+  }
+  if (strict && opts.allow.some((rule) => rule.startsWith("mcp("))) {
+    throw new Error("--strict-allowlist and --untrusted forbid Mcp allow rules");
+  }
+  if (opts.untrusted && opts.allow.some((rule) => !rule.startsWith("read_url(") || rule === "read_url(*)")) {
+    throw new Error("--untrusted permits only specific WebFetch(<host>) allow rules");
+  }
+  if ((opts.readOnly || opts.noEdit) && opts.allow.some((rule) => rule.startsWith("write_file("))) {
+    throw new Error("--read-only and --no-edit forbid Write allow rules");
+  }
   if (opts.timeout) {
     const match = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?$/.exec(opts.timeout);
     const [, hours, minutes, seconds, millis] = match || [];

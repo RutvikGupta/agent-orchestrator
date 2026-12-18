@@ -110,8 +110,10 @@ Usage: node orch.mjs <command> [args] [--json]
                                   or plan.protect) denies edits where supported and always checks
                                   post-run (reported as a scope violation by result/accept).
                                   --verify-on-stop CMD installs an opt-in per-task Stop hook that
-                                  runs CMD on turn end and sends failures back up to 3 times (skipped
-                                  under --sandbox because Stop hooks run outside the sandbox).
+                                  runs CMD on turn end and sends failures back up to 3 times (Claude
+                                  unsandboxed; skipped under --sandbox, refused for unsandboxed Codex
+                                  and Gemini). Sandboxed/untrusted tasks cannot record park-until
+                                  external wake commands, and untrusted worktrees skip recipe setup.
                                   --auto (Claude write or --no-edit only; refused for other agents,
                                   --read-only, and --dangerously-skip-permissions) opts into Claude
                                   Code's auto permission mode (--permission-mode auto

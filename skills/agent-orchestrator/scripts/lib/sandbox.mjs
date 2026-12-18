@@ -239,15 +239,44 @@ function porcelainPaths(entry) {
   return [unquoteGit(file)];
 }
 
+// Whether a task runs under a sandbox, offline, or untrusted restriction.
+// Sandboxed and untrusted tasks may not schedule external wake commands on the host.
+export function isSandboxedOrUntrusted(task) {
+  if (!task || typeof task !== "object") return false;
+  if (task.sandboxed || task.sandboxRequested || task.offline || task.untrusted) return true;
+  const argv = Array.isArray(task.argv) ? task.argv : [];
+  const agent = task.attemptAgents?.[task.attempt] || task.agent;
+  if (agent === "codex") {
+    let mode = null;
+    for (let i = 0; i < argv.length; i++) {
+      if (argv[i] === "--sandbox" && argv[i + 1]) mode = argv[i + 1];
+      else if (argv[i].startsWith("--sandbox=")) mode = argv[i].slice("--sandbox=".length);
+    }
+    if (mode && mode !== "danger-full-access") return true;
+    if (argv.includes("--untrusted")) return true;
+  } else if (agent === "gemini") {
+    let mode = null;
+    for (let i = 0; i < argv.length; i++) {
+      if (argv[i] === "--sandbox" && argv[i + 1]) mode = argv[i + 1];
+      else if (argv[i].startsWith("--sandbox=")) mode = argv[i].slice("--sandbox=".length);
+    }
+    if (mode === "enabled" || argv.includes("--untrusted")) return true;
+  } else if (agent === "claude") {
+    if (argv.includes("--untrusted")) return true;
+  }
+  return false;
+}
+
 // Files changed in commits between `base` and `head` (both sides of renames/copies).
 function committedDiffFiles(gitDir, base, head) {
-  if (!gitDir || !base || !head || !fs.existsSync(gitDir)) return [];
-  const r = spawnSync("git", ["-C", gitDir, "diff", "--name-status", "-z", `${base}..${head}`], {
+  if (!gitDir || !base || !head || !fs.existsSync(gitDir)) return { ok: false, files: [] };
+  const r = spawnSync("git", ["-C", gitDir, "diff", "--name-status", "-z", base, head], {
     encoding: "utf8",
     timeout: 5000,
     maxBuffer: 16 * 1024 * 1024,
   });
-  if (r.status !== 0 || !r.stdout) return [];
+  if (r.status !== 0) return { ok: false, files: [] };
+  if (!r.stdout) return { ok: true, files: [] };
   const tokens = r.stdout.split("\0");
   const files = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -260,41 +289,53 @@ function committedDiffFiles(gitDir, base, head) {
       if (second) files.push(second);
     }
   }
-  return files;
+  return { ok: true, files };
 }
 
 // Post-run check for edits to protected paths: inspects reported changed files,
 // relay touchedFiles, current uncommitted git status, and committed branch diff.
-export function protectedViolations(run, task, row, report) {
+// When `commit` is provided (from `accept`), compares that exact commit against the task base.
+export function protectedViolations(run, task, row, report, { commit = null } = {}) {
   const patterns = Array.isArray(task?.protect) ? task.protect.filter((p) => typeof p === "string" && p.length) : [];
   if (!patterns.length) return [];
   const cwd = task.cd || task.worktree?.path || run?.repo || "/";
   const normalize = (file) => path.relative(cwd, path.resolve(cwd, file)).replaceAll("\\", "/");
-  const candidates = [
-    ...(Array.isArray(report?.changed) ? report.changed : []),
-    ...(Array.isArray(row?.result?.touchedFiles) ? row.result.touchedFiles.flatMap(porcelainPaths) : []),
-  ];
   const hasCwd = Boolean(cwd && fs.existsSync(cwd));
   let isGitCwd = false;
   if (hasCwd) {
     const probe = spawnSync("git", ["-C", cwd, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", timeout: 5000 });
     isGitCwd = probe.status === 0 && probe.stdout.trim() === "true";
   }
+  const base = task.worktree?.from || run?.baseCommit || null;
+  if (commit && base) {
+    const gitDir = isGitCwd ? cwd : (run?.repo && fs.existsSync(run.repo) ? run.repo : null);
+    if (gitDir) {
+      const diff = committedDiffFiles(gitDir, base, commit);
+      if (diff.ok) {
+        return [...new Set(diff.files.map(normalize))]
+          .filter((file) => !CACHE_PATH.test(file) && matchesProtected(file, patterns))
+          .sort();
+      }
+    }
+  }
+  const candidates = [
+    ...(Array.isArray(report?.changed) ? report.changed : []),
+    ...(Array.isArray(row?.result?.touchedFiles) ? row.result.touchedFiles.flatMap(porcelainPaths) : []),
+  ];
   if (isGitCwd) {
     const st = spawnSync("git", ["-C", cwd, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8", timeout: 5000 });
     if (st.status === 0) {
       for (const line of st.stdout.split("\n").filter(Boolean)) candidates.push(...porcelainPaths(line));
     }
   }
-  const base = task.worktree?.from || run?.baseCommit || null;
   if (base) {
     if (isGitCwd) {
-      candidates.push(...committedDiffFiles(cwd, base, "HEAD"));
+      candidates.push(...committedDiffFiles(cwd, base, commit || "HEAD").files);
     } else if (run?.repo && fs.existsSync(run.repo)) {
       const branch = task.worktree?.branch || task.removedWorktree?.branch || `orch/${run.id}/${task.id}`;
-      const ref = `refs/heads/${branch}`;
-      const ok = spawnSync("git", ["-C", run.repo, "rev-parse", "--verify", "--quiet", ref], { encoding: "utf8", timeout: 5000 });
-      if (ok.status === 0) candidates.push(...committedDiffFiles(run.repo, base, ref));
+      const ref = commit || `refs/heads/${branch}`;
+      const ok = spawnSync("git", ["-C", run.repo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { encoding: "utf8", timeout: 5000 });
+      if (ok.status === 0) candidates.push(...committedDiffFiles(run.repo, base, ref).files);
     }
   }
   const expanded = candidates.filter((f) => typeof f === "string" && f.length).flatMap((file) => {

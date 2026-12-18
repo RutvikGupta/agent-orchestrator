@@ -106,6 +106,18 @@ export function settings(opts, root) {
   if (strict && opts.allow.includes("read_url(*)")) {
     throw new Error("--strict-allowlist and --untrusted forbid WebFetch(*)");
   }
+  if (strict && opts.allow.includes("execute_url(*)")) {
+    throw new Error("--strict-allowlist and --untrusted forbid execute_url(*)");
+  }
+  if (strict && opts.allow.some((rule) => rule.startsWith("mcp("))) {
+    throw new Error("--strict-allowlist and --untrusted forbid Mcp allow rules");
+  }
+  if (opts.untrusted && opts.allow.some((rule) => !rule.startsWith("read_url(") || rule === "read_url(*)")) {
+    throw new Error("--untrusted permits only specific WebFetch(<host>) allow rules");
+  }
+  if ((opts.readOnly || opts.noEdit) && opts.allow.some((rule) => rule.startsWith("write_file("))) {
+    throw new Error("--read-only and --no-edit forbid Write allow rules");
+  }
   const deny = new Set([...(saved.deny || []), ...opts.deny]);
   const allow = new Set([...(opts.untrusted ? [] : (saved.allow || [])), ...opts.allow]);
   if (!sandbox) {

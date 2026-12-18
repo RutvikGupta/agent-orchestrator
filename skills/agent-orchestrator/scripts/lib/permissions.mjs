@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR } from "./config.mjs";
-import { expandProtectedPattern, validateAllowDomain } from "./sandbox.mjs";
+import { expandProtectedPattern, isSecretEnvVar, validateAllowDomain } from "./sandbox.mjs";
 
 // Network access for one task. Delegated agents get the network by default, as sub-agents inside
 // an unsandboxed session do; `--offline` turns it off. Claude's shell sandbox then allows every
@@ -110,7 +110,7 @@ function networkRelayArgs(key, relay, readOnly, offline, { allowDomains = [], st
   const strict = Boolean(strictAllowlist || untrusted);
   const domains = [...new Set(allowDomains)];
   if (offline) {
-    const caches = key === "claude" && !readOnly && relayHasNetworkPatch(relay) ? writeDirArgs(TOOL_WRITE_DIRS) : [];
+    const caches = key === "claude" && !readOnly && !untrusted && relayHasNetworkPatch(relay) ? writeDirArgs(TOOL_WRITE_DIRS) : [];
     const extra = key === "claude" && untrusted ? ["--untrusted"] : key === "codex" && untrusted ? ["--untrusted"] : [];
     return { network: "off", args: [...caches, ...extra], note: null };
   }
@@ -161,7 +161,7 @@ function networkRelayArgs(key, relay, readOnly, offline, { allowDomains = [], st
         ...domains.flatMap((h) => ["--allow-domain", h]),
         ...(wildcard && !strict ? ["--allow-go-tls"] : []),
         ...(untrusted ? ["--untrusted"] : strict ? ["--strict-allowlist"] : []),
-        ...writeDirArgs(TOOL_WRITE_DIRS),
+        ...(!untrusted ? writeDirArgs(TOOL_WRITE_DIRS) : []),
         ...denyArgs,
       ],
       note: null,
@@ -172,7 +172,7 @@ function networkRelayArgs(key, relay, readOnly, offline, { allowDomains = [], st
       network: "off",
       args: [
         ...(untrusted ? ["--untrusted"] : ["--strict-allowlist"]),
-        ...writeDirArgs(TOOL_WRITE_DIRS),
+        ...(!untrusted ? writeDirArgs(TOOL_WRITE_DIRS) : []),
         ...denyArgs,
       ],
       note: null,
@@ -417,19 +417,115 @@ function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishin
   ];
 }
 
+const PASSTHROUGH_VALUE_FLAGS = new Set([
+  "--sandbox", "--web-search", "--allow-domain", "--allow-write", "--add-dir",
+  "--allow", "--deny", "--stop-hook", "--lane", "--keep-env", "--session",
+  "--model", "--effort", "--timeout", "--max-turns", "--max-budget-usd",
+  "--autocompact", "--auto-allow", "--deny-env", "--deny-write", "--deny-read",
+  "--protect", "--subagent-model", "--subagent-effort",
+]);
+
+function parsePassthroughFlags(passthrough) {
+  const items = [];
+  for (let i = 0; i < passthrough.length; i++) {
+    const raw = String(passthrough[i] ?? "");
+    if (!raw.startsWith("-")) continue;
+    const eq = raw.indexOf("=");
+    if (eq > 0) {
+      items.push({ flag: raw.slice(0, eq), value: raw.slice(eq + 1) });
+    } else if (PASSTHROUGH_VALUE_FLAGS.has(raw)) {
+      items.push({ flag: raw, value: passthrough[i + 1] !== undefined ? String(passthrough[++i]) : null });
+    } else {
+      items.push({ flag: raw, value: null });
+    }
+  }
+  return items;
+}
+
+function passthroughConflict({
+  key, offline, confine, readOnly, noEdit, publish, effectiveSandbox, untrusted,
+  strictAllowlist, allowDomains, protect, effectiveScrubEnv, verifyOnStop, passthrough,
+}) {
+  if (!Array.isArray(passthrough) || !passthrough.length) return null;
+  const items = parsePassthroughFlags(passthrough);
+  const has = (name) => items.some((x) => x.flag === name);
+  const values = (name) => items.filter((x) => x.flag === name).map((x) => x.value);
+
+  if (effectiveSandbox || offline) {
+    if (has("--no-sandbox")) return "cannot pass --no-sandbox through -- when --sandbox, --offline, or --untrusted is active";
+    if (has("--dangerously-skip-permissions") || has("--dangerously-bypass-approvals-and-sandbox")) {
+      return "cannot pass permission or sandbox bypass flags through -- when --sandbox, --offline, or --untrusted is active";
+    }
+    if (has("--stop-hook")) return "cannot pass --stop-hook through -- when --sandbox, --offline, or --untrusted is active (Stop hooks run outside the sandbox)";
+    if (key === "codex") {
+      const expected = readOnly ? "read-only" : "workspace-write";
+      const bad = values("--sandbox").find((v) => v !== expected);
+      if (bad !== undefined) return `cannot pass --sandbox ${bad || "(missing)"} through -- when ${readOnly ? "--read-only" : "--sandbox, --offline, or --untrusted"} is active`;
+    }
+  }
+  if (readOnly) {
+    if (has("--no-sandbox") || has("--dangerously-skip-permissions") || has("--dangerously-bypass-approvals-and-sandbox")) {
+      return "cannot pass sandbox or permission bypass flags through -- with --read-only";
+    }
+    if (has("--stop-hook")) return "cannot pass --stop-hook through -- with --read-only";
+    if (key === "codex" && values("--sandbox").some((v) => v !== "read-only")) {
+      return "cannot override --read-only with --sandbox through --";
+    }
+  }
+  if ((!publish || untrusted || effectiveSandbox || offline || readOnly || noEdit) && has("--allow-publish")) {
+    return "cannot pass --allow-publish through -- when publishing is denied (--no-publish, --sandbox, --offline, --untrusted, --read-only, or --no-edit)";
+  }
+  if ((effectiveSandbox || offline || readOnly) && has("--allow-domain")) {
+    return "pass --allow-domain before -- rather than as a relay passthrough option";
+  }
+  const netRestricted = Boolean(offline || strictAllowlist || untrusted || (allowDomains.length && !allowDomains.includes("*")));
+  if (netRestricted) {
+    if (has("--allow-go-tls")) return "cannot pass --allow-go-tls through -- when network access is offline or domain-restricted";
+    if (has("--network-access")) return "cannot pass --network-access through -- when network access is offline or domain-restricted";
+    const badSearch = values("--web-search").find((v) => v !== "disabled");
+    if (badSearch !== undefined) return `cannot pass --web-search ${badSearch || "(missing)"} through -- when network access is offline, strict-allowlist, untrusted, or domain-restricted`;
+  }
+  if (key === "gemini") {
+    const allowVals = values("--allow");
+    if ((strictAllowlist || untrusted || allowDomains.length) && allowVals.length) {
+      return "cannot pass --allow through -- on gemini when --untrusted, --strict-allowlist, or --allow-domain is active; use --allow-domain before --";
+    }
+    if (effectiveSandbox && allowVals.some((v) => /^(?:execute_url|Mcp|Shell)\(/i.test(v || "") || v === "WebFetch(*)")) {
+      return "cannot pass unrestricted --allow rules through -- on a sandboxed gemini task";
+    }
+    if ((readOnly || noEdit || protect.length) && allowVals.some((v) => /^Write\(/i.test(v || ""))) {
+      return "cannot pass Write(...) --allow rules through -- when writes are restricted";
+    }
+  }
+  if ((untrusted || readOnly || noEdit || confine || protect.length) && (has("--allow-write") || has("--add-dir"))) {
+    return "cannot pass --allow-write or --add-dir through -- when writes are restricted (--untrusted, --read-only, --no-edit, --confine, or --protect)";
+  }
+  if (untrusted && has("--keep-env")) {
+    return "cannot pass --keep-env through -- when --untrusted is active";
+  }
+  if (effectiveScrubEnv && values("--keep-env").some((name) => name && isSecretEnvVar(name))) {
+    return "cannot pass secret-looking variables via --keep-env when environment scrubbing is active";
+  }
+  if ((effectiveSandbox || offline || untrusted || strictAllowlist || readOnly || noEdit || !publish || protect.length) && has("--lane")) {
+    return "cannot pass --lane through -- when task restrictions (--sandbox, --offline, --untrusted, --no-publish, --read-only, --no-edit, or --protect) are active";
+  }
+  if (verifyOnStop !== null && has("--stop-hook")) {
+    return "cannot pass --stop-hook through -- when --verify-on-stop is set";
+  }
+  return null;
+}
+
 // What start refuses for an agent before it builds the relay's arguments, or null. `passthrough` is
 // the words after `--`: start sets Antigravity's sandbox mode itself and records it, so a gemini task's
 // own --sandbox there would run a mode other than the recorded one.
 export function unsupportedMode({
-  key, offline, confine, auto = false, readOnly = false, sandbox = false, untrusted = false,
-  strictAllowlist = false, allowDomains = [], scrubEnv = false, noScrubEnv = false,
+  key, offline, confine, auto = false, readOnly = false, noEdit = false, publish = true,
+  sandbox = false, untrusted = false, strictAllowlist = false, allowDomains = [], protect = [],
+  scrubEnv = false, noScrubEnv = false, effectiveScrubEnv = Boolean(scrubEnv || (!noScrubEnv && (sandbox || offline || untrusted))),
   verifyOnStop = null, relay = null, passthrough = [],
 }) {
   if (scrubEnv && noScrubEnv) return "cannot combine --scrub-env and --no-scrub-env";
   if (untrusted && noScrubEnv) return "cannot combine --untrusted and --no-scrub-env: --untrusted requires environment scrubbing";
-  if (untrusted && passthrough.some((a) => a === "--dangerously-skip-permissions")) {
-    return "cannot combine --untrusted and --dangerously-skip-permissions";
-  }
   const effectiveSandbox = Boolean(sandbox || untrusted);
   if (allowDomains.length) {
     if (!effectiveSandbox) return "--allow-domain requires --sandbox or --untrusted";
@@ -448,10 +544,18 @@ export function unsupportedMode({
   if (verifyOnStop !== null) {
     if (!String(verifyOnStop).trim()) return "--verify-on-stop requires a non-empty command";
     if (readOnly) return "cannot combine --verify-on-stop and --read-only";
+    if (key === "codex" && !effectiveSandbox && !offline) {
+      return "--verify-on-stop is not supported for codex: codex exec requires --dangerously-bypass-hook-trust to run unapproved inline hooks, which would also bypass trust for repository hooks; use --agent claude for --verify-on-stop or run checks after the turn";
+    }
     if (key === "gemini" && !effectiveSandbox && !offline) {
       return "--verify-on-stop is not supported for gemini: agy ignores hooks in --settings and orch.mjs never modifies ~/.gemini or workspace .agents/hooks.json";
     }
   }
+  const conflict = passthroughConflict({
+    key, offline, confine, readOnly, noEdit, publish, effectiveSandbox, untrusted,
+    strictAllowlist, allowDomains, protect, effectiveScrubEnv, verifyOnStop, passthrough,
+  });
+  if (conflict) return conflict;
   if (auto) {
     if (key !== "claude") return `--auto applies to Claude tasks only (not ${key})`;
     if (readOnly) return "cannot combine --auto and --read-only: read-only Claude tasks stay in plan mode";
@@ -522,8 +626,7 @@ export function relaySafetyArgs(options) {
     const credDenyArgs = effectiveSandbox ? credentialFiles(options.env).flatMap((p) => ["--deny-read", p]) : [];
     const scrubArgs = options.scrubEnv ? ["--scrub-env"] : [];
     const protectArgs = codexProtectArgs(options.cd, options.protect);
-    const stopArgs = options.stopHook ? ["--stop-hook", options.stopHook] : [];
-    return { ...profile, args: [...profile.args, ...credDenyArgs, ...scrubArgs, ...protectArgs, ...stopArgs] };
+    return { ...profile, args: [...profile.args, ...credDenyArgs, ...scrubArgs, ...protectArgs] };
   }
   const publishing = profile.args.includes("--allow-publish");
   const fullNoPublish = Boolean(options.readOnly || options.sandbox || options.offline || options.untrusted || options.publish === false || profile.sandboxed);

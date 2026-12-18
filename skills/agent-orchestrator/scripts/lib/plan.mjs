@@ -152,6 +152,7 @@ export function validatePlan(plan, held = new Map()) {
     if (task.verifyOnStop !== undefined) {
       if (!filled(task.verifyOnStop) || /[\r\n]/.test(task.verifyOnStop.trim())) bad("verifyOnStop must be a single non-empty command line");
       else if (task.readOnly) bad("cannot set both verifyOnStop and readOnly");
+      else if (task.agent === "codex" && !task.sandbox && !task.untrusted) bad("verifyOnStop is not supported for codex without sandbox (codex exec requires --dangerously-bypass-hook-trust, which would also trust repository hooks)");
       else if (task.agent === "gemini" && !task.sandbox && !task.untrusted) bad("verifyOnStop is not supported for gemini without sandbox (agy ignores hooks in --settings)");
     }
     if (task.readOnly !== undefined && typeof task.readOnly !== "boolean") bad("readOnly must be true or false");

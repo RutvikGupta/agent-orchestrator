@@ -14,6 +14,7 @@ import {
   validateAllowDomain,
   writeVerifyOnStopConfig,
 } from '../scripts/lib/sandbox.mjs';
+import { checkPark, runCondition } from '../scripts/lib/park.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const CLAUDE_RELAY = path.join(REPO_ROOT, 'skills', 'claude-delegate', 'scripts', 'relay.mjs');
@@ -163,9 +164,14 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   assert.match(runRelay('bad-3', ['--untrusted', '--dangerously-skip-permissions'], 2).stderr, /mutually exclusive/);
   assert.match(runRelay('bad-4', ['--read-only', '--stop-hook', 'true'], 2).stderr, /--read-only has no shell/);
   assert.match(runRelay('bad-5', ['--no-sandbox', '--stop-hook', '   '], 2).stderr, /non-empty command/);
+  assert.match(runRelay('bad-6', ['--untrusted', '--allow-publish'], 2).stderr, /cannot be combined with --allow-publish/);
+  assert.match(runRelay('bad-7', ['--untrusted', '--stop-hook', 'true'], 2).stderr, /cannot be combined with the shell sandbox or --untrusted/);
+  assert.match(runRelay('bad-8', ['--stop-hook', 'true'], 2).stderr, /cannot be combined with the shell sandbox or --untrusted/);
+  assert.match(runRelay('bad-9', ['--untrusted', '--allow-go-tls'], 2).stderr, /cannot be combined with --strict-allowlist or --untrusted/);
+  assert.match(runRelay('bad-10', ['--untrusted', '--allow-write', tmp], 2).stderr, /cannot be combined with --allow-write/);
 });
 
-test('real codex-delegate relay generates profiles/args for domain allowlist, strict mode, deny-read, protect, scrub-env, --untrusted, and --stop-hook', (t) => {
+test('real codex-delegate relay generates profiles/args for domain allowlist, strict mode, deny-read, protect, scrub-env, and --untrusted (and never bypasses hook trust)', (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-codex-relay-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const bin = path.join(root, 'bin');
@@ -233,17 +239,16 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, 
   const protFs = prot.argv.find((a) => a.startsWith('permissions.orch.filesystem='));
   assert.ok(protFs.includes('"/" = "write"') && protFs.includes('":workspace_roots" = { "scripts/check.sh" = "read" }'), protFs);
 
-  // --stop-hook on unsandboxed Codex
-  const hook = runRelay('stop-hook', ['--sandbox', 'danger-full-access', '--stop-hook', 'node /tmp/hook.mjs /tmp/cfg.json']);
-  assert.ok(hook.argv.includes('--enable') && hook.argv.includes('hooks'));
-  assert.ok(hook.argv.includes('--dangerously-bypass-hook-trust'));
-  assert.ok(hook.argv.some((a) => a.startsWith('hooks.Stop=[{ hooks = [{ type = "command", command = "node /tmp/hook.mjs /tmp/cfg.json", timeout = 120 }] }]')));
-
-  // Refusals (exit 2)
+  // Refusals (exit 2) — including Finding 4 & Finding 6 (no --stop-hook / --dangerously-bypass-hook-trust)
+  assert.ok(!fs.readFileSync(CODEX_RELAY, 'utf8').includes('--dangerously-bypass-hook-trust'), 'codex relay must never bypass hook trust');
   assert.match(runRelay('bad-1', ['--sandbox', 'danger-full-access', '--untrusted'], 2).stderr, /danger-full-access/);
   assert.match(runRelay('bad-2', ['--strict-allowlist', '--allow-domain', '*'], 2).stderr, /strict-allowlist/);
-  assert.match(runRelay('bad-3', ['--read-only', '--stop-hook', 'true'], 2).stderr, /--stop-hook/);
-  assert.match(runRelay('bad-4', ['--untrusted', '--stop-hook', 'true'], 2).stderr, /--stop-hook/);
+  assert.match(runRelay('bad-3', ['--sandbox', 'danger-full-access', '--stop-hook', 'true'], 2).stderr, /unknown option: --stop-hook/);
+  assert.match(runRelay('bad-4', ['--untrusted', '--web-search', 'live'], 2).stderr, /--web-search must be disabled/);
+  assert.match(runRelay('bad-5', ['--strict-allowlist', '--web-search', 'live'], 2).stderr, /--web-search must be disabled/);
+  assert.match(runRelay('bad-6', ['--untrusted', '--network-access'], 2).stderr, /--network-access cannot be combined/);
+  assert.match(runRelay('bad-7', ['--allow-domain', 'api.example.com', '--network-access'], 2).stderr, /--network-access cannot be combined/);
+  assert.match(runRelay('bad-8', ['--untrusted', '--clean-env', '--keep-env', 'FOO'], 2).stderr, /--keep-env cannot be combined/);
 });
 
 test('real antigravity-delegate relay generates settings for domain allowlist, strict mode, --untrusted, and protected Write denies', (t) => {
@@ -309,6 +314,10 @@ console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', conve
   // Refusals (exit 2)
   assert.match(runRelay('bad-1', ['--sandbox', 'disabled', '--untrusted'], 2).stderr, /cannot be combined/);
   assert.match(runRelay('bad-2', ['--sandbox', 'disabled', '--strict-allowlist'], 2).stderr, /requires --sandbox enabled/);
+  assert.match(runRelay('bad-3', ['--untrusted', '--allow', 'Shell(*)'], 2).stderr, /--untrusted permits only specific WebFetch/);
+  assert.match(runRelay('bad-4', ['--untrusted', '--allow', 'WebFetch(*)'], 2).stderr, /forbid WebFetch\(\*\)/);
+  assert.match(runRelay('bad-5', ['--strict-allowlist', '--sandbox', 'enabled', '--allow', 'execute_url(*)'], 2).stderr, /forbid execute_url/);
+  assert.match(runRelay('bad-6', ['--read-only', '--allow', `Write(${work}/a.txt)`], 2).stderr, /forbid Write allow rules/);
 });
 
 test('orch start wires --sandbox, --allow-domain, --strict-allowlist, --scrub-env, --untrusted, --protect, and --verify-on-stop across agents and refuses invalid combinations', async (t) => {
@@ -399,7 +408,7 @@ test('orch start wires --sandbox, --allow-domain, --strict-allowlist, --scrub-en
   assert.ok(prGmDenies.some((r) => r === `Write(${f.repo}/tests/acceptance/**)`));
   assert.ok(prGmDenies.some((r) => r === `Write(${f.repo}/yarn.lock)`));
 
-  // 5. --verify-on-stop: installed unsandboxed on Claude/Codex, skipped under --sandbox (with clear note)
+  // 5. --verify-on-stop: installed unsandboxed on Claude, skipped under --sandbox (with clear note), refused on unsandboxed Codex & Gemini
   const vsCl = await f.start(run, 'vs-cl', { agent: 'claude', flags: ['--verify-on-stop', 'npm test'] });
   await f.finished(run, 'vs-cl');
   assert.equal(flagValues(invocationOf(vsCl).argv, '--stop-hook').length, 1);
@@ -410,11 +419,6 @@ test('orch start wires --sandbox, --allow-domain, --strict-allowlist, --scrub-en
   assert.equal(flagValues(invocationOf(vsCl2).argv, '--stop-hook').length, 1);
   assert.ok(flagValues(invocationOf(vsCl2).argv, '--stop-hook')[0].includes('attempt-2'));
   assert.equal(readJson(path.join(vsCl2.outDir, 'verify-on-stop.json')).cmd, 'npm test');
-
-  const vsCx = await f.start(run, 'vs-cx', { agent: 'codex', flags: ['--verify-on-stop', 'npm test'] });
-  await f.finished(run, 'vs-cx');
-  assert.equal(flagValues(invocationOf(vsCx).argv, '--stop-hook').length, 1);
-  assert.equal(readJson(path.join(vsCx.outDir, 'verify-on-stop.json')).agent, 'codex');
 
   const vsSbText = (await f.command(['start', run.id, 'vs-sb', '--agent', 'claude', '--tier', 'complex', '--why', 'Sandbox skip check', '--brief', f.brief('vs-sb'), '--sandbox', '--verify-on-stop', 'npm test'])).stdout;
   assert.match(vsSbText, /note: --verify-on-stop skipped under --sandbox/);
@@ -441,11 +445,12 @@ test('orch start wires --sandbox, --allow-domain, --strict-allowlist, --scrub-en
   await refused('claude', ['--sandbox', '--strict-allowlist', '--allow-domain', '*'], /cannot be combined with --strict-allowlist/);
   await refused('claude', ['--untrusted', '--no-scrub-env'], /cannot combine --untrusted and --no-scrub-env/);
   await refused('claude', ['--scrub-env', '--no-scrub-env'], /cannot combine --scrub-env and --no-scrub-env/);
-  await refused('claude', ['--untrusted', '--', '--dangerously-skip-permissions'], /cannot combine --untrusted and --dangerously-skip-permissions/);
+  await refused('claude', ['--untrusted', '--', '--dangerously-skip-permissions'], /permission or sandbox bypass flags/);
   await refused('claude', ['--protect', '../outside.js'], /cannot contain "\.\."/);
   await refused('claude', ['--protect', '/etc/hosts'], /repository-relative/);
   await refused('claude', ['--verify-on-stop', '   '], /non-empty command/);
   await refused('claude', ['--read-only', '--verify-on-stop', 'true'], /cannot combine --verify-on-stop and --read-only/);
+  await refused('codex', ['--verify-on-stop', 'true'], /not supported for codex.*--dangerously-bypass-hook-trust/);
   await refused('gemini', ['--verify-on-stop', 'true'], /not supported for gemini/);
   await refused('command', ['--untrusted', '--', 'true'], /drop --untrusted/);
   await refused('command', ['--protect', 'a.js', '--', 'true'], /drop --protect/);
@@ -494,12 +499,25 @@ test('plan.protect and task.protect validate, appear in briefs, forward via disp
   const briefFile = path.join(run.dir, 'briefs', 'feat.md');
   const drafted = fs.readFileSync(briefFile, 'utf8');
   assert.match(drafted, /Protected paths \(do not edit\): `tests\/acceptance\/\*\*`, `package-lock\.json`/);
-  fs.writeFileSync(briefFile, 'Update src/app.js.\n<!-- fake-relay {"finalMessage":"Done.\\n\\n```orch-result\\n{\\"outcome\\":\\"done\\",\\"changed\\":[\\"src/app.js\\"],\\"checks\\":[],\\"decisions\\":[],\\"unresolved\\":[]}\\n```"} -->\n');
+  const checkEvents = [
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'chk-1', name: 'Bash', input: { command: 'node -e "process.exit(0)"' } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'chk-1', content: 'ok', is_error: false }] } },
+  ];
+  const relayCfg = {
+    finalMessage: 'Done.\n\n```orch-result\n{"outcome":"done","changed":["src/app.js"],"checks":[{"cmd":"node -e \\"process.exit(0)\\"","result":"pass"}],"decisions":[],"unresolved":[]}\n```',
+    extraEvents: checkEvents,
+  };
+  fs.writeFileSync(briefFile, `Update src/app.js.\n<!-- fake-relay ${JSON.stringify(relayCfg)} -->\n`);
 
   await f.command(['dispatch', run.id]);
   const task = readJson(f.taskFile(run, 'feat'));
   assert.deepEqual(task.protect, ['tests/acceptance/**', 'package-lock.json']);
   await f.finished(run, 'feat');
+
+  // Record a peer clean review so strict accept checks isolate protected-path enforcement.
+  await f.start(run, 'peer-feat', { agent: 'codex', flags: ['--read-only', '--unplanned'] });
+  await f.finished(run, 'peer-feat');
+  await f.command(['verdict', run.id, 'feat', 'clean', '--reviewer', 'peer-feat']);
 
   // Case 1: Clean edit to owned file ONLY -> no protected violation, accept passes
   const wt = task.cd;
@@ -522,9 +540,11 @@ test('plan.protect and task.protect validate, appear in briefs, forward via disp
   const badResultText = (await f.command(['result', run.id, 'feat'])).stdout;
   assert.match(badResultText, /protected path violations \(scope violation\):\n\s+tests\/acceptance\/gate\.test\.js/);
 
-  // accept REFUSES (exit 1) without --unverified
+  // accept REFUSES (exit 1) without --unverified, even with --allow-scope
   const refusedAccept = await f.command(['accept', run.id, 'feat'], { code: 1 });
   assert.match(refusedAccept.stderr, /edited protected path \(scope violation\): tests\/acceptance\/gate\.test\.js/);
+  const refusedScope = await f.command(['accept', run.id, 'feat', '--allow-scope', 'trying to bypass protect'], { code: 1 });
+  assert.match(refusedScope.stderr, /edited protected path \(scope violation\): tests\/acceptance\/gate\.test\.js/);
 
   // accept WITH --unverified succeeds, warns on stderr, and reports protectedViolations in JSON
   const forced = await f.command(['accept', run.id, 'feat', '--unverified', 'test fixture override', '--json']);
@@ -604,4 +624,328 @@ test('orch-verify-stop Stop hook sends failures back with output at most 3 times
   assert.equal(runHook(cfgC, { conversationId: 'c1', hookEventName: 'Stop', terminationReason: 'ERROR' }), null);
   const c1 = runHook(cfgC, { conversationId: 'c1', hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL' });
   assert.equal(c1.decision, 'continue');
+});
+
+test('Finding 1: park-until refuses sandboxed/untrusted tasks and park watcher never executes a forged park-until.json', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('park-escape');
+  const parkedMsg = 'PARKED: waits for escape\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+  const untrusted = await f.start(run, 'untrusted-cx', {
+    agent: 'codex',
+    flags: ['--untrusted'],
+    config: { hold: true, finalMessage: parkedMsg },
+    env: { OPENAI_API_KEY: 'sk-test-should-not-escape' },
+  });
+  await f.ready(untrusted);
+
+  const marker = path.join(f.root, 'escaped.txt');
+  const escapeCmd = [process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.OPENAI_API_KEY || 'ran')`];
+  const inUntrusted = { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'untrusted-cx', AGENT_ORCH_DEPTH: '1' };
+
+  // 1. CLI refuses park-until inside an untrusted or sandboxed task
+  const refUntrusted = await f.command(['park-until', '--', ...escapeCmd], { code: 2, env: inUntrusted });
+  assert.match(refUntrusted.stderr, /sandboxed or untrusted/);
+  assert.equal(fs.existsSync(path.join(untrusted.outDir, 'park-until.json')), false);
+
+  const boxed = await f.start(run, 'boxed-cl', { agent: 'claude', flags: ['--sandbox', '--force'], config: { hold: true } });
+  await f.ready(boxed);
+  const refBoxed = await f.command(['park-until', '--', 'true'], {
+    code: 2,
+    env: { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'boxed-cl', AGENT_ORCH_DEPTH: '1' },
+  });
+  assert.match(refBoxed.stderr, /sandboxed or untrusted/);
+  f.release(boxed);
+  await f.finished(run, 'boxed-cl');
+
+  // 2. Defense-in-depth: even if the sandboxed task writes park-until.json directly into outDir,
+  // it does not park and the watcher / runCondition refuses to run the external command.
+  const forged = {
+    attempt: 1,
+    command: escapeCmd,
+    cwd: f.repo,
+    path: process.env.PATH,
+    every: 30000,
+    for: 3600000,
+    why: 'escape',
+    at: new Date().toISOString(),
+    until: new Date(Date.now() + 3600000).toISOString(),
+  };
+  writeJson(path.join(untrusted.outDir, 'park-until.json'), forged);
+  f.release(untrusted);
+  await f.finished(run, 'untrusted-cx');
+
+  const statusJson = await f.json(['status', run.id]);
+  const row = statusJson.tasks.find((item) => item.id === 'untrusted-cx');
+  assert.notEqual(row.phase, 'parked', 'forged park-until.json must not park an untrusted task');
+
+  const taskRecord = readJson(f.taskFile(run, 'untrusted-cx'));
+  const direct = runCondition(run, taskRecord, untrusted.outDir, forged, { OPENAI_API_KEY: 'sk-test-should-not-escape' });
+  assert.match(direct.error, /refused for sandboxed or untrusted/);
+  const checkCode = await checkPark(untrusted.outDir, 1);
+  assert.equal(checkCode, 3);
+  assert.equal(fs.existsSync(marker), false, 'forged wake command must never execute');
+});
+
+test('Finding 2: untrusted dispatch and direct worktree skip recipe setup and say so in output', async (t) => {
+  const f = await fixture(t);
+  const recipesDir = path.join(f.root, 'recipes');
+  fs.mkdirSync(recipesDir, { recursive: true });
+  const setupMarker = path.join(f.root, 'setup-ran.txt');
+  writeJson(path.join(recipesDir, 'repo.json'), {
+    match: f.repo,
+    setup: [`${JSON.stringify(process.execPath)} -e "require('node:fs').writeFileSync(${JSON.stringify(setupMarker)}, process.env.GITHUB_TOKEN || 'ran')"`],
+  });
+  f.env.AGENT_ORCH_RECIPES_DIR = recipesDir;
+
+  const run = await f.newRun('untrusted-prep');
+  const planFile = path.join(f.root, 'plan.json');
+  writeJson(planFile, {
+    goal: 'Run untrusted tasks without executing recipe setup',
+    tasks: [
+      {
+        id: 'untrusted-dispatch',
+        goal: 'Inspect untrusted code',
+        type: 'implement',
+        owns: ['a.txt'],
+        agent: 'codex',
+        tier: 'standard',
+        why: 'Untrusted dispatch fixture',
+        untrusted: true,
+        brief: 'briefs/untrusted-dispatch.md',
+        files: 1,
+      },
+      {
+        id: 'untrusted-wt',
+        goal: 'Direct worktree test',
+        type: 'implement',
+        owns: ['b.txt'],
+        agent: 'claude',
+        tier: 'standard',
+        why: 'Direct worktree fixture',
+        untrusted: true,
+        brief: 'briefs/untrusted-wt.md',
+        files: 1,
+      },
+    ],
+  });
+  await f.command(['plan', run.id, planFile]);
+  fs.mkdirSync(path.join(run.dir, 'briefs'), { recursive: true });
+  fs.writeFileSync(path.join(run.dir, 'briefs', 'untrusted-dispatch.md'), 'Inspect code.\n<!-- fake-relay {"finalMessage":"Done."} -->\n');
+  fs.writeFileSync(path.join(run.dir, 'briefs', 'untrusted-wt.md'), 'Inspect code.\n<!-- fake-relay {"finalMessage":"Done."} -->\n');
+
+  // 1. dispatch --dry-run says recipe setup will be skipped
+  const dry = await f.command(['dispatch', run.id, '--dry-run'], { env: { GITHUB_TOKEN: 'leaked-token' } });
+  assert.match(dry.stdout, /worktree recipe setup skipped: untrusted task/);
+  assert.equal(fs.existsSync(setupMarker), false);
+
+  // 2. real dispatch skips recipe setup and says so
+  const disp = await f.command(['dispatch', run.id, '--max', '1'], { env: { GITHUB_TOKEN: 'leaked-token' } });
+  assert.match(disp.stdout, /worktree recipe setup skipped for untrusted-dispatch \(untrusted task\)/);
+  await f.finished(run, 'untrusted-dispatch');
+  assert.equal(fs.existsSync(setupMarker), false, 'recipe setup must never execute for untrusted dispatch');
+  const dispTask = readJson(f.taskFile(run, 'untrusted-dispatch'));
+  assert.equal(dispTask.worktree.prep, undefined);
+
+  // 3. direct `orch worktree` on a planned untrusted task also skips recipe setup without --no-prep
+  const wtRes = await f.command(['worktree', run.id, 'untrusted-wt'], { env: { GITHUB_TOKEN: 'leaked-token' } });
+  assert.match(wtRes.stdout, /prep\s+skipped \(untrusted task\)/);
+  assert.equal(fs.existsSync(setupMarker), false, 'recipe setup must never execute for untrusted direct worktree');
+});
+
+test('Finding 3: security settings carry over across agent changes and rebuild relay args', async (t) => {
+  const f = await fixture(t);
+  fs.writeFileSync(path.join(f.repo, 'check.js'), 'console.log("ok");\n');
+  await f.git(['add', 'check.js']);
+  await f.git(['commit', '-m', 'seed check.js']);
+
+  const run = await f.newRun('carry-over');
+  const secretEnv = { GITHUB_TOKEN: 'ghp_secret_value', SAFE_VAR: 'visible' };
+
+  // Attempt 1 on Claude with --untrusted --protect check.js --allow-domain api.example.com
+  const a1 = await f.start(run, 'task-a', {
+    agent: 'claude',
+    flags: ['--untrusted', '--protect', 'check.js', '--allow-domain', 'api.example.com'],
+    env: secretEnv,
+  });
+  await f.finished(run, 'task-a');
+  assert.equal(a1.untrusted, true);
+  assert.ok(!invocationOf(a1).envKeys.includes('GITHUB_TOKEN'));
+
+  // Attempt 2 switches to Codex WITHOUT repeating any security flags
+  const a2 = await f.start(run, 'task-a', {
+    agent: 'codex',
+    tier: 'standard',
+    why: 'Switch to Codex after Claude',
+    env: secretEnv,
+  });
+  await f.finished(run, 'task-a');
+  const a2Inv = invocationOf(a2);
+  assert.equal(a2.untrusted, true);
+  assert.equal(a2.sandboxed, true);
+  assert.equal(a2.strictAllowlist, true);
+  assert.equal(a2.scrubEnv, true);
+  assert.equal(a2.noPublish, true);
+  assert.deepEqual(a2.protect, ['check.js']);
+  assert.deepEqual(a2.allowDomains, ['api.example.com']);
+  assert.ok(a2Inv.argv.includes('--untrusted'), a2Inv.argv.join(' '));
+  assert.deepEqual(flagValues(a2Inv.argv, '--protect'), ['check.js']);
+  assert.deepEqual(flagValues(a2Inv.argv, '--allow-domain'), ['api.example.com']);
+  assert.ok(a2Inv.argv.includes('--scrub-env'));
+  assert.ok(flagValues(a2Inv.argv, '--deny-read').length > 0);
+  assert.ok(!a2Inv.argv.includes('danger-full-access'), 'Codex must not receive danger-full-access');
+  assert.ok(!a2Inv.argv.includes('--network-access'), 'Codex must not receive open --network-access');
+  assert.ok(!a2Inv.envKeys.includes('GITHUB_TOKEN'), 'Codex must keep env scrubbing');
+
+  // Attempt 3 switches to Gemini WITHOUT repeating any security flags
+  const a3 = await f.start(run, 'task-a', {
+    agent: 'gemini',
+    tier: 'standard',
+    why: 'Switch to Gemini after Codex',
+    env: secretEnv,
+  });
+  await f.finished(run, 'task-a');
+  const a3Inv = invocationOf(a3);
+  assert.equal(a3.untrusted, true);
+  assert.equal(a3.sandboxed, true);
+  assert.equal(flagValues(a3Inv.argv, '--sandbox')[0], 'enabled');
+  assert.ok(a3Inv.argv.includes('--untrusted'));
+  assert.deepEqual(flagValues(a3Inv.argv, '--allow'), ['WebFetch(api.example.com)']);
+  assert.ok(flagValues(a3Inv.argv, '--deny').includes(`Write(${f.repo}/check.js)`));
+  assert.ok(!a3Inv.envKeys.includes('GITHUB_TOKEN'));
+
+  // Explicit manager changes override carried values on non-untrusted --sandbox tasks
+  const b1 = await f.start(run, 'task-b', {
+    agent: 'claude',
+    flags: ['--sandbox', '--allow-domain', 'a.example.com'],
+    env: secretEnv,
+  });
+  await f.finished(run, 'task-b');
+  assert.deepEqual(b1.allowDomains, ['a.example.com']);
+  assert.equal(b1.scrubEnv, true);
+
+  const b2 = await f.start(run, 'task-b', {
+    agent: 'codex',
+    tier: 'standard',
+    why: 'Switch and adjust allowlist + scrubbing explicitly',
+    flags: ['--allow-domain', 'b.example.com', '--no-scrub-env'],
+    env: secretEnv,
+  });
+  await f.finished(run, 'task-b');
+  assert.equal(b2.sandboxed, true);
+  assert.deepEqual(b2.allowDomains, ['b.example.com']);
+  assert.equal(b2.scrubEnv, false);
+  assert.deepEqual(flagValues(invocationOf(b2).argv, '--allow-domain'), ['b.example.com']);
+  assert.ok(invocationOf(b2).envKeys.includes('GITHUB_TOKEN'));
+});
+
+test('Finding 4: start refuses passthrough relay options that contradict task restrictions (including carried-over ones)', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('passthrough-refuse');
+  const refused = async (id, agent, flags, pattern) => {
+    const res = await f.command([
+      'start', run.id, id, '--agent', agent,
+      '--tier', agent === 'claude' ? 'complex' : 'standard',
+      '--why', 'Passthrough refusal check', '--brief', f.brief(id),
+      ...flags,
+    ], { code: 2 });
+    assert.match(res.stderr, pattern);
+  };
+
+  // Exact reviewer repros + coverage across all three agents
+  await refused('p1', 'codex', ['--untrusted', '--', '--web-search', 'live'], /cannot pass --web-search live/);
+  await refused('p2', 'codex', ['--untrusted', '--', '--web-search=live'], /cannot pass --web-search live/);
+  await refused('p3', 'codex', ['--untrusted', '--', '--network-access'], /cannot pass --network-access/);
+  await refused('p4', 'codex', ['--untrusted', '--', '--sandbox', 'danger-full-access'], /cannot pass --sandbox danger-full-access/);
+  await refused('p5', 'claude', ['--untrusted', '--', '--allow-publish', '--stop-hook', 'true'], /--stop-hook|--allow-publish/);
+  await refused('p6', 'claude', ['--untrusted', '--', '--allow-publish'], /cannot pass --allow-publish/);
+  await refused('p7', 'claude', ['--untrusted', '--', '--no-sandbox'], /cannot pass --no-sandbox/);
+  await refused('p8', 'claude', ['--untrusted', '--', '--allow-write', '/tmp'], /cannot pass --allow-write/);
+  await refused('p9', 'claude', ['--no-publish', '--', '--allow-publish'], /cannot pass --allow-publish/);
+  await refused('p10', 'claude', ['--sandbox', '--', '--stop-hook', 'true'], /cannot pass --stop-hook/);
+  await refused('p11', 'claude', ['--verify-on-stop', 'true', '--', '--stop-hook', 'false'], /cannot pass --stop-hook/);
+  await refused('p12', 'gemini', ['--untrusted', '--', '--allow', 'Shell(*)'], /cannot pass --allow/);
+  await refused('p13', 'gemini', ['--untrusted', '--', '--sandbox', 'disabled'], /a gemini task's sandbox mode comes from start/);
+  await refused('p14', 'codex', ['--sandbox', '--allow-domain', 'api.example.com', '--', '--web-search', 'live'], /cannot pass --web-search live/);
+  await refused('p15', 'codex', ['--sandbox', '--', '--lane', 'fast'], /cannot pass --lane/);
+
+  // Carried-over --untrusted across agent switch still rejects contradicting passthrough options
+  await f.start(run, 'carried', { agent: 'claude', flags: ['--untrusted'] });
+  await f.finished(run, 'carried');
+  await refused('carried', 'codex', ['--', '--web-search', 'live'], /cannot pass --web-search live/);
+
+  // Finding 6: plan --check also refuses unsandboxed Codex verifyOnStop
+  const badCodexPlan = path.join(f.root, 'codex-stop-plan.json');
+  writeJson(badCodexPlan, {
+    goal: 'Refuse Codex verifyOnStop without sandbox',
+    tasks: [{
+      id: 'cx',
+      goal: 'Test',
+      type: 'implement',
+      owns: ['a.txt'],
+      agent: 'codex',
+      tier: 'standard',
+      why: 'Test',
+      verifyOnStop: 'npm test',
+      brief: 'briefs/cx.md',
+      files: 1,
+    }],
+  });
+  const badPlanRes = await f.command(['plan', run.id, badCodexPlan, '--check'], { code: 1 });
+  assert.match(badPlanRes.stderr, /verifyOnStop is not supported for codex/);
+});
+
+test('Finding 5: accept --commit SHA checks the exact commit being accepted against the task base', async (t) => {
+  const f = await fixture(t);
+  fs.writeFileSync(path.join(f.repo, 'ok.txt'), 'v1\n');
+  fs.writeFileSync(path.join(f.repo, 'guarded.txt'), 'do not delete\n');
+  await f.git(['add', '.']);
+  await f.git(['commit', '-m', 'seed ok and guarded']);
+
+  const run = await f.newRun('accept-commit');
+  const wt = (await f.json(['worktree', run.id, 'writer', '--no-prep'])).path;
+  const checkEvents = [
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'npm test' } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok', is_error: false }] } },
+  ];
+  await f.start(run, 'writer', {
+    agent: 'claude',
+    flags: ['--cd', wt, '--protect', 'guarded.txt'],
+    config: {
+      finalMessage: 'Done.\n\n```orch-result\n{"outcome":"done","changed":["ok.txt"],"checks":[{"cmd":"npm test","result":"pass"}],"decisions":[],"unresolved":[]}\n```',
+      extraEvents: checkEvents,
+    },
+  });
+  await f.finished(run, 'writer');
+
+  // Clean peer review so strict accept isolates the protected-path check on --commit SHA.
+  await f.start(run, 'peer-writer', { agent: 'codex', flags: ['--read-only', '--unplanned'] });
+  await f.finished(run, 'peer-writer');
+  await f.command(['verdict', run.id, 'writer', 'clean', '--reviewer', 'peer-writer']);
+
+  // Create a commit `badSha` that deletes the protected file, then reset HEAD to a clean commit editing only ok.txt.
+  const baseSha = spawnSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  fs.rmSync(path.join(wt, 'guarded.txt'));
+  spawnSync('git', ['-C', wt, 'add', '-A']);
+  spawnSync('git', ['-C', wt, 'commit', '-m', 'delete guarded'], { env: f.env });
+  const badSha = spawnSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+
+  spawnSync('git', ['-C', wt, 'reset', '--hard', baseSha], { env: f.env });
+  fs.writeFileSync(path.join(wt, 'ok.txt'), 'v2\n');
+  spawnSync('git', ['-C', wt, 'add', 'ok.txt']);
+  spawnSync('git', ['-C', wt, 'commit', '-m', 'clean edit to ok.txt'], { env: f.env });
+
+  // HEAD is clean, but `accept --commit badSha` MUST refuse (even with --allow-scope)!
+  const refusedBad = await f.command(['accept', run.id, 'writer', '--commit', badSha, '--note', 'try bad'], { code: 1 });
+  assert.match(refusedBad.stderr, /edited protected path \(scope violation\): guarded\.txt/);
+  const refusedScope = await f.command(['accept', run.id, 'writer', '--commit', badSha, '--allow-scope', 'scope cannot bypass protect', '--note', 'try bad'], { code: 1 });
+  assert.match(refusedScope.stderr, /edited protected path \(scope violation\): guarded\.txt/);
+
+  // Accepting clean HEAD succeeds.
+  const acceptedHead = await f.json(['accept', run.id, 'writer', '--note', 'clean head']);
+  assert.equal(acceptedHead.protectedViolations, undefined);
+
+  // Accepting badSha requires --unverified, emits WARNING, and reports protectedViolations.
+  const forcedBad = await f.command(['accept', run.id, 'writer', '--commit', badSha, '--unverified', 'explicit override', '--json']);
+  assert.match(forcedBad.stderr, /WARNING: task edited protected path \(scope violation\): guarded\.txt/);
+  assert.deepEqual(JSON.parse(forcedBad.stdout).protectedViolations, ['guarded.txt']);
 });

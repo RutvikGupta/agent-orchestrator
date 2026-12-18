@@ -22,6 +22,7 @@ import { reviveParked } from "../park.mjs";
 import { taskAttention } from "../escalate.mjs";
 import { inboxWake } from "../inbox.mjs";
 import { admissionReason, admissionKinds, admissionSettingsError, machineStatus } from "../admission.mjs";
+import { protectedViolations } from "../sandbox.mjs";
 import { StartRefused, startTask } from "./start.mjs";
 
 const CLI = `node ${CLI_PATH}`;
@@ -196,11 +197,22 @@ function prepare(run, entry, dryRun) {
         }
       }
       const from = startPoint(run, entry);
-      if (dryRun) return { cd: null, where: `in a new worktree from ${from.label}` };
-      const r = spawnSync(nodeBin(), [CLI_PATH, "worktree", run.dir, entry.id, "--from", from.sha], { encoding: "utf8" });
+      if (dryRun) {
+        return {
+          cd: null,
+          where: `in a new worktree from ${from.label}${entry.untrusted ? " (worktree recipe setup skipped: untrusted task)" : ""}`,
+        };
+      }
+      const wtArgs = [CLI_PATH, "worktree", run.dir, entry.id, "--from", from.sha, ...(entry.untrusted ? ["--no-prep"] : [])];
+      const r = spawnSync(nodeBin(), wtArgs, { encoding: "utf8" });
       if (r.status !== 0) throw new StartRefused(`worktree: ${(r.stderr || r.stdout).replace(/^orch: /, "").trim()}`);
       const wt = loadTask(run, entry.id).worktree;
-      how = { cd: wt.path, where: `in worktree ${wt.path} (branch ${wt.branch}, from ${from.label})`, worktree: wt };
+      how = {
+        cd: wt.path,
+        where: `in worktree ${wt.path} (branch ${wt.branch}, from ${from.label}${entry.untrusted ? "; worktree recipe setup skipped: untrusted task" : ""})`,
+        worktree: wt,
+        prepSkipped: Boolean(entry.untrusted),
+      };
     }
   }
   const lacking = lackingWork(run, entry, how.cd);
@@ -340,9 +352,10 @@ function dispatchWave(args, until = null) {
         },
         { plan: entry },
       );
-      started.push({ id: entry.id, pid: task.pid, cd: task.cd, branch: task.worktree?.branch || null, ...(warnings.length ? { warnings } : {}) });
+      started.push({ id: entry.id, pid: task.pid, cd: task.cd, branch: task.worktree?.branch || null, ...(how.prepSkipped ? { prepSkipped: "untrusted task" } : {}), ...(warnings.length ? { warnings } : {}) });
       reserved.push(entry);
-      lines.push(text.split("\n").filter((l) => !l.startsWith("next:")).join("\n"));
+      const startText = text.split("\n").filter((l) => !l.startsWith("next:")).join("\n");
+      lines.push(how.prepSkipped ? `${startText}\nnote: worktree recipe setup skipped for ${entry.id} (untrusted task)` : startText);
     } catch (error) {
       if (!(error instanceof StartRefused)) throw error;
       if (error.code === 7) {
@@ -582,9 +595,10 @@ export function cmdAccept(args) {
   const peerCleanVerdict = cleanVerdict && attemptRounds.slice(lastNonClean + 1).some((r) => r.verdict === "clean" && isOtherAgent(r.reviewer));
   const empty = !nonEditing && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
   const violations = row.scopeViolations || [];
-  const protViolations = Array.isArray(row.protectedViolations) ? row.protectedViolations : [];
+  const protViolations = !nonEditing ? protectedViolations(run, task, row, row.report, { commit }) : [];
   if (protViolations.length) warnings.push(`task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}`);
-  const nonProtectedViolations = violations.filter((file) => !protViolations.includes(file));
+  const rowProt = Array.isArray(row.protectedViolations) ? row.protectedViolations : [];
+  const nonProtectedViolations = violations.filter((file) => !protViolations.includes(file) && !rowProt.includes(file));
   if (!nonEditing && !writeTask && protViolations.length && !unverifiedReason) {
     die(`cannot accept ${id}: task edited protected path${protViolations.length === 1 ? "" : "s"} (scope violation): ${protViolations.join(", ")}\nRevert the protected path edits or use --unverified "<reason>" to accept anyway.`);
   }

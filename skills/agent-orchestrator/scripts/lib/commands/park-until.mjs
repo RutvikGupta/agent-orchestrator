@@ -14,6 +14,7 @@ import { callerTask, ensureFinishWatcher, runById } from "../finish-notice.mjs";
 import { CONDITION_LOG, conditionTimeout, watchedProcessInfo } from "../park.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
 import { PARK_UNTIL_FILE, attemptAgent, commandText, loadTask } from "../runs.mjs";
+import { isSandboxedOrUntrusted } from "../sandbox.mjs";
 import { die, emit, parseDuration, which, writeJson } from "../util.mjs";
 import { durationText } from "../format.mjs";
 
@@ -34,6 +35,7 @@ export function cmdParkUntil(args) {
   const task = loadTask(run, caller.task) || die(`task ${caller.task} (from AGENT_ORCH_TASK) does not exist in run ${run.id}`, 2);
   if (!task.attempt || !task.outDir) die(`task ${task.id} has not started`, 2);
   if (attemptAgent(task, task.attempt) === COMMAND_AGENT) die("a command task never parks: it has no session to resume. Run the wait inside the command itself", 2);
+  if (isSandboxedOrUntrusted(task)) die("cannot record an external wake command for a sandboxed or untrusted task: the park watcher runs outside the sandbox", 2);
   const argv = args.passthrough;
   if (!argv.length || !argv[0]) die(`give the command to check after --: ${usage}`, 2);
   const every = parseDuration(args.every ?? "2m");

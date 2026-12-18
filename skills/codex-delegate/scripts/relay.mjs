@@ -63,7 +63,6 @@
  *                           subprocesses via shell_environment_policy.
  *   --untrusted             Untrusted-repo isolation: --ignore-user-config, --ignore-rules,
  *                           project trust_level="untrusted", strict allowlist, and --scrub-env.
- *   --stop-hook <command>   Register a per-run Stop hook command via inline hooks.Stop config.
  *   --sandbox <mode>        read-only | workspace-write | danger-full-access
  *                           (default: workspace-write).
  *   --read-only             Shortcut for --sandbox read-only (review/diagnosis, no edits).
@@ -214,7 +213,6 @@ function parseArgs(argv) {
     scrubEnv: false,
     untrusted: false,
     ignoreRules: false,
-    stopHook: null,
     noEdit: false,
     sandbox: "workspace-write",
     sandboxConfigured: false,
@@ -256,7 +254,6 @@ function parseArgs(argv) {
       case "--protect": opts.protect.push(next()); break;
       case "--scrub-env": opts.scrubEnv = true; break;
       case "--untrusted": opts.untrusted = true; opts.ignoreUserConfig = true; opts.ignoreRules = true; opts.scrubEnv = true; break;
-      case "--stop-hook": opts.stopHook = next(); break;
       case "--sandbox": opts.sandbox = next(); opts.sandboxConfigured = true; flagged.add("sandbox"); break;
       case "--read-only": opts.sandbox = "read-only"; opts.sandboxConfigured = true; flagged.add("sandbox"); flagged.add("readOnly"); break;
       case "--no-edit": opts.noEdit = true; flagged.add("noEdit"); break;
@@ -297,9 +294,17 @@ function parseArgs(argv) {
     if (host !== "*" && !SAFE_DOMAIN.test(host)) fail(`--allow-domain "${host}" is not a host name or "*"`);
     if (host === "*" && (opts.strictAllowlist || opts.untrusted)) fail('--allow-domain "*" cannot be combined with --strict-allowlist or --untrusted');
   }
-  if (opts.stopHook !== null) {
-    if (!String(opts.stopHook).trim()) fail("--stop-hook requires a non-empty command");
-    if (opts.sandbox === "read-only" || opts.untrusted) fail("--stop-hook cannot be combined with --read-only or --untrusted");
+  if ((opts.untrusted || opts.strictAllowlist || (opts.allowDomains.length && !opts.allowDomains.includes("*"))) && opts.webSearch !== null && opts.webSearch !== "disabled") {
+    fail("--web-search must be disabled under --strict-allowlist, --untrusted, or restricted --allow-domain hosts");
+  }
+  if ((opts.untrusted || opts.strictAllowlist) && opts.networkAccess) {
+    fail("--network-access cannot be combined with --strict-allowlist or --untrusted; use --allow-domain <host> instead");
+  }
+  if (opts.allowDomains.length && !opts.allowDomains.includes("*") && opts.networkAccess) {
+    fail("--network-access cannot be combined with restricted --allow-domain hosts");
+  }
+  if (opts.untrusted && opts.keepEnv.length) {
+    fail("--keep-env cannot be combined with --untrusted");
   }
   // An unqualified resume runs under Codex's configured sandbox, which may be read-only
   // and drop the override without a word; require the sandbox named so the record holds.
@@ -808,7 +813,7 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   if (opts.effort !== null) argv.push("-c", `model_reasoning_effort=${opts.effort}`);
   if (opts.subagentModel !== null) argv.push("-c", `agents.default_subagent_model=${opts.subagentModel}`);
   if (opts.subagentEffort !== null) argv.push("-c", `agents.default_subagent_reasoning_effort=${opts.subagentEffort}`);
-  const effectiveWebSearch = opts.webSearch ?? (opts.strictAllowlist || opts.untrusted ? "disabled" : null);
+  const effectiveWebSearch = opts.webSearch ?? (opts.strictAllowlist || opts.untrusted || (opts.allowDomains.length && !opts.allowDomains.includes("*")) ? "disabled" : null);
   if (effectiveWebSearch !== null) argv.push("-c", `web_search=${effectiveWebSearch}`);
   if (useProfile) argv.push(...noEditConfigArgs(opts, outDir, opts.noEdit ? (noEditGit || gitCheckoutPaths(opts.cd)) : null));
   else if (opts.networkAccess) argv.push("-c", "sandbox_workspace_write.network_access=true");
@@ -819,10 +824,6 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   }
   if (opts.untrusted) {
     argv.push("-c", `projects.${JSON.stringify(safeRealpath(opts.cd))}.trust_level="untrusted"`);
-  }
-  if (opts.stopHook) {
-    argv.push("--enable", "hooks", "--dangerously-bypass-hook-trust");
-    argv.push("-c", `hooks.Stop=[{ hooks = [{ type = "command", command = ${JSON.stringify(opts.stopHook)}, timeout = 120 }] }]`);
   }
   if (opts.skipGitRepoCheck || (opts.noEdit && noEditGit && !noEditGit.inRepo)) argv.push("--skip-git-repo-check");
   argv.push("-"); // read the prompt from stdin

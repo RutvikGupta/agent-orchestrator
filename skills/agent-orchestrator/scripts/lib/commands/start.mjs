@@ -180,7 +180,7 @@ function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   const out = [];
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i];
-    if (word === "--resume-last" || word.startsWith("--session=")) continue;
+    if (word === "--resume-last" || word.startsWith("--session=") || word.startsWith("--stop-hook=")) continue;
     if (override && (word.startsWith("--model=") || word.startsWith("--effort="))) continue;
     if (word.startsWith("--model=")) {
       out.push(`--model=${resolveModel(word.slice("--model=".length), policy)}`);
@@ -450,24 +450,30 @@ function prepareStart(args, extra = {}) {
   // The orchestrator chooses the agent and tier by assessing the task; record why. A follow-up
   // attempt with the same agent and tier keeps the earlier reason unless a new one is given.
   const keepsChoice = isCoordinator ? Boolean(sameAgent && prev.coordinator) : sameAgent && prevTier === tier;
-  // --offline, --sandbox, --untrusted, --strict-allowlist, --allow-domain, --scrub-env, --protect,
-  // and --verify-on-stop carry over to follow-up attempts by the same agent.
+  // --offline, --sandbox, --untrusted, --strict-allowlist, --allow-domain, --scrub-env, and
+  // --protect are task-level security settings: carry them over across every later attempt and
+  // agent change unless the manager explicitly changes them.
   const planDoc = readPlan(run.dir);
   const planEntry = extra.plan || planDoc?.tasks.find((t) => t.id === id) || null;
-  const offline = Boolean(args.offline || (sameAgent && prev.offline));
-  const untrusted = Boolean(args.untrusted || (sameAgent && prev.untrusted));
-  const sandbox = Boolean(args.sandbox || untrusted || (sameAgent && prev.sandboxRequested));
-  const strictAllowlist = Boolean(args["strict-allowlist"] || untrusted || (sameAgent && prev.strictAllowlist));
+  const hasPrev = Boolean(prev.attempt);
+  const offline = Boolean(args.offline || (hasPrev && prev.offline));
+  const untrusted = Boolean(args.untrusted || (hasPrev && prev.untrusted));
+  const sandbox = Boolean(args.sandbox || untrusted || (hasPrev && prev.sandboxRequested));
+  const strictAllowlist = Boolean(args["strict-allowlist"] || untrusted || (hasPrev && prev.strictAllowlist));
   const allowDomains = Array.isArray(args["allow-domain"]) && args["allow-domain"].length
     ? [...new Set(args["allow-domain"])]
-    : (sameAgent && Array.isArray(prev.allowDomains) ? prev.allowDomains : []);
+    : (hasPrev && Array.isArray(prev.allowDomains) ? prev.allowDomains : []);
   const scrubEnv = args["no-scrub-env"]
     ? false
-    : Boolean(args["scrub-env"] || sandbox || offline || untrusted || (sameAgent && prev.scrubEnv));
+    : args["scrub-env"] || untrusted
+      ? true
+      : hasPrev && prev.scrubEnv !== undefined
+        ? Boolean(prev.scrubEnv || args.sandbox || args.offline)
+        : Boolean(sandbox || offline);
   const rawProtect = [
     ...(Array.isArray(planDoc?.protect) ? planDoc.protect : []),
     ...(Array.isArray(planEntry?.protect) ? planEntry.protect : []),
-    ...(sameAgent && Array.isArray(prev.protect) ? prev.protect : []),
+    ...(hasPrev && Array.isArray(prev.protect) ? prev.protect : []),
     ...(Array.isArray(args.protect) ? args.protect : []),
   ];
   const parsedProtect = normalizeProtectList(rawProtect);
@@ -479,7 +485,7 @@ function prepareStart(args, extra = {}) {
   const confine = Boolean(args.confine || (sameAgent && prev.confine));
   // A write task publishes (commits, pushes, writes to GitHub) unless the user said to review its
   // work first: --no-publish (or --untrusted), which carries over to follow-up attempts.
-  const noPublish = Boolean(args["no-publish"] || untrusted || (prev.attempt && prev.noPublish));
+  const noPublish = Boolean(args["no-publish"] || untrusted || (hasPrev && prev.noPublish));
   const envAuto = process.env.AGENT_ORCH_CLAUDE_AUTO === "1";
   let auto;
   if (args["no-auto"]) auto = false;
@@ -487,8 +493,9 @@ function prepareStart(args, extra = {}) {
   else if (sameAgent && prev.auto !== undefined) auto = Boolean(prev.auto && !readOnly);
   else auto = Boolean(envAuto && key === "claude" && !readOnly && !noEdit);
   const unsupported = unsupportedMode({
-    key, offline, confine, auto, readOnly, sandbox, untrusted, strictAllowlist, allowDomains,
-    scrubEnv: Boolean(args["scrub-env"]), noScrubEnv: Boolean(args["no-scrub-env"]),
+    key, offline, confine, auto, readOnly, noEdit, publish: !noPublish, sandbox, untrusted,
+    strictAllowlist, allowDomains, protect,
+    scrubEnv: Boolean(args["scrub-env"]), noScrubEnv: Boolean(args["no-scrub-env"]), effectiveScrubEnv: scrubEnv,
     verifyOnStop: args["verify-on-stop"] !== undefined ? args["verify-on-stop"] : verifyOnStop,
     relay, passthrough,
   });
@@ -650,8 +657,8 @@ function prepareStart(args, extra = {}) {
       relayArgs.push(...net.args);
     }
     if (stopHookCmd) relayArgs.push("--stop-hook", stopHookCmd);
-    // Hosted search also works in the read-only shell sandbox, except when strict/untrusted blocks it.
-    if (key === "codex" && !offline && !strictAllowlist && !untrusted && prefersFirecrawl(policy?.firecrawl) &&
+    // Hosted search also works in the read-only shell sandbox, except when strict/untrusted/domain allowlist blocks it.
+    if (key === "codex" && !offline && !strictAllowlist && !untrusted && !(allowDomains.length && !allowDomains.includes("*")) && prefersFirecrawl(policy?.firecrawl) &&
         !relayArgs.includes("--web-search") && !passthrough.includes("--web-search")) {
       relayArgs.push("--web-search", "live");
     }
@@ -734,13 +741,13 @@ function prepareStart(args, extra = {}) {
       noEdit,
       offline,
       sandboxRequested: sandbox,
-      ...(untrusted ? { untrusted: true } : {}),
-      ...(strictAllowlist ? { strictAllowlist: true } : {}),
-      ...(allowDomains.length ? { allowDomains } : {}),
-      ...(scrubEnv ? { scrubEnv: true, scrubbedEnvCount: scrubbed?.scrubbed.length ?? 0 } : args["no-scrub-env"] ? { scrubEnv: false } : {}),
+      ...(untrusted ? { untrusted: true } : prev.untrusted ? { untrusted: false } : {}),
+      ...(strictAllowlist ? { strictAllowlist: true } : prev.strictAllowlist ? { strictAllowlist: false } : {}),
+      ...(allowDomains.length ? { allowDomains } : prev.allowDomains ? { allowDomains: [] } : {}),
+      ...(scrubEnv ? { scrubEnv: true, scrubbedEnvCount: scrubbed?.scrubbed.length ?? 0 } : args["no-scrub-env"] || prev.scrubEnv !== undefined ? { scrubEnv: false, scrubbedEnvCount: 0 } : {}),
       ...(protect.length ? { protect } : {}),
-      ...(verifyOnStop ? { verifyOnStop } : {}),
-      ...(verifyOnStopSkipped ? { verifyOnStopSkipped } : {}),
+      ...(verifyOnStop ? { verifyOnStop } : prev.verifyOnStop ? { verifyOnStop: null } : {}),
+      ...(verifyOnStopSkipped ? { verifyOnStopSkipped } : prev.verifyOnStopSkipped ? { verifyOnStopSkipped: null } : {}),
       confine,
       noPublish,
       sandboxed: keep ? prev.sandboxed : net.sandboxed,
