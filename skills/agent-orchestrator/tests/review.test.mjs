@@ -618,3 +618,130 @@ test('offline without a remote HEAD uses local main, never the reviewed branch o
   assert.match(briefOf(review.started), /Fetch failed.*local ref `main`.*\s+Local main rules/);
   assert.doesNotMatch(briefOf(review.started), /Feature rules/);
 });
+
+test('risk follows default-branch owners and personal recipes, with a one-review fast override', async (t) => {
+  const f = await fixture(t);
+  const upstream = path.join(f.root, 'upstream');
+  await f.git(['clone', '-q', f.repo, upstream]);
+  write(upstream, '.github/CODEOWNERS', '# policy\n*.js @default\n/src/**/gate.js @first @second # important\n/src/skip.js\n');
+  write(upstream, 'CODEOWNERS', '* @wrong-location\n');
+  await commit(f, upstream, 'Publish ownership');
+  await f.git(['remote', 'add', 'origin', upstream]);
+  write(f.repo, '.github/CODEOWNERS', '* @branch\n');
+  await commit(f, f.repo, 'Different local rules');
+  write(f.env.HOME, '.agents/orch-recipes/example.json', JSON.stringify({ match: path.basename(f.repo), riskyPaths: ['checks/**/*.txt'] }));
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'src/gate.js', 'gate\n');
+  write(f.repo, 'src/skip.js', 'skip\n');
+  write(f.repo, 'checks/sub/test.txt', 'test\n');
+  const review = await f.json(['review', run.id, 'work', '--tier', 'standard']);
+  await f.finished(run, review.review);
+  assert.deepEqual([review.mode, review.tier, review.timeout], ['full', 'complex', undefined]);
+  assert.match(briefOf(review.started), /Risky path `src\/gate.js` \(@first, @second\)/);
+  const result = await f.json(['result', run.id, 'work']);
+  assert.deepEqual(result.humanReviewerNotes, ['Risky path `checks/sub/test.txt` (recipe)', 'Risky path `src/gate.js` (@first, @second)']);
+  const fast = await f.json(['review', run.id, 'work', '--fast']);
+  await f.finished(run, fast.review);
+  assert.deepEqual([fast.mode, fast.tier, fast.timeout], ['fast', 'standard', '20m']);
+});
+
+const validationReport = (...validation) => JSON.stringify({
+  finalMessage: `\`\`\`orch-result\n${JSON.stringify({ outcome: 'done', validation, unresolved: [] })}\n\`\`\``,
+});
+
+test('full validation records one round and passes only confirmed findings to rework, preserving the delta', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'before.txt', 'original change\n');
+  await commit(f, f.repo, 'First attempt');
+  const finalMessage = verdict('Do not forward this rejected claim', 'changes', ['real defect', 'false alarm']);
+  f.env.FAKE_RELAY_CONFIG = validationReport({ id: 1, status: 'confirmed', evidence: 'empty input fails' },
+    { id: 2, status: 'not reproduced', evidence: 'guard handles zero' });
+  const review = await f.json(['review', run.id, 'work', '--full', '--focus', controls({ finalMessage })]);
+  await f.finished(run, review.review);
+  const validator = await f.finished(run, 'validate-work');
+  assert.equal(validator.agent, 'gemini');
+  assert.equal(validator.tier, 'standard');
+  assert.match(briefOf(validator), /\+original change/);
+  assert.match(briefOf(validator), /2\. false alarm/);
+  const result = await f.json(['result', run.id, 'work']);
+  assert.equal(result.reviewRounds.length, 1);
+  assert.deepEqual(roundsOf(run, 'work')[0].validation.notConfirmed, [{ finding: 'false alarm', evidence: 'guard handles zero' }]);
+  assert.match(result.humanReviewerNotes.join(' '), /Not confirmed: false alarm — guard handles zero/);
+  const rework = await f.json(['rework', run.id, 'work']);
+  assert.deepEqual(rework.findings, ['real defect']);
+  assert.match(briefOf(rework.started), /empty input fails/);
+  assert.doesNotMatch(briefOf(rework.started), /false alarm|guard handles zero|rejected claim/);
+  await f.finished(run, 'work');
+  write(f.repo, 'after.txt', 'delta\n');
+  const next = await f.json(['review', run.id, 'work', '--focus', controls({ finalMessage: verdict('ok', 'clean', []) })]);
+  await f.finished(run, next.review);
+  assert.equal(next.round, 2);
+  assert.equal(next.size.files, 1);
+  assert.equal(roundsOf(run, 'work').length, 2);
+  assert.match((await f.command(['review', run.id, 'work'], { code: 1 })).stderr, /limit reached/);
+});
+
+test('explicit validation rejects incomplete evidence and never forwards unverified findings', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'new.txt', 'change\n');
+  const finalMessage = verdict('bad', 'changes', ['one', 'two']);
+  f.env.FAKE_RELAY_CONFIG = validationReport({ id: 1, status: 'confirmed', evidence: 'only one checked' });
+  const review = await f.json(['review', run.id, 'work', '--validate', '--focus', controls({ finalMessage })]);
+  await f.finished(run, review.review);
+  await f.finished(run, 'validate-work');
+  assert.match((await f.command(['rework', run.id, 'work'], { code: 1 })).stderr, /incomplete validation/);
+  assert.deepEqual(roundsOf(run, 'work'), []);
+  assert.equal(readJson(f.taskFile(run, 'work')).attempt, 1);
+});
+
+test('no validation for a clean full review or explicit opt-out', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'new.txt', 'change\n');
+  for (const flags of [['--full', '--fast'], ['--validate', '--no-validate']]) {
+    await f.command(['review', run.id, 'work', ...flags], { code: 2 });
+  }
+  const clean = await f.json(['review', run.id, 'work', '--full', '--focus', controls({ finalMessage: verdict('ok', 'clean', []) })]);
+  await f.finished(run, clean.review);
+  const opted = await f.json(['review', run.id, 'work', '--full', '--no-validate', '--focus', controls({ finalMessage: verdict('bad', 'changes', ['fix']) })]);
+  await f.finished(run, opted.review);
+  assert.deepEqual(roundsOf(run, 'work').map((r) => r.verdict), ['clean', 'changes']);
+  assert.equal(fs.readdirSync(path.join(run.dir, 'tasks')).some((id) => id.startsWith('validate-')), false);
+});
+
+test('pending validation blocks rework and only rejected findings yield one clean round', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'new.txt', 'change\n');
+  const finalMessage = verdict('bad', 'changes', ['suspected defect']);
+  f.env.FAKE_RELAY_CONFIG = JSON.stringify({
+    ...JSON.parse(validationReport({ id: 1, status: 'not reproduced', evidence: 'test passes' })), hold: true,
+  });
+  const review = await f.json(['review', run.id, 'work', '--validate', '--focus', controls({ finalMessage })]);
+  await f.finished(run, review.review);
+  await f.json(['result', run.id, 'work']);
+  const validator = readJson(f.taskFile(run, 'validate-work'));
+  await f.ready(validator);
+  try {
+    assert.match((await f.command(['rework', run.id, 'work'], { code: 1 })).stderr, /validation pending/);
+    assert.deepEqual(roundsOf(run, 'work'), []);
+  } finally {
+    f.release(validator);
+  }
+  await f.finished(run, validator.id);
+  assert.match((await f.command(['rework', run.id, 'work'], { code: 1 })).stderr, /no confirmed findings/);
+  assert.deepEqual(roundsOf(run, 'work').map((r) => r.verdict), ['clean']);
+  assert.equal(readJson(f.taskFile(run, validator.id)).attempt, 1);
+});
