@@ -620,8 +620,16 @@ test("orchestrated runs pass a per-run PreInvocation orch-inbox hook via --add-d
   const hookDir = args[addDirIdx + 1];
   assert.equal(hookDir, path.join(f.out, ".agy-hooks"));
   assert.ok(settings.permissions.deny.includes(`write_file(${hookDir})`));
-  assert.ok(settings.permissions.deny.some((rule) => rule.startsWith("command(regex:rm ") && rule.includes(".agy-hooks")));
   const hooksFile = path.join(hookDir, ".agents", "hooks.json");
+  const denied = deniedBy(settings.permissions.deny);
+  for (const prefix of ["rm", "rm -rf", "mv", "mv -f", "tee", "tee -a"]) {
+    const suffix = prefix.startsWith("mv") ? " destination" : "";
+    const command = (target) => `${prefix} ${target}${suffix}`;
+    if (!prefix.startsWith("tee")) assert.ok(denied(command(hookDir)), prefix);
+    assert.ok(denied(command(hooksFile)), prefix);
+    assert.ok(!denied(command(hooksFile.replace(".agy-hooks", "xagy-hooks"))), prefix);
+    assert.ok(!denied(command(hookDir + "-backup/file")), prefix);
+  }
   const config = JSON.parse(fs.readFileSync(hooksFile, "utf8"));
   const handlers = config["agent-orchestrator-relay-inbox"]?.PreInvocation;
   assert.ok(Array.isArray(handlers) && handlers.length === 1);
