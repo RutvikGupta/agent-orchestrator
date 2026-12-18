@@ -53,7 +53,7 @@ function statusRows(tasks) {
     elapsed: t.elapsed,
     steps: t.steps,
     tokens: t.tokensIn || t.tokensOut ? `${t.tokensExact ? "" : "~"}${compact(t.tokensIn)}/${compact(t.tokensOut)}` : noTokens(t),
-    now: shortText(`${refusalMarker(t)}${stuckMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
+    now: shortText(`${unreadMarker(t)}${refusalMarker(t)}${stuckMarker(t)}${heldMarker(t)}${t.now ?? ""}`, 70),
   }));
 }
 
@@ -76,6 +76,15 @@ function noTokens(t) {
 // "stuck: `npm test` failed 3× · " before a stuck task's activity; empty otherwise.
 function stuckMarker(t) {
   return t.stuck ? `stuck: \`${shortText(t.stuck.command, 30)}\` failed ${t.stuck.failures}× · ` : "";
+}
+
+// "unread msg 12m05s · " (or "unread 2 msgs 12m05s · ") when a running task has a message unread
+// past AGENT_ORCH_UNREAD_MINUTES; empty otherwise.
+function unreadMarker(t) {
+  if (t.inbox?.delivery?.how === "unconfirmed") return `${t.inbox.delivery.text} · `;
+  if (!t.unreadWaiting) return "";
+  const { count, ms } = t.unreadWaiting;
+  return count > 1 ? `unread ${count} msgs ${formatElapsed(ms)} · ` : `unread msg ${formatElapsed(ms)} · `;
 }
 
 // "held 47m00s · " before a held write task's activity; empty otherwise.

@@ -89,7 +89,7 @@ console.log(JSON.stringify({ type: "result", subtype: "success", result: "ok" })
     input: "ok\n",
     encoding: "utf8",
     timeout: 20_000,
-    env: { ...process.env, AGENT_ORCH_TASK: "impl", PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), TMPDIR: tmp },
+    env: { ...process.env, AGENT_ORCH_RUN: "run-demo", AGENT_ORCH_TASK: "impl", PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), TMPDIR: tmp },
   });
   assert.equal(res.status, 0, res.stderr);
   return readJson(path.join(out, "profile.json"));
@@ -195,6 +195,13 @@ test("D2 generated rules/profile deny every irreversible rule and lift only non-
   // 1. Claude real profile.json (default write vs allowMerge).
   const claudeDefault = buildClaudeProfile(t, relaySafetyArgs({ key: "claude", relay: CLAUDE_RELAY, cd: repo, repo, publish: true, allowMerge: false }).args, { cd: repo, home, tmp });
   const claudeMerge = buildClaudeProfile(t, relaySafetyArgs({ key: "claude", relay: CLAUDE_RELAY, cd: repo, repo, publish: true, allowMerge: true }).args, { cd: repo, home, tmp });
+  for (const { hooks } of [claudeDefault, claudeMerge]) {
+    const bash = hooks.PreToolUse.find((entry) => new RegExp(entry.matcher).test("Bash"));
+    assert.match(bash.hooks[0].command, /orch-deny\.mjs/);
+    for (const event of ["PostToolUse", "PostToolUseFailure"]) {
+      assert.match(hooks[event][0].hooks[0].command, /orch-inbox\.mjs/);
+    }
+  }
 
   // 2. Gemini real Antigravity settings.permissions.deny (default write vs allowMerge).
   const agyDefault = buildAgySettings(t, relaySafetyArgs({ key: "gemini", cd: repo, repo, publish: true, allowMerge: false }).args, { cd: repo, home });

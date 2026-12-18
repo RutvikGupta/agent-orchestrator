@@ -314,7 +314,7 @@ test('ask falls back to a question for the user when the parent task will not re
   await f.ready(asker);
   const me = as(child, 'asker', 2);
   const asked = await f.command(['ask', 'Which region?', '--options', 'eu|us', '--recommend', 'eu'], { env: me });
-  assert.ok(asked.stdout.startsWith(`asked the user on the dashboard (your parent ${parent.id}/lead cannot take it: it will not read messages (this attempt's brief has no inbox note, so Codex will not read it)) (question `), asked.stdout);
+  assert.ok(asked.stdout.startsWith(`asked the user on the dashboard (your parent ${parent.id}/lead cannot take it: it will not read messages (no trusted orch-inbox hook is active for Codex, and this attempt's brief has no inbox note, so Codex will not read it)) (question `), asked.stdout);
   assert.deepEqual(inboxOf(parent, 'lead'), [], 'nothing left in an inbox nobody reads');
   const [question] = fs.readFileSync(path.join(child.dir, 'tasks', 'asker', 'questions.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(question.to, 'user');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { awakeClock } from '../scripts/lib/awake-clock.mjs';
+import { awakeClock, awakeSinceMs, lastSleepWindow, parseSysctlTimeval } from '../scripts/lib/awake-clock.mjs';
 
 // Two clocks the test moves by hand: the wall clock, and the monotonic one that keeps counting
 // through a sleep.
@@ -74,4 +74,34 @@ test('the awake clock reads itself while the process runs, so reads far apart ar
   await new Promise((resolve) => setTimeout(resolve, 2500));
   const read = clock.now();
   assert.ok(read >= 1000, `counted only ${read} ms of about 2500`);
+});
+
+test('parseSysctlTimeval and lastSleepWindow decode macOS sleep intervals', () => {
+  assert.equal(parseSysctlTimeval('{ sec = 1700000000, usec = 250900 } Tue Nov 14 2023'), 1700000000250);
+  assert.equal(parseSysctlTimeval('{ sec = 0, usec = 0 }'), null);
+  assert.equal(parseSysctlTimeval('not a timeval'), null);
+
+  const read = (key) => ({
+    'kern.sleeptime': '{ sec = 1000, usec = 0 }',
+    'kern.waketime': '{ sec = 2800, usec = 500000 }',
+  }[key]);
+  assert.deepEqual(lastSleepWindow(3_000_000, { platform: 'darwin', read }), { sleepMs: 1_000_000, wakeMs: 2_800_500 });
+  assert.equal(lastSleepWindow(3_000_000, { platform: 'linux', read }), null);
+  assert.equal(lastSleepWindow(3_000_000, { platform: 'darwin', read: () => '{ sec = 0, usec = 0 }' }), null);
+});
+
+test('awakeSinceMs subtracts overlapping machine sleep and keeps awake time intact', () => {
+  const min = 60_000;
+  const sleep = { sleepMs: 10 * min, wakeMs: 40 * min }; // 30m sleep
+  // Sent at 8m, checked at 42m -> 34m wall, 30m asleep -> 4m awake.
+  assert.equal(awakeSinceMs(8 * min, 42 * min, sleep), 4 * min);
+  // Sent at 8m, checked at 44m -> 36m wall, 30m asleep -> 6m awake.
+  assert.equal(awakeSinceMs(8 * min, 44 * min, sleep), 6 * min);
+  // Sent after wake at 41m, checked at 47m -> 0 overlap -> 6m awake.
+  assert.equal(awakeSinceMs(41 * min, 47 * min, sleep), 6 * min);
+  // Sent during sleep at 20m, checked at 43m -> 20m overlap -> 3m awake.
+  assert.equal(awakeSinceMs(20 * min, 43 * min, sleep), 3 * min);
+  // No sleep window -> plain wall clock; backward clock clamps to 0.
+  assert.equal(awakeSinceMs(10 * min, 16 * min, null), 6 * min);
+  assert.equal(awakeSinceMs(20 * min, 16 * min, sleep), 0);
 });
