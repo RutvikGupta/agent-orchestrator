@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AGENTS, STATE_ROOT, relayFolder } from "./config.mjs";
-import { agentLogin, findRelay, readJson, which, writeJson } from "./util.mjs";
+import { agentLogin, findRelay, readJson, requiredGeminiModels, which, writeJson } from "./util.mjs";
 
 export const READINESS_TTL_MS = 5 * 60 * 1000;
 const CACHE_DIR = () => path.join(STATE_ROOT, "cache", "readiness");
@@ -41,7 +41,10 @@ function envFingerprint(key, env = process.env) {
   const entries = Object.entries(env)
     .filter(([k, v]) => v !== undefined && (COMMON_ENV.test(k) || (agentRe && agentRe.test(k))))
     .sort(([a], [b]) => a.localeCompare(b));
-  return createHash("sha256").update(JSON.stringify(entries)).digest("hex").slice(0, 16);
+  const payload = key === "gemini"
+    ? { env: entries, models: [...new Set(requiredGeminiModels())].sort() }
+    : entries;
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
 }
 
 function isExecutable(file) {

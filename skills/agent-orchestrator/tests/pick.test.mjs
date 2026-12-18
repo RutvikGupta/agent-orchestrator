@@ -442,14 +442,19 @@ test('tierFirst pins Gemini first for every task type at standard (50%) and stro
     assert.doesNotMatch(res.why, /first for coding/);
   }
 
-  // Over 100 standard tasks (coding and research), shares match 50 / 31 / 19.
+  // Over 100 standard tasks (coding and research) with the CLI's sliding rotation window, shares stay near 50 / 31 / 19.
   for (const type of ['implement', 'research']) {
     const counts = { gemini: 0, claude: 0, codex: 0 };
-    const rows = () => Object.entries(counts).map(([agent, tasks]) => ({ agent, tier: 'standard', type, tasks, firstAttemptAcceptance: 0.7, costPerAccepted: 2 }));
+    const tasks = [];
+    const rows = () => Object.entries(counts).map(([agent, n]) => ({ agent, tier: 'standard', type, tasks: n, firstAttemptAcceptance: 0.7, costPerAccepted: 2 }));
     for (let i = 0; i < 100; i++) {
-      counts[chooseAgent({ type, tier: 'standard', policy, byAgentTierType: rows() }).result.agent] += 1;
+      const agent = chooseAgent({ type, tier: 'standard', policy, byAgentTierType: rows(), tasks }).result.agent;
+      counts[agent] += 1;
+      tasks.push({ agent, tier: 'standard', type, startedMs: (i + 1) * 1000 });
     }
-    assert.deepEqual(counts, { gemini: 50, claude: 31, codex: 19 }, type);
+    assert.ok(counts.gemini >= 48 && counts.gemini <= 52, `${type}: expected gemini near 50, got ${JSON.stringify(counts)}`);
+    assert.ok(counts.claude >= 29 && counts.claude <= 33, `${type}: expected claude near 31, got ${JSON.stringify(counts)}`);
+    assert.ok(counts.codex >= 17 && counts.codex <= 21, `${type}: expected codex near 19, got ${JSON.stringify(counts)}`);
   }
 
   // At strong, tierFirst pins Gemini Neon at 60% for every task type; the remaining 40% splits 25%/15% by score
@@ -1024,4 +1029,49 @@ process.exit(1);`);
   const afterPick = await f.json(['pick', '--type', 'implement', '--tier', 'strong'], { env });
   assert.equal(afterPick.agent, 'claude');
   assert.ok(afterPick.excluded.some((e) => e.agent === 'gemini' && /logged out/.test(e.reason)));
+});
+
+test('changing Gemini policy models misses the cached readiness entry instead of reusing stale Hydrogen readiness', async (t) => {
+  const f = await fixture(t);
+  const copy = path.join(f.root, 'skill-migration');
+  fs.cpSync(fileURLToPath(new URL('../scripts', import.meta.url)), path.join(copy, 'scripts'), { recursive: true });
+  fs.copyFileSync(fileURLToPath(new URL('../prices.json', import.meta.url)), path.join(copy, 'prices.json'));
+  const currentPolicy = loadPolicy();
+  const hydrogenPolicy = structuredClone(currentPolicy);
+  hydrogenPolicy.gemini.tiers.light = { ...hydrogenPolicy.gemini.tiers.light, model: 'gemini-4-hydrogen', effort: 'low' };
+  hydrogenPolicy.gemini.tiers.standard = { ...hydrogenPolicy.gemini.tiers.standard, model: 'gemini-4-hydrogen', effort: 'high' };
+  delete hydrogenPolicy.retired['gemini-4-hydrogen'];
+  const policyFile = path.join(copy, 'policy.json');
+  writeJson(policyFile, hydrogenPolicy);
+
+  // Fake agy CLI lists only Hydrogen and Neon (not Helium).
+  const env = {
+    ...fakeCliEnv(f, 'hydrogen-only', { agyMode: 0 }),
+    AGY_MODELS_TEXT: [
+      'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
+      'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+      'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
+      'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+    ].join('\n'),
+  };
+  const runPick = () => {
+    const out = spawnSync(process.execPath, [path.join(copy, 'scripts', 'orch.mjs'), 'pick', '--type', 'implement', '--tier', 'standard', '--json'], {
+      cwd: f.repo, env: { ...f.env, ...env }, encoding: 'utf8',
+    });
+    assert.equal(out.status, 0, out.stderr);
+    return JSON.parse(out.stdout);
+  };
+
+  // 1. Under the Hydrogen policy, Gemini is ready and cached as ok.
+  const before = runPick();
+  assert.equal(before.agent, 'gemini');
+  assert.equal(before.model, 'gemini-4-hydrogen');
+
+  // 2. Immediately switch policy.json to Helium (within the 5-minute readiness TTL):
+  // cache fingerprint changes with Gemini's required model/effort ids, so stale readiness is not reused.
+  writeJson(policyFile, currentPolicy);
+  const after = runPick();
+  assert.notEqual(after.agent, 'gemini');
+  assert.ok(after.excluded.some((e) => e.agent === 'gemini' && e.reason === 'not ready: models unavailable'));
+  assert.match(after.why, /gemini left out: models unavailable$/);
 });

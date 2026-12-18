@@ -62,7 +62,7 @@ export function findRelay(key) {
   return null;
 }
 
-function requiredGeminiModels() {
+export function requiredGeminiModels() {
   const tiers = Object.values(readJson(POLICY_PATH)?.gemini?.tiers || {});
   return tiers
     .map((tier) => (tier?.model ? (tier.effort ? `${tier.model}-${tier.effort}` : tier.model) : null))
