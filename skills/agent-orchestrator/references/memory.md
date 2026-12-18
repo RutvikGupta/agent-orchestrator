@@ -43,11 +43,15 @@ What it checks:
   critical (level 4). Available memory is read as the heavy lane reads it (above). If the reading
   fails, one note is printed and that check is skipped. A measured zero still refuses a start.
 
-Live relays are counted under a shared machine-wide lock (`scripts/lib/admission.mjs`) so concurrent
-starts cannot oversubscribe the last slot. `start` waits up to 30s for the lock (`dispatch` waits 3s
-per task, listing remaining tasks as waiting if busy) and exits 7 when still held so tasks never
-start uncounted. A malformed `AGENT_ORCH_MAX_TOTAL` or `AGENT_ORCH_MIN_FREE_AGENT` exits 2 on
-`start`, `dispatch`, and `agents` (background resumes warn and fall back to defaults).
+Live relays are counted under a shared machine-wide lock (`scripts/lib/admission.mjs`) to control
+load across concurrent starts (not a hard guarantee: an OS pause right at spawn can still put one
+task over the limit). When another start holds the lock past the deadline (`start` waits up to 30s;
+`dispatch` waits 3s per task and lists remaining tasks as waiting), a new start refuses with exit 7
+so a busy lock never lets a task start uncounted. By contrast, if the lock cannot be read or written
+or the process start time cannot be read, `start` prints one note and fails open — skipping the
+live-agent count check while keeping the memory check (`AGENT_ORCH_MIN_FREE_AGENT` and critical
+macOS memory pressure) active. A malformed `AGENT_ORCH_MAX_TOTAL` or `AGENT_ORCH_MIN_FREE_AGENT`
+exits 2 on `start`, `dispatch`, and `agents` (background resumes warn and fall back to defaults).
 
 When a start does not pass:
 

@@ -112,25 +112,46 @@ sandbox's write limits, so reach for it before `--sandbox danger-full-access`, w
   run also needs the sandbox named, by `--sandbox workspace-write` or a fleet lane: without one,
   Codex resumes under its configured sandbox, which may be read-only and offline.
 - **Read-only stays offline.** Codex ignores the network setting under `read-only`, so the relay
-  refuses the pair. For a review or check that needs network access without repository edits, use
-  `--no-edit` (enforces a read-only checkout via Codex's permission profile with a git tripwire;
-  pair with `--sandbox workspace-write --network-access` to confine writes outside the checkout).
+  refuses the pair.
+  - On macOS and Linux, for a confined review or check that needs network access without repository
+    edits, pass `--no-edit --sandbox workspace-write --network-access`: this enforces read-only
+    access on the checkout and `.git` via Codex's permission profile, confines other writes to
+    temp/artifact folders, and runs a git tripwire (`readOnlyViolation`). Passing bare `--no-edit`
+    without `--sandbox workspace-write` sets `"/" = "write"`, allowing filesystem writes everywhere
+    outside the checkout.
+  - On Windows (`win32`), `--no-edit` is not supported yet and exits 2 before dispatch: dispatch
+    under `--sandbox workspace-write --network-access` with a brief that forbids edits, then confirm
+    `touchedFiles` came back empty.
 - **Egress is unfiltered.** Codex's docs warn that network access exposes the run to prompt
   injection from fetched content and to exfiltration of code or secrets. Turn it on for tasks that
   need it, and treat what Codex fetched as untrusted when you review.
 
 ## The result
 
-`<out-dir>/result.json` (`schema: "delegate-relay.result.v1"`) is written atomically and printed as
-a stdout summary before exiting with `exitCode` (see `scripts/relay.mjs --help` for full metadata
-fields). Key fields to check:
+`<out-dir>/result.json` is written atomically and printed as a stdout summary before exiting with
+`exitCode`. Fields:
 
-- `status`: `completed` | `failed` | `timeout` | `aborted` | `codex_unavailable` (`exitCode` `127`;
-  timeouts force non-zero exit even if Codex exited 0 after `SIGTERM`).
-- `threadId`: pass to `--session <id>` for rework (preferred over global `--resume-last`).
-- `finalMessage`: Codex's closing report; also inspect `eventsPath` and `stderrPath` on failure.
-- `touchedFiles`: final `git status --porcelain` lines (`[]` = clean tree, `null` = git unavailable).
-- `stderrTail` / `error`: included on failures, timeouts, and aborts.
+- `schema` — result-format version (`"delegate-relay.result.v1"`).
+- `status` — `completed` | `failed` | `timeout` | `aborted` | `codex_unavailable`.
+- `exitCode` — mirrors Codex's exit code (`128` + signal number if killed, `127` when `codex` is
+  missing; on `timeout`, forced non-zero even if Codex exited `0` after `SIGTERM`).
+- `signal` — terminating signal, otherwise `null`.
+- `codexVersion` — version string of the binary that actually ran.
+- `threadId` — feed to `--session <id>` for exact-thread rework (preferred over global `--resume-last`).
+- `finalMessage` — Codex's closing report.
+- `touchedFiles` — `git status --porcelain` lines in `--cd` (`[]` = clean tree, `null` = git
+  unavailable or `--skip-git-repo-check` outside a repo).
+- `readOnlyViolation` — present on `--no-edit`: `true` if git tripwire proved a checkout change,
+  `false` when coverage was complete with none, `null` when coverage was incomplete.
+- `briefPath`, `eventsPath`, `finalPath`, `stderrPath` — paths to the saved brief, raw JSONL event
+  stream, final-message file (`null` if missing), and complete stderr log.
+- Run metadata: `lane`, `laneSource`, `workdir`, `sandbox` (`"no-edit"`, applied mode, or
+  `"(Codex config on resume)"`), `noEdit`, `model`, `effort`, `subagentModel`, `subagentEffort`,
+  `webSearch`, `networkAccess`, `resumeLast`, `session`, `cleanEnv`, `ignoreUserConfig`, `keepEnv`
+  (variable names only, never values), `startedAt`, `finishedAt`.
+- `stderrTail` — up to 20 nonblank lines from the final 64 KiB of stderr on `failed`, `timeout`, and
+  `aborted` runs (absent on `completed`, `codex_unavailable`, and launch failures).
+- `error` — present on launch failures, `timeout`, and `aborted` runs.
 
 ## Waiting for completion
 

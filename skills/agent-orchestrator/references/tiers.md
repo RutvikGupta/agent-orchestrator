@@ -174,10 +174,11 @@ keeps these runs out of the ordinary `complex` record.
 `$ORCH agents`, `start`'s missing-tier message, and `$ORCH stats [<run>] [--since DUR]` (default:
 last 30 days) report per-tier outcomes on this machine. Non-obvious caveats:
 
-- **Minimum sample size:** fewer than 5 finished tasks in a tier/group hides measured figures
-  (`too few tasks`) and keeps the default `budget` and public `timePerTask` until 5 tasks finish on
-  that tier's current model and effort. Older-model tasks stay in `stats` under their own label as
-  baselines.
+- **Minimum sample size (5 finished tasks on the tier's current model and effort):**
+  - `agents` and `start`'s missing-tier error hide measured figures (`too few tasks (N finished, 5 needed)`) until 5 tasks finish.
+  - `cost` hides measured first-try, per-accepted, and median figures (`-`) and keeps the tier's default `budget` from `../policy.json` until 5 tasks finish.
+  - `pick`, `stats`, and `cost` display public `timePerTask` until 5 tasks finish (`stats --json` still retains measured `timePerAcceptedMs`).
+  - `stats` still displays measured counts, acceptance, tokens, and dollar cost for smaller samples (and keeps older-model tasks under their own labels as baselines), and `pick` under default capability ranking blends in judged tasks from the first one (`--prefer cost` alternates while any candidate has fewer than 5 finished tasks).
 - **Reviewed vs. accepted denominator:** `agents` divides first-try acceptance by **reviewed** tasks
   (accepted, rejected, reworked, or failed attempt 1; excludes unreviewed closes), whereas `stats`'s
   `first accepted` (`N/M`) divides by **accepted** tasks.

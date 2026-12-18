@@ -133,17 +133,32 @@ only the relay-owned artifact paths, so their later writes do not prove a violat
 
 ## `result.json`
 
-`result.json` (`schema: "delegate-relay.result.v1"`, `tool: "claude"`) is written atomically and
-printed as a stdout summary before exiting with `exitCode` (see `scripts/relay.mjs --help` for the
-full metadata list). Key fields to check:
+`result.json` is written atomically and printed as a concise summary plus final report to stdout
+before exiting with `exitCode`. Core fields:
 
-- `status`: `completed` | `failed` | `timeout` | `aborted` | `claude_unavailable` (`exitCode` `127`).
-- `sessionId`: pass to `--session` for rework.
-- `finalMessage`, `resultSubtype`, `numTurns`, `usage`, `totalCostUsd`: terminal report and spend.
-- `touchedFiles`: final `git status --porcelain` lines for `--cd` (`[]` = clean tree, `null` = git
-  unavailable; covers the whole tree, not attribution).
-- `readOnlyViolation`: present on `--read-only` (`true` / `false` / `null`, see above).
-- `stderrTail` / `error`: included on failures, timeouts, and aborts.
+- `schema` — `"delegate-relay.result.v1"`.
+- `tool` — `"claude"`.
+- `status` — `completed` | `failed` | `timeout` | `aborted` | `claude_unavailable`.
+- `exitCode` — Claude's exit code (`127` when missing, signal-derived when killed, or forced
+  non-zero on timeout or terminal error result).
+- `signal` — terminating child/relay signal when reported, otherwise `null`.
+- `claudeVersion` — version preflight text, `"unknown"` on abnormal output, or `null` when missing.
+- `permissionMode` — selected profile, updated from `system/init` when present.
+- `sessionId` — parsed from init/result events; pass to `--session` for rework.
+- `resultSubtype` — final result subtype (e.g. `success` or an error subtype).
+- `finalMessage` — final result text.
+- `numTurns`, `usage`, `totalCostUsd` — terminal result metadata when present.
+- `touchedFiles` — final `git status --porcelain` lines for `--cd` (`[]` = clean tree, `null` = git
+  unavailable; covers the whole final tree, not attribution).
+- `readOnlyViolation` — present on `--read-only` and `--no-edit` (`true` / `false` / `null`, see above).
+
+Run metadata includes `lane`, `laneSource`, `workdir`, `model`, `effort`, `maxTurns`,
+`maxBudgetUsd`, optional `autocompact` (present only when requested), `timeout`, `readOnly`,
+`noEdit`, `allowedDomains`, `allowGoTls`, `allowWrite`, `allowPublish`, `resumed`, `resumeLast`,
+`toolSurface`, `shellSandbox`, `dangerouslySkipPermissions`, `startedAt`, `finishedAt`, and artifact
+paths (`briefPath`, `eventsPath`, `finalPath`, `stderrPath`, `settingsPath`). Failed, timed-out, and
+aborted runs include `stderrTail` when available; launch, watchdog, and signal failures include
+`error`.
 
 ## Wait for completion
 

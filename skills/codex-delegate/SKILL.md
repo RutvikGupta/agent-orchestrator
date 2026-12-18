@@ -68,12 +68,15 @@ temp directory so the working tree stays clean, and does not commit:
 
 ```bash
 node "<skill-dir>/scripts/relay.mjs" --brief brief.txt --cd /path/to/repo
-# read-only: --read-only | network without repo edits: --no-edit | resume: --session <threadId> | timeout: --timeout 2h
-# all options: node "<skill-dir>/scripts/relay.mjs" --help
+# read-only (offline): --read-only | confined network review (macOS/Linux): --no-edit --sandbox workspace-write --network-access
+# resume: --session <threadId> | timeout: --timeout 2h | all options: node "<skill-dir>/scripts/relay.mjs" --help
 ```
 
-Full flag reference (`--web-search`, `--network-access`, `--subagent-*`, `--ignore-user-config`) and
-`result.json` contract: [references/dispatch-and-poll.md](references/dispatch-and-poll.md).
+Pair `--no-edit` with `--sandbox workspace-write --network-access` for confined network reviews:
+bare `--no-edit` alone sets `"/" = "write"` in Codex's permission profile, granting filesystem write
+access everywhere outside the checkout (and `--no-edit` exits 2 on Windows; see
+[references/dispatch-and-poll.md](references/dispatch-and-poll.md) for the Windows fallback, full
+flag reference, and `result.json` contract).
 
 ### 3. Wait for completion
 
