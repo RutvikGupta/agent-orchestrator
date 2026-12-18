@@ -12,6 +12,7 @@
 // commands that read or act on review rounds (syncReviewVerdicts), and `rework` before it resumes.
 
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -76,14 +77,17 @@ export function cmdReview(args) {
   const live = previous.find((t) => relayAlive(t.pid, t.startedAt, t.outDir));
   if (live) die(`${live.id} is still reviewing ${id}; wait for it (${CLI} wait ${run.id} ${live.id}), or stop it first`);
 
-  if (previous.length >= 2 && !args["force-round"]) {
+  const agent = reviewerOf(author, args.agent);
+  if (!args["force-round"] && previous.filter(reviewerVerdict).length >= 2) {
     die(`review limit reached for ${id} (two rounds). Run accept, escalate with --full, or ask the user. Another round requires --force-round.`);
   }
   const from = author.reworkFrom?.[row.attempt];
   const prior = !args.whole && from && previous.find((t) => t.id === from);
   const change = changeOf(run, author, prior ? reviewedCommit(run, prior) : null);
-  if (!change.files.length) die(`${id} has no changes since ${short(change.base)} (committed, uncommitted or new files), so there is nothing to review`);
-  const agent = reviewerOf(author, args.agent);
+  if (!change.files.length) {
+    const hint = change.delta ? ". Use --whole to review the entire change" : "";
+    die(`${id} has no changes since ${short(change.base)} (committed, uncommitted or new files), so there is nothing to review${hint}`);
+  }
   const size = sizeOf(change, { full, agent });
   const tier = args.tier || size.tier;
   const { round, name } = nextReview(run, id, previous);
@@ -603,24 +607,41 @@ export function reviewMethodPath(env = process.env) {
   try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
 }
 
-// Ask the remote for its current default, never the task branch or the run base.
-function repositoryReview(root, q) {
-  const remotes = gitRun(root, ["remote"]).stdout.trim().split("\n");
+// Fetch HEAD directly: one request, even when the default branch has changed. An empty
+// refmap keeps the fetch out of the user's tracking refs. Do not overwrite FETCH_HEAD.
+function repositoryReview(root, q, taskBranch) {
+  const remotes = gitRun(root, ["remote"]).stdout.trim().split("\n").filter(Boolean);
   const remote = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : null;
-  if (!remote) return "";
-  const options = { encoding: "utf8", timeout: 15000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } };
-  const query = spawnSync("git", ["-C", root, "ls-remote", "--symref", "--", remote, "HEAD"], options);
-  const branch = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(query.stdout || "")?.[1];
-  const prefix = `refs/remotes/${remote}/`;
-  const ref = branch ? prefix + branch : gitRun(root, ["symbolic-ref", "-q", prefix + "HEAD"]).stdout.trim();
-  if (!ref.startsWith(prefix)) return "";
-  const fetch = ["-C", root, "fetch", "--no-tags", "--no-write-fetch-head", "--", remote, `+refs/heads/${branch}:${ref}`];
-  const fetched = branch && spawnSync("git", fetch, options).status === 0;
-  const rules = gitRun(root, ["show", `${ref}:REVIEW.md`]);
-  if (rules.status !== 0 || !rules.stdout.trim()) return "";
-  const source = code(ref.slice("refs/remotes/".length));
-  const note = fetched ? `From ${source}.` : `Fetch failed. Using the local ref ${source}, which may be stale.`;
-  return `## Repository review rules (REVIEW.md)\n\n${note}\n\n${demote(q.text(rules.stdout.trim()), 2)}`;
+  const temporary = `refs/orch/review-${randomUUID()}`;
+  const fetched = remote && spawnSync("git", ["-C", root, "fetch", "--no-tags", "--no-recurse-submodules",
+    "--no-write-fetch-head", "--refmap=", "--", remote, `HEAD:${temporary}`], {
+    timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  }).status === 0;
+  try {
+    const ref = fetched ? temporary : localDefault(root, remote, taskBranch);
+    if (!ref) return "";
+    const rules = gitRun(root, ["show", `${ref}:REVIEW.md`]);
+    if (rules.status !== 0 || !rules.stdout.trim()) return "";
+    const source = code(fetched ? `${remote}/HEAD` : ref.replace(/^refs\/(remotes|heads)\//, ""));
+    const reason = remote ? "Fetch failed" : "No default remote";
+    const note = fetched ? `From ${source}.` : `${reason}. Using the local ref ${source}, which may be stale.`;
+    return `## Repository review rules (REVIEW.md)\n\n${note}\n\n${demote(q.text(rules.stdout.trim()), 2)}`;
+  } finally {
+    if (remote) gitRun(root, ["update-ref", "-d", temporary]);
+  }
+}
+
+function localDefault(root, remote, taskBranch) {
+  const prefix = remote && `refs/remotes/${remote}/`;
+  const cached = prefix && gitRun(root, ["symbolic-ref", "-q", prefix + "HEAD"]).stdout.trim();
+  const configured = gitRun(root, ["config", "--get", "init.defaultBranch"]).stdout.trim();
+  const names = cached?.startsWith(prefix) ? [cached.slice(prefix.length)] : [configured, "main", "master"];
+  const current = taskBranch || gitRun(root, ["branch", "--show-current"]).stdout.trim();
+  for (const name of names.filter(Boolean)) {
+    if (prefix && gitRun(root, ["show-ref", "--verify", "--quiet", prefix + name]).status === 0) return prefix + name;
+    if (name !== current && gitRun(root, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).status === 0) return `refs/heads/${name}`;
+  }
+  return null;
 }
 
 function reviewBrief({ run, author, row, agent, change, focus, root, full = false, noEdit = false }) {
@@ -632,7 +653,7 @@ function reviewBrief({ run, author, row, agent, change, focus, root, full = fals
     ? `## Goal\n\nReview the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code.`
     : `## Goal\n\nThis is a fast pass before a human reviews. Spend about 15 minutes reviewing the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it. Report at most 5 defects, and only ones that break behavior: a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed.`);
   if (change.delta) s.push(`Review only the changes since the last reviewed commit ${code(change.base)} through ${code(change.head)}, including any uncommitted work. Leave unchanged code out of your findings.`);
-  const rules = repositoryReview(root, q);
+  const rules = repositoryReview(root, q, change.ref || author.worktree?.branch);
   if (rules) s.push(rules);
   const { text: diff, missing } = inlineDiff(change);
   if (missing.length) s.push(missingSection(missing, change, agent, noEdit));
@@ -804,6 +825,12 @@ function recordRound(run, g, reviewer, authorId, attempt, verdict, note) {
 
 const recordedText = (reviewer, authorId, r) => `recorded ${reviewer}'s verdict on ${authorId}: round ${r.round} (attempt ${r.attempt}), ${r.verdict}`;
 
+function reviewerVerdict(reviewer) {
+  const result = reviewer.outDir && readJson(path.join(reviewer.outDir, "result.json"));
+  const verdict = result?.status === "completed" ? verdictIn(result.finalMessage) : null;
+  return verdict ? { verdict, message: result.finalMessage } : null;
+}
+
 // Record the verdict line of every reviewer task of the run that finished since the last call. Runs
 // before the commands that read or act on review rounds (orch.mjs), for a caller that may change
 // the run: anyone else's command records nothing. Never fails the command it runs before.
@@ -815,14 +842,13 @@ export function syncReviewVerdicts(ref) {
   for (const reviewer of reviewTasks(run)) {
     if (!reviewer.attempt || !reviewer.outDir) continue;
     if (fs.existsSync(path.join(taskDir(run, reviewer.id), `attempt-${reviewer.attempt}`, VERDICT_FILE))) continue;
-    const result = readJson(path.join(reviewer.outDir, "result.json"));
-    const verdict = result?.status === "completed" ? verdictIn(result.finalMessage) : null;
+    const { verdict, message } = reviewerVerdict(reviewer) || {};
     if (!verdict || !loadTask(run, reviewer.reviews.task)) continue;
     // An explicit caller keeps this decision out of guard()'s memo, which the command's own guard
     // (with its --adopt) fills.
     if (g === undefined) g = mayAct(ownershipOf(run)) ? guard(run, `record ${reviewer.id}'s verdict in run ${run.id}`, { caller: callerIdentity() }) : null;
     if (!g) break;
-    const r = recordRound(run, g, reviewer, reviewer.reviews.task, reviewer.reviews.attempt, verdict, roundNote(verdict, unresolvedIn(result.finalMessage)));
+    const r = recordRound(run, g, reviewer, reviewer.reviews.task, reviewer.reviews.attempt, verdict, roundNote(verdict, unresolvedIn(message)));
     if (r) {
       recorded.push(r);
       process.stderr.write(`orch: ${recordedText(reviewer.id, reviewer.reviews.task, r)}\n`);

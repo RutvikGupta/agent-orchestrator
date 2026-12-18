@@ -52,7 +52,10 @@ test('brief uses the plan check as a done criterion', async (t) => {
   }
   for (const [id, check] of checks) {
     const out = await f.json(['brief', run.id, id]);
-    assert.ok(fs.readFileSync(out.path, 'utf8').includes(`Done when:\n\n- ${check}\n- For a bug fix:`));
+    assert.ok(fs.readFileSync(out.path, 'utf8').includes(`Done when:\n\n- ${check}
+- <fill in: each condition that must hold at the end, stated so that a test or a command can check it>
+- For a bug fix: a test that fails on the code before your fix and passes after it. Run it both ways and report both results.
+`));
   }
 });
 

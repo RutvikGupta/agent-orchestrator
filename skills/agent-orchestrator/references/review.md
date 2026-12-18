@@ -118,10 +118,12 @@ before you act on them.
   overrides the time limit in either mode.
 - **Re-review.** After `rework`, both modes review only changes since the commit the reviewer saw.
   Use `--whole` for the original scope. If that commit is unknown or no longer an ancestor,
-  the review covers the whole change. After two rounds, accept the work, ask the user, or
+  the review covers the whole change. Only completed reviews with a verdict count toward the
+  limit. After two such rounds, accept the work, ask the user, or
   escalate with `--full --force-round`. Any extra round requires `--force-round`.
 - **Repository rules.** Both modes include `REVIEW.md` from the remote default branch when present
-  (`origin`, or the sole remote). If fetching fails, the brief identifies the cached copy.
+  (`origin`, or the sole remote). One fetch of remote HEAD has a five-second timeout and leaves
+  tracking refs alone. If it fails, the brief identifies the cached or local default ref used.
 - **Brief.** The author's brief, the diff since the starting or last reviewed commit (commits,
   uncommitted changes and new files), then the author's final report, which the reviewer must check
   and not trust. It also gets the repository's testing skills and lessons, and the report to

@@ -138,9 +138,9 @@ function render(type, values) {
   if (!fs.existsSync(file)) die(`template not found: ${file}`);
   const raw = fs.readFileSync(file, "utf8").replace(TIER_HINT, "");
   const hasCheckpoint = /\{\{checkpoint\}\}/.test(raw);
-  const criterion = /^(Done when:\n\n- )<fill in:[^\n]+>$/m;
-  if (values.check && !criterion.test(raw)) values.goal += `\n\nDone when:\n\n- ${values.check}`;
-  let text = raw.replace(criterion, (line, prefix) => values.check ? prefix + "{{check}}" : line)
+  const criteria = /^Done when:\n\n/m;
+  if (values.check && !criteria.test(raw)) values.goal += `\n\nDone when:\n\n- ${values.check}`;
+  let text = raw.replace(criteria, (heading) => values.check ? heading + "- {{check}}\n" : heading)
     .replace(/\{\{include ([^}]+)\}\}/g, (_, rel) => included(path.resolve(TEMPLATES, rel.trim())))
     .replace(/^\{\{(\w+)\}\}\n\n?/gm, (m, key) => (values[key] === "" ? "" : m))
     .replace(/\{\{(\w+)\}\}/g, (m, key) => values[key] ?? m);
