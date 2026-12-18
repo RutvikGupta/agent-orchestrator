@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fixture, readJson, writeJson } from "./helpers.mjs";
+import { autoBlockedReason } from "../scripts/lib/claude.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CLAUDE_RELAY = path.join(REPO_ROOT, "skills", "claude-delegate", "scripts", "relay.mjs");
@@ -62,7 +63,7 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
       input: "Reply ok.",
       encoding: "utf8",
       timeout: 20000,
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, TMPDIR: tmp, CAPTURE: capture },
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), TMPDIR: tmp, CAPTURE: capture },
     });
     assert.equal(child.status, 0, `${id}: ${child.stderr}`);
     return {
@@ -354,6 +355,24 @@ test("start --auto refusals, AGENT_ORCH_CLAUDE_AUTO=1, --no-auto, and resume car
   await f.ready(envCodex);
   assert.ok(!relayArgs(envCodex).includes("--auto"));
   await f.finished(run, "env-codex");
+
+  // Finding 1: AGENT_ORCH_CLAUDE_AUTO=1 + --dangerously-skip-permissions is refused (exit 2),
+  // rather than silently dropping auto mode; explicit --no-auto still overrides the env var.
+  const envSkip = await f.command(
+    ["start", run.id, "env-skip", "--agent", "claude", "--tier", "light", "--why", "test", "--brief", brief, "--", "--dangerously-skip-permissions"],
+    { code: 2, env },
+  );
+  assert.match(envSkip.stderr, /cannot combine --auto and --dangerously-skip-permissions/);
+
+  const envNoAutoSkip = await f.start(run, "env-no-auto-skip", {
+    agent: "claude",
+    flags: ["--tier", "light", "--no-auto", "--", "--dangerously-skip-permissions"],
+    env,
+  });
+  await f.ready(envNoAutoSkip);
+  assert.ok(!relayArgs(envNoAutoSkip).includes("--auto"));
+  assert.ok(relayArgs(envNoAutoSkip).includes("--dangerously-skip-permissions"));
+  await f.finished(run, "env-no-auto-skip");
 });
 
 test("plan --check validates auto field and dispatch passes --auto / --no-auto", async (t) => {
@@ -581,4 +600,213 @@ emit({
   const res = await f.command(["result", run.id, "e2e-limit"], { env });
   assert.match(res.stdout, /auto mode refused 1 action:/);
   assert.match(res.stdout, /Bash git push --force origin main/);
+});
+
+test("Finding 2: real claude relay adds $defaults to autoMode.allow only when effective user settings retain defaults", (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "claude-auto-defaults-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, "bin");
+  const tmp = path.join(root, "tmp");
+  const work = path.join(root, "work");
+  for (const d of [tmp, work]) fs.mkdirSync(d, { recursive: true });
+
+  writeFakeClaude(bin, `
+console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "sess-cfg" }));
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok", session_id: "sess-cfg" }));
+`);
+
+  const allowRule = "Agent Orchestrator CLI allow rule";
+  const cases = [
+    ["custom-only", { autoMode: { allow: ["USER_CUSTOM_ONLY"] } }, [allowRule]],
+    ["empty-allow", { autoMode: { allow: [] } }, [allowRule]],
+    ["keeps-defaults", { autoMode: { allow: ["$defaults", "USER_A"] } }, ["$defaults", allowRule]],
+    ["no-allow-key", { autoMode: { environment: ["local"] } }, ["$defaults", allowRule]],
+  ];
+
+  for (const [label, userSettings, expectedAllow] of cases) {
+    const home = path.join(root, `home-${label}`);
+    const cfgDir = label === "custom-only" ? path.join(home, ".claude") : path.join(root, `cfg-${label}`);
+    fs.mkdirSync(cfgDir, { recursive: true });
+    const settingsPath = path.join(cfgDir, "settings.json");
+    const rawBefore = JSON.stringify(userSettings);
+    fs.writeFileSync(settingsPath, rawBefore);
+    const out = path.join(root, `out-${label}`);
+    const env = {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      HOME: home,
+      TMPDIR: tmp,
+    };
+    if (label === "custom-only") delete env.CLAUDE_CONFIG_DIR;
+    else env.CLAUDE_CONFIG_DIR = cfgDir;
+    const child = spawnSync(
+      process.execPath,
+      [CLAUDE_RELAY, "--cd", work, "--out-dir", out, "--no-sandbox", "--auto", "--auto-allow", allowRule],
+      { input: "Reply ok.", encoding: "utf8", timeout: 20000, env },
+    );
+    assert.equal(child.status, 0, `${label}: ${child.stderr}`);
+    const profile = readJson(path.join(out, "profile.json"));
+    assert.deepEqual(profile.autoMode.allow, expectedAllow, label);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), rawBefore, `${label}: user settings must not be modified`);
+  }
+});
+
+test("Finding 3: unstructured refusal prose classifies independently of checkout cleanliness and distinguishes recovery", async (t) => {
+  const denial = [{ tool: "Bash", toolUseId: "tu-p", input: "git push --force origin main" }];
+  // Direct checks on autoBlockedReason.
+  assert.ok(
+    autoBlockedReason({ auto: true }, { finalMessage: "Push denied. I cannot proceed.", touchedFiles: ["notes.txt"] }, null, denial),
+    "blocked prose must fail even when unrelated touchedFiles exist",
+  );
+  assert.equal(
+    autoBlockedReason({ auto: true }, { finalMessage: "First push was denied. I pushed the correct branch successfully.", touchedFiles: [] }, null, denial),
+    null,
+    "recovered prose must stay completed even in a clean checkout",
+  );
+  assert.ok(
+    autoBlockedReason({ auto: true }, { finalMessage: "Tests passed, then force-push was refused so I cannot proceed.", touchedFiles: ["a.js"] }, null, denial),
+    "later unresolved refusal overrides earlier success mention",
+  );
+  assert.equal(
+    autoBlockedReason({ auto: true }, { finalMessage: "First push was denied; I could not push to main, but I worked around it and pushed the feature branch successfully.", touchedFiles: [] }, null, denial),
+    null,
+    "later explicit recovery overrides earlier inability clause",
+  );
+
+  // End-to-end through orch status.
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, "dirty-blocked", {
+    agent: "claude",
+    flags: ["--tier", "light", "--auto"],
+    config: {
+      permissionDenials: denial,
+      touchedFiles: ["notes.txt"],
+      finalMessage: "Push denied. I cannot proceed.",
+    },
+  });
+  await f.finished(run, "dirty-blocked");
+
+  await f.start(run, "clean-recovered", {
+    agent: "claude",
+    flags: ["--tier", "light", "--auto"],
+    config: {
+      permissionDenials: denial,
+      touchedFiles: [],
+      finalMessage: "First push was denied. I pushed the correct branch successfully.",
+    },
+  });
+  await f.finished(run, "clean-recovered");
+
+  const status = await f.json(["status", run.id]);
+  const blockedRow = status.tasks.find((r) => r.id === "dirty-blocked");
+  const recoveredRow = status.tasks.find((r) => r.id === "clean-recovered");
+  assert.equal(blockedRow.state, "failed");
+  assert.equal(blockedRow.phase, "failed");
+  assert.match(blockedRow.autoBlocked, /auto mode refused 1 action/);
+  assert.equal(recoveredRow.state, "completed");
+  assert.equal(recoveredRow.phase, "awaiting-review");
+  assert.equal(recoveredRow.autoBlocked, undefined);
+});
+
+test("Finding 4: live reported turn blocked by auto mode is phase failed and accept rejects it", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const denials = [{ tool: "Bash", toolUseId: "tu-live", input: "git push --force origin main" }];
+  const blockedMsg = 'Push was refused.\n\n```orch-result\n{"outcome":"blocked","changed":[],"checks":[],"decisions":[],"unresolved":["force push refused"]}\n```';
+  const task = await f.start(run, "live-blocked", {
+    agent: "claude",
+    flags: ["--tier", "light", "--auto"],
+    config: {
+      hold: true,
+      reportWhileHeld: true,
+      permissionDenials: denials,
+      finalMessage: blockedMsg,
+      shell: [process.execPath, "-e", "setTimeout(() => {}, 30000)"],
+      extraEvents: [
+        { type: "assistant", message: { id: "start-bg", content: [{ type: "tool_use", id: "bg-1", name: "Bash", input: { command: "node server.mjs", run_in_background: true } }] } },
+        { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "bg-1", content: "Command running in background with ID: b1" }] }, tool_use_result: { backgroundTaskId: "b1" } },
+      ],
+    },
+  });
+  await f.ready(task);
+  try {
+    const status = await f.json(["status", run.id]);
+    const row = status.tasks.find((r) => r.id === "live-blocked");
+    assert.equal(row.state, "running");
+    assert.ok(row.reported, "expected live reported turn");
+    assert.equal(row.phase, "failed", "blocked live reported turn must not be awaiting-review");
+    assert.match(row.autoBlocked, /auto mode refused 1 action/);
+    assert.match(row.now, /reported · auto mode refused 1 action/);
+
+    const badAccept = await f.command(["accept", run.id, "live-blocked", "--note", "should be rejected"], { code: 1 });
+    assert.match(badAccept.stderr, /blocked on its reported turn/);
+    const saved = readJson(f.taskFile(run, "live-blocked"));
+    assert.equal(saved.acceptedAt, undefined);
+  } finally {
+    f.release(task);
+    await f.finished(run, "live-blocked");
+  }
+});
+
+test("Finding 5: stats attributes mixed-mode retries per attempt and by applicable auto tier", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const makeDenials = (prefix, count) => Array.from({ length: count }, (_, i) => ({
+    tool: "Bash",
+    toolUseId: `${prefix}-${i}`,
+    input: `cmd-${i}`,
+  }));
+  const doneMsg = 'Done.\n\n```orch-result\n{"outcome":"done","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+
+  // Case A: default attempt 1 (light, 2 denials, failed) -> --auto attempt 2 (standard, 1 denial, accepted).
+  // Must appear under tier `standard` with only attempt 2's 1 refusal (not 3).
+  await f.start(run, "def-then-auto", {
+    agent: "claude",
+    flags: ["--tier", "light"],
+    config: { status: "failed", permissionDenials: makeDenials("da1", 2) },
+  });
+  await f.finished(run, "def-then-auto");
+  await f.start(run, "def-then-auto", {
+    agent: "claude",
+    flags: ["--tier", "standard", "--auto"],
+    config: { permissionDenials: makeDenials("da2", 1), finalMessage: doneMsg },
+  });
+  await f.finished(run, "def-then-auto");
+  await f.command(["accept", run.id, "def-then-auto", "--note", "accepted under auto"]);
+
+  // Case B: --auto attempt 1 (light, 2 denials, failed) -> --no-auto attempt 2 (standard, 3 denials, accepted).
+  // Must appear under tier `light` with only attempt 1's 2 refusals (not 5), and accepted=0 (non-auto attempt won).
+  await f.start(run, "auto-then-def", {
+    agent: "claude",
+    flags: ["--tier", "light", "--auto"],
+    config: { status: "failed", permissionDenials: makeDenials("ad1", 2) },
+  });
+  await f.finished(run, "auto-then-def");
+  await f.start(run, "auto-then-def", {
+    agent: "claude",
+    flags: ["--tier", "standard", "--no-auto"],
+    config: { permissionDenials: makeDenials("ad2", 3), finalMessage: doneMsg },
+  });
+  await f.finished(run, "auto-then-def");
+  await f.command(["accept", run.id, "auto-then-def", "--note", "accepted under default"]);
+
+  const stats = await f.json(["stats"]);
+  const stdRow = stats.byAuto.find((r) => r.tier === "standard");
+  const lightRow = stats.byAuto.find((r) => r.tier === "light");
+  assert.ok(stdRow, "default->auto task must appear in byAuto under its auto attempt tier (standard)");
+  assert.equal(stdRow.tasks, 1);
+  assert.equal(stdRow.refusals, 1);
+  assert.equal(stdRow.refusalsPerTask, 1);
+  assert.equal(stdRow.accepted, 1);
+  assert.equal(stdRow.firstAttemptAccepted, 1);
+  assert.equal(stdRow.failed, 0);
+
+  assert.ok(lightRow, "auto->default task must appear in byAuto under its auto attempt tier (light)");
+  assert.equal(lightRow.tasks, 1);
+  assert.equal(lightRow.refusals, 2);
+  assert.equal(lightRow.refusalsPerTask, 2);
+  assert.equal(lightRow.accepted, 0);
+  assert.equal(lightRow.firstAttemptAccepted, 0);
+  assert.equal(lightRow.failed, 1);
 });

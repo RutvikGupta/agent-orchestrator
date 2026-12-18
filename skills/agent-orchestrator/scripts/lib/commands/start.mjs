@@ -457,13 +457,12 @@ function prepareStart(args, extra = {}) {
   // A write task publishes (commits, pushes, writes to GitHub) unless the user said to review its
   // work first: --no-publish, which carries over to follow-up attempts.
   const noPublish = Boolean(args["no-publish"] || (prev.attempt && prev.noPublish));
-  const hasSkipPerms = passthrough.some((a) => a === "--dangerously-skip-permissions");
   const envAuto = process.env.AGENT_ORCH_CLAUDE_AUTO === "1";
   let auto;
   if (args["no-auto"]) auto = false;
   else if (args.auto) auto = true;
   else if (sameAgent && prev.auto !== undefined) auto = Boolean(prev.auto && !readOnly);
-  else auto = Boolean(envAuto && key === "claude" && !readOnly && !noEdit && !hasSkipPerms);
+  else auto = Boolean(envAuto && key === "claude" && !readOnly && !noEdit);
   const unsupported = unsupportedMode({ key, offline, confine, auto, readOnly, relay, passthrough });
   if (unsupported) refuse(unsupported, 2);
   if (noEdit) {
@@ -640,6 +639,9 @@ function prepareStart(args, extra = {}) {
       ? { ...(priorAttemptScores || {}), ...(scores ? { [attempt]: scores } : {}) }
       : null;
     const effectiveAuto = keep ? Boolean(prev.auto) : auto;
+    const priorAttemptAuto = prev.attemptAuto || (prev.attempt
+      ? Object.fromEntries(Array.from({ length: prev.attempt }, (_, i) => [i + 1, Boolean(prev.auto)]))
+      : null);
     const priorDenials = prev.attempt ? syncDenialFields(run, prev, previousRow) : {};
     const task = {
       ...prev,
@@ -656,7 +658,7 @@ function prepareStart(args, extra = {}) {
       effort: launchEffort,
       ...(persistent ? { persistent: true } : prev.persistent ? { persistent: false } : {}),
       ...(effectiveAuto ? { auto: true } : args["no-auto"] || prev.auto !== undefined ? { auto: false } : {}),
-      ...(effectiveAuto || prev.attemptAuto ? { attemptAuto: { ...(prev.attemptAuto || {}), [attempt]: effectiveAuto } } : {}),
+      ...(effectiveAuto || prev.attemptAuto ? { attemptAuto: { ...(priorAttemptAuto || {}), [attempt]: effectiveAuto } } : {}),
       why,
       attemptAgents: { ...(prev.attemptAgents || {}), [attempt]: key },
       attemptTiers: { ...Object.fromEntries(previousAttempts.map((a) => [a.n, a.tier])), [attempt]: tier },

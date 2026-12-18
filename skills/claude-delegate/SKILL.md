@@ -175,7 +175,7 @@ acceptance.
 `sandbox.autoAllowBashIfSandboxed: false` when sandboxed). It does not pre-approve bare `Bash` and
 does not pass `$HOME` in `--add-dir` (only `$TMPDIR`, plus `outDir` under `--no-edit`), while keeping
 all existing `permissions.deny` rules. Optional `--auto-allow <rule>` flags pass narrow per-run
-`autoMode.allow` entries alongside `"$defaults"` so built-in and user `autoMode` rules stay intact.
+`autoMode.allow` entries (including `"$defaults"` only when the user's effective `autoMode.allow` retains defaults) so built-in and user `autoMode` rules stay intact.
 Cannot be combined with `--read-only` or `--dangerously-skip-permissions`. Any permission denials
 emitted in the stream or final result are saved in `result.json` as `permissionDenials` (and
 `terminal_reason: "blocking_limit"` fails the run).

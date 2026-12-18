@@ -515,6 +515,9 @@ export function cmdAccept(args) {
   if (row.reported && row.decisions?.length) {
     die(`task ${id} handed back a decision on its reported turn: answer it before accepting`);
   }
+  if (row.reported && row.autoBlocked) {
+    die(`task ${id} is blocked on its reported turn (${row.autoBlocked}); only a completed task can be accepted`);
+  }
   const checks = row.report?.checks || [];
   const passing = checks.filter((check) => check?.result === "pass");
   const warnings = checks.map(evidenceWarning).filter(Boolean);

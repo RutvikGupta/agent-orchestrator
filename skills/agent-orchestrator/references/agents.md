@@ -136,7 +136,7 @@ Opt-in trial for delegated Claude write (and `--no-edit` / `--coordinator`) task
 | Shell pre-approval | Bare `Bash` in `--allowedTools` | Not pre-approved; `autoMode.classifyAllShell: true` and `permissions.denyInsteadOfPrompting: true` |
 | Working directories (`--add-dir`) | `$HOME` and `$TMPDIR` | `$TMPDIR` only (plus `outDir` under `--no-edit`); no `$HOME` |
 | Sandbox auto-allow | Enabled under `--sandbox` | `sandbox.autoAllowBashIfSandboxed: false` under `--sandbox` |
-| Deny rules & orchestrator CLI | Existing `permissions.deny` rules | Same `permissions.deny` rules; per-run `autoMode.allow` adds `["$defaults", ...]` for `orch.mjs` subcommands only (preserves user `autoMode` lists) |
+| Deny rules & orchestrator CLI | Existing `permissions.deny` rules | Same `permissions.deny` rules; per-run `autoMode.allow` adds `orch.mjs` subcommands only (including `"$defaults"` only when effective user settings keep them) |
 | Refusal reporting | None | Recorded from `permission_denied` / `permission_denials`; shown in `result`, marked in `status`, tallied per tier in `stats` |
 
 A task stopped dead by auto mode (refused with `outcome: "blocked"` or `terminal_reason: "blocking_limit"`) ends as `failed` with the refusal as its reason rather than hanging or passing.

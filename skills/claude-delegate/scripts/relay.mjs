@@ -621,9 +621,53 @@ function mcpGuard(allowed) {
   return { PreToolUse: [{ matcher: "^mcp__", hooks: [{ type: "command", command }] }] };
 }
 
+function managedSettingsPaths() {
+  const base = process.platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode"
+    : process.platform === "win32"
+      ? join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode")
+      : "/etc/claude-code";
+  const paths = [join(base, "managed-settings.json")];
+  const dropIn = join(base, "managed-settings.d");
+  try {
+    for (const name of readdirSync(dropIn).filter((n) => n.endsWith(".json")).sort()) {
+      paths.push(join(dropIn, name));
+    }
+  } catch {
+    // Managed drop-in directory is optional.
+  }
+  return paths;
+}
+
+// Read-only check of whether the user's (and managed) effective autoMode.allow still keeps
+// Claude's built-in "$defaults". Claude ignores autoMode in project .claude/settings*.json,
+// and drops built-in defaults as soon as any merged settings layer sets autoMode.allow without
+// "$defaults", so we include "$defaults" only when the effective config retains them.
+function autoModeRetainsDefaults() {
+  const userDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const files = [join(userDir, "settings.json"), ...managedSettingsPaths()];
+  let sawAllow = false;
+  for (const file of files) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    const allow = parsed?.autoMode?.allow;
+    if (!Array.isArray(allow)) continue;
+    sawAllow = true;
+    if (allow.includes("$defaults")) return true;
+  }
+  return !sawAllow;
+}
+
 function profileSettings(opts, mcp) {
   const shell = shellTool();
   const shellSandboxEnabled = !opts.readOnly && process.platform !== "win32" && !opts.noSandbox;
+  const autoAllow = opts.auto && opts.autoAllow.length
+    ? (autoModeRetainsDefaults() ? ["$defaults", ...opts.autoAllow] : [...opts.autoAllow])
+    : null;
   return {
     disableClaudeAiConnectors: true,
     ...(mcp ? { hooks: mcpGuard(mcp.allowed) } : {}),
@@ -634,7 +678,7 @@ function profileSettings(opts, mcp) {
       ? {
           autoMode: {
             classifyAllShell: true,
-            ...(opts.autoAllow.length ? { allow: ["$defaults", ...opts.autoAllow] } : {}),
+            ...(autoAllow ? { allow: autoAllow } : {}),
           },
         }
       : {}),

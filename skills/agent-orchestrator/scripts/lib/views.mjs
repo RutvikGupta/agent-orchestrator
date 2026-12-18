@@ -61,7 +61,7 @@ function statusRows(tasks) {
 function refusalMarker(t) {
   const n = t.permissionDenials?.length || 0;
   if (!n) return "";
-  if (/^(?:auto mode|permissions) refused /i.test(String(t.now || ""))) return "";
+  if (/(?:auto mode|permissions) refused /i.test(String(t.now || ""))) return "";
   return `${t.auto || t.result?.permissionMode === "auto" ? "auto refused" : "refused"} ${n} · `;
 }
 

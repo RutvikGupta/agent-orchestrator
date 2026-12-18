@@ -73,7 +73,7 @@ export function isClosedPreparation(task) {
 export function phaseOf(task, state, row = null) {
   const accepted = acceptedNow(task, row);
   // Review tracks the reported work independently of the live relay and an eventual stop.
-  if (row?.reported) state = row.decisions?.length ? "needs-decision" : "completed";
+  if (row?.reported) state = row.decisions?.length ? "needs-decision" : row.autoBlocked ? "failed" : "completed";
   if (state === "stopped" && accepted && task.acceptedTurn != null) state = "completed";
   if (["prepared", "running", "needs-decision", "closed", "stopped"].includes(state)) return state;
   if (state !== "completed" || rejectedNow(task)) return "failed";

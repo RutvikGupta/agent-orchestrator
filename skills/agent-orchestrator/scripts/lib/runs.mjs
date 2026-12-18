@@ -819,7 +819,12 @@ function attemptResult(dir) {
   const report = reportOutcome(result?.finalMessage);
   const decisions = result?.status === "completed" && Boolean(decisionsIn(result.finalMessage) || report.decisions);
   const autoBlocked = result?.status === "completed" && !decisions
-    ? autoBlockedReason({ auto: Boolean(result.auto || result.permissionMode === "auto") }, result, report.present ? { outcome: report.outcome } : null, result.permissionDenials)
+    ? autoBlockedReason(
+        { auto: Boolean(result.auto || result.permissionMode === "auto") },
+        result,
+        report.present ? (report.outcome ? { outcome: report.outcome } : { invalid: true }) : null,
+        result.permissionDenials,
+      )
     : null;
   const value = result && {
     status: result.status || "unknown",
@@ -1101,15 +1106,23 @@ export function describe(run, task, status = taskStatus(task)) {
   if (reportedTurn) decisions = decisionsIn(reportedTurn.message);
   const permissionDenials = mergeDenials(current.permissionDenials, result?.permissionDenials);
   const reportHasDecisions = Boolean(report && !report.invalid && report.decisions?.length);
-  const autoBlocked = !running && !interrupting && !parked && !decisions && !reportHasDecisions && state === "completed"
-    ? autoBlockedReason(task, result, report, permissionDenials)
+  const canAutoBlock = !interrupting && !parked && !decisions && !reportHasDecisions
+    && (reportedTurn ? true : !running && state === "completed");
+  const autoBlocked = canAutoBlock
+    ? autoBlockedReason(
+        task,
+        reportedTurn ? { terminalReason: liveTurn?.terminalReason } : result,
+        report,
+        permissionDenials,
+        reportedTurn?.message,
+      )
     : null;
-  if (autoBlocked) state = "failed";
+  if (autoBlocked && !reportedTurn) state = "failed";
   const remoteActivity = command && remote ? remoteNow(remote) : null;
   const shownElapsedMs = command && typeof remote?.elapsedMs === "number" ? remote.elapsedMs : elapsedMs;
   let now;
   const activity = command ? remoteActivity || progress?.line || `$ ${shortText(commandText(task.command), 200)}` : current.activity || "starting";
-  if (reportedTurn) now = `reported · ${idleText(idle)}`;
+  if (reportedTurn) now = autoBlocked ? `reported · ${autoBlocked}` : `reported · ${idleText(idle)}`;
   else if (running) now = `${task.persistent ? "persistent · " : ""}${quietMs > QUIET_AFTER_MS ? `quiet ${formatElapsed(quietMs)} · ` : ""}${idle ? idleText(idle) : activity}`;
   else if (interrupting) now = "interrupted to deliver a message: resuming its session";
   else if (decisions) now = firstLine(`asks: ${decisions.join(" · ")}`);
