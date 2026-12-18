@@ -146,18 +146,29 @@ After a permission denial, a successful relay exit counts as `completed` only if
 
 Delegated tasks deny commands that cannot be undone by default, and repositories can opt in to denying `.env*` and similar secret files:
 
-- **Denied by default on every delegated task (Claude & Gemini per-run rules; Codex & Claude via shared `PreToolUse` hook `integrations/claude/hooks/block-destructive.sh` -> `scripts/hooks/orch-deny.mjs`, linked by `install.sh` to `~/.claude/hooks/block-destructive.sh`):**
+- **Denied by default on delegated tasks**
   - **Uncommitted-work destruction:** `git reset --hard`, whole-tree `git checkout -- .` / `git checkout .` / `git checkout -f`, whole-tree working-tree `git restore .` (`git restore --staged` and single-file restores stay allowed), `git clean -f` (`git clean -n` / `--dry-run` stay allowed), `git stash drop` and `git stash clear`, and force pushes (`--force`, `-f`, `--force-with-lease`, `+refspec`).
   - **Package and image publishes:** `npm`/`pnpm`/`yarn` (`yarn npm`)/`bun`/`cargo`/`uv`/`poetry`/`flit`/`hatch` `publish`, `twine upload` (`python -m twine upload`), `gem push`, `dotnet nuget push`, `docker`/`podman`/`helm` `push` (plus `gh release`, already denied).
   - **Pull request merges:** `gh pr merge` and merge API calls through `gh api` (`/pulls/<n>/merge`, `/merges`, GraphQL `mergePullRequest` and `enablePullRequestAutoMerge`).
 - **Opting into PR merge (`--allow-merge`):** pass `start --allow-merge` or set `"allowMerge": true` on a write task in `plan.json` (`plan` validates, `dispatch` passes it). It lifts **only** non-admin PR merges (`gh pr merge` and `gh api` merge) for that task and never passes to child tasks. `gh pr merge --admin`, force pushes, uncommitted-work commands, and package publishes stay denied. Refused (exit 2) with `--read-only`, `--no-edit`, `--no-publish`, `--sandbox`, `--offline`, or `--agent command`. Recorded on the task and shown in `status` (`write+allow-merge`) and `result` (`merge: allowed`).
 - **Opting into secret-file denies (`denyEnv`, off by default):** turn on per repository by adding `"denyEnv": true` to the repository's recipe (`~/.agents/orch-recipes/<repo>.json`, `references/worktrees.md`) or to `plan.json` (top-level `"denyEnv": true` for all tasks in the run, or per-task `"denyEnv": true`). Denies reading/editing `.env*` (`.env`, `.env.local`, `.env.production`, `.envrc`, etc.) and similar secret files (`.npmrc`, `.pypirc`, `.netrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_ed25519`, `.secrets`, `.secrets.*`, `secrets.{json,yml,yaml}`, `credentials.json`). If `.worktreeinclude` copies `.env`, switch tests to a non-secret fake env fixture before enabling `denyEnv`.
-- **Refusal messages:** when `block-destructive.sh` (`orch-deny.mjs`) blocks a command, it tells the agent why and names `--allow-merge`, `"denyEnv": true`, or the manager. Without the hook registered, Claude and Gemini per-run `permissions.deny` rules still block commands, with the host CLI's generic permission-denied message.
-- **What cannot be enforced on which agent:**
-  - **Codex:** has no per-run CLI deny rules for shell commands or file globs; both irreversible-command denies and `denyEnv` shell-read checks require merging `integrations/codex/hooks.example.json` into `~/.codex/hooks.json` (`--clean-env` preserves orchestrator identity and policy variables so the hook stays active). Without that hook, Codex enforces neither. Even with the hook, child processes (test suites, scripts), variable expansion (`f=.env; cat $f`), or non-Bash tools are not intercepted, and `workspace-write` still reads files in the workspace.
-  - **Claude:** per-run rules enforce D2 shell denies and D3 `Read`/`Edit`/`Write` denies even without hooks; registering `block-destructive.sh` (`integrations/claude/settings.example.json`) adds clear refusal reasons and shell-chain/quoting/wrapper checks. Without `--sandbox`, child processes (such as test runners or helper scripts) can still read `.env*` from disk. Under `--sandbox`, Claude's OS sandbox enforces `Read` deny rules at the OS level too.
-  - **Gemini (`agy`):** per-run rules enforce D2 shell denies and D3 `read_file`/`write_file` denies (repo-root `.env*` + literal secret names + existing matching files found in subdirectories at task start). Newly created nested secret files (`*.pem`, `*.key`, nested `.env*`) created mid-run are not covered by Antigravity's literal file rules, and `read_file` rules do not restrict shell commands unless `orch-deny.mjs` is also wired as an Antigravity `PreToolUse` hook.
-  - **Known static-matching gaps (all agents):** per-run glob rules on Claude and Gemini stay intentionally narrow so safe commands such as `git restore --staged .` and `git clean -n -fd` remain allowed; uncommon option spellings or orderings (such as `--flag=value` before a subcommand like `npm --workspace=pkg publish`, `cargo +nightly publish`, `git restore --source=HEAD .`, or `git clean -e <pat> -f`) are covered by the argument-aware `PreToolUse` hook rather than static globs. Neither static rules nor `PreToolUse` parsing can inspect runtime execution — git aliases, shell variable expansion, scripts written to disk and executed, or `gh api graphql -F query=@file.graphql` can bypass static checks.
+- **How the checks run**
+  - **Codex** needs the shared Bash hook in `integrations/codex/hooks.example.json` registered in
+    `~/.codex/hooks.json`. Without it, neither command denies nor `denyEnv` apply. `--clean-env`
+    preserves the task identity and policy flags.
+  - **Claude** uses per-run shell and file rules. The relay also adds the shared `orch-deny.mjs`
+    hook to the delegated Bash profile. Claude's `*` can match spaces, so the hook handles commands
+    with variable arguments such as `npm --workspace pkg publish` and `git -C repo checkout -f main`.
+  - **Gemini** matches command prefixes one word at a time. Its file rules cover repository-root
+    secret names and matching files found during the startup scan. They do not cover new nested
+    files or shell reads. Register `scripts/hooks/orch-deny.mjs` as an Antigravity `PreToolUse`
+    hook for shell parsing.
+- **Known gaps** — Static rules cover common spellings. Multiple global options, attached global
+  values such as `npm --workspace=pkg publish`, unusual flag orders and API field layouts can
+  require the hook. A matching prefix can still block a later override such as `git clean -f -n`.
+  The hook checks literal arguments and known options. It cannot resolve aliases, variable expansion,
+  commands inside other programs or GraphQL loaded from a file. File-tool rules alone do not prevent
+  an unsandboxed child process from reading secrets.
 
 ## Stopping a task
 

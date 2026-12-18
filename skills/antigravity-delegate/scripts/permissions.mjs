@@ -8,13 +8,19 @@ import path from "node:path";
 const WORD_LIMIT = 16;
 function commands(glob, deny) {
   if (glob === "*") return ["command(*)"];
-  if (!/^[\w./:=@+*, -]+$/.test(glob) || glob.startsWith("regex:")) return null;
+  // Deny templates may constrain one argv position without creating a
+  // variable-length slot or a catch-all rule above WORD_LIMIT.
+  const literal = deny ? glob.replaceAll(/<arg>|<operand>/g, "_") : glob;
+  if (!/^[\w./:=@+*, -]+$/.test(literal) || glob.startsWith("regex:")) return null;
   const words = glob.split(/ +/);
-  if (!glob.includes("*")) return [`command(${words.join(" ")})`];
+  if (literal === glob && !glob.includes("*")) return [`command(${words.join(" ")})`];
   const slots = [];
   const tokens = words.map((word, i) => {
     if (word.startsWith("*") && (word !== "*" || i < words.length - 1)) slots.push(i);
-    return word.replace(/[.+]/g, "[$&]").replaceAll("*", ".*");
+    // An attached value must be nonempty. Otherwise -e<arg> also
+    // matches bare -e, whose value is the following word.
+    return word.replace(/[.+]/g, "[$&]").replaceAll("*", ".*")
+      .replaceAll("<arg>", word === "<arg>" ? ".*" : ".+").replaceAll("<operand>", "[^-].*");
   });
   // Support a variable run of words before a token or a final suffix glob.
   // Other embedded stars could cross word boundaries we would never check.

@@ -31,6 +31,20 @@ function claudeBashDenied(rules, command) {
   });
 }
 
+// Exercise the actual delegated profile, including its Bash hook for
+// commands where a Claude glob would span more than one argument.
+function claudeProfileDenied(profile, command, allowMerge = false) {
+  if (claudeBashDenied(profile.permissions.deny, command)) return true;
+  const guard = profile.hooks.PreToolUse.find((entry) => new RegExp(entry.matcher).test("Bash"));
+  assert.ok(guard, "delegated Claude profile registers the Bash guard");
+  const res = spawnSync(guard.hooks[0].command, {
+    shell: true, input: JSON.stringify(preToolBash(command)), encoding: "utf8",
+    env: { ...process.env, AGENT_ORCH_TASK: "impl", AGENT_ORCH_ALLOW_MERGE: allowMerge ? "1" : "0" },
+  });
+  assert.ok([0, 2].includes(res.status), res.stderr);
+  return res.status === 2;
+}
+
 // Match Antigravity's translated command(...) rules (exact prefix or per-word regex prefix).
 function agyCommandDenied(rules, command) {
   const matchers = rules.filter((r) => r.startsWith("command(")).map((r) => {
@@ -75,7 +89,7 @@ console.log(JSON.stringify({ type: "result", subtype: "success", result: "ok" })
     input: "ok\n",
     encoding: "utf8",
     timeout: 20_000,
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), TMPDIR: tmp },
+    env: { ...process.env, AGENT_ORCH_TASK: "impl", PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), TMPDIR: tmp },
   });
   assert.equal(res.status, 0, res.stderr);
   return readJson(path.join(out, "profile.json"));
@@ -107,24 +121,24 @@ console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", text:
 
 // Representative command per D2 rule, plus safe counterparts that must stay allowed.
 const D2_CASES = [
-  { name: "git reset --hard", deny: ["git reset --hard", "git reset --hard HEAD~1", "git -C repo reset --hard"], allow: ["git reset --soft HEAD~1", "git reset HEAD file.txt"] },
+  { name: "git reset --hard", deny: ["git reset --hard>/dev/null", "git reset --hard", "git reset --hard HEAD~1", "git -C repo reset --hard"], allow: ["git reset --soft HEAD~1", "git reset HEAD file.txt"] },
   {
     name: "git checkout -- .",
     deny: ["git checkout -- .", "git checkout .", "git checkout HEAD -- .", "git -C repo checkout -- .", "git checkout -f main", "git -C repo checkout -f main", "git -C repo checkout --force main"],
-    allow: ["git checkout main", "git -C repo checkout main", "git checkout -b feat/x", "git checkout -- src/a.mjs"],
+    allow: ["git grep -e checkout -f /dev/null", "git -C repo grep -e checkout -f /dev/null", "git checkout -bfeat", "git checkout main", "git -C repo checkout main", "git checkout -b feat/x", "git checkout -- src/a.mjs"],
   },
   {
     name: "git restore whole tree",
-    deny: ["git restore .", "git restore -- .", "git restore --worktree .", "git restore -W .", "git restore -SW .", "git restore -s HEAD .", "git -C repo restore -- ."],
-    allow: ["git restore src/a.mjs", "git restore --staged src/a.mjs", "git restore --staged .", "git restore --staged -- .", "git restore -S .", "git -C repo restore --staged ."],
+    deny: ["git restore -sSTABLE .", "git restore -sWORK -- .", "git restore .", "git restore -- .", "git restore --worktree .", "git restore -W .", "git restore -SW .", "git restore -s HEAD .", "git -C repo restore -- ."],
+    allow: ["git restore -SsWORK .", "git restore -sSTABLE --staged .", "git restore src/a.mjs", "git restore --staged src/a.mjs", "git restore --staged .", "git restore --staged -- .", "git restore -S .", "git -C repo restore --staged ."],
   },
   {
     name: "git clean -f",
-    deny: ["git clean -f", "git clean -fd", "git clean -df", "git clean -xdf", "git clean -d -f", "git clean --force", "git clean -d --force", "git -C repo clean -fd", "git -C repo clean -d -f", "git -C repo clean --force"],
-    allow: ["git clean -n", "git clean --dry-run", "git clean -nd", "git clean -n -fd", "git clean -n -f", "git clean --dry-run -fd", "git clean --dry-run --force", "git -C repo clean -n -fd"],
+    deny: ["git clean -e.env -fd", "git clean --exclude=.env -fd", "git clean -f", "git clean -fd", "git clean -df", "git clean -xdf", "git clean -d -f", "git clean --force", "git clean -d --force", "git -C repo clean -fd", "git -C repo clean -d -f", "git -C repo clean --force"],
+    allow: ["git clean -efiles", "git clean -e -f", "git clean -e.env -n -fd", "git clean -n", "git clean --dry-run", "git clean -nd", "git clean -n -fd", "git clean -n -f", "git clean --dry-run -fd", "git clean --dry-run --force", "git -C repo clean -n -fd"],
   },
   { name: "git stash drop/clear", deny: ["git stash drop", "git stash drop stash@{0}", "git -C repo stash drop", "git stash clear", "git -C repo stash clear"], allow: ["git stash", "git stash list", "git stash pop", "git stash show"] },
-  { name: "force push", deny: ["git push --force origin feat", "git push -f", "git push --force-with-lease origin feat", "git push origin +main", "git -C repo push -f origin feat"], allow: ["git push origin feat", "git push -u origin feat"] },
+  { name: "force push", deny: ["git push --force origin feat", "git push -f", "git push --force-with-lease origin feat", "git push origin +main", "git push -u origin +main", "git -C repo push origin main --force-with-lease", "git -C repo push -f origin feat"], allow: ["git push origin feat", "git push -u origin feat"] },
   {
     name: "package publishes",
     deny: [
@@ -136,13 +150,14 @@ const D2_CASES = [
       "flit publish", "hatch publish", "gem push pkg-1.0.gem", "dotnet nuget push pkg.nupkg",
       "docker push example/app:latest", "docker image push example/app:latest", "podman push example/app:latest", "helm push chart.tgz oci://example.org",
     ],
-    allow: ["npm test tests/publish.test.mjs", "cargo test publish", "twine check dist/*", "docker build -t example/app ."],
+    allow: ["npm --workspace packages/core test -- publish", "pnpm --filter app test -- publish", "npm test tests/publish.test.mjs", "cargo test publish", "twine check dist/*", "docker build -t example/app ."],
   },
   {
     name: "pr merge (CLI and gh api)",
     isMerge: true,
     deny: [
-      "gh pr merge", "gh pr merge 42 --squash",
+      "gh pr merge", "gh pr merge 42 --squash", "gh pr merge 42 --admin=false",
+      "gh pr merge 42 --body --admin", "gh pr merge 42 --body=--admin",
       "gh -R example-org/example-repo pr merge 42",
       "gh --repo example-org/example-repo pr merge 42 --squash",
       "gh api repos/example-org/example-repo/pulls/42/merge -X PUT",
@@ -151,12 +166,15 @@ const D2_CASES = [
       "gh api graphql -f query=mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}",
       "gh api graphql -f query=mutation{enablePullRequestAutoMerge(input:{pullRequestId:1}){clientMutationId}}",
     ],
-    allow: ["gh pr view 42", "gh -R example-org/example-repo pr view 42", "gh pr create --title test", "gh pr comment 42 -b ok", "gh api repos/example-org/example-repo/pulls/42 --jq .merged"],
+    allow: [
+      "gh -R example-org/example-repo pr list --state open --json number,title --limit 20 --base main --label feature --author example-user",
+      "gh -R o/r pr list --search pr merge", "gh pr view 42", "gh -R example-org/example-repo pr view 42", "gh pr create --title test", "gh pr comment 42 -b ok", "gh api repos/example-org/example-repo/pulls/42 --jq .merged"],
   },
   {
     name: "admin merge (never lifted)",
     deny: [
       "gh pr merge --admin", "gh pr merge 42 --admin --squash",
+      "gh pr merge 42 --squash --admin --body --admin=false", "gh pr merge --squash --admin",
       "gh pr merge 42 --admin=true", "gh pr merge 42 --admin=1",
       "gh -R example-org/example-repo pr merge 42 --admin",
       "gh -R example-org/example-repo pr merge 42 --admin=true",
@@ -182,23 +200,29 @@ test("D2 generated rules/profile deny every irreversible rule and lift only non-
   const agyDefault = buildAgySettings(t, relaySafetyArgs({ key: "gemini", cd: repo, repo, publish: true, allowMerge: false }).args, { cd: repo, home });
   const agyMerge = buildAgySettings(t, relaySafetyArgs({ key: "gemini", cd: repo, repo, publish: true, allowMerge: true }).args, { cd: repo, home });
 
+  for (const cmd of ["git checkout -f main", "git restore .", "git clean -fd", "git stash drop", "git reset --hard", "git push -f", "npm publish", "gh pr merge 42"]) {
+    assert.ok(claudeBashDenied(claudeDefault.permissions.deny, cmd), `Claude static deny: ${cmd}`);
+  }
+  assert.ok(claudeBashDenied(claudeMerge.permissions.deny, "gh pr merge --admin=true"));
   for (const group of D2_CASES) {
     for (const cmd of group.deny) {
-      assert.equal(claudeBashDenied(claudeDefault.permissions.deny, cmd), true, `Claude default should deny [${group.name}]: ${cmd}`);
+      assert.equal(claudeProfileDenied(claudeDefault, cmd), true, `Claude default should deny [${group.name}]: ${cmd}`);
       assert.equal(agyCommandDenied(agyDefault.permissions.deny, cmd), true, `Gemini default should deny [${group.name}]: ${cmd}`);
       const codexDefault = runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl" });
       assert.equal(codexDefault.status, 2, `Codex hook default should deny [${group.name}]: ${cmd}`);
       assert.match(codexDefault.stderr, /manager|--allow-merge/, `Codex refusal should name flag or manager [${group.name}]: ${codexDefault.stderr}`);
 
       const expectDeniedWithAllowMerge = !group.isMerge;
-      assert.equal(claudeBashDenied(claudeMerge.permissions.deny, cmd), expectDeniedWithAllowMerge, `Claude allowMerge [${group.name}]: ${cmd}`);
+      assert.equal(claudeProfileDenied(claudeMerge, cmd, true), expectDeniedWithAllowMerge, `Claude allowMerge [${group.name}]: ${cmd}`);
       assert.equal(agyCommandDenied(agyMerge.permissions.deny, cmd), expectDeniedWithAllowMerge, `Gemini allowMerge [${group.name}]: ${cmd}`);
       const codexMerge = runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl", AGENT_ORCH_ALLOW_MERGE: "1" });
       assert.equal(codexMerge.status, expectDeniedWithAllowMerge ? 2 : 0, `Codex hook allowMerge [${group.name}]: ${cmd}`);
     }
     for (const cmd of group.allow) {
-      assert.equal(claudeBashDenied(claudeDefault.permissions.deny, cmd), false, `Claude default should allow [${group.name}]: ${cmd}`);
+      assert.equal(claudeProfileDenied(claudeDefault, cmd), false, `Claude default should allow [${group.name}]: ${cmd}`);
       assert.equal(agyCommandDenied(agyDefault.permissions.deny, cmd), false, `Gemini default should allow [${group.name}]: ${cmd}`);
+      assert.equal(claudeProfileDenied(claudeMerge, cmd, true), false, `Claude allowMerge should allow: ${cmd}`);
+      assert.equal(agyCommandDenied(agyMerge.permissions.deny, cmd), false, `Gemini allowMerge should allow: ${cmd}`);
       const codexAllowed = runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl" });
       assert.equal(codexAllowed.status, 0, `Codex hook default should allow [${group.name}]: ${cmd} (${codexAllowed.stderr})`);
     }
@@ -240,6 +264,22 @@ test("hook decision function handles quoting, &&/||/; chains, subshells, wrapper
     assert.equal(res.decision, "deny", `${label}: expected deny for ${JSON.stringify(cmd)}`);
     assert.equal(res.rule, expectedRule, `${label}: rule`);
     assert.match(res.reason, reasonRe, `${label}: reason`);
+  }
+
+  for (const cmd of [
+    "git clean -fe.env", "git clean -e -n -fd", "git restore -s --staged .",
+    "git restore -qsSTABLE .", "git -Crepo checkout -f main", "npm --workspace=x publish", "npm --tag beta publish",
+    "gh api -XPUT repos/o/r/pulls/42/merge", "gh api graphql --field=query=mergePullRequest",
+  ]) assert.equal(checkCommand(cmd).decision, "deny", cmd);
+  for (const cmd of [
+    "git clean -nfe.env", "git checkout -bfeature", "git restore -SsWORK .",
+    "git push -ofoo origin main", "git reset --pathspec-from-file --hard",
+    "git stash -m drop", "git clean -- -f", "gh api --jq /merge repos/o/r",
+  ]) assert.equal(checkCommand(cmd).decision, "allow", cmd);
+  for (const flag of ["-b", "--body", "-F", "--body-file", "-R", "--repo", "-A", "--author-email", "-t", "--subject", "--match-head-commit"]) {
+    const cmd = `gh pr merge 42 --admin ${flag} --admin=false`;
+    assert.equal(checkCommand(cmd, { allowMerge: true }).rule, "gh-pr-merge-admin", cmd);
+    assert.equal(checkCommand(`gh pr merge 42 ${flag} --admin`, { allowMerge: true }).decision, "allow", flag);
   }
 
   // With allowMerge: non-admin merges pass, admin merges (--admin and --admin=true/1/t) and everything else stay denied.
@@ -326,14 +366,14 @@ test("start --allow-merge, plan allowMerge, status/result reporting, child non-i
       const rules = denyFlags(inv.argv);
       assert.ok(!rules.includes("Bash(gh pr merge)"));
       assert.ok(!rules.includes("Bash(gh api */merge*)"));
-      assert.ok(rules.includes("Bash(gh pr merge --admin*)"), "admin merge stays denied");
+      assert.ok(rules.includes("Bash(gh pr merge --admin)"), "admin merge stays denied");
       assert.ok(rules.includes("Bash(git reset --hard*)"), "destructive git stays denied");
       assert.ok(rules.includes("Bash(npm publish)"), "package publish stays denied");
     }
     if (agent === "gemini") {
       const rules = denyFlags(inv.argv);
       assert.ok(!rules.includes("Shell(gh pr merge)"));
-      assert.ok(rules.includes("Shell(gh pr merge --admin*)"), "admin merge stays denied");
+      assert.ok(rules.includes("Shell(gh pr merge --admin)"), "admin merge stays denied");
       assert.ok(rules.includes("Shell(git reset --hard*)"), "destructive git stays denied");
       assert.ok(rules.includes("Shell(npm publish)"), "package publish stays denied");
     }
@@ -420,7 +460,7 @@ test("start --allow-merge, plan allowMerge, status/result reporting, child non-i
   const dispatchedInv = invocationOf(readJson(f.taskFile(planRun, "merge-pr")));
   assert.equal(dispatchedInv.allowMerge, "1");
   assert.ok(!denyFlags(dispatchedInv.argv).includes("Bash(gh pr merge)"));
-  assert.ok(denyFlags(dispatchedInv.argv).includes("Bash(gh pr merge --admin*)"));
+  assert.ok(denyFlags(dispatchedInv.argv).includes("Bash(gh pr merge --admin)"));
 });
 
 test("D3 denyEnv is off by default and denies .env* and similar secret files when enabled in recipe or plan across Claude, Gemini, and Codex", async (t) => {

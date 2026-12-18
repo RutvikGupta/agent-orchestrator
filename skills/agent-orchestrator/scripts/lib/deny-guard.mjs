@@ -450,54 +450,82 @@ function isWholeTreePathspec(token) {
     || /^\.\/(?:\.\/)*\.?$/.test(token);
 }
 
-function checkGit(args) {
-  // Skip global git flags before the subcommand.
-  let i = 0;
-  while (i < args.length) {
-    const a = args[i];
-    if (a === "--") { i += 1; break; }
-    if (GIT_GLOBAL_VALUE_FLAGS.has(a)) { i += 2; continue; }
-    if (a.startsWith("-")) { i += 1; continue; }
-    break;
-  }
-  const sub = args[i];
-  const rest = args.slice(i + 1);
-  if (!sub) return null;
-
-  if (sub === "reset") {
-    for (const a of rest) {
-      if (a === "--") break;
-      if (a === "--hard") {
-        return deny(
-          "git-reset-hard",
-          "git-uncommitted",
-          "Blocked: `git reset --hard` destroys uncommitted work and is denied for delegated tasks. Keep uncommitted changes, revert a single file instead, or ask your manager.",
-        );
+// Consume values while walking argv. A short option that takes a value ends its
+// cluster, even when the value looks like more flags. Only an unconsumed --
+// ends option parsing. Global options stop at the first subcommand.
+function parseOptions(args, valueFlags, stopAtOperand = false) {
+  const options = [];
+  let operands = [];
+  let afterDash;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === "--") {
+      afterDash = args.slice(i + 1);
+      operands = operands.concat(afterDash);
+      break;
+    }
+    if (!word.startsWith("-") || word === "-") {
+      if (stopAtOperand) {
+        operands = args.slice(i);
+        break;
+      }
+      operands.push(word);
+    } else if (word.startsWith("--")) {
+      const eq = word.indexOf("=");
+      if (eq >= 0) options.push([word.slice(0, eq), word.slice(eq + 1)]);
+      else options.push([word, valueFlags.has(word) ? args[++i] : undefined]);
+    } else {
+      for (let j = 1; j < word.length; j++) {
+        const flag = "-" + word[j];
+        if (valueFlags.has(flag)) {
+          options.push([flag, word.slice(j + 1) || args[++i]]);
+          break;
+        }
+        options.push([flag]);
       }
     }
-    return null;
+  }
+  const has = (...names) => options.some(([name]) => names.includes(name));
+  return { options, has, operands, afterDash };
+}
+
+function firstSubcommand(args, valueFlags = new Set()) {
+  const [sub, ...rest] = parseOptions(args, valueFlags, true).operands;
+  return { sub, rest };
+}
+
+const DIFF_VALUES = ["--pathspec-from-file", "-U", "--unified", "--inter-hunk-context"];
+const GIT_VALUES = new Map([
+  ["reset", new Set(DIFF_VALUES)],
+  ["checkout", new Set([...DIFF_VALUES, "-b", "-B", "--orphan", "--conflict"])],
+  ["restore", new Set([...DIFF_VALUES, "-s", "--source", "--conflict"])],
+  ["clean", new Set(["-e", "--exclude"])],
+  ["stash", new Set(["-m", "--message", "--pathspec-from-file"])],
+  ["push", new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"])],
+]);
+
+function checkGit(args) {
+  const { sub, rest } = firstSubcommand(args, GIT_GLOBAL_VALUE_FLAGS);
+  if (!GIT_VALUES.has(sub)) return null;
+  const { has, operands, afterDash } = parseOptions(rest, GIT_VALUES.get(sub));
+  const pathspecs = afterDash ?? operands;
+
+  if (sub === "reset" && has("--hard")) {
+    return deny(
+      "git-reset-hard",
+      "git-uncommitted",
+      "Blocked: `git reset --hard` destroys uncommitted work and is denied for delegated tasks. Keep uncommitted changes, revert a single file instead, or ask your manager.",
+    );
   }
 
   if (sub === "checkout") {
-    const VALUE_FLAGS = new Set(["-b", "-B", "--orphan", "--conflict", "--pathspec-from-file", "-U", "--unified", "--inter-hunk-context"]);
-    const dashDash = rest.indexOf("--");
-    const before = dashDash >= 0 ? rest.slice(0, dashDash) : rest;
-    const after = dashDash >= 0 ? rest.slice(dashDash + 1) : [];
-    const positional = [];
-    for (let j = 0; j < before.length; j += 1) {
-      const a = before[j];
-      if (VALUE_FLAGS.has(a)) { j += 1; continue; }
-      if (a === "--force" || (a.startsWith("-") && !a.startsWith("--") && /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a))) {
-        return deny(
-          "git-checkout-tree",
-          "git-uncommitted",
-          "Blocked: `git checkout --force` / `-f` destroys uncommitted work and is denied for delegated tasks. Keep uncommitted changes or ask your manager.",
-        );
-      }
-      if (a.startsWith("-")) continue;
-      positional.push(a);
+    if (has("-f", "--force")) {
+      return deny(
+        "git-checkout-tree",
+        "git-uncommitted",
+        "Blocked: `git checkout --force` / `-f` destroys uncommitted work and is denied for delegated tasks. Keep uncommitted changes or ask your manager.",
+      );
     }
-    const pathspecs = dashDash >= 0 ? after : positional;
     if (pathspecs.some(isWholeTreePathspec)) {
       return deny(
         "git-checkout-tree",
@@ -505,32 +533,10 @@ function checkGit(args) {
         "Blocked: `git checkout -- .` (whole-tree checkout) destroys uncommitted work and is denied for delegated tasks. Revert only a specific file if needed, or ask your manager.",
       );
     }
-    return null;
   }
 
   if (sub === "restore") {
-    const VALUE_FLAGS = new Set(["-s", "--source", "--conflict", "--pathspec-from-file"]);
-    const dashDash = rest.indexOf("--");
-    const before = dashDash >= 0 ? rest.slice(0, dashDash) : rest;
-    const after = dashDash >= 0 ? rest.slice(dashDash + 1) : [];
-    let hasStaged = false;
-    let hasWorktree = false;
-    const positional = [];
-    for (let j = 0; j < before.length; j += 1) {
-      const a = before[j];
-      if (VALUE_FLAGS.has(a)) { j += 1; continue; }
-      if (a === "--staged") { hasStaged = true; continue; }
-      if (a === "--worktree") { hasWorktree = true; continue; }
-      if (a.startsWith("-") && !a.startsWith("--")) {
-        if (a.includes("S")) hasStaged = true;
-        if (a.includes("W")) hasWorktree = true;
-        continue;
-      }
-      if (a.startsWith("--")) continue;
-      positional.push(a);
-    }
-    const touchesWorktree = !hasStaged || hasWorktree;
-    const pathspecs = dashDash >= 0 ? after : positional;
+    const touchesWorktree = !has("-S", "--staged") || has("-W", "--worktree");
     if (touchesWorktree && pathspecs.some(isWholeTreePathspec)) {
       return deny(
         "git-restore-tree",
@@ -538,35 +544,18 @@ function checkGit(args) {
         "Blocked: `git restore` of the whole working tree destroys uncommitted work and is denied for delegated tasks. Restore a specific file or use `--staged` to unstage, or ask your manager.",
       );
     }
-    return null;
   }
 
-  if (sub === "clean") {
-    let hasForce = false;
-    let hasDryRun = false;
-    for (let j = 0; j < rest.length; j += 1) {
-      const a = rest[j];
-      if (a === "--") break;
-      if (a === "-e" || a === "--exclude") { j += 1; continue; }
-      if (a === "--force") { hasForce = true; continue; }
-      if (a === "--dry-run") { hasDryRun = true; continue; }
-      if (a.startsWith("-") && !a.startsWith("--")) {
-        if (a.includes("f")) hasForce = true;
-        if (a.includes("n")) hasDryRun = true;
-      }
-    }
-    if (hasForce && !hasDryRun) {
-      return deny(
-        "git-clean-force",
-        "git-uncommitted",
-        "Blocked: `git clean -f` deletes untracked files permanently and is denied for delegated tasks. Use `git clean -n` to preview, remove one specific file you created, or ask your manager.",
-      );
-    }
-    return null;
+  if (sub === "clean" && has("-f", "--force") && !has("-n", "--dry-run")) {
+    return deny(
+      "git-clean-force",
+      "git-uncommitted",
+      "Blocked: `git clean -f` deletes untracked files permanently and is denied for delegated tasks. Use `git clean -n` to preview, remove one specific file you created, or ask your manager.",
+    );
   }
 
   if (sub === "stash") {
-    const action = rest.find((a) => !a.startsWith("-"));
+    const action = operands[0];
     if (action === "drop") {
       return deny(
         "git-stash-drop",
@@ -585,32 +574,14 @@ function checkGit(args) {
   }
 
   if (sub === "push") {
-    const VALUE_FLAGS = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"]);
-    let afterDashDash = false;
-    const positional = [];
-    for (let j = 0; j < rest.length; j += 1) {
-      const a = rest[j];
-      if (!afterDashDash && a === "--") { afterDashDash = true; continue; }
-      if (!afterDashDash) {
-        if (VALUE_FLAGS.has(a)) { j += 1; continue; }
-        if (
-          a === "--force"
-          || a === "--force-with-lease"
-          || a.startsWith("--force-with-lease=")
-          || (a.startsWith("-") && !a.startsWith("--") && /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a))
-        ) {
-          return deny(
-            "git-force-push",
-            "git-force-push",
-            "Blocked: force pushing (`git push --force` / `-f`) rewrites remote history and is denied for delegated tasks. Push without `--force` or ask your manager.",
-          );
-        }
-        if (a.startsWith("-")) continue;
-      }
-      positional.push(a);
+    if (has("-f", "--force", "--force-with-lease")) {
+      return deny(
+        "git-force-push",
+        "git-force-push",
+        "Blocked: force pushing (`git push --force` / `-f`) rewrites remote history and is denied for delegated tasks. Push without `--force` or ask your manager.",
+      );
     }
-    // Any refspec starting with `+` forces the push (e.g., `git push origin +main`).
-    if (positional.some((arg) => arg.startsWith("+"))) {
+    if (operands.some((arg) => arg.startsWith("+"))) {
       return deny(
         "git-force-push",
         "git-force-push",
@@ -626,20 +597,9 @@ function checkGit(args) {
 const PUBLISH_MSG = (cmd) =>
   `Blocked: \`${cmd}\` publishes a package or image, which cannot be undone and is denied for delegated tasks. Ask your manager to publish.`;
 
-function firstSubcommand(args, valueFlags = new Set()) {
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i];
-    if (a === "--") return { sub: args[i + 1] || null, rest: args.slice(i + 2) };
-    if (valueFlags.has(a)) { i += 1; continue; }
-    if (a.startsWith("-")) continue;
-    return { sub: a, rest: args.slice(i + 1) };
-  }
-  return { sub: null, rest: [] };
-}
-
 function checkPackagePublish(tool, args) {
   if (tool === "npm") {
-    const { sub } = firstSubcommand(args, new Set(["-C", "--prefix", "-w", "--workspace", "--userconfig", "--registry"]));
+    const { sub } = firstSubcommand(args, new Set(["-C", "--prefix", "-w", "--workspace", "--userconfig", "--registry", "--tag", "--access", "--otp", "--loglevel"]));
     if (sub === "publish") return deny("package-publish", "package-publish", PUBLISH_MSG("npm publish"));
   }
   if (tool === "pnpm") {
@@ -720,25 +680,26 @@ const GH_API_VALUE_FLAGS = new Set([
   "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview",
 ]);
 
+const GH_GLOBAL_VALUES = new Set(["-R", "--repo"]);
+const GH_MERGE_VALUES = new Set([
+  ...GH_GLOBAL_VALUES, "-A", "--author-email", "-b", "--body", "-F", "--body-file",
+  "-t", "--subject", "--match-head-commit",
+]);
+
 function isAdminMergeFlag(args) {
   let admin = false;
-  for (const a of args) {
-    if (a === "--") break;
-    if (a === "--admin") { admin = true; continue; }
-    if (a.startsWith("--admin=")) {
-      const val = a.slice("--admin=".length).toLowerCase();
-      admin = !["false", "f", "0"].includes(val);
-    }
+  for (const [flag, value] of parseOptions(args, GH_MERGE_VALUES).options) {
+    if (flag === "--admin") admin = !["false", "f", "0"].includes(value?.toLowerCase());
   }
   return admin;
 }
 
 function checkGh(args, { allowMerge = false } = {}) {
-  const { sub, rest } = firstSubcommand(args, new Set(["-R", "--repo"]));
+  const { sub, rest } = firstSubcommand(args, GH_GLOBAL_VALUES);
   if (!sub) return null;
 
   if (sub === "pr") {
-    const { sub: action, rest: prRest } = firstSubcommand(rest, new Set(["-R", "--repo"]));
+    const { sub: action, rest: prRest } = firstSubcommand(rest, GH_GLOBAL_VALUES);
     if (action === "merge") {
       if (isAdminMergeFlag(prRest)) {
         return deny(
@@ -759,31 +720,9 @@ function checkGh(args, { allowMerge = false } = {}) {
   }
 
   if (sub === "api" && !allowMerge) {
-    let endpoint = null;
-    const fields = [];
-    for (let i = 0; i < rest.length; i += 1) {
-      const a = rest[i];
-      if (a === "--") {
-        if (!endpoint && rest[i + 1]) endpoint = rest[i + 1];
-        break;
-      }
-      if (GH_API_VALUE_FLAGS.has(a)) {
-        const val = rest[i + 1] || "";
-        if (a === "-f" || a === "-F" || a === "--field" || a === "--raw-field") fields.push(val);
-        i += 1;
-        continue;
-      }
-      if (a.startsWith("--field=") || a.startsWith("--raw-field=")) {
-        fields.push(a.slice(a.indexOf("=") + 1));
-        continue;
-      }
-      if (/^-[fF].+/.test(a)) {
-        fields.push(a.slice(2));
-        continue;
-      }
-      if (a.startsWith("-")) continue;
-      if (!endpoint) endpoint = a;
-    }
+    const { options, operands: [endpoint] } = parseOptions(rest, GH_API_VALUE_FLAGS);
+    const fields = options.filter(([name]) => ["-f", "-F", "--field", "--raw-field"].includes(name))
+      .map(([, value]) => value);
     if (endpoint) {
       const cleanPath = endpoint.replace(/^https?:\/\/[^/]+/i, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
       if (/(?:^|\/)(?:pulls\/[^/]+\/merge|merges)$/.test(cleanPath) || /(?:^|\/)merge$/.test(cleanPath)) {

@@ -454,6 +454,20 @@ test("literal plus refspec and flags after multiple words are denied without blo
   }
 });
 
+test("deny templates consume one word without adding a long-command fallback", (t) => {
+  const f = fixture(t);
+  const repo = "Shell(gh -R <arg> pr merge)";
+  const run = f.run(["--deny", repo, "--deny", "Shell(git clean -e<arg> -fd)"]);
+  assert.equal(run.status, 0, run.stderr);
+  const denied = deniedBy(f.invocationData().settings.permissions.deny);
+  assert.equal(denied("gh -R o/r pr merge 42"), true);
+  assert.equal(denied("gh -R o/r pr list --search pr merge"), false);
+  assert.equal(denied("gh -R o/r pr list" + " word".repeat(30)), false);
+  assert.equal(denied("git clean -e.env -fd"), true);
+  assert.equal(denied("git clean -e -fd"), false);
+  assert.equal(f.run(["--allow", repo]).status, 2);
+});
+
 test("the actual orchestrator policies translate in every mode", (t) => {
   const f = fixture(t);
   fs.mkdirSync(f.env.CLAUDE_CONFIG_DIR);

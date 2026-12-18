@@ -74,70 +74,73 @@ const PUBLISH_GH_DENY = [
 // A --no-edit task also denies GitHub writes that change code (pr create, pr merge), while
 // keeping pr edit, pr comment and reads allowed unless --no-publish is also passed.
 const NO_EDIT_GH_DENY = [...PUBLISH_GH_DENY, "pr create", "pr merge"];
-const FORCE_PUSH_DENY = [
-  "git push --force*", "git push * --force*", "git push -f", "git push -f *", "git push * -f", "git push * -f *",
-  "git push *+*", "git * push --force*", "git * push * --force*", "git * push -f*", "git * push * -f*",
-  "git * push *+*",
-  "gh pr merge --admin*", "gh pr merge * --admin*",
-  "gh -R * pr merge --admin*", "gh -R * pr merge * --admin*",
-  "gh --repo * pr merge --admin*", "gh --repo * pr merge * --admin*",
+// Prefixes end at a known action. <arg> consumes one word (or part of one)
+// and <operand> a non-option word in Antigravity. Claude's * spans spaces,
+// so its profile uses the command hook for those forms instead.
+const TREE_PATHS = [".", "./", ":/"];
+const CLEAN_FORCE = ["-f", "-fd", "-df", "-ff", "-ffd", "-fdx", "-fdX", "-xf", "-Xf", "-dxf", "-xdf", "-dXf", "-Xdf", "--force"];
+const GIT_DENY = [
+  "reset --hard*", "reset -q --hard*", "reset --quiet --hard*",
+  "checkout -f", "checkout --force",
+  ...TREE_PATHS.flatMap((path) => [
+    `checkout ${path}`, `checkout -- ${path}`, `checkout <operand> -- ${path}`,
+    `restore ${path}`, `restore -- ${path}`,
+  ]),
+  ...["--worktree", "-W", "-SW", "-WS", "--staged --worktree", "--worktree --staged",
+    "-s <arg>", "-s<arg>", "--source <arg>", "--source=<arg>"].flatMap((opt) =>
+    [`restore ${opt} .`, `restore ${opt} -- .`]),
+  ...["", "-d ", "-x ", "-X ", "-q ", "-e<arg> ", "-e <arg> ", "--exclude <arg> ", "--exclude=<arg> "]
+    .flatMap((opt) => CLEAN_FORCE.map((force) => `clean ${opt}${force}`)),
+  "stash drop", "stash clear",
+  ...["", "-u ", "--set-upstream ", "--dry-run "].flatMap((opt) =>
+    ["", "<operand> ", "<operand> <operand> "].flatMap((args) =>
+      ["--force*", "-f", "+<arg>"].map((force) => `push ${opt}${args}${force}`))),
 ];
-// Git commands that destroy uncommitted or stashed work; always denied for delegated tasks.
-// Narrowed to avoid over-blocking safe commands (`git restore --staged .`, `git clean -n -fd`).
-const UNCOMMITTED_GIT_DENY = [
-  "git reset --hard*", "git reset * --hard*", "git * reset --hard*", "git * reset * --hard*",
-  "git checkout .", "git checkout . *", "git checkout * .", "git checkout * . *",
-  "git checkout ./", "git checkout ./ *", "git checkout * ./", "git checkout * ./ *",
-  "git checkout :/", "git checkout :/ *", "git checkout * :/", "git checkout * :/ *",
-  "git * checkout .", "git * checkout . *", "git * checkout * .", "git * checkout * . *",
-  "git * checkout ./", "git * checkout * ./", "git * checkout :/", "git * checkout * :/",
-  "git checkout --force*", "git checkout * --force*", "git checkout -f", "git checkout -f *", "git checkout * -f", "git checkout * -f *",
-  "git * checkout --force*", "git * checkout * --force*", "git * checkout -f", "git * checkout -f *", "git * checkout * -f", "git * checkout * -f *",
-  "git restore .", "git restore . *", "git restore ./", "git restore ./ *", "git restore :/", "git restore :/ *",
-  "git restore -- .", "git restore -- . *", "git restore -- ./", "git restore -- ./ *", "git restore -- :/", "git restore -- :/ *",
-  "git restore --worktree .", "git restore --worktree . *", "git restore --worktree -- .", "git restore --worktree -- . *",
-  "git restore -W .", "git restore -W . *", "git restore -W -- .", "git restore -W -- . *",
-  "git restore --staged --worktree .", "git restore --worktree --staged .", "git restore -SW .", "git restore -WS .",
-  "git restore -s * .", "git restore -s * . *", "git restore --source * .", "git restore --source * . *",
-  "git * restore .", "git * restore . *", "git * restore ./", "git * restore :/",
-  "git * restore -- .", "git * restore -- . *", "git * restore -- ./", "git * restore -- :/",
-  "git * restore --worktree .", "git * restore -W .",
-  "git clean -f*", "git clean --force*",
-  "git clean -df*", "git clean -xf*", "git clean -Xf*", "git clean -dxf*", "git clean -xdf*", "git clean -dXf*", "git clean -Xdf*",
-  "git clean -d -f*", "git clean -x -f*", "git clean -X -f*", "git clean -q -f*",
-  "git clean -d --force*", "git clean -x --force*", "git clean -X --force*",
-  "git * clean -f*", "git * clean --force*",
-  "git * clean -df*", "git * clean -xf*", "git * clean -Xf*", "git * clean -dxf*", "git * clean -xdf*",
-  "git * clean -d -f*", "git * clean -x -f*", "git * clean -d --force*",
-  "git stash drop", "git stash drop *", "git * stash drop", "git * stash drop *",
-  "git stash clear", "git stash clear *", "git * stash clear", "git * stash clear *",
-];
-// Package and image publish commands (including common global-option forms); always denied.
-const PACKAGE_PUBLISH_COMMANDS = [
-  "npm publish", "npm -w * publish", "npm --workspace * publish", "npm --workspaces publish", "npm --prefix * publish", "npm -C * publish", "npm --registry * publish",
-  "pnpm publish", "pnpm -r publish", "pnpm --recursive publish", "pnpm -F * publish", "pnpm --filter * publish", "pnpm -C * publish", "pnpm --dir * publish",
-  "yarn publish", "yarn --cwd * publish", "yarn npm publish", "yarn --cwd * npm publish",
-  "bun publish", "bun --cwd * publish",
-  "cargo publish", "cargo --manifest-path * publish", "cargo -C * publish",
+
+const PACKAGE_PUBLISH = [
+  "npm publish", "npm --workspaces publish", "pnpm publish", "pnpm -r publish", "pnpm --recursive publish",
+  "yarn publish", "yarn npm publish", "bun publish", "cargo publish",
   "twine upload", "python -m twine upload", "python3 -m twine upload",
-  "uv publish", "uv --directory * publish", "uv --project * publish",
-  "poetry publish", "poetry -C * publish", "poetry --directory * publish",
-  "flit publish", "hatch publish",
-  "gem push",
-  "dotnet nuget push",
-  "docker push", "docker image push", "docker manifest push", "docker --context * push", "docker -H * push",
-  "podman push", "podman image push", "podman manifest push",
-  "helm push",
+  "uv publish", "poetry publish", "flit publish", "hatch publish",
+  "gem push", "dotnet nuget push", "docker push", "docker image push", "docker manifest push",
+  "podman push", "podman image push", "podman manifest push", "helm push",
+  "npm -w <arg> publish", "npm --workspace <arg> publish", "npm --prefix <arg> publish",
+  "npm -C <arg> publish", "npm --registry <arg> publish",
+  "pnpm -F <arg> publish", "pnpm --filter <arg> publish", "pnpm -C <arg> publish", "pnpm --dir <arg> publish",
+  "yarn --cwd <arg> publish", "yarn --cwd <arg> npm publish", "bun --cwd <arg> publish",
+  "cargo --manifest-path <arg> publish", "cargo -C <arg> publish",
+  "uv --directory <arg> publish", "uv --project <arg> publish",
+  "poetry -C <arg> publish", "poetry --directory <arg> publish",
+  "docker --context <arg> push", "docker -H <arg> push",
 ];
-const PACKAGE_PUBLISH_DENY = PACKAGE_PUBLISH_COMMANDS.flatMap((c) => [c, `${c} *`]);
-// Merging a pull request (CLI or API); denied by default, lifted only by --allow-merge / allowMerge.
-// Admin merges (`gh pr merge --admin`) stay in FORCE_PUSH_DENY and are never lifted.
-const MERGE_DENY = [
-  "gh pr merge", "gh pr merge *",
-  "gh -R * pr merge", "gh -R * pr merge *",
-  "gh --repo * pr merge", "gh --repo * pr merge *",
-  "gh api */merge*", "gh api *mergePullRequest*", "gh api *AutoMerge*",
+
+const ADMIN_FLAGS = ["--admin", "--admin=true", "--admin=True", "--admin=TRUE", "--admin=1", "--admin=t", "--admin=T"];
+const ADMIN_MERGE = ["", "<operand> "].flatMap((target) =>
+  ["", "--squash ", "--merge ", "--rebase ", "--auto ", "-s ", "-m ", "-r "].flatMap((mode) =>
+    ADMIN_FLAGS.map((flag) => `pr merge ${target}${mode}${flag}`)));
+const MERGE_API = [
+  "gh api <arg>/merge", "gh api <arg>/merges", "gh api -X PUT <arg>/merge", "gh api -X POST <arg>/merges",
+  ...["-f", "-F", "--field", "--raw-field"].flatMap((flag) => [
+    `gh api graphql ${flag} <arg>mergePullRequest<arg>`,
+    `gh api graphql ${flag} <arg>enablePullRequestAutoMerge<arg>`,
+  ]),
 ];
+
+function irreversibleRules(gemini, liftMerge) {
+  const git = gemini ? ["git", "git -C <arg>", "git -c <arg>"] : ["git"];
+  const gh = gemini ? ["gh", "gh -R <arg>", "gh --repo <arg>"] : ["gh"];
+  const merges = liftMerge ? ADMIN_MERGE : ["pr merge", "pr merge --admin"];
+  const prefixes = [
+    ...git.flatMap((tool) => GIT_DENY.map((action) => `${tool} ${action}`)),
+    ...PACKAGE_PUBLISH,
+    ...gh.flatMap((tool) => merges.map((action) => `${tool} ${action}`)),
+    ...(liftMerge ? [] : MERGE_API),
+  ];
+  if (gemini) return prefixes;
+  return prefixes.filter((cmd) => !cmd.includes("<")).flatMap((cmd) =>
+    cmd.endsWith("*") ? [cmd] : [cmd, `${cmd} *`]);
+}
+
 // Repository secret file patterns for opt-in D3 ("denyEnv": true in recipe or plan).
 export const REPO_SECRET_PATTERNS = [
   ".env*", ".secrets", ".secrets.*",
@@ -282,14 +285,9 @@ function relaySafetyProfile({ key, relay, readOnly, noEdit = false, offline, san
     return { ...net, note, sandboxed: true, httpsGit: net.network === "on" };
   }
   const allowPublish = publish && !noEdit;
-  const deny = allowPublish
-    ? [...PUBLISH_GH_DENY.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`)]
-    : noEdit && publish
-      ? [...NO_EDIT_GH_DENY.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`)]
-      : [...GH_WRITE_COMMANDS.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]), ...GH_API_WRITE_RULES];
   return {
     network: "on",
-    args: ["--no-sandbox", ...(confine ? ["--confine"] : []), ...(allowPublish ? ["--allow-publish"] : []), ...deny.flatMap((r) => ["--deny", r])],
+    args: ["--no-sandbox", ...(confine ? ["--confine"] : []), ...(allowPublish ? ["--allow-publish"] : [])],
     note: null,
     sandboxed: false,
     httpsGit: false,
@@ -408,16 +406,13 @@ function geminiSecretFileRules(cd, repo = null) {
 // (without `--no-publish` or sandboxing), also `gh pr create` and `gh pr merge` while leaving
 // `gh pr edit` and `gh pr comment` allowed; without publishing otherwise, every gh write command
 // as well. Claude and gemini share this list.
-function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishing, allowMerge = false } = {}) {
+function shellDenyRules(publishing, { noEdit = false, fullNoPublish = !publishing, allowMerge = false, gemini = false } = {}) {
   const commands = publishing ? PUBLISH_GH_DENY : (noEdit && !fullNoPublish) ? NO_EDIT_GH_DENY : GH_WRITE_COMMANDS;
   const liftMerge = Boolean(allowMerge && publishing && !noEdit && !fullNoPublish);
   return [...new Set([
     ...commands.flatMap((c) => [`Bash(gh ${c})`, `Bash(gh ${c} *)`]),
     ...(!publishing && !(noEdit && !fullNoPublish) ? GH_API_WRITE_RULES : []),
-    ...FORCE_PUSH_DENY.map((r) => `Bash(${r})`),
-    ...UNCOMMITTED_GIT_DENY.map((r) => `Bash(${r})`),
-    ...PACKAGE_PUBLISH_DENY.map((r) => `Bash(${r})`),
-    ...(liftMerge ? [] : MERGE_DENY.map((r) => `Bash(${r})`)),
+    ...irreversibleRules(gemini, liftMerge).map((r) => `Bash(${r})`),
     ...GH_TOKEN_DENY,
   ])];
 }
@@ -455,7 +450,7 @@ function geminiSafety({ cd, repo = null, readOnly, noEdit = false, sandbox, publ
   const publishing = !readOnly && !noEdit && !sandbox && publish;
   const fullNoPublish = readOnly || sandbox || !publish;
   const shell = [
-    ...shellDenyRules(publishing, { noEdit, fullNoPublish, allowMerge }).map((rule) => rule.replace(/^Bash\(/, "Shell(")),
+    ...shellDenyRules(publishing, { noEdit, fullNoPublish, allowMerge, gemini: true }).map((rule) => rule.replace(/^Bash\(/, "Shell(")),
     ...(publishing ? [] : GIT_PUBLISH_DENY.map((c) => `Shell(${c})`)),
   ];
   const files = [
