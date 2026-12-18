@@ -515,9 +515,10 @@ export function cmdAccept(args) {
   if (row.reported && row.decisions?.length) {
     die(`task ${id} handed back a decision on its reported turn: answer it before accepting`);
   }
-  const planEntry = readPlan(run.dir)?.tasks.find((t) => t.id === id) || task.plan;
+  // Classify finished work using the plan recorded when the task started, so replacing plan.json
+  // later cannot retroactively exempt an implement task or block a research task.
   const nonEditing = Boolean(task.readOnly || task.noEdit);
-  const researchTask = (planEntry?.type || task.plan?.type || task.type) === "research";
+  const researchTask = (task.plan?.type || task.type) === "research";
   const writeTask = !nonEditing && task.agent !== "command" && !researchTask && !task.coordinator;
   const cwd = row.cd || run.repo;
   const checkoutGone = !fs.existsSync(cwd);
@@ -554,10 +555,12 @@ export function cmdAccept(args) {
   const rounds = reviewRoundsOf(run, id);
   const acceptVerifications = unlinkedVerifications(verificationsOf(run, id), rounds);
   const attemptRounds = rounds.filter((r) => r.attempt === attempt);
-  const isOtherAgent = (reviewer) => {
+  const isOtherAgent = (reviewer, forAttempt = attempt) => {
     if (!reviewer || reviewer === "coordinator" || reviewer === id) return false;
     const rev = loadTask(run, reviewer);
-    return Boolean(rev && POLICY_AGENTS.includes(rev.agent) && (rev.attempt > 0 || rev.pid));
+    if (!rev || !POLICY_AGENTS.includes(rev.agent) || !(rev.attempt > 0 || rev.pid)) return false;
+    if (rev.reviews && (rev.reviews.task !== id || rev.reviews.attempt !== forAttempt)) return false;
+    return true;
   };
   const latestRound = attemptRounds.at(-1);
   const cleanVerdict = latestRound?.verdict === "clean";
@@ -566,6 +569,9 @@ export function cmdAccept(args) {
   const peerCleanVerdict = cleanVerdict && attemptRounds.slice(lastNonClean + 1).some((r) => r.verdict === "clean" && isOtherAgent(r.reviewer));
   const empty = !nonEditing && task.worktree && commit && commit === git(cwd, ["rev-parse", `${task.worktree.from}^{commit}`], { allowFail: true });
   const violations = row.scopeViolations || [];
+  if (!nonEditing && !writeTask && failed && !unverifiedReason) {
+    die(`cannot accept ${id}: a passing check matched a failed run.${warnings.length ? `\n  ${warnings.join("\n  ")}` : ""}\nUse --unverified "<reason>" to accept anyway.`);
+  }
   if (writeTask && !unverifiedReason) {
     const blockers = [];
     if (failed) {
@@ -586,7 +592,7 @@ export function cmdAccept(args) {
         blockers.push(`attempt ${attempt}'s latest review verdict is "${latestRound?.verdict}", not a clean review from another agent; address it with \`${CLI} rework ${run.id} ${id}\` and \`${CLI} review ${run.id} ${id}\``);
       } else if (cleanVerdict) {
         blockers.push(`attempt ${attempt} has no clean review verdict from another agent (latest verdict is by ${latestRound?.reviewer || "coordinator"}); run \`${CLI} review ${run.id} ${id}\` (or \`${CLI} verdict ${run.id} ${id} clean --reviewer <review-task>\`)`);
-      } else if (rounds.some((r) => r.attempt !== attempt && r.verdict === "clean" && isOtherAgent(r.reviewer))) {
+      } else if (rounds.some((r) => r.attempt !== attempt && r.verdict === "clean" && isOtherAgent(r.reviewer, r.attempt))) {
         blockers.push(`no other agent's clean review for attempt ${attempt} (earlier attempt reviews do not cover attempt ${attempt}); run \`${CLI} review ${run.id} ${id}\` (or \`${CLI} verdict ${run.id} ${id} clean --reviewer <review-task>\`)`);
       } else {
         blockers.push(`no other agent's clean review for attempt ${attempt}; run \`${CLI} review ${run.id} ${id}\` (or \`${CLI} verdict ${run.id} ${id} clean --reviewer <review-task>\`)`);
