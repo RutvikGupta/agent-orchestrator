@@ -159,6 +159,7 @@ export function cmdResult(args) {
     saveTask(run, { ...task, ...denialFields });
   }
   const r = d.result;
+  const violation = r?.terminalReason?.endsWith("_violation") && r.error;
   const session = d.session;
   // A named task (`rename`) shows its name, then its id and the names it had before.
   const earlier = earlierNames(task);
@@ -183,7 +184,7 @@ export function cmdResult(args) {
     task.verifyOnStopSkipped ? `verify-on-stop: ${task.verifyOnStopSkipped}` : null,
     refusalBlock(d),
     Array.isArray(r?.touchedFiles) ? `touched (${r.touchedFiles.length}):${r.touchedFiles.map((f) => `\n  ${f}`).join("")}` : null,
-    r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; ${r.error || `the ${task.noEdit ? "no-edit" : "read-only"} run changed files`}` : null,
+    r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; ${violation || `the ${task.noEdit ? "no-edit" : "read-only"} run changed files`}` : null,
     `artifacts: ${d.outDir}`,
     task.launch?.how === "direct" && process.platform === "darwin" ? `launch: direct, not through launchd (${task.launch.reason || "no reason recorded"})` : null,
     "",

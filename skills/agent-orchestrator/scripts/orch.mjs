@@ -309,8 +309,9 @@ Usage: node orch.mjs <command> [args] [--json]
                                   start next runs on the run
   rework RUN TASK [--from REVIEW_TASK] [--note TEXT] [--tier TIER [--why TEXT]] [--allow-unvalidated]
                                   Pending validation blocks rework and start (start --force overrides).
-                                  After failed or incomplete validation, --allow-unvalidated
-                                  sends the original findings to the author.
+                                  After a read-only violation, inspect the paths reported before
+                                  using --allow-unvalidated to use complete evidence. For other
+                                  failures or incomplete evidence it sends the original findings.
                                   Resume TASK's own session with the defects of its latest review
                                   (or REVIEW_TASK's, which may be a reviewer started by hand): its
                                   defects prose (without "For the human reviewer" notes) and the

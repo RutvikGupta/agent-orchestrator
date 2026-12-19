@@ -825,11 +825,12 @@ test('catch-all CODEOWNERS entries alone do not escalate root or nested paths', 
   }
 });
 
-async function reviewedTask(t, config = {}) {
+async function reviewedTask(t, config = {}, resolveAuthor = false) {
   const f = await fixture(t);
   const run = await f.newRun();
-  await f.start(run, 'work');
+  await f.start(run, 'work', resolveAuthor ? { config: { finalMessage: 'NEEDS DECISION: Keep the old route?' } } : {});
   await f.finished(run, 'work');
+  if (resolveAuthor) await f.command(['resolve', run.id, 'work', '--note', 'keep the route']);
   write(f.repo, 'change.txt', 'change\n');
   const finalMessage = verdict('check the input', 'changes', ['one', 'two']);
   f.env.FAKE_RELAY_CONFIG = JSON.stringify(config);
@@ -900,7 +901,14 @@ test('validation can rerun from its saved brief after closure', async (t) => {
   await f.finished(run, 'work');
 });
 
-test('validation preserves complete evidence only for a tripwire-only failure', async (t) => {
+test('validation after resolving an author decision still warns about missing evidence', async (t) => {
+  const { f, run } = await reviewedTask(t, { status: 'failed' }, true);
+  for (const args of [['status', run.id], ['recover', run.id], ['result', run.id, 'work']]) {
+    assert.match((await f.command(args)).stderr, /incomplete validation/);
+  }
+});
+
+test('validation requires explicit rework to use evidence after a tripwire-only failure', async (t) => {
   for (const failure of [
     { terminalReason: 'read_only_violation', error: 'read-only violation: output.txt' },
     { error: 'read-only violation: the worktree or index changed during the Antigravity run' },
@@ -912,12 +920,44 @@ test('validation preserves complete evidence only for a tripwire-only failure', 
       assert.deepEqual(roundsOf(run, 'work'), []);
       continue;
     }
-    assert.ok((await f.command(['result', run.id, 'work'])).stdout.includes(failure.error));
-    const rework = await f.json(['rework', run.id, 'work']);
+    assert.deepEqual(roundsOf(run, 'work'), []);
+    const refused = await f.command(['rework', run.id, 'work'], { code: 1 });
+    assert.ok(refused.stderr.includes(failure.error));
+    assert.match(refused.stderr, /--allow-unvalidated/);
+    assert.equal(readJson(f.taskFile(run, 'work')).attempt, 1);
+    const allowed = await f.command(['rework', run.id, 'work', '--allow-unvalidated', '--json']);
+    assert.ok(allowed.stderr.includes(failure.error));
+    const rework = JSON.parse(allowed.stdout);
     assert.deepEqual(rework.findings, ['one']);
     assert.match(briefOf(rework.started), /empty input fails/);
     await f.finished(run, 'work');
+    assert.ok((await f.command(['result', run.id, 'work'])).stdout.includes(failure.error));
   }
+});
+
+test('late validation after a forced start records evidence against the reviewed attempt', async (t) => {
+  const { f, run, validator } = await reviewedTask(t, { ...checkedPair, hold: true });
+  try {
+    await f.start(run, 'work', { flags: ['--force'] });
+    await f.finished(run, 'work');
+  } finally {
+    f.release(validator);
+  }
+  await f.finished(run, validator.id);
+  const rounds = roundsOf(run, 'work');
+  assert.deepEqual(rounds.map((r) => r.attempt), [1]);
+  assert.equal(rounds[0].validation.confirmed[0].evidence, 'empty input fails');
+  assert.match((await f.command(['result', run.id, 'work'])).stdout, /Not confirmed: two — guard handles zero/);
+});
+
+test('result warns about changed files even when a read-only task timed out', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'probe', { agent: 'gemini', flags: ['--read-only'],
+    config: { status: 'timeout', readOnlyViolation: true, error: 'agy timed out after 10m' } });
+  await f.finished(run, 'probe');
+  const result = await f.command(['result', run.id, 'probe']);
+  assert.match(result.stdout, /WARNING: readOnlyViolation=true; the read-only run changed files/);
 });
 
 test('pending validation blocks start until forced, even after reading the author result', async (t) => {

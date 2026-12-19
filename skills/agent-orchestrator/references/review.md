@@ -117,8 +117,10 @@ before you act on them.
   `resolve RUN VALIDATOR --note "how you handled it"` to dismiss the warning without verifying findings.
 - **Shared checkouts.** A write attempt warns when a command task is running in the same worktree.
   Git snapshots cannot identify which process changed a path. Antigravity still fails a read-only
-  task on a detected change and reports the paths. If that alone failed the validator, the review
-  keeps the warning and uses its complete report with the usual evidence checks.
+  task on a detected change and reports the paths. A read-only violation blocks automatic verdict
+  recording and ordinary rework. Inspect the changes before using `rework RUN TASK --allow-unvalidated`.
+  This prints the warning again and uses only confirmed findings if the read-only check alone
+  failed and the evidence is complete. Otherwise it sends the original findings.
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
 - **Fast pass by default.** Without `--full`, `review` runs a fast pass before a human reviews:
