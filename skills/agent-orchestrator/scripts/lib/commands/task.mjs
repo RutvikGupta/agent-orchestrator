@@ -1,4 +1,4 @@
-import { collectWorktrees, collectionText } from "../worktree-gc.mjs";
+import { collectWorktrees, collectionText, dropWorktreeSkips, skipsPath, worktreeSkipKey } from "../worktree-gc.mjs";
 // `result`, `log`, `stop`, and `close`: read, stop, and close one run's tasks.
 
 import { reclaimTask } from "../reclaim.mjs";
@@ -456,22 +456,23 @@ export async function cmdClose(args) {
     })));
   }
   const idSet = new Set(ids);
-  const skipsFile = path.join(run.dir, "worktree-skips.json");
-  let shownCleanup = cleanup;
+  let hideSkips = null;
   if (cleanup && allClosed) {
-    const prior = readJson(skipsFile) || {};
+    const file = skipsPath(run);
+    const prior = readJson(file) || {};
     const next = {};
-    const kept = [];
+    hideSkips = new Set();
     for (const entry of cleanup.kept) {
-      const key = `${entry.reason}\0${entry.path}`;
+      const key = worktreeSkipKey(entry, loadTask(run, entry.task)?.worktree);
       next[entry.task] = key;
-      if (idSet.has(entry.task) || prior[entry.task] !== key) kept.push(entry);
+      if (!idSet.has(entry.task) && prior[entry.task] === key) hideSkips.add(entry.task);
     }
-    if (Object.keys(next).length) writeJson(skipsFile, next);
-    else fs.rmSync(skipsFile, { force: true });
-    shownCleanup = { ...cleanup, kept };
+    if (Object.keys(next).length) writeJson(file, next);
+    else fs.rmSync(file, { force: true });
+  } else if (!allClosed) {
+    dropWorktreeSkips(run, ids);
   }
-  const cleanupNote = shownCleanup ? collectionText(shownCleanup) : "";
+  const cleanupNote = cleanup ? collectionText(cleanup, false, { hideSkips }) : "";
   if (cleanupNote) lines.push(cleanupNote);
   emit(args, { run: run.id, closed: ids, cleanup, ...(stoppedBelow.length ? { stoppedBelow } : {}) }, lines.join("\n"));
   if (errors.length) {

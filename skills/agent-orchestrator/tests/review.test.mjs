@@ -865,3 +865,39 @@ test('review and rework accept --force for the parallel task limit without bypas
     await f.command(['close', run.id, '--all']);
   }
 });
+
+test('rework --force forwards --force when launching mandatory validation at capacity', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('rework-force-validate');
+  const env = { AGENT_ORCH_DEPTH: '1' };
+  const brief = path.join(f.root, 'author.md');
+  fs.writeFileSync(brief, 'Fixture author task.\n');
+  await f.command(['start', run.id, 'work', '--agent', 'claude', '--tier', 'standard', '--why', 'fixture author', '--brief', brief], { env: { ...env, FAKE_RELAY_CONFIG: JSON.stringify({ finalMessage: report('Made a change.') }) } });
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+
+  for (let i = 0; i < 6; i += 1) {
+    await f.start(run, `hold-${i}`, { config: { hold: true }, flags: ['--read-only'], env });
+  }
+  try {
+    const changes = controls({ finalMessage: verdict('Found a bug.', 'changes', ['change.txt:1 bug']) });
+    const r1 = await f.json(['review', run.id, 'work', '--full', '--force', '--focus', changes], { env });
+    // Poll result.json directly so status's verdict sync does not start validate-work at depth 0.
+    const resultFile = path.join(r1.started.outDir, 'result.json');
+    for (let i = 0; i < 100 && !fs.existsSync(resultFile); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(fs.existsSync(resultFile), true, 'review-work did not finish');
+
+    const refused = await f.command(['rework', run.id, 'work'], { code: 1, env });
+    assert.match(refused.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    assert.equal(fs.existsSync(f.taskFile(run, 'validate-work')), false);
+
+    const pending = await f.command(['rework', run.id, 'work', '--force'], { code: 1, env });
+    assert.match(pending.stderr, /validation pending; wait for validate-work/);
+    assert.doesNotMatch(pending.stderr, /pass --force/);
+    assert.equal(fs.existsSync(f.taskFile(run, 'validate-work')), true);
+  } finally {
+    await f.command(['close', run.id, '--all']);
+  }
+});

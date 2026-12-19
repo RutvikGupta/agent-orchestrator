@@ -919,8 +919,9 @@ function prepareStart(args, extra = {}) {
       noPublish,
     }).map((w) => w.message);
     const warn =
-      (notGit ? `\nnote: ${cd} is not a git repository (no worktree isolation, no diff for review)` :
-        sharesRepo && !readOnly && !noEdit ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
+      (gitCheckout.inGitDir ? `\nnote: ${cd} is a git directory, not a work tree (no worktree isolation, no diff for review)` :
+        notGit ? `\nnote: ${cd} is not a git repository (no worktree isolation, no diff for review)` :
+          sharesRepo && !readOnly && !noEdit ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
       (waitingWhy(args.why) ? `\n${waitingNote(run.id, id)}` : "");
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`

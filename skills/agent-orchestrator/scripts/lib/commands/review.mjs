@@ -920,7 +920,7 @@ function validatorFor(author, reviewer) {
   return choice.result;
 }
 
-function startValidation(run, reviewer, id, findings, message) {
+function startValidation(run, reviewer, id, findings, message, { force = false } = {}) {
   const author = loadTask(run, reviewer.reviews.task);
   if (author.attempt !== reviewer.reviews.attempt) throw new Error("the author has moved to another attempt");
   const { agent, tier, variant, why } = validatorFor(author, reviewer);
@@ -965,7 +965,7 @@ ${fence}
     fs.writeFileSync(file, quoter().text(brief));
     startTask({
       _: [run.dir, id], agent, tier, ...(variant ? { variant } : {}), why, brief: file, cd: reviewer.cd || run.repo,
-      "read-only": true, unplanned: true, title: `validate findings of ${reviewer.id}`, passthrough: [],
+      "read-only": true, unplanned: true, ...(force ? { force: true } : {}), title: `validate findings of ${reviewer.id}`, passthrough: [],
     }, { validates: { reviewer: reviewer.id, attempt: reviewer.attempt } });
   } finally {
     fs.unlinkSync(lock);
@@ -973,7 +973,7 @@ ${fence}
 }
 
 // Both automatic verdict recording and direct rework must wait for the same complete check.
-function checkedReview(run, reviewer, message) {
+function checkedReview(run, reviewer, message, { force = false } = {}) {
   const verdict = verdictIn(message);
   const unresolved = unresolvedIn(message);
   const other = otherFindingsIn(message);
@@ -994,7 +994,7 @@ function checkedReview(run, reviewer, message) {
     : `validate-${createHash("sha256").update(`${reviewer.id}:${reviewer.attempt}`).digest("hex").slice(0, 16)}`;
   const task = loadTask(run, id);
   if (!task) {
-    startValidation(run, reviewer, id, findings, message);
+    startValidation(run, reviewer, id, findings, message, { force });
     throw new Error(`validation pending; wait for ${id}`);
   }
   if (task.validates?.reviewer !== reviewer.id || task.validates.attempt !== reviewer.attempt || !task.readOnly) {
@@ -1092,7 +1092,7 @@ export function cmdRework(args) {
 
   let checked;
   try {
-    checked = checkedReview(run, reviewer, rrow.result.finalMessage || "");
+    checked = checkedReview(run, reviewer, rrow.result.finalMessage || "", { force: Boolean(args.force) });
   } catch (error) {
     die(`${reviewer.id}: ${error.message}`);
   }

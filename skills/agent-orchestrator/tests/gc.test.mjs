@@ -807,3 +807,64 @@ test('close prints an older dirty worktree skip line only when it is news or whe
   assert.equal(fs.existsSync(dirty.path), true);
   assert.equal(fs.readFileSync(path.join(dirty.path, 'keep.txt'), 'utf8'), 'uncommitted');
 });
+
+test('duplicate skip filtering still prints fresh teardown failures', async (t) => {
+  const f = await fixture(t), run = await f.newRun('teardown-news');
+  const wt = await worktree(f, run, 'dirty');
+  fs.writeFileSync(path.join(wt.path, 'keep.txt'), 'uncommitted');
+  const first = await f.command(['close', run.id, 'dirty']);
+  assert.match(first.stdout, /skip dirty: uncommitted changes/);
+
+  // Clean the worktree, then attach a teardown hook that dirties a tracked file and exits 7.
+  fs.rmSync(path.join(wt.path, 'keep.txt'));
+  const data = readJson(f.taskFile(run, 'dirty'));
+  data.worktree.prep = { teardown: ['echo dirty > README.md; exit 7'] };
+  writeJson(f.taskFile(run, 'dirty'), data);
+
+  await f.start(run, 'other', { flags: ['--read-only'] });
+  await f.finished(run, 'other');
+  const second = await f.command(['close', run.id, 'other']);
+  assert.match(second.stdout, /teardown dirty failed \(7\)/);
+  assert.doesNotMatch(second.stdout, /skip dirty: uncommitted changes/);
+  assert.equal(fs.existsSync(wt.path), true);
+});
+
+test('skip cache invalidates on collection, restore, and intervening close so new dirty warnings appear', async (t) => {
+  const f = await fixture(t), run = await f.newRun('skip-invalidate');
+  const wtA = await worktree(f, run, 'task-a');
+  fs.writeFileSync(path.join(wtA.path, 'keep.txt'), 'dirty one');
+  const first = await f.command(['close', run.id, 'task-a']);
+  assert.match(first.stdout, /skip task-a: uncommitted changes/);
+
+  // Clean and collect A through cleanup, then restore A at its original path and dirty it again.
+  fs.rmSync(path.join(wtA.path, 'keep.txt'));
+  const cleaned = await f.json(['cleanup', run.id]);
+  assert.equal(cleaned.removed.length, 1);
+  const restored = await f.json(['worktree', run.id, 'task-a', '--no-prep']);
+  assert.equal(restored.path, wtA.path);
+  fs.writeFileSync(path.join(restored.path, 'keep.txt'), 'dirty two');
+
+  await worktree(f, run, 'task-b');
+  const closeA = await f.command(['close', run.id, 'task-a']);
+  assert.doesNotMatch(closeA.stdout, /skip task-a: uncommitted changes/);
+  const closeB = await f.command(['close', run.id, 'task-b']);
+  assert.match(closeB.stdout, /skip task-a: uncommitted changes/);
+  assert.equal(fs.existsSync(restored.path), true);
+
+  // Also test intervening reason change via cleanup without removal:
+  // remove dirty file, restore-reopen task-a, let cleanup see "restored worktree..." reason,
+  // re-close task-a while task-c is open, dirty task-a, and close task-c.
+  const wtC = await worktree(f, run, 'task-c');
+  fs.rmSync(path.join(restored.path, 'keep.txt'));
+  await f.command(['cleanup', run.id]);
+  const re = await f.json(['worktree', run.id, 'task-a', '--no-prep']);
+  assert.equal(re.path, wtA.path);
+  const keptCleanup = await f.json(['cleanup', run.id]);
+  assert.match(keptCleanup.kept.find((r) => r.task === 'task-a').reason, /restored worktree/);
+  fs.writeFileSync(path.join(re.path, 'keep.txt'), 'dirty three');
+  await f.command(['close', run.id, 'task-a']);
+  const closeC = await f.command(['close', run.id, 'task-c']);
+  assert.match(closeC.stdout, /skip task-a: uncommitted changes/);
+  assert.equal(fs.existsSync(wtC.path), false);
+  assert.equal(fs.existsSync(re.path), true);
+});
