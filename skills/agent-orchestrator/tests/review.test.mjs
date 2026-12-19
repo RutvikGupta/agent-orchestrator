@@ -824,3 +824,274 @@ test('catch-all CODEOWNERS entries alone do not escalate root or nested paths', 
     assert.doesNotMatch(briefOf(review.started), /Risky path/);
   }
 });
+
+async function reviewedTask(t, config = {}, resolveAuthor = false) {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work', resolveAuthor ? { config: { finalMessage: 'NEEDS DECISION: Keep the old route?' } } : {});
+  await f.finished(run, 'work');
+  if (resolveAuthor) await f.command(['resolve', run.id, 'work', '--note', 'keep the route']);
+  write(f.repo, 'change.txt', 'change\n');
+  const finalMessage = verdict('check the input', 'changes', ['one', 'two']);
+  f.env.FAKE_RELAY_CONFIG = JSON.stringify(config);
+  const review = await f.json(['review', run.id, 'work', '--validate', '--focus', controls({ finalMessage })]);
+  await f.finished(run, review.review);
+  const validator = readJson(f.taskFile(run, 'validate-work'));
+  if (config.hold) await f.ready(validator);
+  else await f.finished(run, validator.id);
+  delete f.env.FAKE_RELAY_CONFIG;
+  return { f, run, validator };
+}
+
+test('validation warning follows only its author and stops on explicit closure', async (t) => {
+  const { f, run } = await reviewedTask(t);
+  const warning = /incomplete validation/;
+  for (const cmd of ['status', 'recover']) {
+    assert.match((await f.command([cmd, run.id])).stderr, warning);
+  }
+  const start = await f.command(['start', run.id, 'other', '--agent', 'claude', '--tier', 'standard',
+    '--why', 'another task', '--brief', f.brief('other')]);
+  assert.doesNotMatch(start.stderr, warning);
+  await f.finished(run, 'other');
+  assert.doesNotMatch((await f.command(['result', run.id, 'other'])).stderr, warning);
+  assert.match((await f.command(['result', run.id, 'work'])).stderr, warning);
+  await f.command(['close', run.id, 'work']);
+  assert.doesNotMatch((await f.command(['status', run.id])).stderr, warning);
+});
+
+test('validation warning stops after acceptance, validator resolution or reviewer closure', async (t) => {
+  for (const cmd of ['resolve', 'accept', 'close']) {
+    const { f, run, validator } = await reviewedTask(t, { status: 'failed' });
+    assert.match((await f.command(['status', run.id])).stderr, /incomplete validation/);
+    if (cmd === 'resolve') await f.command(['resolve', run.id, validator.id, '--note', 'checked manually']);
+    else if (cmd === 'close') await f.command(['close', run.id, 'review-work']);
+    else {
+      await commit(f, f.repo, 'Save the reviewed change');
+      await f.command(['accept', run.id, 'work', '--unverified', 'checked manually']);
+    }
+    assert.doesNotMatch((await f.command(['recover', run.id])).stderr, /incomplete validation/);
+  }
+});
+
+test('failed validation offers a retry or explicit unvalidated rework even after close', async (t) => {
+  const { f, run, validator } = await reviewedTask(t);
+  const failure = await f.command(['rework', run.id, 'work'], { code: 1 });
+  assert.match(failure.stderr, /start .*validate-work.*--read-only/);
+  assert.match(failure.stderr, /--allow-unvalidated/);
+  await f.command(['close', run.id, validator.id]);
+  assert.doesNotMatch((await f.command(['status', run.id])).stderr, /incomplete validation/);
+  await f.command(['close', run.id, 'review-work']);
+  const rework = await f.json(['rework', run.id, 'work', '--allow-unvalidated']);
+  assert.deepEqual(rework.findings, ['one', 'two']);
+  assert.equal(roundsOf(run, 'work')[0].verdict, 'changes');
+  await f.finished(run, 'work');
+});
+
+const checkedPair = JSON.parse(validationReport({ id: 1, status: 'confirmed', evidence: 'empty input fails' },
+  { id: 2, status: 'not reproduced', evidence: 'guard handles zero' }));
+
+test('validation can rerun from its saved brief after closure', async (t) => {
+  const { f, run, validator } = await reviewedTask(t);
+  await f.command(['close', run.id, validator.id]);
+  await f.command(['start', run.id, validator.id, '--agent', validator.agent, '--read-only', '--brief', validator.briefSource],
+    { env: { FAKE_RELAY_CONFIG: JSON.stringify(checkedPair) } });
+  await f.finished(run, validator.id);
+  const rework = await f.json(['rework', run.id, 'work', '--allow-unvalidated']);
+  assert.deepEqual(rework.findings, ['one']);
+  await f.finished(run, 'work');
+});
+
+test('validation after resolving an author decision still warns about missing evidence', async (t) => {
+  const { f, run } = await reviewedTask(t, { status: 'failed' }, true);
+  for (const args of [['status', run.id], ['recover', run.id], ['result', run.id, 'work']]) {
+    assert.match((await f.command(args)).stderr, /incomplete validation/);
+  }
+});
+
+test('validation requires explicit rework to use evidence after a tripwire-only failure', async (t) => {
+  for (const failure of [
+    { terminalReason: 'read_only_violation', error: 'read-only violation: output.txt' },
+    { error: 'read-only violation: the worktree or index changed during the Antigravity run' },
+    { error: 'agent failed' },
+  ]) {
+    const { f, run, validator } = await reviewedTask(t, { ...checkedPair, status: 'failed', readOnlyViolation: true, ...failure });
+    assert.equal(readJson(path.join(validator.outDir, 'result.json')).status, 'failed');
+    if (failure.error === 'agent failed') {
+      assert.deepEqual(roundsOf(run, 'work'), []);
+      continue;
+    }
+    assert.deepEqual(roundsOf(run, 'work'), []);
+    const refused = await f.command(['rework', run.id, 'work'], { code: 1 });
+    assert.ok(refused.stderr.includes(failure.error));
+    assert.match(refused.stderr, /--allow-unvalidated/);
+    assert.equal(readJson(f.taskFile(run, 'work')).attempt, 1);
+    const allowed = await f.command(['rework', run.id, 'work', '--allow-unvalidated', '--json']);
+    assert.ok(allowed.stderr.includes(failure.error));
+    const rework = JSON.parse(allowed.stdout);
+    assert.deepEqual(rework.findings, ['one']);
+    assert.match(briefOf(rework.started), /empty input fails/);
+    await f.finished(run, 'work');
+    assert.ok((await f.command(['result', run.id, 'work'])).stdout.includes(failure.error));
+  }
+});
+
+test('late validation after a forced start records evidence against the reviewed attempt', async (t) => {
+  const { f, run, validator } = await reviewedTask(t, { ...checkedPair, hold: true });
+  try {
+    await f.start(run, 'work', { flags: ['--force'] });
+    await f.finished(run, 'work');
+  } finally {
+    f.release(validator);
+  }
+  await f.finished(run, validator.id);
+  const rounds = roundsOf(run, 'work');
+  assert.deepEqual(rounds.map((r) => r.attempt), [1]);
+  assert.equal(rounds[0].validation.confirmed[0].evidence, 'empty input fails');
+  assert.match((await f.command(['result', run.id, 'work'])).stdout, /Not confirmed: two — guard handles zero/);
+});
+
+test('result warns about changed files even when a read-only task timed out', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'probe', { agent: 'gemini', flags: ['--read-only'],
+    config: { status: 'timeout', readOnlyViolation: true, error: 'agy timed out after 10m' } });
+  await f.finished(run, 'probe');
+  const result = await f.command(['result', run.id, 'probe']);
+  assert.match(result.stdout, /WARNING: readOnlyViolation=true; the read-only run changed files/);
+});
+
+test('pending validation blocks start until forced, even after reading the author result', async (t) => {
+  const { f, run, validator } = await reviewedTask(t, { hold: true });
+  try {
+    await f.json(['result', run.id, 'work']);
+    const args = ['start', run.id, 'work', '--agent', 'claude', '--brief', f.brief('again')];
+    assert.match((await f.command(['rework', run.id, 'work', '--allow-unvalidated'], { code: 1 })).stderr, /validation pending/);
+    assert.match((await f.command(args, { code: 1 })).stderr, /validation pending.*validate-work.*--force/);
+    assert.equal(readJson(f.taskFile(run, 'work')).attempt, 1);
+    await f.command([...args, '--force']);
+    assert.equal(readJson(f.taskFile(run, 'work')).attempt, 2);
+  } finally {
+    f.release(validator);
+  }
+  await f.finished(run, validator.id);
+  assert.doesNotMatch((await f.command(['status', run.id])).stderr, /incomplete validation/);
+});
+
+test('start and rework warn about a running command in the same worktree only for writers', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const subdir = path.join(f.repo, 'tests');
+  fs.mkdirSync(subdir);
+  await f.json(['start', run.id, 'suite', '--agent', 'command', '--cd', subdir, '--why', 'test fixture', '--',
+    process.execPath, '-e', 'setTimeout(() => {}, 30000)']);
+  try {
+    const author = await f.start(run, 'work');
+    assert.match(author.warnings.join(' '), /command.*suite/);
+    await f.finished(run, 'work');
+    write(f.repo, 'change.txt', 'change\n');
+    const review = await f.json(['review', run.id, 'work', '--focus', controls({ finalMessage: verdict('fix', 'changes', ['one']) })]);
+    assert.doesNotMatch((review.warnings || []).join(' '), /command.*suite/);
+    await f.finished(run, review.review);
+    const rework = await f.json(['rework', run.id, 'work']);
+    assert.match(rework.warnings.join(' '), /command.*suite/);
+    await f.finished(run, 'work');
+  } finally {
+    await f.command(['close', run.id, 'suite']);
+  }
+});
+
+test('rework keeps --force independent of --allow-unvalidated', async (t) => {
+  const { f, run } = await reviewedTask(t);
+  const args = ['rework', run.id, 'work'];
+  assert.match((await f.command([...args, '--force'], { code: 1 })).stderr, /incomplete validation/);
+  const writer = await f.start(run, 'writer', { config: { hold: true } });
+  try {
+    await f.ready(writer);
+    const blocked = await f.command([...args, '--allow-unvalidated'], { code: 1 });
+    assert.match(blocked.stderr, /writer is already writing/);
+    const rework = await f.json([...args, '--force', '--allow-unvalidated']);
+    assert.deepEqual(rework.findings, ['one', 'two']);
+    await f.finished(run, 'work');
+  } finally {
+    f.release(writer);
+  }
+});
+
+test('review and rework accept --force for the parallel task limit without bypassing --force-round', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('force-limit');
+  const env = { AGENT_ORCH_DEPTH: '1' };
+  const brief = path.join(f.root, 'author.md');
+  fs.writeFileSync(brief, 'Fixture author task.\n');
+  await f.command(['start', run.id, 'work', '--agent', 'claude', '--tier', 'standard', '--why', 'fixture author', '--brief', brief], { env: { ...env, FAKE_RELAY_CONFIG: JSON.stringify({ finalMessage: report('Made a change.') }) } });
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+
+  const holders = [];
+  for (let i = 0; i < 6; i += 1) {
+    const id = `hold-${i}`;
+    holders.push(id);
+    await f.start(run, id, { config: { hold: true }, flags: ['--read-only'], env });
+  }
+  try {
+    const limitReview = await f.command(['review', run.id, 'work', '--full'], { code: 1, env });
+    assert.match(limitReview.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    const changes = controls({ finalMessage: verdict('Found a bug.', 'changes', ['change.txt:1 bug']) });
+    const r1 = await f.json(['review', run.id, 'work', '--full', '--force', '--no-validate', '--focus', changes], { env });
+    assert.equal(r1.review, 'review-work');
+    await f.finished(run, 'review-work');
+
+    const limitRework = await f.command(['rework', run.id, 'work'], { code: 1, env });
+    assert.match(limitRework.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    const rw = await f.json(['rework', run.id, 'work', '--force'], { env });
+    assert.equal(rw.task, 'work');
+    await f.finished(run, 'work');
+
+    const r2 = await f.json(['review', run.id, 'work', '--force', '--whole', '--focus', controls({ finalMessage: verdict('Looks good.', 'clean', []) })], { env });
+    assert.equal(r2.review, 'review-work-2');
+    await f.finished(run, 'review-work-2');
+
+    const roundRefused = await f.command(['review', run.id, 'work', '--full', '--force'], { code: 1, env });
+    assert.match(roundRefused.stderr, /limit reached.*--force-round/);
+    const stillFull = await f.command(['review', run.id, 'work', '--whole', '--force-round'], { code: 1, env });
+    assert.match(stillFull.stderr, /6 tasks already running .*pass --force/);
+  } finally {
+    await f.command(['close', run.id, '--all']);
+  }
+});
+
+test('rework --force forwards --force when launching mandatory validation at capacity', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('rework-force-validate');
+  const env = { AGENT_ORCH_DEPTH: '1' };
+  const brief = path.join(f.root, 'author.md');
+  fs.writeFileSync(brief, 'Fixture author task.\n');
+  await f.command(['start', run.id, 'work', '--agent', 'claude', '--tier', 'standard', '--why', 'fixture author', '--brief', brief], { env: { ...env, FAKE_RELAY_CONFIG: JSON.stringify({ finalMessage: report('Made a change.') }) } });
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+
+  for (let i = 0; i < 6; i += 1) {
+    await f.start(run, `hold-${i}`, { config: { hold: true }, flags: ['--read-only'], env });
+  }
+  try {
+    const changes = controls({ finalMessage: verdict('Found a bug.', 'changes', ['change.txt:1 bug']) });
+    const r1 = await f.json(['review', run.id, 'work', '--full', '--force', '--focus', changes], { env });
+    // Poll result.json directly so status's verdict sync does not start validate-work at depth 0.
+    const resultFile = path.join(r1.started.outDir, 'result.json');
+    for (let i = 0; i < 100 && !fs.existsSync(resultFile); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(fs.existsSync(resultFile), true, 'review-work did not finish');
+
+    const refused = await f.command(['rework', run.id, 'work'], { code: 1, env });
+    assert.match(refused.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    assert.equal(fs.existsSync(f.taskFile(run, 'validate-work')), false);
+
+    const pending = await f.command(['rework', run.id, 'work', '--force'], { code: 1, env });
+    assert.match(pending.stderr, /validation pending; wait for validate-work/);
+    assert.doesNotMatch(pending.stderr, /pass --force/);
+    assert.equal(fs.existsSync(f.taskFile(run, 'validate-work')), true);
+  } finally {
+    await f.command(['close', run.id, '--all']);
+  }
+});

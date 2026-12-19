@@ -5,7 +5,7 @@ import { constants, tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-import { readOnlyVerdict, snapshotReadOnly } from "./tripwire.mjs";
+import { changedPaths, readOnlyVerdict, snapshotReadOnly } from "./tripwire.mjs";
 import { checkWriteAllows, settings, translateRule } from "./permissions.mjs";
 
 const HELP = `Usage: node relay.mjs [options]
@@ -591,12 +591,16 @@ async function relay(opts, brief, gitChecked) {
   }
   const after = gitStatus(opts.cd, root, excludes);
   if (tripwire) {
-    result.readOnlyViolation = readOnlyVerdict(beforeSnapshot, snapshotReadOnly(root, excludes), before, after);
+    const afterSnapshot = snapshotReadOnly(root, excludes);
+    result.readOnlyViolation = readOnlyVerdict(beforeSnapshot, afterSnapshot, before, after);
     if (result.readOnlyViolation && status === "completed") {
       status = "failed";
-      error = opts.noEdit
-        ? "no-edit violation: the worktree or index changed during the Antigravity run"
-        : "read-only violation: the worktree or index changed during the Antigravity run";
+      const paths = changedPaths(root, beforeSnapshot, afterSnapshot, before, after);
+      result.readOnlyChangedPaths = paths;
+      const detail = paths.length ? paths.slice(0, 20).map((file) => JSON.stringify(file)).join(", ") : "paths unavailable";
+      const more = paths.length > 20 ? ` and ${paths.length - 20} more (see result.json)` : "";
+      result.terminalReason = opts.noEdit ? "no_edit_violation" : "read_only_violation";
+      result.error = `${opts.noEdit ? "no-edit" : "read-only"} violation: the worktree or index changed during the Antigravity run: ${detail}${more}`;
     }
   }
   if (status !== "completed" && exitCode === 0) exitCode = 1;
@@ -605,7 +609,7 @@ async function relay(opts, brief, gitChecked) {
     status, exitCode, signal, touchedFiles: after, finishedAt: new Date(finished).toISOString(),
   });
   if (status !== "completed") {
-    result.error = failureText(String(error || "agy failed"));
+    result.error ??= failureText(String(error || "agy failed"));
     result.stderrTail = stderrTail.toString().trimEnd().split(/\r?\n/).filter(Boolean).slice(-20);
   }
   if (!sawInit && result.sessionId) appendEvent({ type: "system", subtype: "init", session_id: result.sessionId, model: result.agyModel });

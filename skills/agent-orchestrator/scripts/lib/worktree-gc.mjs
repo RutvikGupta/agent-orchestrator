@@ -8,8 +8,28 @@ import { reclaimTask, runningDirectories } from './reclaim.mjs';
 import { acceptedNow, isClosedPreparation } from './lifecycle.mjs';
 import { AUTO_COLLECTOR, guard, ownerText, ownershipOf, recordChange, resetHostView, sessionsEnded, sinceLastUse } from './ownership.mjs';
 import { isParked, listRuns, loadTask, relayAlive, saveTask } from './runs.mjs';
-import { die, parseDuration, readJson } from './util.mjs';
+import { die, parseDuration, readJson, writeJson } from './util.mjs';
 import { runPrepCommand, teardownWorktree } from './worktree-prep.mjs';
+
+export const skipsPath = (run) => path.join(run.dir, 'worktree-skips.json');
+export const worktreeSkipKey = (entry, wt) => `${entry.reason}\0${entry.path}\0${wt?.restoredAt || ''}\0${wt?.createdAt || ''}`;
+
+export function dropWorktreeSkips(run, ids, matchReasons = null) {
+  const file = skipsPath(run);
+  const prior = readJson(file);
+  if (!prior || typeof prior !== 'object') return;
+  let changed = false;
+  for (const id of ids) {
+    if (!(id in prior)) continue;
+    const storedReason = String(prior[id]).split('\0')[0];
+    if (matchReasons && storedReason === matchReasons.get(id)) continue;
+    delete prior[id];
+    changed = true;
+  }
+  if (!changed) return;
+  if (Object.keys(prior).length) writeJson(file, prior);
+  else fs.rmSync(file, { force: true });
+}
 
 // A check that hangs (a huge or damaged worktree, a stuck filesystem) must not hold up collection, or
 // the worktree creation that waits for it. A git check that runs past its limit counts as failed,
@@ -222,6 +242,7 @@ async function collectWithin(run, { dryRun = false, tasks = null, actor = null, 
     if (late()) { stop(entry, OUT_OF_TIME); continue; }
     if (reason) {
       report.kept.push({ ...entry, reason });
+      if (!dryRun) dropWorktreeSkips(run, [id], new Map([[id, reason]]));
       if (reclaimKept && !dryRun && fs.existsSync(entry.path) && !isParked(run, task) && !relayAlive(task.pid, task.startedAt, task.outDir)) reclaimTask(run, task);
       continue;
     }
@@ -242,7 +263,10 @@ async function collectWithin(run, { dryRun = false, tasks = null, actor = null, 
       reason = task?.worktree ? worktreeSafety(run, task, { allowReadClosed, insideRun }) : 'task worktree changed';
       if (late()) { stop(entry, STOPPED); continue; }
       if (reason || task.worktree.path !== entry.path) {
-        report.kept.push({ ...entry, reason: reason || 'task worktree changed' }); continue;
+        const why = reason || 'task worktree changed';
+        report.kept.push({ ...entry, reason: why });
+        dropWorktreeSkips(run, [id], new Map([[id, why]]));
+        continue;
       }
     }
     const missing = !fs.existsSync(entry.path);
@@ -270,6 +294,7 @@ async function collectWithin(run, { dryRun = false, tasks = null, actor = null, 
       delete task.worktree;
       task.worktreeRemovedBy = auto ? AUTO_COLLECTOR : actor || g.actor;
       saveTask(run, task);
+      dropWorktreeSkips(run, [id]);
       recordChange(run, auto ? automatic(g) : actor ? { ...g, actor } : g, { task: id, attempt: task.attempt || null, action: 'worktree removed' });
     }
     report.removed.push({ ...entry, bytes, dryRun, missing, recreateCommand: `node ${CLI_PATH} worktree ${run.id} ${id}` });
@@ -425,10 +450,10 @@ export function sizeText(bytes) {
   return unit === 'bytes' ? `${bytes} bytes` : `${(bytes / size).toFixed(bytes / size >= 100 ? 0 : 1)} ${unit}`;
 }
 
-export function collectionText(report, dryRun = false) {
+export function collectionText(report, dryRun = false, { hideSkips = null } = {}) {
   return [...[...report.removed, ...report.kept].flatMap((r) => (r.teardownFailures || []).map((f) => `teardown ${r.task} failed (${f.exitCode ?? f.signal}): ${f.command}\n${f.output}`)),
     ...report.removed.map((r) => `${dryRun ? 'would remove' : 'removed'} worktree ${r.path} (branch kept: ${r.branch || '(none)'})\n  recreate with: ${r.recreateCommand}`),
-    ...report.kept.map((r) => `skip ${r.task}: ${r.reason} (${r.path})`),
+    ...report.kept.filter((r) => !hideSkips?.has(r.task)).map((r) => `skip ${r.task}: ${r.reason} (${r.path})`),
     // Only a run that removed something says what it freed.
     ...(report.removed.length ? [`${dryRun ? 'would free' : 'freed'} ${sizeText(report.bytesFreed)}${report.removed.some((r) => r.bytes === null) ? ' (some sizes unavailable)' : ''}`] : [])].join('\n');
 }

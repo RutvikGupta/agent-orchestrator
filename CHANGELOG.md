@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Scoped review validation warnings to the affected task and run summaries. Pending validation
+  blocks a new attempt unless you use `start --force`. Failed checks now give a retry command
+  and support `rework --allow-unvalidated`. Write attempts warn about concurrent command tasks
+  in the same worktree. Antigravity reports changed paths. Using complete validation evidence
+  after a read-only violation requires explicit `rework --allow-unvalidated`.
+
+- Fixed three command bugs: `review` and `rework` now accept `--force` and pass it through for the
+  parallel task limit (and `rework`'s same-checkout writer check), keeping `--force-round` separate;
+  `codex-delegate/scripts/relay.mjs` now passes `--skip-git-repo-check` in every mode when `--cd` is
+  not inside a git work tree and `start` prints one note that the folder is not a git repository
+  (no worktree isolation, no diff for review); `close` no longer repeats unchanged `skip` lines for
+  unrelated older worktrees on every subsequent close (printing them when acting on that task, when
+  the skip reason or path changes, or in `cleanup`/`gc`, while keeping full `cleanup.kept` data in
+  `--json`).
+
 - Added tier variants: a tier in `policy.json` may list `variants`, second models with their own
   model, effort, use, scores and time, and the tier's rank and budget. `pick` ranks each as its own
   candidate (`gemini/helium-xhigh`) with its own record and share, and prints `--variant <id>` for

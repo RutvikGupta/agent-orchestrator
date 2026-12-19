@@ -506,7 +506,8 @@ export function cmdResolve(args) {
   const task = loadTask(run, id) || die(`no task ${id} in run ${run.id}`);
   const g = guard(run, `resolve task ${id} of run ${run.id}`, { adopt: args.adopt, refused: [id] });
   const row = describe(run, task);
-  if (row.state !== "needs-decision") die(`task ${id} is ${row.state}, not needs-decision`, 2);
+  const validator = task.validates && !["running", "prepared"].includes(row.state);
+  if (!validator && row.state !== "needs-decision") die(`task ${id} is ${row.state}, not needs-decision`, 2);
   const resolved = {
     ...task,
     decisionResolvedAt: new Date().toISOString(),
@@ -519,7 +520,8 @@ export function cmdResolve(args) {
   emit(args, {
     id, decisionResolvedAt: resolved.decisionResolvedAt,
     decisionResolvedAttempt: resolved.decisionResolvedAttempt, decisionNote: note,
-  }, `resolved ${id} (attempt ${row.attempt}): ${note}\nnext: review its result, then ${CLI} accept ${run.id} ${id}`);
+  }, `resolved ${id} (attempt ${row.attempt}): ${note}` +
+    (validator ? "" : `\nnext: review its result, then ${CLI} accept ${run.id} ${id}`));
 }
 
 export function cmdAccept(args) {

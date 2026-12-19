@@ -21,8 +21,8 @@ import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
-import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
-import { normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
+import { gitHttpsEnv, inspectGitCheckout, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
+import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
@@ -560,10 +560,9 @@ function prepareStart(args, extra = {}) {
     cd, relay, passthrough,
   });
   if (unsupported) refuse(unsupported, 2);
-  if (noEdit) {
-    const checkoutErr = noEditCheckoutError(cd);
-    if (checkoutErr) refuse(checkoutErr, 2);
-  }
+  const gitCheckout = inspectGitCheckout(cd);
+  if (noEdit && !gitCheckout.ok) refuse(gitCheckout.error, 2);
+  const notGit = gitCheckout.ok && !gitCheckout.inRepo;
   const why =
     String(args.why ?? "").replace(/\s+/g, " ").trim() ||
     (automatic?.tier ? `${prev.why || "Follow-up"}; ${escalation}` : keepsChoice ? prev.why : null) ||
@@ -616,7 +615,7 @@ function prepareStart(args, extra = {}) {
     if ((current.attempt || 0) !== (prev.attempt || 0)) refuse(`task ${id} was started meanwhile, in attempt ${current.attempt}, so this start started nothing; run \`status\` to see it`);
     // The plan's constraints and the run's limits as they are now, not as validation saw them.
     const fields = { ...extra, ...planChecks(run, id, effectiveArgs, previous) };
-    checkSlots(run, id, args, cd, { writes: !readOnly && !noEdit });
+    const running = checkSlots(run, id, args, cd, { writes: !readOnly && !noEdit });
     oneCoordinator();
     if (admissionEnabled()) {
       const reason = admissionReason(undefined, { replacement: replacement || !locked });
@@ -919,8 +918,19 @@ function prepareStart(args, extra = {}) {
       sandbox,
       noPublish,
     }).map((w) => w.message);
+    const commands = running.filter((t) => t.agent === COMMAND_AGENT);
+    if (!readOnly && !noEdit && commands.length) {
+      const checkout = checkoutRoot(cd) || cd;
+      for (const command of commands) {
+        if ((checkoutRoot(command.cd) || command.cd) === checkout) {
+          warnings.push(`command task ${command.id} is running in the same worktree (${checkout})`);
+        }
+      }
+    }
     const warn =
-      (sharesRepo && !readOnly && !noEdit ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
+      (gitCheckout.inGitDir ? `\nnote: ${cd} is a git directory, not a work tree (no worktree isolation, no diff for review)` :
+        notGit ? `\nnote: ${cd} is not a git repository (no worktree isolation, no diff for review)` :
+          sharesRepo && !readOnly && !noEdit ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
       (waitingWhy(args.why) ? `\n${waitingNote(run.id, id)}` : "");
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
@@ -979,6 +989,7 @@ function checkSlots(run, id, args, cd, { writes }) {
   if (writes && writersHere.length && !args.force) {
     refuse(`task ${writersHere[0].id} is already writing in ${cd}; give this task its own worktree, or pass --force`);
   }
+  return running;
 }
 
 // The context window at which Claude Code auto-compacts a Claude agent's session. Left alone, a

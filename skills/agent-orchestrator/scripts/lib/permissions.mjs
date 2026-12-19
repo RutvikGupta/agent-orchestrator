@@ -301,6 +301,22 @@ export function inspectGitCheckout(cd) {
   }
   const detail = String(r.stderr || "").trim();
   if (/not a git repository/i.test(detail) && !hasGitMarker(cd)) return { ok: true, inRepo: false, roots: [] };
+  if (/must be run in a work tree/i.test(detail)) {
+    const gitEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
+    const meta = (flag) => {
+      const m = spawnSync("git", ["-C", cd, "rev-parse", flag], { encoding: "utf8", timeout: 5000, env: gitEnv });
+      if (m.error || m.status !== 0 || !m.stdout.trim()) return null;
+      const abs = path.resolve(cd, m.stdout.trim());
+      const out = [abs];
+      try { out.push(fs.realpathSync(abs)); } catch {}
+      return out;
+    };
+    const gitDir = meta("--git-dir");
+    const commonDir = meta("--git-common-dir");
+    if (gitDir && commonDir) {
+      return { ok: true, inRepo: false, inGitDir: true, roots: [...new Set([...gitDir, ...commonDir].map((p) => p.replaceAll("\\", "/")))] };
+    }
+  }
   return { ok: false, inRepo: false, roots: [], error: `cannot determine whether ${cd} is a git checkout (${detail || `git exited ${r.status}`}); refusing --no-edit without a known checkout boundary` };
 }
 

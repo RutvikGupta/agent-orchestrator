@@ -84,7 +84,7 @@ write task's peer-review note on `accept`. `review` records its own reviewer's r
 ## Review with the other model
 
 ```bash
-$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--whole] [--force-round] [--no-edit] [--timeout <dur>]
+$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--whole] [--force-round] [--force] [--no-edit] [--timeout <dur>]
 ```
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
@@ -106,7 +106,22 @@ before you act on them.
   `standard` session, preferring a third provider. Prose-only findings go straight to rework.
   Wait for the validation task when present, then read the author's
   `result`. Only confirmed findings go to `rework`. The same round keeps the others under
-  “Not confirmed” with evidence. An incomplete check blocks rework until you resume the validator.
+  “Not confirmed” with evidence.
+- **Pending or incomplete validation.** While the validator runs, `rework` and `start` refuse
+  a new attempt on the reviewed task. Only `start --force` can proceed immediately. It also bypasses
+  the run's parallel task limit and same-checkout writer check. If the check fails
+  or omits evidence, the warning gives a `start` command to rerun the validator with its saved
+  brief and `--read-only`. Alternatively, `rework RUN TASK --allow-unvalidated` sends the original
+  findings, even after closing the validator. This flag never overrides a completed check.
+  `status`, `recover RUN` and commands on the reviewed task show the warning until the attempt
+  changes, the task is accepted, or the task, reviewer or validator closes. Use
+  `resolve RUN VALIDATOR --note "how you handled it"` to dismiss the warning without verifying findings.
+- **Shared checkouts.** A write attempt warns when a command task is running in the same worktree.
+  Git snapshots cannot identify which process changed a path. Antigravity still fails a read-only
+  task on a detected change and reports the paths. A read-only violation blocks automatic verdict
+  recording and ordinary rework. Inspect the changes before using `rework RUN TASK --allow-unvalidated`.
+  This prints the warning again and uses only confirmed findings if the read-only check alone
+  failed and the evidence is complete. Otherwise it sends the original findings.
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
 - **Fast pass by default.** Without `--full`, `review` runs a fast pass before a human reviews:
@@ -122,7 +137,8 @@ before you act on them.
   Use `--whole` for the original scope. If that commit is unknown or no longer an ancestor,
   the review covers the whole change. Only completed reviews with a verdict count toward the
   limit. After two such rounds, accept the work, ask the user, or
-  escalate with `--full --force-round`. Any extra round requires `--force-round`.
+  escalate with `--full --force-round`. Any extra round requires `--force-round`. `--force`
+  bypasses the parallel task limit (as on `start`) and does not imply `--force-round`.
 - **Repository rules.** Both modes include `REVIEW.md` from the remote default branch when present
   (`origin`, or the sole remote). One fetch of remote HEAD has a five-second timeout and leaves
   tracking refs alone. If it fails, the brief identifies the cached or local default ref used.
@@ -173,7 +189,7 @@ the reviewer read-only through `start`. Ask it to end as above, with the `VERDIC
 ## Rework
 
 ```bash
-$ORCH rework <run> <task-id> [--from <review-task>] [--note "<decisions>"] [--tier <tier> [--why "<why>"]]
+$ORCH rework <run> <task-id> [--from <review-task>] [--note "<decisions>"] [--tier <tier> [--why "<why>"]] [--force] [--allow-unvalidated]
 ```
 
 `rework` resumes the task's own session, in its own working directory, with the findings of its
@@ -195,6 +211,10 @@ first. Write no delta brief.
 - **`--tier TIER`** and **`--why TEXT`** go to `start` ("Escalate a tier"). When the tier
   changes and you give no `--why`, `rework` writes one that names the review and both tiers.
   Without `--tier`, the task keeps its tier, or escalates by itself.
+- **`--force`** bypasses the run's parallel task limit and same-checkout writer check. It also
+  bypasses the parallel task limit for a validator that `rework` starts. Pending validation still
+  blocks rework. A failed check requires a retry or `--allow-unvalidated`, which leaves the task
+  limit and writer check in place. Pass both flags if you need both overrides.
 - **It refuses when the review found nothing:** `VERDICT: clean`, or no verdict line and no
   findings, and tells you to `accept` instead. On `VERDICT: clean` it makes sure the clean round is
   recorded; with no verdict line it records none.

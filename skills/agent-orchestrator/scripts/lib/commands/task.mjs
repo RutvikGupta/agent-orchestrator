@@ -1,4 +1,4 @@
-import { collectWorktrees, collectionText } from "../worktree-gc.mjs";
+import { collectWorktrees, collectionText, dropWorktreeSkips, skipsPath, worktreeSkipKey } from "../worktree-gc.mjs";
 // `result`, `log`, `stop`, and `close`: read, stop, and close one run's tasks.
 
 import { reclaimTask } from "../reclaim.mjs";
@@ -16,7 +16,7 @@ import { eventLog } from "../event-log.mjs";
 import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter, stripControlChars } from "../remote.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
 import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask, waitForExit } from "../runs.mjs";
-import { die, emit, handOverText, tail } from "../util.mjs";
+import { die, emit, handOverText, readJson, tail, writeJson } from "../util.mjs";
 
 const short = (sha) => String(sha || "").slice(0, 12);
 
@@ -159,6 +159,7 @@ export function cmdResult(args) {
     saveTask(run, { ...task, ...denialFields });
   }
   const r = d.result;
+  const violation = r?.terminalReason?.endsWith("_violation") && r.error;
   const session = d.session;
   // A named task (`rename`) shows its name, then its id and the names it had before.
   const earlier = earlierNames(task);
@@ -183,7 +184,7 @@ export function cmdResult(args) {
     task.verifyOnStopSkipped ? `verify-on-stop: ${task.verifyOnStopSkipped}` : null,
     refusalBlock(d),
     Array.isArray(r?.touchedFiles) ? `touched (${r.touchedFiles.length}):${r.touchedFiles.map((f) => `\n  ${f}`).join("")}` : null,
-    r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; the ${task.noEdit ? "no-edit" : "read-only"} run changed files` : null,
+    r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; ${violation || `the ${task.noEdit ? "no-edit" : "read-only"} run changed files`}` : null,
     `artifacts: ${d.outDir}`,
     task.launch?.how === "direct" && process.platform === "darwin" ? `launch: direct, not through launchd (${task.launch.reason || "no reason recorded"})` : null,
     "",
@@ -455,7 +456,25 @@ export async function cmdClose(args) {
       reason: "other tasks in the run are still open",
     })));
   }
-  if (cleanup) lines.push(collectionText(cleanup));
+  const idSet = new Set(ids);
+  let hideSkips = null;
+  if (cleanup && allClosed) {
+    const file = skipsPath(run);
+    const prior = readJson(file) || {};
+    const next = {};
+    hideSkips = new Set();
+    for (const entry of cleanup.kept) {
+      const key = worktreeSkipKey(entry, loadTask(run, entry.task)?.worktree);
+      next[entry.task] = key;
+      if (!idSet.has(entry.task) && prior[entry.task] === key) hideSkips.add(entry.task);
+    }
+    if (Object.keys(next).length) writeJson(file, next);
+    else fs.rmSync(file, { force: true });
+  } else if (!allClosed) {
+    dropWorktreeSkips(run, ids);
+  }
+  const cleanupNote = cleanup ? collectionText(cleanup, false, { hideSkips }) : "";
+  if (cleanupNote) lines.push(cleanupNote);
   emit(args, { run: run.id, closed: ids, cleanup, ...(stoppedBelow.length ? { stoppedBelow } : {}) }, lines.join("\n"));
   if (errors.length) {
     process.stderr.write(errorLines(errors));
