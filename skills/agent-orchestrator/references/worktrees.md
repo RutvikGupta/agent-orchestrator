@@ -98,7 +98,9 @@ When it happens:
   Preparing a closed, never-started task again reopens it, even with a new branch or after the
   kept branch was deleted. It shows as `prepared` until started or closed again.
   Plain `wait <run>` leaves closed preparations out. Naming one with `wait <run> <task>` reports
-  "closed before it started" and exits 0.
+  "closed before it started" and exits 0. When every task is closed, `close` prints an unrelated
+  task's `skip` line only when its reason or path changed since the previous close (acting on that
+  task, `cleanup`, and `gc` always list it); `--json` keeps the full `cleanup.kept` list.
 - `integrate` collects the integrated task's worktree right after the merge.
 - `gc` collects what is left in idle runs (below). The dashboard runs it on its own every five
   minutes ("Automatic collection").

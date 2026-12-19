@@ -824,3 +824,44 @@ test('catch-all CODEOWNERS entries alone do not escalate root or nested paths', 
     assert.doesNotMatch(briefOf(review.started), /Risky path/);
   }
 });
+
+test('review and rework accept --force for the parallel task limit without bypassing --force-round', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('force-limit');
+  const env = { AGENT_ORCH_DEPTH: '1' };
+  const brief = path.join(f.root, 'author.md');
+  fs.writeFileSync(brief, 'Fixture author task.\n');
+  await f.command(['start', run.id, 'work', '--agent', 'claude', '--tier', 'standard', '--why', 'fixture author', '--brief', brief], { env: { ...env, FAKE_RELAY_CONFIG: JSON.stringify({ finalMessage: report('Made a change.') }) } });
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+
+  const holders = [];
+  for (let i = 0; i < 6; i += 1) {
+    const id = `hold-${i}`;
+    holders.push(id);
+    await f.start(run, id, { config: { hold: true }, flags: ['--read-only'], env });
+  }
+  try {
+    const limitReview = await f.command(['review', run.id, 'work', '--full'], { code: 1, env });
+    assert.match(limitReview.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    const changes = controls({ finalMessage: verdict('Found a bug.', 'changes', ['change.txt:1 bug']) });
+    const r1 = await f.json(['review', run.id, 'work', '--full', '--force', '--no-validate', '--focus', changes], { env });
+    assert.equal(r1.review, 'review-work');
+    await f.finished(run, 'review-work');
+
+    const limitRework = await f.command(['rework', run.id, 'work'], { code: 1, env });
+    assert.match(limitRework.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    const rw = await f.json(['rework', run.id, 'work', '--force'], { env });
+    assert.equal(rw.task, 'work');
+    await f.finished(run, 'work');
+
+    const r2 = await f.json(['review', run.id, 'work', '--force', '--whole', '--focus', controls({ finalMessage: verdict('Looks good.', 'clean', []) })], { env });
+    assert.equal(r2.review, 'review-work-2');
+    await f.finished(run, 'review-work-2');
+
+    const roundRefused = await f.command(['review', run.id, 'work', '--full', '--force'], { code: 1, env });
+    assert.match(roundRefused.stderr, /limit reached.*--force-round/);
+  } finally {
+    await f.command(['close', run.id, '--all']);
+  }
+});

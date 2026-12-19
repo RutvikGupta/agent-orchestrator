@@ -16,7 +16,7 @@ import { eventLog } from "../event-log.mjs";
 import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter, stripControlChars } from "../remote.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
 import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask, waitForExit } from "../runs.mjs";
-import { die, emit, handOverText, tail } from "../util.mjs";
+import { die, emit, handOverText, readJson, tail, writeJson } from "../util.mjs";
 
 const short = (sha) => String(sha || "").slice(0, 12);
 
@@ -455,7 +455,24 @@ export async function cmdClose(args) {
       reason: "other tasks in the run are still open",
     })));
   }
-  if (cleanup) lines.push(collectionText(cleanup));
+  const idSet = new Set(ids);
+  const skipsFile = path.join(run.dir, "worktree-skips.json");
+  let shownCleanup = cleanup;
+  if (cleanup && allClosed) {
+    const prior = readJson(skipsFile) || {};
+    const next = {};
+    const kept = [];
+    for (const entry of cleanup.kept) {
+      const key = `${entry.reason}\0${entry.path}`;
+      next[entry.task] = key;
+      if (idSet.has(entry.task) || prior[entry.task] !== key) kept.push(entry);
+    }
+    if (Object.keys(next).length) writeJson(skipsFile, next);
+    else fs.rmSync(skipsFile, { force: true });
+    shownCleanup = { ...cleanup, kept };
+  }
+  const cleanupNote = shownCleanup ? collectionText(shownCleanup) : "";
+  if (cleanupNote) lines.push(cleanupNote);
   emit(args, { run: run.id, closed: ids, cleanup, ...(stoppedBelow.length ? { stoppedBelow } : {}) }, lines.join("\n"));
   if (errors.length) {
     process.stderr.write(errorLines(errors));

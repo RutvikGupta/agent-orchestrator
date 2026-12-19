@@ -773,3 +773,37 @@ test('a worktree that cannot be measured is still removed, its size unknown: onl
   assert.ok(await f.git(['branch', '--list', wt.branch]), 'the removed worktree lost its branch');
   assert.equal(readJson(f.taskFile(run, 'old')).worktree, undefined);
 });
+
+test('close prints an older dirty worktree skip line only when it is news or when closing that task', async (t) => {
+  const f = await fixture(t), run = await f.newRun('repeat-skip');
+  const dirty = await worktree(f, run, 'dirty');
+  fs.writeFileSync(path.join(dirty.path, 'keep.txt'), 'uncommitted');
+  await worktree(f, run, 'second');
+
+  const firstClose = await f.command(['close', run.id, 'dirty']);
+  assert.doesNotMatch(firstClose.stdout, /skip dirty: uncommitted changes/);
+
+  const secondClose = await f.command(['close', run.id, 'second']);
+  assert.match(secondClose.stdout, /skip dirty: uncommitted changes/);
+
+  await f.start(run, 'third', { flags: ['--read-only'] });
+  await f.finished(run, 'third');
+  const thirdClose = await f.command(['close', run.id, 'third']);
+  assert.doesNotMatch(thirdClose.stdout, /skip dirty: uncommitted changes/);
+  const repeatClose = await f.command(['close', run.id, 'third']);
+  assert.doesNotMatch(repeatClose.stdout, /skip dirty: uncommitted changes/);
+  const repeatJson = await f.json(['close', run.id, 'third']);
+  assert.equal(repeatJson.cleanup.kept.some((r) => r.task === 'dirty' && r.reason === 'uncommitted changes'), true);
+
+  const directClose = await f.command(['close', run.id, 'dirty']);
+  assert.match(directClose.stdout, /skip dirty: uncommitted changes/);
+
+  const cleaned = await f.command(['cleanup', run.id]);
+  assert.match(cleaned.stdout, /skip dirty: uncommitted changes/);
+  idleRun(f, run);
+  const gc = await f.command(['gc', '--older-than', '0s']);
+  assert.match(gc.stdout, /skip dirty: uncommitted changes/);
+
+  assert.equal(fs.existsSync(dirty.path), true);
+  assert.equal(fs.readFileSync(path.join(dirty.path, 'keep.txt'), 'utf8'), 'uncommitted');
+});

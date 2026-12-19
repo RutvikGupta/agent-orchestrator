@@ -142,6 +142,7 @@ export function cmdReview(args) {
         // A reviewer is never a plan entry: it reads one task's work and reserves nothing.
         _: [run.dir, name], agent, tier, why, brief: file, cd: reviewChange.dir || run.repo,
         ...(noEdit ? { "no-edit": true } : { "read-only": true }), unplanned: true,
+        ...(args.force ? { force: true } : {}),
         ...(timeout ? { timeout } : {}),
         title: `review of ${id}${round > 1 ? ` (round ${round})` : ""}`, passthrough: [],
       },
@@ -1123,6 +1124,7 @@ export function cmdRework(args) {
       {
         _: [run.dir, id], ...(author.coordinator ? { coordinator: true } : { agent: author.agent, ...(tier ? { tier } : {}) }), ...(why !== undefined ? { why } : {}),
         brief: file, cd: author.cd || undefined, "read-only": false, passthrough: ["--session", row.session],
+        ...(args.force ? { force: true } : {}),
       },
       { resumedBy: g.actor, reworkFrom: { ...(author.reworkFrom || {}), [attempt]: reviewer.id } },
     );

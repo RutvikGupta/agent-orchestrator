@@ -84,7 +84,8 @@
  *                           useful for isolated reviews that must not start ambient MCP servers.
  *   --keep-env <name>       Keep one additional variable under --clean-env (repeatable).
  *                           Required for environment-backed auth and other stripped variables.
- *   --skip-git-repo-check   Allow running outside a git repository.
+ *   --skip-git-repo-check   Allow running outside a git repository (passed automatically
+ *                           when --cd is not inside a git work tree).
  *   --timeout <dur>         Relay-side watchdog (default: off). Durations use h/m/s
  *                           strings like 30m or 2h. On expiry the codex child is killed
  *                           and result.json gets status "timeout". Codex has no timeout
@@ -797,7 +798,22 @@ function timestamp() {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
-function buildArgv(opts, finalPath, outDir, noEditGit = null) {
+function isOutsideGitWorkTree(cwd) {
+  const gitEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
+  const r = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd,
+    encoding: "utf8",
+    timeout: 5000,
+    killSignal: "SIGKILL",
+    env: gitEnv,
+  });
+  if (r.error) return false;
+  if (r.status === 0) return r.stdout.trim() !== "true";
+  const detail = String(r.stderr || "").trim();
+  return /not a git repository/i.test(detail) && !hasGitMarker(cwd);
+}
+
+function buildArgv(opts, finalPath, outDir, noEditGit = null, outsideGit = null) {
   const argv = ["exec"];
   const useProfile = usesCustomPermissionProfile(opts);
   if (opts.ignoreUserConfig) argv.push("--ignore-user-config");
@@ -836,7 +852,8 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   if (opts.untrusted) {
     argv.push("-c", `projects.${JSON.stringify(safeRealpath(opts.cd))}.trust_level="untrusted"`);
   }
-  if (opts.skipGitRepoCheck || (opts.noEdit && noEditGit && !noEditGit.inRepo)) argv.push("--skip-git-repo-check");
+  const skipGit = opts.skipGitRepoCheck || (outsideGit ?? (noEditGit ? !noEditGit.inRepo : isOutsideGitWorkTree(opts.cd)));
+  if (skipGit) argv.push("--skip-git-repo-check");
   argv.push("-"); // read the prompt from stdin
   return argv;
 }
@@ -1003,8 +1020,8 @@ function spawnShellLaunch(binary, argv, options, useShell) {
   return spawn([binary, ...argv].join(" "), { ...options, shell: true });
 }
 
-function dispatchToCodex(opts, brief, run, writeResult, env, noEditGit = null) {
-  const argv = buildArgv(opts, run.finalPath, run.outDir, noEditGit);
+function dispatchToCodex(opts, brief, run, writeResult, env, noEditGit = null, outsideGit = null) {
+  const argv = buildArgv(opts, run.finalPath, run.outDir, noEditGit, outsideGit);
   // shell:true on Windows so the codex.cmd shim resolves (see codexVersion). Safe:
   // the brief is fed via child.stdin below — never argv — and argv holds only
   // sandbox enums, model names (including subagents), pattern-checked efforts
@@ -1164,6 +1181,7 @@ function main() {
 
   // Validate --no-edit git checkout boundary before preparing artifacts or launching Codex.
   const noEditGit = opts.noEdit ? gitCheckoutPaths(opts.cd) : null;
+  const outsideGit = noEditGit ? !noEditGit.inRepo : isOutsideGitWorkTree(opts.cd);
 
   // Prepare the run dir before probing, so a preflight that times out or fails still has
   // somewhere to publish result.json rather than exiting silently.
@@ -1194,7 +1212,7 @@ function main() {
     return;
   }
 
-  dispatchToCodex(opts, brief, run, writeResult, env, noEditGit);
+  dispatchToCodex(opts, brief, run, writeResult, env, noEditGit, outsideGit);
 }
 
 function printSummary(result, resultPath) {
