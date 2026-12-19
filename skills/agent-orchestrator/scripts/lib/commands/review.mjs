@@ -971,8 +971,16 @@ ${fence}
   }
 }
 
+class ValidationPending extends Error {}
+
+function validatorId(reviewer) {
+  const name = `validate-${reviewer.id.slice("review-".length)}`;
+  return reviewer.attempt === 1 && TASK_ID.test(name) ? name
+    : `validate-${createHash("sha256").update(`${reviewer.id}:${reviewer.attempt}`).digest("hex").slice(0, 16)}`;
+}
+
 // Both automatic verdict recording and direct rework must wait for the same complete check.
-function checkedReview(run, reviewer, message) {
+function checkedReview(run, reviewer, message, allowUnvalidated = false) {
   const verdict = verdictIn(message);
   const unresolved = unresolvedIn(message);
   const other = otherFindingsIn(message);
@@ -988,27 +996,33 @@ function checkedReview(run, reviewer, message) {
   const recorded = reviewRoundsOf(run, reviewer.reviews.task).findLast((r) =>
     r.reviewer === reviewer.id && r.validation?.reviewerAttempt === reviewer.attempt);
   if (recorded) return validatedFindings(recorded.validation);
-  const name = `validate-${reviewer.id.slice("review-".length)}`;
-  const id = reviewer.attempt === 1 && TASK_ID.test(name) ? name
-    : `validate-${createHash("sha256").update(`${reviewer.id}:${reviewer.attempt}`).digest("hex").slice(0, 16)}`;
+  const id = validatorId(reviewer);
   const task = loadTask(run, id);
   if (!task) {
     startValidation(run, reviewer, id, findings, message);
-    throw new Error(`validation pending; wait for ${id}`);
+    throw new ValidationPending(`validation pending; wait for ${id}`);
   }
   if (task.validates?.reviewer !== reviewer.id || task.validates.attempt !== reviewer.attempt || !task.readOnly) {
     throw new Error(`${id} is not an independent validator of this review`);
   }
   const result = readJson(path.join(task.outDir, "result.json"));
-  if (!result && relayAlive(task.pid, task.startedAt, task.outDir)) throw new Error(`validation pending; wait for ${id}`);
-  const block = result?.status === "completed" && resultBlock(result.finalMessage);
+  if (!result && relayAlive(task.pid, task.startedAt, task.outDir)) throw new ValidationPending(`validation pending; wait for ${id}`);
+  // Antigravity can finish its report before the checkout tripwire fails the relay.
+  // Keep that failure visible and never salvage a timeout or a provider error.
+  const tripwire = task.agent === "gemini" && result?.status === "failed" && result.readOnlyViolation === true &&
+    (result.terminalReason === "read_only_violation" ||
+      result.error === "read-only violation: the worktree or index changed during the Antigravity run");
+  const block = (result?.status === "completed" || tripwire) && resultBlock(result.finalMessage);
   const checks = block?.validation;
   if (block?.outcome !== "done" || !Array.isArray(checks) || checks.length !== findings.length ||
       !checks.every((v, i) => v?.id === i + 1 && ["confirmed", "not reproduced"].includes(v.status) &&
         typeof v.evidence === "string" && v.evidence.trim() && !/[\r\n]/.test(v.evidence))) {
-    throw new Error(`${id} failed or returned incomplete validation; resume it with evidence for each finding`);
+    if (allowUnvalidated) return { verdict: "changes", unresolved, other, message };
+    const retry = `start ${run.id} ${id} --agent ${task.agent} --read-only --brief ${quote(task.briefSource)}`;
+    throw new Error(`${id} failed or returned incomplete validation; rerun with ${retry} or use rework ${run.id} ${reviewer.reviews.task} --from ${reviewer.id} --allow-unvalidated`);
   }
   const validation = { validator: id, reviewerAttempt: reviewer.attempt, confirmed: [], notConfirmed: [] };
+  if (result.readOnlyViolation) validation.warning = `${id}: ${result.error || "the checkout changed during read-only validation"}`;
   // Never forward the entire report when only some findings were confirmed.
   const prose = findingsProse(message);
   const sections = sectionsOf(prose, /^Finding +\d+\b/i);
@@ -1030,8 +1044,8 @@ function validatedFindings(validation) {
 
 // Record the verdict line of every reviewer task of the run that finished since the last call. Runs
 // before the commands that read or act on review rounds (orch.mjs), for a caller that may change
-// the run: anyone else's command records nothing. Never fails the command it runs before.
-export function syncReviewVerdicts(ref) {
+// the run: anyone else's command records nothing. A pending check gates a new author attempt.
+export function syncReviewVerdicts(ref, command, args) {
   const run = runNamed(ref);
   if (!run) return [];
   const recorded = [];
@@ -1040,7 +1054,9 @@ export function syncReviewVerdicts(ref) {
     if (!reviewer.attempt || !reviewer.outDir) continue;
     if (fs.existsSync(path.join(taskDir(run, reviewer.id), `attempt-${reviewer.attempt}`, VERDICT_FILE))) continue;
     const { verdict, message } = reviewerVerdict(reviewer) || {};
-    if (!verdict || !loadTask(run, reviewer.reviews.task)) continue;
+    const author = loadTask(run, reviewer.reviews.task);
+    if (!verdict || !author) continue;
+    if (reviewer.validateFindings && author.attempt !== reviewer.reviews.attempt) continue;
     // An explicit caller keeps this decision out of guard()'s memo, which the command's own guard
     // (with its --adopt) fills.
     if (g === undefined) g = mayAct(ownershipOf(run)) ? guard(run, `record ${reviewer.id}'s verdict in run ${run.id}`, { caller: callerIdentity() }) : null;
@@ -1049,6 +1065,14 @@ export function syncReviewVerdicts(ref) {
     try {
       checked = checkedReview(run, reviewer, message);
     } catch (error) {
+      const target = command === "wait" ? args._.slice(1).includes(author.id) : args._[1] === author.id;
+      if (command === "start" && target && error instanceof ValidationPending && !args.force) {
+        die(`${reviewer.id}: ${error.message} or pass --force to start ${author.id} anyway`);
+      }
+      if (!target && command !== "status" && command !== "recover") continue;
+      const validator = loadTask(run, validatorId(reviewer));
+      if (author.acceptedAttempt === author.attempt || [author, reviewer, validator].some((task) =>
+        task && (task.closedAt || task.decisionResolvedAttempt === task.attempt))) continue;
       process.stderr.write(`orch: ${reviewer.id}: ${error.message}\n`);
       continue;
     }
@@ -1091,7 +1115,7 @@ export function cmdRework(args) {
 
   let checked;
   try {
-    checked = checkedReview(run, reviewer, rrow.result.finalMessage || "");
+    checked = checkedReview(run, reviewer, rrow.result.finalMessage || "", args["allow-unvalidated"]);
   } catch (error) {
     die(`${reviewer.id}: ${error.message}`);
   }
@@ -1250,6 +1274,7 @@ export function humanReviewerNotesOf(run, id) {
     }
   }
   for (const round of rounds) {
+    if (round.validation?.warning) seenNotes.add(round.validation.warning);
     for (const item of round.validation?.notConfirmed || []) seenNotes.add(`Not confirmed: ${item.finding} — ${item.evidence}`);
   }
   return [...seenNotes];

@@ -220,6 +220,10 @@ test("read-only tripwire sees worktree changes without counting relay artifacts"
     const result = JSON.parse(fs.readFileSync(path.join(nestedOut, "result.json"), "utf8"));
     assert.equal(result.readOnlyViolation, mode === "edit");
     assert.equal(result.status, mode === "edit" ? "failed" : "completed");
+    if (mode === "edit") {
+      assert.equal(result.terminalReason, "read_only_violation");
+      assert.match(result.error, /read-only violation: .*changed\.txt/);
+    }
     assert.deepEqual(result.touchedFiles, mode === "edit" ? ["?? changed.txt"] : []);
   }
 });
@@ -249,6 +253,8 @@ test("the read-only tripwire detects dirty, ignored and index-only edits with un
     assert.equal(git("status", "--porcelain", "--ignored=traditional", "-uall"), originalStatus);
     assert.equal(run.status, 1, kind);
     assert.equal(f.result().readOnlyViolation, true, kind);
+    assert.deepEqual(f.result().readOnlyChangedPaths, [name]);
+    assert.ok(f.result().error.includes(name), f.result().error);
     assert.equal(f.result().status, "failed");
   }
 });
@@ -393,6 +399,7 @@ test("no-edit trips on a clean revision switch and refuses launch on git lookup 
   assert.equal(switched.status, 1);
   assert.equal(f.result().status, "failed");
   assert.equal(f.result().readOnlyViolation, true);
+  assert.match(f.result().error, /tracked\.txt/);
   assert.equal(execFileSync("git", ["-C", f.cwd, "status", "--porcelain"], { encoding: "utf8" }), "");
 
   // A git lookup error (e.g. dubious ownership) must refuse --no-edit before launching Antigravity.
@@ -537,6 +544,7 @@ test("no-edit protects the checkout and caller paths and reports a shell edit", 
   assert.equal(f.result().noEdit, true);
   assert.equal(f.result().readOnlyViolation, true);
   assert.match(f.result().error, /no-edit violation/);
+  assert.match(f.result().error, /changed\.txt/);
 });
 
 test("settings preserve user restrictions, deny browsers by default and never change the saved file", (t) => {

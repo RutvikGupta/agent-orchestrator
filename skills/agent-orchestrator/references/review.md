@@ -106,7 +106,19 @@ before you act on them.
   `standard` session, preferring a third provider. Prose-only findings go straight to rework.
   Wait for the validation task when present, then read the author's
   `result`. Only confirmed findings go to `rework`. The same round keeps the others under
-  “Not confirmed” with evidence. An incomplete check blocks rework until you resume the validator.
+  “Not confirmed” with evidence.
+- **Pending or incomplete validation.** While the validator runs, `rework` and `start` refuse
+  a new attempt on the reviewed task. Only `start --force` can proceed immediately. If the check fails
+  or omits evidence, the warning gives a `start` command to rerun the validator with its saved
+  brief and `--read-only`. Alternatively, `rework RUN TASK --allow-unvalidated` sends the original
+  findings, even after closing the validator. This flag never overrides a completed check.
+  `status`, `recover RUN` and commands on the reviewed task show the warning until the attempt
+  changes, the task is accepted, or the task, reviewer or validator closes. Use
+  `resolve RUN VALIDATOR --note "how you handled it"` to dismiss the warning without verifying findings.
+- **Shared checkouts.** A write attempt warns when a command task is running in the same worktree.
+  Git snapshots cannot identify which process changed a path. Antigravity still fails a read-only
+  task on a detected change and reports the paths. If that alone failed the validator, the review
+  keeps the warning and uses its complete report with the usual evidence checks.
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
 - **Fast pass by default.** Without `--full`, `review` runs a fast pass before a human reviews:

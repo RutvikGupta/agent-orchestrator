@@ -183,7 +183,7 @@ export function cmdResult(args) {
     task.verifyOnStopSkipped ? `verify-on-stop: ${task.verifyOnStopSkipped}` : null,
     refusalBlock(d),
     Array.isArray(r?.touchedFiles) ? `touched (${r.touchedFiles.length}):${r.touchedFiles.map((f) => `\n  ${f}`).join("")}` : null,
-    r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; the ${task.noEdit ? "no-edit" : "read-only"} run changed files` : null,
+    r?.readOnlyViolation ? `WARNING: readOnlyViolation=true; ${r.error || `the ${task.noEdit ? "no-edit" : "read-only"} run changed files`}` : null,
     `artifacts: ${d.outDir}`,
     task.launch?.how === "direct" && process.platform === "darwin" ? `launch: direct, not through launchd (${task.launch.reason || "no reason recorded"})` : null,
     "",

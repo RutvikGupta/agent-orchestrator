@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Scoped review validation warnings to the affected task and run summaries. Pending validation
+  blocks a new attempt unless you use `start --force`. Failed checks now give a retry command
+  and support `rework --allow-unvalidated`. Write attempts warn about concurrent command tasks
+  in the same worktree. Antigravity reports changed paths and preserves complete validation
+  evidence when the read-only check alone failed.
+
 - Added tier variants: a tier in `policy.json` may list `variants`, second models with their own
   model, effort, use, scores and time, and the tier's rank and budget. `pick` ranks each as its own
   candidate (`gemini/helium-xhigh`) with its own record and share, and prints `--variant <id>` for

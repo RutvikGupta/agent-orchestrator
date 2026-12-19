@@ -307,7 +307,10 @@ Usage: node orch.mjs <command> [args] [--json]
                                   ends with VERDICT: clean or changes, recorded as a review round of
                                   TASK (as by verdict) when status, wait, result, accept, verdict or
                                   start next runs on the run
-  rework RUN TASK [--from REVIEW_TASK] [--note TEXT] [--tier TIER [--why TEXT]]
+  rework RUN TASK [--from REVIEW_TASK] [--note TEXT] [--tier TIER [--why TEXT]] [--allow-unvalidated]
+                                  Pending validation blocks rework and start (start --force overrides).
+                                  After failed or incomplete validation, --allow-unvalidated
+                                  sends the original findings to the author.
                                   Resume TASK's own session with the defects of its latest review
                                   (or REVIEW_TASK's, which may be a reviewer started by hand): its
                                   defects prose (without "For the human reviewer" notes) and the
@@ -326,7 +329,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --allow-scope REASON. Read-only, no-edit, research and command
                                   tasks are unaffected. --note records why
   resolve RUN TASK --note TEXT    Mark a handed-back decision as handled, when you answered it
-                                  without resuming the agent
+                                  without resuming the agent, or dismiss a finished validator's warning
   integrate RUN TASK [--into BRANCH] [--dry-run] [--already-merged [--pr N]]
                                   Merge an accepted task's branch into the run's base branch (or
                                   BRANCH), which must be checked out and clean in the run's repo.
@@ -544,7 +547,7 @@ const specs = {
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
   review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "validate", "no-validate", "whole", "force-round", "no-edit"] },
-  rework: { value: ["from", "note", "tier", "why"], bool: ["adopt"] },
+  rework: { value: ["from", "note", "tier", "why"], bool: ["adopt", "allow-unvalidated"] },
   resolve: { value: ["note"], bool: ["adopt"] },
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },
   recover: { bool: ["all"] },
@@ -623,7 +626,7 @@ if (command === "wait" && rest.includes("--help")) {
   gateCommand(command, args);
   if (VERDICT_SYNC.has(command)) {
     try {
-      syncReviewVerdicts(args._[0]);
+      syncReviewVerdicts(args._[0], command, args);
     } catch (error) {
       process.stderr.write(`orch: could not record a reviewer's verdict: ${error.message}\n`);
     }

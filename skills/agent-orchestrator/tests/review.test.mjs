@@ -824,3 +824,138 @@ test('catch-all CODEOWNERS entries alone do not escalate root or nested paths', 
     assert.doesNotMatch(briefOf(review.started), /Risky path/);
   }
 });
+
+async function reviewedTask(t, config = {}) {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'work');
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+  const finalMessage = verdict('check the input', 'changes', ['one', 'two']);
+  f.env.FAKE_RELAY_CONFIG = JSON.stringify(config);
+  const review = await f.json(['review', run.id, 'work', '--validate', '--focus', controls({ finalMessage })]);
+  await f.finished(run, review.review);
+  const validator = readJson(f.taskFile(run, 'validate-work'));
+  if (config.hold) await f.ready(validator);
+  else await f.finished(run, validator.id);
+  delete f.env.FAKE_RELAY_CONFIG;
+  return { f, run, validator };
+}
+
+test('validation warning follows only its author and stops on explicit closure', async (t) => {
+  const { f, run } = await reviewedTask(t);
+  const warning = /incomplete validation/;
+  for (const cmd of ['status', 'recover']) {
+    assert.match((await f.command([cmd, run.id])).stderr, warning);
+  }
+  const start = await f.command(['start', run.id, 'other', '--agent', 'claude', '--tier', 'standard',
+    '--why', 'another task', '--brief', f.brief('other')]);
+  assert.doesNotMatch(start.stderr, warning);
+  await f.finished(run, 'other');
+  assert.doesNotMatch((await f.command(['result', run.id, 'other'])).stderr, warning);
+  assert.match((await f.command(['result', run.id, 'work'])).stderr, warning);
+  await f.command(['close', run.id, 'work']);
+  assert.doesNotMatch((await f.command(['status', run.id])).stderr, warning);
+});
+
+test('validation warning stops after acceptance, validator resolution or reviewer closure', async (t) => {
+  for (const cmd of ['resolve', 'accept', 'close']) {
+    const { f, run, validator } = await reviewedTask(t, { status: 'failed' });
+    assert.match((await f.command(['status', run.id])).stderr, /incomplete validation/);
+    if (cmd === 'resolve') await f.command(['resolve', run.id, validator.id, '--note', 'checked manually']);
+    else if (cmd === 'close') await f.command(['close', run.id, 'review-work']);
+    else {
+      await commit(f, f.repo, 'Save the reviewed change');
+      await f.command(['accept', run.id, 'work', '--unverified', 'checked manually']);
+    }
+    assert.doesNotMatch((await f.command(['recover', run.id])).stderr, /incomplete validation/);
+  }
+});
+
+test('failed validation offers a retry or explicit unvalidated rework even after close', async (t) => {
+  const { f, run, validator } = await reviewedTask(t);
+  const failure = await f.command(['rework', run.id, 'work'], { code: 1 });
+  assert.match(failure.stderr, /start .*validate-work.*--read-only/);
+  assert.match(failure.stderr, /--allow-unvalidated/);
+  await f.command(['close', run.id, validator.id]);
+  assert.doesNotMatch((await f.command(['status', run.id])).stderr, /incomplete validation/);
+  await f.command(['close', run.id, 'review-work']);
+  const rework = await f.json(['rework', run.id, 'work', '--allow-unvalidated']);
+  assert.deepEqual(rework.findings, ['one', 'two']);
+  assert.equal(roundsOf(run, 'work')[0].verdict, 'changes');
+  await f.finished(run, 'work');
+});
+
+const checkedPair = JSON.parse(validationReport({ id: 1, status: 'confirmed', evidence: 'empty input fails' },
+  { id: 2, status: 'not reproduced', evidence: 'guard handles zero' }));
+
+test('validation can rerun from its saved brief after closure', async (t) => {
+  const { f, run, validator } = await reviewedTask(t);
+  await f.command(['close', run.id, validator.id]);
+  await f.command(['start', run.id, validator.id, '--agent', validator.agent, '--read-only', '--brief', validator.briefSource],
+    { env: { FAKE_RELAY_CONFIG: JSON.stringify(checkedPair) } });
+  await f.finished(run, validator.id);
+  const rework = await f.json(['rework', run.id, 'work', '--allow-unvalidated']);
+  assert.deepEqual(rework.findings, ['one']);
+  await f.finished(run, 'work');
+});
+
+test('validation preserves complete evidence only for a tripwire-only failure', async (t) => {
+  for (const failure of [
+    { terminalReason: 'read_only_violation', error: 'read-only violation: output.txt' },
+    { error: 'read-only violation: the worktree or index changed during the Antigravity run' },
+    { error: 'agent failed' },
+  ]) {
+    const { f, run, validator } = await reviewedTask(t, { ...checkedPair, status: 'failed', readOnlyViolation: true, ...failure });
+    assert.equal(readJson(path.join(validator.outDir, 'result.json')).status, 'failed');
+    if (failure.error === 'agent failed') {
+      assert.deepEqual(roundsOf(run, 'work'), []);
+      continue;
+    }
+    assert.ok((await f.command(['result', run.id, 'work'])).stdout.includes(failure.error));
+    const rework = await f.json(['rework', run.id, 'work']);
+    assert.deepEqual(rework.findings, ['one']);
+    assert.match(briefOf(rework.started), /empty input fails/);
+    await f.finished(run, 'work');
+  }
+});
+
+test('pending validation blocks start until forced, even after reading the author result', async (t) => {
+  const { f, run, validator } = await reviewedTask(t, { hold: true });
+  try {
+    await f.json(['result', run.id, 'work']);
+    const args = ['start', run.id, 'work', '--agent', 'claude', '--brief', f.brief('again')];
+    assert.match((await f.command(['rework', run.id, 'work', '--allow-unvalidated'], { code: 1 })).stderr, /validation pending/);
+    assert.match((await f.command(args, { code: 1 })).stderr, /validation pending.*validate-work.*--force/);
+    assert.equal(readJson(f.taskFile(run, 'work')).attempt, 1);
+    await f.command([...args, '--force']);
+    assert.equal(readJson(f.taskFile(run, 'work')).attempt, 2);
+  } finally {
+    f.release(validator);
+  }
+  await f.finished(run, validator.id);
+  assert.doesNotMatch((await f.command(['status', run.id])).stderr, /incomplete validation/);
+});
+
+test('start and rework warn about a running command in the same worktree only for writers', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const subdir = path.join(f.repo, 'tests');
+  fs.mkdirSync(subdir);
+  await f.json(['start', run.id, 'suite', '--agent', 'command', '--cd', subdir, '--why', 'test fixture', '--',
+    process.execPath, '-e', 'setTimeout(() => {}, 30000)']);
+  try {
+    const author = await f.start(run, 'work');
+    assert.match(author.warnings.join(' '), /command.*suite/);
+    await f.finished(run, 'work');
+    write(f.repo, 'change.txt', 'change\n');
+    const review = await f.json(['review', run.id, 'work', '--focus', controls({ finalMessage: verdict('fix', 'changes', ['one']) })]);
+    assert.doesNotMatch((review.warnings || []).join(' '), /command.*suite/);
+    await f.finished(run, review.review);
+    const rework = await f.json(['rework', run.id, 'work']);
+    assert.match(rework.warnings.join(' '), /command.*suite/);
+    await f.finished(run, 'work');
+  } finally {
+    await f.command(['close', run.id, 'suite']);
+  }
+});

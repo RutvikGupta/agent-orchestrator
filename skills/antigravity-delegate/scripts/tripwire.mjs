@@ -21,16 +21,16 @@ function dirtyEntries(root, excludes) {
   const fields = gitFields(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all",
     "--ignored=traditional", "--", ...excludes]);
   if (fields === null) return null;
-  const paths = new Set();
+  const paths = new Map();
   for (let i = 0; i < fields.length; i++) {
     const field = fields[i];
     if (field.length < 4 || field[2] !== " ") return null;
-    paths.add(field.slice(3));
+    paths.set(field.slice(3), field.slice(0, 2));
     if (/[RC]/.test(field.slice(0, 2))) {
       // Porcelain -z emits destination then source for a rename or copy.
       const origin = fields[++i];
       if (!origin) return null;
-      paths.add(origin);
+      paths.set(origin, field);
     }
   }
   return { fields, paths };
@@ -100,8 +100,8 @@ export function snapshotReadOnly(root, excludes) {
   if (!dirty) return null;
   const index = indexFingerprints(root, dirty.paths);
   const budget = { deadline: Date.now() + MAX_HASH_MS, bytes: MAX_HASH_BYTES, buffer: Buffer.allocUnsafe(64 * 1024) };
-  const files = new Map([...dirty.paths].map((file) => [file, fingerprint(path.join(root, file), budget)]));
-  return { headTree, entries: dirty.fields, index, files };
+  const files = new Map([...dirty.paths.keys()].map((file) => [file, fingerprint(path.join(root, file), budget)]));
+  return { headTree, entries: dirty.fields, statuses: dirty.paths, index, files };
 }
 
 export function readOnlyVerdict(before, after, originalStatus, currentStatus) {
@@ -118,4 +118,30 @@ export function readOnlyVerdict(before, after, originalStatus, currentStatus) {
     if (before.index && after.index && before.index.get(file) !== after.index.get(file)) return true;
   }
   return complete ? false : null;
+}
+
+// Diagnose the same snapshots that tripped the check. A later git status can
+// miss a short-lived output, and porcelain alone misses edits to dirty files.
+export function changedPaths(root, before, after, originalStatus, currentStatus) {
+  const paths = new Set();
+  if (before && after) {
+    for (const file of new Set([...before.files.keys(), ...after.files.keys()])) {
+      const original = before.files.get(file), current = after.files.get(file);
+      if (before.statuses.get(file) !== after.statuses.get(file) ||
+          (original != null && current != null && original !== current) ||
+          (before.index && after.index && before.index.get(file) !== after.index.get(file))) paths.add(file);
+    }
+    if (before.headTree && after.headTree && before.headTree !== after.headTree) {
+      const trees = [before.headTree, after.headTree].filter((t) => t !== "unborn").map((t) => t.slice(5));
+      const args = trees.length === 2 ? ["diff", "--name-only", "--no-renames", "-z", ...trees]
+        : ["ls-tree", "-r", "--name-only", "-z", ...trees];
+      for (const file of gitFields(root, args) || []) paths.add(file);
+    }
+  }
+  if (!paths.size && originalStatus && currentStatus) {
+    const old = new Set(originalStatus), now = new Set(currentStatus);
+    for (const line of old) if (!now.has(line)) paths.add(line.slice(3));
+    for (const line of now) if (!old.has(line)) paths.add(line.slice(3));
+  }
+  return [...paths].sort();
 }
