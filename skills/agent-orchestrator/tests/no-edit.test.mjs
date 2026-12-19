@@ -685,3 +685,193 @@ test("replanning a running writer as noEdit still preserves its path conflict", 
 
   await f.command(["stop", run.id, "writer"]);
 });
+
+test("codex relay passes --skip-git-repo-check outside git in every mode, and start prints one note", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-nongit-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const binDir = path.join(root, "bin");
+  fs.mkdirSync(binDir);
+  const mockCodex = path.join(binDir, "codex");
+  fs.writeFileSync(
+    mockCodex,
+    `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("codex-cli 0.99.0"); process.exit(0); }
+if (process.env.MOCK_OUT) fs.writeFileSync(process.env.MOCK_OUT, JSON.stringify({ args }));
+const o = args.indexOf("-o");
+if (o >= 0 && args[o + 1]) fs.writeFileSync(args[o + 1], "ok");
+`,
+    { mode: 0o755 },
+  );
+  const repo = path.join(root, "repo");
+  const nonGitDir = path.join(root, "plain-folder");
+  const bareDir = path.join(root, "bare.git");
+  fs.mkdirSync(repo);
+  fs.mkdirSync(nonGitDir);
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  execFileSync("git", ["init", "-q", "--bare", bareDir]);
+  const briefFile = path.join(root, "brief.md");
+  fs.writeFileSync(briefFile, "Check non-git directory.\n");
+  const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` };
+
+  const runCase = (name, cd, flags = []) => {
+    const out = path.join(root, `rec-${name}.json`);
+    const res = spawnSync(process.execPath, [
+      CODEX_RELAY, "--cd", cd, "--out-dir", path.join(root, `out-${name}`), "--brief", briefFile, ...flags,
+    ], { env: { ...env, MOCK_OUT: out }, encoding: "utf8" });
+    assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+    return readJson(out).args;
+  };
+
+  assert.ok(runCase("write-nongit", nonGitDir).includes("--skip-git-repo-check"), "write outside git passes flag");
+  assert.ok(runCase("ro-nongit", nonGitDir, ["--read-only"]).includes("--skip-git-repo-check"), "read-only outside git passes flag");
+  assert.ok(runCase("noedit-nongit", nonGitDir, ["--no-edit"]).includes("--skip-git-repo-check"), "no-edit (default) outside git passes flag");
+  assert.ok(runCase("write-bare", bareDir).includes("--skip-git-repo-check"), "write in bare repo passes flag");
+  assert.ok(runCase("ro-bare", bareDir, ["--read-only"]).includes("--skip-git-repo-check"), "read-only in bare repo passes flag");
+  assert.ok(!runCase("write-inrepo", repo).includes("--skip-git-repo-check"), "write inside git omits flag");
+  assert.ok(!runCase("ro-inrepo", repo, ["--read-only"]).includes("--skip-git-repo-check"), "read-only inside git omits flag");
+
+  const badGitBin = path.join(root, "bad-git-bin");
+  fs.mkdirSync(badGitBin);
+  fs.writeFileSync(
+    path.join(badGitBin, "git"),
+    "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /repo' >&2\nexit 128\n",
+    { mode: 0o755 },
+  );
+  const dubiousOut = path.join(root, "rec-dubious.json");
+  const dubious = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", repo, "--out-dir", path.join(root, "out-dubious"), "--brief", briefFile,
+  ], { env: { ...env, PATH: `${badGitBin}${path.delimiter}${env.PATH}`, MOCK_OUT: dubiousOut }, encoding: "utf8" });
+  assert.equal(dubious.status, 0, dubious.stderr);
+  assert.ok(!readJson(dubiousOut).args.includes("--skip-git-repo-check"), "dubious ownership inside repo omits flag");
+
+  const f = await fixture(t);
+  const run = await f.newRun("nongit-start");
+  for (const [id, flags] of [["write-task", []], ["ro-task", ["--read-only"]], ["ne-task", ["--no-edit"]]]) {
+    const started = await f.command([
+      "start", run.id, id, "--agent", "codex", "--tier", "light", "--why", "non-git check",
+      "--brief", f.brief(id), "--cd", nonGitDir, ...flags,
+    ]);
+    const matches = started.stdout.match(/not a git repository/g) || [];
+    assert.equal(matches.length, 1, `${id}: expected exactly one non-git note\n${started.stdout}`);
+    assert.match(started.stdout, /no worktree isolation, no diff for review/);
+    assert.doesNotMatch(started.stdout, /writing in the main checkout/);
+    await f.finished(run, id);
+  }
+  const nonGitRun = await f.json(["new", "--repo", nonGitDir, "--name", "nongit-repo", "--goal", "non-git repo"]);
+  const startedRepo = await f.command([
+    "start", nonGitRun.id, "repo-write", "--agent", "codex", "--tier", "light", "--why", "non-git repo write",
+    "--brief", f.brief("repo-write"),
+  ]);
+  assert.equal((startedRepo.stdout.match(/not a git repository/g) || []).length, 1, startedRepo.stdout);
+  assert.doesNotMatch(startedRepo.stdout, /writing in the main checkout/);
+  await f.finished(nonGitRun, "repo-write");
+});
+
+test("codex relay detects git context using effective child env under --clean-env and GIT_DIR/GIT_WORK_TREE", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-env-git-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const binDir = path.join(root, "bin");
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(
+    path.join(binDir, "codex"),
+    `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("codex-cli 0.99.0"); process.exit(0); }
+if (process.env.MOCK_OUT) fs.writeFileSync(process.env.MOCK_OUT, JSON.stringify({ args }));
+const o = args.indexOf("-o");
+if (o >= 0 && args[o + 1]) fs.writeFileSync(args[o + 1], "ok");
+`,
+    { mode: 0o755 },
+  );
+  const repo = path.join(root, "repo");
+  const plain = path.join(root, "plain");
+  fs.mkdirSync(repo);
+  fs.mkdirSync(plain);
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  const briefFile = path.join(root, "brief.md");
+  fs.writeFileSync(briefFile, "Env git test.\n");
+  const runCase = (name, cd, flags, extraEnv) => {
+    const out = path.join(root, `${name}.json`);
+    const res = spawnSync(process.execPath, [
+      CODEX_RELAY, "--cd", cd, "--out-dir", path.join(root, `out-${name}`), "--brief", briefFile, ...flags,
+    ], {
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, MOCK_OUT: out, ...extraEnv },
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+    return readJson(out).args;
+  };
+  // Inherited GIT_DIR points at a repo, but --clean-env strips GIT_DIR from Codex's child env.
+  assert.ok(
+    runCase("clean-env-strips-git-dir", plain, ["--clean-env", "--keep-env", "MOCK_OUT"], { GIT_DIR: path.join(repo, ".git") }).includes("--skip-git-repo-check"),
+    "--clean-env --cd <plain> with inherited GIT_DIR must pass --skip-git-repo-check",
+  );
+  // Inherited GIT_WORK_TREE points outside repo, but --clean-env strips it so Codex sees the checkout.
+  assert.ok(
+    !runCase("clean-env-strips-work-tree", repo, ["--clean-env", "--keep-env", "MOCK_OUT"], { GIT_WORK_TREE: plain }).includes("--skip-git-repo-check"),
+    "--clean-env --cd <repo> with inherited external GIT_WORK_TREE must omit --skip-git-repo-check",
+  );
+  // --no-edit with --clean-env and inherited GIT_DIR pointing at a repo must also treat plain as outside git.
+  assert.ok(
+    runCase("clean-env-noedit-strips-git-dir", plain, ["--no-edit", "--clean-env", "--keep-env", "MOCK_OUT"], { GIT_DIR: path.join(repo, ".git") }).includes("--skip-git-repo-check"),
+    "--no-edit --clean-env --cd <plain> with inherited GIT_DIR must pass --skip-git-repo-check",
+  );
+});
+
+test("bare repositories are handled consistently across write, read-only, and --no-edit while protecting git metadata", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bare-repo-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const binDir = path.join(root, "bin");
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(
+    path.join(binDir, "codex"),
+    `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("codex-cli 0.99.0"); process.exit(0); }
+if (process.env.MOCK_OUT) fs.writeFileSync(process.env.MOCK_OUT, JSON.stringify({ args }));
+const o = args.indexOf("-o");
+if (o >= 0 && args[o + 1]) fs.writeFileSync(args[o + 1], "ok");
+`,
+    { mode: 0o755 },
+  );
+  const bareDir = path.join(root, "bare.git");
+  const bareSub = path.join(bareDir, "refs");
+  execFileSync("git", ["init", "-q", "--bare", bareDir]);
+  const realBare = fs.realpathSync(bareDir);
+  const briefFile = path.join(root, "brief.md");
+  fs.writeFileSync(briefFile, "Bare repo check.\n");
+  const recOut = path.join(root, "bare-noedit.json");
+  const relayRes = spawnSync(process.execPath, [
+    CODEX_RELAY, "--cd", bareSub, "--out-dir", path.join(root, "out-bare-noedit"), "--brief", briefFile, "--no-edit", "--sandbox", "workspace-write",
+  ], { env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, MOCK_OUT: recOut }, encoding: "utf8" });
+  assert.equal(relayRes.status, 0, relayRes.stderr);
+  const relayArgs = readJson(recOut).args;
+  assert.ok(relayArgs.includes("--skip-git-repo-check"), "bare repo --no-edit passes --skip-git-repo-check");
+  const fsArg = relayArgs.find((a) => a.startsWith("permissions.noedit.filesystem=")) || "";
+  assert.ok(fsArg.includes(`${JSON.stringify(realBare)} = "read"`), `bare repo metadata must be read-only: ${fsArg}`);
+  assert.ok(!fsArg.includes(`${JSON.stringify(fs.realpathSync(bareSub))} = "write"`), `bare repo subdir must not be writable: ${fsArg}`);
+
+  const f = await fixture(t);
+  const run = await f.newRun("bare-consistent");
+  for (const [id, flags] of [["bare-write", []], ["bare-ro", ["--read-only"]], ["bare-ne", ["--no-edit"]]]) {
+    const started = await f.command([
+      "start", run.id, id, "--agent", "codex", "--tier", "light", "--why", "bare repo check",
+      "--brief", f.brief(id), "--cd", bareDir, ...flags,
+    ]);
+    assert.match(started.stdout, /is a git directory, not a work tree \(no worktree isolation, no diff for review\)/);
+    assert.doesNotMatch(started.stdout, /writing in the main checkout/);
+    await f.finished(run, id);
+  }
+  const claudeNe = await f.command([
+    "start", run.id, "bare-claude-ne", "--agent", "claude", "--tier", "light", "--why", "bare repo claude no-edit",
+    "--brief", f.brief("bare-claude-ne"), "--cd", bareDir, "--no-edit",
+  ]);
+  assert.match(claudeNe.stdout, /is a git directory, not a work tree \(no worktree isolation, no diff for review\)/);
+  await f.finished(run, "bare-claude-ne");
+  const inv = readJson(path.join(readJson(f.taskFile(run, "bare-claude-ne")).outDir, "invocation.json")).argv;
+  assert.ok(inv.some((a) => a === `Write(//${realBare.replace(/^\/+/, "")}/**)`), `claude --no-edit must deny writes to bare git dir: ${JSON.stringify(inv)}`);
+});

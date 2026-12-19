@@ -87,6 +87,8 @@ Usage: node orch.mjs <command> [args] [--json]
         [--allow-domain HOST]... [--strict-allowlist] [--scrub-env | --no-scrub-env] [--untrusted] [--protect GLOB]... [--verify-on-stop CMD]
         [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
                                   Launch the agent's relay in the background; returns at once.
+                                  --force bypasses the run's parallel task limit, the same-checkout
+                                  writer check and pending validation of this task.
                                   Machine agent count or critical memory refuses with exit 7.
                                   --wait [DUR] waits for room (default 10m), then starts or exits 7.
                                   AGENT_ORCH_MAX_TOTAL caps live agent tasks across runs; --force
@@ -278,7 +280,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   reviews.jsonl, with the verifications since the last round.
                                   changes: the next attempt is a rework; reject: close the task
                                   as rejected
-  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full|--fast] [--validate|--no-validate] [--whole] [--force-round] [--no-edit] [--timeout DUR]
+  review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full|--fast] [--validate|--no-validate] [--whole] [--force-round] [--force] [--no-edit] [--timeout DUR]
                                   Start another model (Codex on Claude's or Gemini's work, Claude
                                   on Codex's; --agent names another) as a read-only reviewer (or a
                                   --no-edit reviewer when it must run tests or commands) of a
@@ -289,6 +291,8 @@ Usage: node orch.mjs <command> [args] [--json]
                                   After rework, review only changes since the reviewed commit.
                                   --whole restores the entire diff. After two rounds another
                                   review requires --force-round, even with --full.
+                                  --force bypasses the parallel task limit (as on start); it does
+                                  not imply --force-round.
                                   Defaults to a fast pass (~15m, 20m default --timeout, at most 5
                                   behavior-breaking defects, at most 5 one-line notes under "For
                                   the human reviewer", no review method file). --full runs the
@@ -307,11 +311,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   ends with VERDICT: clean or changes, recorded as a review round of
                                   TASK (as by verdict) when status, wait, result, accept, verdict or
                                   start next runs on the run
-  rework RUN TASK [--from REVIEW_TASK] [--note TEXT] [--tier TIER [--why TEXT]] [--allow-unvalidated]
-                                  Pending validation blocks rework and start (start --force overrides).
-                                  After a read-only violation, inspect the paths reported before
-                                  using --allow-unvalidated to use complete evidence. For other
-                                  failures or incomplete evidence it sends the original findings.
+  rework RUN TASK [--from REVIEW_TASK] [--note TEXT] [--tier TIER [--why TEXT]] [--force] [--allow-unvalidated]
                                   Resume TASK's own session with the defects of its latest review
                                   (or REVIEW_TASK's, which may be a reviewer started by hand): its
                                   defects prose (without "For the human reviewer" notes) and the
@@ -319,7 +319,15 @@ Usage: node orch.mjs <command> [args] [--json]
                                   and gates restated, as a rework attempt; records the review round
                                   first. --note adds your decisions on which findings to fix. --tier
                                   passes to start; --why defaults to a line naming the review and
-                                  both tiers. Refuses when the review found nothing: accept TASK instead
+                                  both tiers. Refuses when the review found nothing: accept TASK instead.
+                                  --force bypasses the parallel task limit and same-checkout writer
+                                  check, including the task limit for a validator it starts.
+                                  Pending validation still blocks rework. Only start --force can
+                                  begin another author attempt while validation runs.
+                                  --allow-unvalidated is independent of --force. After a read-only
+                                  violation, inspect the reported paths before using it to reuse
+                                  complete evidence. For other failures or incomplete evidence it
+                                  sends the original findings.
   accept RUN TASK [--commit SHA] [--note TEXT] [--unverified REASON] [--allow-scope REASON]
                                   After reviewing a completed task and committing its work, record
                                   it as accepted (its checkout must be clean); SHA defaults to HEAD.
@@ -547,8 +555,8 @@ const specs = {
   accept: { value: ["commit", "note", "unverified", "allow-scope"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
-  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "validate", "no-validate", "whole", "force-round", "no-edit"] },
-  rework: { value: ["from", "note", "tier", "why"], bool: ["adopt", "allow-unvalidated"] },
+  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "validate", "no-validate", "whole", "force-round", "force", "no-edit"] },
+  rework: { value: ["from", "note", "tier", "why"], bool: ["adopt", "force", "allow-unvalidated"] },
   resolve: { value: ["note"], bool: ["adopt"] },
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },
   recover: { bool: ["all"] },

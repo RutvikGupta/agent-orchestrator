@@ -84,7 +84,8 @@
  *                           useful for isolated reviews that must not start ambient MCP servers.
  *   --keep-env <name>       Keep one additional variable under --clean-env (repeatable).
  *                           Required for environment-backed auth and other stripped variables.
- *   --skip-git-repo-check   Allow running outside a git repository.
+ *   --skip-git-repo-check   Allow running outside a git repository (passed automatically
+ *                           when --cd is not inside a git work tree).
  *   --timeout <dur>         Relay-side watchdog (default: off). Durations use h/m/s
  *                           strings like 30m or 2h. On expiry the codex child is killed
  *                           and result.json gets status "timeout". Codex has no timeout
@@ -535,8 +536,8 @@ function hasGitMarkerInTree(startDir) {
   }
 }
 
-function hasGitMarker(cwd) {
-  if (process.env.GIT_DIR) return true;
+function hasGitMarker(cwd, env = process.env) {
+  if (env.GIT_DIR) return true;
   const resolved = resolve(cwd);
   if (hasGitMarkerInTree(resolved)) return true;
   try {
@@ -548,8 +549,8 @@ function hasGitMarker(cwd) {
   return false;
 }
 
-function gitCheckoutPaths(cwd) {
-  const gitEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
+function gitCheckoutPaths(cwd, env = process.env) {
+  const gitEnv = { ...env, LC_ALL: "C", LANG: "C" };
   const revParse = (...args) => spawnSync("git", ["rev-parse", ...args], {
     cwd,
     encoding: "utf8",
@@ -557,18 +558,6 @@ function gitCheckoutPaths(cwd) {
     killSignal: "SIGKILL",
     env: gitEnv,
   });
-  const topRes = revParse("--show-toplevel");
-  if (topRes.error) {
-    fail(`cannot determine whether ${cwd} is a git checkout (${topRes.error.message}); refusing --no-edit without a known checkout boundary`);
-  }
-  if (topRes.status !== 0) {
-    const detail = String(topRes.stderr || "").trim();
-    if (/not a git repository/i.test(detail) && !hasGitMarker(cwd)) return { inRepo: false, root: null, readonlyDirs: [] };
-    fail(`cannot determine whether ${cwd} is a git checkout (${detail || `git exited ${topRes.status}`}); refusing --no-edit without a known checkout boundary`);
-  }
-  const top = topRes.stdout.trim();
-  if (!top) fail(`cannot determine git checkout root for ${cwd}; refusing --no-edit without a known checkout boundary`);
-  const root = safeRealpath(top);
   const metaPath = (flag) => {
     const r = revParse(flag);
     if (r.error || r.status !== 0 || !r.stdout.trim()) {
@@ -576,6 +565,22 @@ function gitCheckoutPaths(cwd) {
     }
     return safeRealpath(resolve(cwd, r.stdout.trim()));
   };
+  const topRes = revParse("--show-toplevel");
+  if (topRes.error) {
+    fail(`cannot determine whether ${cwd} is a git checkout (${topRes.error.message}); refusing --no-edit without a known checkout boundary`);
+  }
+  if (topRes.status !== 0) {
+    const detail = String(topRes.stderr || "").trim();
+    if (/not a git repository/i.test(detail) && !hasGitMarker(cwd, env)) return { inRepo: false, root: null, readonlyDirs: [] };
+    if (/must be run in a work tree/i.test(detail)) {
+      const dirs = [...new Set([metaPath("--git-dir"), metaPath("--git-common-dir")])];
+      return { inRepo: false, root: null, readonlyDirs: dirs };
+    }
+    fail(`cannot determine whether ${cwd} is a git checkout (${detail || `git exited ${topRes.status}`}); refusing --no-edit without a known checkout boundary`);
+  }
+  const top = topRes.stdout.trim();
+  if (!top) fail(`cannot determine git checkout root for ${cwd}; refusing --no-edit without a known checkout boundary`);
+  const root = safeRealpath(top);
   const extra = [metaPath("--git-dir"), metaPath("--git-common-dir")]
     .filter((p) => p !== root && !p.startsWith(`${root}${sep}`));
   return { inRepo: true, root, readonlyDirs: [...new Set([root, ...extra])] };
@@ -608,7 +613,7 @@ function noEditConfigArgs(opts, outDir, git) {
     const fsMap = new Map();
     if (confined) {
       fsMap.set("/", "read");
-      const writable = [tmpdir(), process.env.TMPDIR, outDir, !git.inRepo ? opts.cd : null].filter(Boolean).map(safeRealpath);
+      const writable = [tmpdir(), process.env.TMPDIR, outDir, !git.inRepo && !git.readonlyDirs.length ? opts.cd : null].filter(Boolean).map(safeRealpath);
       for (const dir of writable) fsMap.set(dir, "write");
     } else {
       fsMap.set("/", "write");
@@ -627,7 +632,7 @@ function noEditConfigArgs(opts, outDir, git) {
   if (opts.noEdit) {
     if (confined || opts.untrusted || opts.strictAllowlist || opts.allowDomains.length) {
       fsMap.set("/", "read");
-      const writable = [tmpdir(), process.env.TMPDIR, outDir, !git?.inRepo ? opts.cd : null].filter(Boolean).map(safeRealpath);
+      const writable = [tmpdir(), process.env.TMPDIR, outDir, !git?.inRepo && !git?.readonlyDirs?.length ? opts.cd : null].filter(Boolean).map(safeRealpath);
       for (const dir of writable) fsMap.set(dir, "write");
     } else {
       fsMap.set("/", "write");
@@ -797,7 +802,22 @@ function timestamp() {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
-function buildArgv(opts, finalPath, outDir, noEditGit = null) {
+function isOutsideGitWorkTree(cwd, env = process.env) {
+  const gitEnv = { ...env, LC_ALL: "C", LANG: "C" };
+  const r = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd,
+    encoding: "utf8",
+    timeout: 5000,
+    killSignal: "SIGKILL",
+    env: gitEnv,
+  });
+  if (r.error) return false;
+  if (r.status === 0) return r.stdout.trim() !== "true";
+  const detail = String(r.stderr || "").trim();
+  return /not a git repository/i.test(detail) && !hasGitMarker(cwd, env);
+}
+
+function buildArgv(opts, finalPath, outDir, noEditGit = null, outsideGit = null, env = process.env) {
   const argv = ["exec"];
   const useProfile = usesCustomPermissionProfile(opts);
   if (opts.ignoreUserConfig) argv.push("--ignore-user-config");
@@ -826,7 +846,7 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   if (opts.subagentEffort !== null) argv.push("-c", `agents.default_subagent_reasoning_effort=${opts.subagentEffort}`);
   const effectiveWebSearch = opts.webSearch ?? (opts.strictAllowlist || opts.untrusted || (opts.allowDomains.length && !opts.allowDomains.includes("*")) ? "disabled" : null);
   if (effectiveWebSearch !== null) argv.push("-c", `web_search=${effectiveWebSearch}`);
-  if (useProfile) argv.push(...noEditConfigArgs(opts, outDir, opts.noEdit ? (noEditGit || gitCheckoutPaths(opts.cd)) : null));
+  if (useProfile) argv.push(...noEditConfigArgs(opts, outDir, opts.noEdit ? (noEditGit || gitCheckoutPaths(opts.cd, env)) : null));
   else if (opts.networkAccess) argv.push("-c", "sandbox_workspace_write.network_access=true");
   if (opts.scrubEnv) {
     const filterPairs = SCRUB_ENV_FILTERS.map((pat) => `${JSON.stringify(pat)} = "exclude"`).join(", ");
@@ -836,7 +856,8 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null) {
   if (opts.untrusted) {
     argv.push("-c", `projects.${JSON.stringify(safeRealpath(opts.cd))}.trust_level="untrusted"`);
   }
-  if (opts.skipGitRepoCheck || (opts.noEdit && noEditGit && !noEditGit.inRepo)) argv.push("--skip-git-repo-check");
+  const skipGit = opts.skipGitRepoCheck || (outsideGit ?? (noEditGit ? !noEditGit.inRepo : isOutsideGitWorkTree(opts.cd, env)));
+  if (skipGit) argv.push("--skip-git-repo-check");
   argv.push("-"); // read the prompt from stdin
   return argv;
 }
@@ -1003,8 +1024,8 @@ function spawnShellLaunch(binary, argv, options, useShell) {
   return spawn([binary, ...argv].join(" "), { ...options, shell: true });
 }
 
-function dispatchToCodex(opts, brief, run, writeResult, env, noEditGit = null) {
-  const argv = buildArgv(opts, run.finalPath, run.outDir, noEditGit);
+function dispatchToCodex(opts, brief, run, writeResult, env, noEditGit = null, outsideGit = null) {
+  const argv = buildArgv(opts, run.finalPath, run.outDir, noEditGit, outsideGit, env);
   // shell:true on Windows so the codex.cmd shim resolves (see codexVersion). Safe:
   // the brief is fed via child.stdin below — never argv — and argv holds only
   // sandbox enums, model names (including subagents), pattern-checked efforts
@@ -1162,8 +1183,11 @@ function main() {
   const brief = readBrief(opts);
   if (!brief.trim()) fail("empty brief (pass --brief <file> or pipe the brief on stdin)");
 
+  // Probe git using the effective child environment so --clean-env matches what Codex sees.
+  const env = codexEnv(opts);
   // Validate --no-edit git checkout boundary before preparing artifacts or launching Codex.
-  const noEditGit = opts.noEdit ? gitCheckoutPaths(opts.cd) : null;
+  const noEditGit = opts.noEdit ? gitCheckoutPaths(opts.cd, env) : null;
+  const outsideGit = noEditGit ? !noEditGit.inRepo : isOutsideGitWorkTree(opts.cd, env);
 
   // Prepare the run dir before probing, so a preflight that times out or fails still has
   // somewhere to publish result.json rather than exiting silently.
@@ -1181,7 +1205,6 @@ function main() {
     };
   }
   const probeTimeoutMs = versionProbeTimeout(opts);
-  const env = codexEnv(opts);
   const probe = codexVersion(probeTimeoutMs, env);
   const writeResult = makeResultWriter(opts, probe.version, run, tripwire);
 
@@ -1194,7 +1217,7 @@ function main() {
     return;
   }
 
-  dispatchToCodex(opts, brief, run, writeResult, env, noEditGit);
+  dispatchToCodex(opts, brief, run, writeResult, env, noEditGit, outsideGit);
 }
 
 function printSummary(result, resultPath) {

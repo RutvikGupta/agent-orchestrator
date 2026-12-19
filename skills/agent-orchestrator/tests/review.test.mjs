@@ -999,3 +999,99 @@ test('start and rework warn about a running command in the same worktree only fo
     await f.command(['close', run.id, 'suite']);
   }
 });
+
+test('rework keeps --force independent of --allow-unvalidated', async (t) => {
+  const { f, run } = await reviewedTask(t);
+  const args = ['rework', run.id, 'work'];
+  assert.match((await f.command([...args, '--force'], { code: 1 })).stderr, /incomplete validation/);
+  const writer = await f.start(run, 'writer', { config: { hold: true } });
+  try {
+    await f.ready(writer);
+    const blocked = await f.command([...args, '--allow-unvalidated'], { code: 1 });
+    assert.match(blocked.stderr, /writer is already writing/);
+    const rework = await f.json([...args, '--force', '--allow-unvalidated']);
+    assert.deepEqual(rework.findings, ['one', 'two']);
+    await f.finished(run, 'work');
+  } finally {
+    f.release(writer);
+  }
+});
+
+test('review and rework accept --force for the parallel task limit without bypassing --force-round', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('force-limit');
+  const env = { AGENT_ORCH_DEPTH: '1' };
+  const brief = path.join(f.root, 'author.md');
+  fs.writeFileSync(brief, 'Fixture author task.\n');
+  await f.command(['start', run.id, 'work', '--agent', 'claude', '--tier', 'standard', '--why', 'fixture author', '--brief', brief], { env: { ...env, FAKE_RELAY_CONFIG: JSON.stringify({ finalMessage: report('Made a change.') }) } });
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+
+  const holders = [];
+  for (let i = 0; i < 6; i += 1) {
+    const id = `hold-${i}`;
+    holders.push(id);
+    await f.start(run, id, { config: { hold: true }, flags: ['--read-only'], env });
+  }
+  try {
+    const limitReview = await f.command(['review', run.id, 'work', '--full'], { code: 1, env });
+    assert.match(limitReview.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    const changes = controls({ finalMessage: verdict('Found a bug.', 'changes', ['change.txt:1 bug']) });
+    const r1 = await f.json(['review', run.id, 'work', '--full', '--force', '--no-validate', '--focus', changes], { env });
+    assert.equal(r1.review, 'review-work');
+    await f.finished(run, 'review-work');
+
+    const limitRework = await f.command(['rework', run.id, 'work'], { code: 1, env });
+    assert.match(limitRework.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    const rw = await f.json(['rework', run.id, 'work', '--force'], { env });
+    assert.equal(rw.task, 'work');
+    await f.finished(run, 'work');
+
+    const r2 = await f.json(['review', run.id, 'work', '--force', '--whole', '--focus', controls({ finalMessage: verdict('Looks good.', 'clean', []) })], { env });
+    assert.equal(r2.review, 'review-work-2');
+    await f.finished(run, 'review-work-2');
+
+    const roundRefused = await f.command(['review', run.id, 'work', '--full', '--force'], { code: 1, env });
+    assert.match(roundRefused.stderr, /limit reached.*--force-round/);
+    const stillFull = await f.command(['review', run.id, 'work', '--whole', '--force-round'], { code: 1, env });
+    assert.match(stillFull.stderr, /6 tasks already running .*pass --force/);
+  } finally {
+    await f.command(['close', run.id, '--all']);
+  }
+});
+
+test('rework --force forwards --force when launching mandatory validation at capacity', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('rework-force-validate');
+  const env = { AGENT_ORCH_DEPTH: '1' };
+  const brief = path.join(f.root, 'author.md');
+  fs.writeFileSync(brief, 'Fixture author task.\n');
+  await f.command(['start', run.id, 'work', '--agent', 'claude', '--tier', 'standard', '--why', 'fixture author', '--brief', brief], { env: { ...env, FAKE_RELAY_CONFIG: JSON.stringify({ finalMessage: report('Made a change.') }) } });
+  await f.finished(run, 'work');
+  write(f.repo, 'change.txt', 'change\n');
+
+  for (let i = 0; i < 6; i += 1) {
+    await f.start(run, `hold-${i}`, { config: { hold: true }, flags: ['--read-only'], env });
+  }
+  try {
+    const changes = controls({ finalMessage: verdict('Found a bug.', 'changes', ['change.txt:1 bug']) });
+    const r1 = await f.json(['review', run.id, 'work', '--full', '--force', '--focus', changes], { env });
+    // Poll result.json directly so status's verdict sync does not start validate-work at depth 0.
+    const resultFile = path.join(r1.started.outDir, 'result.json');
+    for (let i = 0; i < 100 && !fs.existsSync(resultFile); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(fs.existsSync(resultFile), true, 'review-work did not finish');
+
+    const refused = await f.command(['rework', run.id, 'work'], { code: 1, env });
+    assert.match(refused.stderr, /6 tasks already running \(limit 6\); wait for one, or pass --force/);
+    assert.equal(fs.existsSync(f.taskFile(run, 'validate-work')), false);
+
+    const pending = await f.command(['rework', run.id, 'work', '--force'], { code: 1, env });
+    assert.match(pending.stderr, /validation pending; wait for validate-work/);
+    assert.doesNotMatch(pending.stderr, /pass --force/);
+    assert.equal(fs.existsSync(f.taskFile(run, 'validate-work')), true);
+  } finally {
+    await f.command(['close', run.id, '--all']);
+  }
+});

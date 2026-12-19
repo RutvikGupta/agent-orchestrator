@@ -142,6 +142,7 @@ export function cmdReview(args) {
         // A reviewer is never a plan entry: it reads one task's work and reserves nothing.
         _: [run.dir, name], agent, tier, why, brief: file, cd: reviewChange.dir || run.repo,
         ...(noEdit ? { "no-edit": true } : { "read-only": true }), unplanned: true,
+        ...(args.force ? { force: true } : {}),
         ...(timeout ? { timeout } : {}),
         title: `review of ${id}${round > 1 ? ` (round ${round})` : ""}`, passthrough: [],
       },
@@ -919,7 +920,7 @@ function validatorFor(author, reviewer) {
   return choice.result;
 }
 
-function startValidation(run, reviewer, id, findings, message) {
+function startValidation(run, reviewer, id, findings, message, { force = false } = {}) {
   const author = loadTask(run, reviewer.reviews.task);
   if (author.attempt !== reviewer.reviews.attempt) throw new Error("the author has moved to another attempt");
   const { agent, tier, variant, why } = validatorFor(author, reviewer);
@@ -964,7 +965,7 @@ ${fence}
     fs.writeFileSync(file, quoter().text(brief));
     startTask({
       _: [run.dir, id], agent, tier, ...(variant ? { variant } : {}), why, brief: file, cd: reviewer.cd || run.repo,
-      "read-only": true, unplanned: true, title: `validate findings of ${reviewer.id}`, passthrough: [],
+      "read-only": true, unplanned: true, ...(force ? { force: true } : {}), title: `validate findings of ${reviewer.id}`, passthrough: [],
     }, { validates: { reviewer: reviewer.id, attempt: reviewer.attempt } });
   } finally {
     fs.unlinkSync(lock);
@@ -980,7 +981,7 @@ function validatorId(reviewer) {
 }
 
 // Both automatic verdict recording and direct rework must wait for the same complete check.
-function checkedReview(run, reviewer, message, allowUnvalidated = false) {
+function checkedReview(run, reviewer, message, { force = false, allowUnvalidated = false } = {}) {
   const verdict = verdictIn(message);
   const unresolved = unresolvedIn(message);
   const other = otherFindingsIn(message);
@@ -999,7 +1000,7 @@ function checkedReview(run, reviewer, message, allowUnvalidated = false) {
   const id = validatorId(reviewer);
   const task = loadTask(run, id);
   if (!task) {
-    startValidation(run, reviewer, id, findings, message);
+    startValidation(run, reviewer, id, findings, message, { force });
     throw new ValidationPending(`validation pending; wait for ${id}`);
   }
   if (task.validates?.reviewer !== reviewer.id || task.validates.attempt !== reviewer.attempt || !task.readOnly) {
@@ -1118,7 +1119,9 @@ export function cmdRework(args) {
 
   let checked;
   try {
-    checked = checkedReview(run, reviewer, rrow.result.finalMessage || "", args["allow-unvalidated"]);
+    checked = checkedReview(run, reviewer, rrow.result.finalMessage || "", {
+      force: args.force, allowUnvalidated: args["allow-unvalidated"],
+    });
   } catch (error) {
     die(`${reviewer.id}: ${error.message}`);
   }
@@ -1150,6 +1153,7 @@ export function cmdRework(args) {
       {
         _: [run.dir, id], ...(author.coordinator ? { coordinator: true } : { agent: author.agent, ...(tier ? { tier } : {}) }), ...(why !== undefined ? { why } : {}),
         brief: file, cd: author.cd || undefined, "read-only": false, passthrough: ["--session", row.session],
+        ...(args.force ? { force: true } : {}),
       },
       { resumedBy: g.actor, reworkFrom: { ...(author.reworkFrom || {}), [attempt]: reviewer.id } },
     );

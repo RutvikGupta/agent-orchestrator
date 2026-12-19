@@ -21,7 +21,7 @@ import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
-import { gitHttpsEnv, noEditCheckoutError, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
+import { gitHttpsEnv, inspectGitCheckout, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
@@ -560,10 +560,9 @@ function prepareStart(args, extra = {}) {
     cd, relay, passthrough,
   });
   if (unsupported) refuse(unsupported, 2);
-  if (noEdit) {
-    const checkoutErr = noEditCheckoutError(cd);
-    if (checkoutErr) refuse(checkoutErr, 2);
-  }
+  const gitCheckout = inspectGitCheckout(cd);
+  if (noEdit && !gitCheckout.ok) refuse(gitCheckout.error, 2);
+  const notGit = gitCheckout.ok && !gitCheckout.inRepo;
   const why =
     String(args.why ?? "").replace(/\s+/g, " ").trim() ||
     (automatic?.tier ? `${prev.why || "Follow-up"}; ${escalation}` : keepsChoice ? prev.why : null) ||
@@ -929,7 +928,9 @@ function prepareStart(args, extra = {}) {
       }
     }
     const warn =
-      (sharesRepo && !readOnly && !noEdit ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
+      (gitCheckout.inGitDir ? `\nnote: ${cd} is a git directory, not a work tree (no worktree isolation, no diff for review)` :
+        notGit ? `\nnote: ${cd} is not a git repository (no worktree isolation, no diff for review)` :
+          sharesRepo && !readOnly && !noEdit ? "\nnote: writing in the main checkout; use a worktree when other tasks write in parallel" : "") +
       (waitingWhy(args.why) ? `\n${waitingNote(run.id, id)}` : "");
     const returnNote = returned
       ? `resuming attempt ${returned.attempt}'s ${key} session ${returned.session} (ended ${formatElapsed(Math.max(0, Date.now() - returned.endedMs))} ago, within the ${durationText(returned.windowMs)} cache window)`
