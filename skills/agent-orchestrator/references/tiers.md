@@ -298,3 +298,34 @@ your actual work.
 - Reserve `frontier` for design and difficult work (complicated or long development, hard
   investigation, complex verification), and avoid routing routine work, small reviews, or waiting to
   it because lighter tiers handle those at a fraction of the cost.
+
+## Work Claude's safeguards flag
+
+Claude's safeguards flag requests in four research areas. Claude Code then re-runs the request on an
+older Claude model, and the session stays on that model. The work is legitimate, but Claude does not
+serve it at full strength, so give it to Codex or Gemini from the start.
+
+| `--area` | What it covers | Opus 5.6 drops to | Sonnet 5.6 drops to |
+| --- | --- | --- | --- |
+| `security-research` | Malware analysis, red teaming, reverse engineering, penetration testing | Opus 4.8 | Sonnet 5 |
+| `biology-research` | Advanced virology, toxicology, molecular design | Opus 5 | Sonnet 5.5 |
+| `cryptography-research` | Research in cryptography, number theory, complexity theory, quantum algorithms | Opus 5.5 | Sonnet 5.5 |
+| `llm-pretraining` | Pretraining research (data, architectures, optimizers), kernels for certain nonstandard chips | Opus 5.5 | Sonnet 5 |
+
+**These stay with Claude, so set no area for them:** ordinary secure coding, including finding and
+fixing flaws in our own code; security review of a diff; everyday biology, medicine and health;
+applied math; routine cryptography engineering (TLS, hashing, tokens); everyday AI and ML work,
+including fine-tuning.
+
+- **Set it:** pass `--area <area>` to `$ORCH pick` and `$ORCH start`, or put `"area": "<area>"` in the
+  plan entry. `pick` leaves out Claude and shares the work among the other agents. At `frontier` that
+  leaves Codex.
+- **It stays with the task:** every later attempt keeps the area. Escalation, usage-limit advice,
+  `review` and its validation leave Claude out too. When no other agent is ready, they say so, and
+  you choose. `rework` continues on the task's own agent.
+- **You can still choose Claude:** `start --agent claude --area <area>` warns which older model the
+  session can drop to, then starts.
+- **When a finished Claude task was flagged:** `status` and `result` say so in one line, with the model
+  that continued it. Redo the work on another agent with `--area` if the older model's result is not
+  good enough. When the line says Claude declined the request, do not send it to another agent: ask
+  the user.

@@ -116,6 +116,7 @@ CLI you run in; none is the default.
 - **Cost and time:** the table sets the lowest allowed tier (costly/subtle mistakes need `complex`). At or above
   it, pick the lowest cost × time per accepted task (`$ORCH cost`, `$ORCH stats`) rather than a bigger model for
   comfort. Do not send `frontier` or `--offline` to Gemini (`start` refuses both; `references/tiers.md`).
+- **Work Claude's safeguards flag:** give security, biology, cryptography or LLM pretraining *research* an `--area` on `pick` and `start` (`"area"` in a plan), which leaves Claude out (`references/tiers.md`, "Work Claude's safeguards flag"). Secure coding and security review of our own code stay with Claude.
 - **Flags and policy:** `start` requires `--tier` and `--why` (deciding factor, table criterion, or record
   numbers; command tasks take no tier). `policy.json` (`$ORCH agents`) fixes each tier's model, effort, and
   default budget — do not pass `--model`, keeping routing and cost records consistent; only `frontier` takes

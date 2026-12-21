@@ -5,6 +5,7 @@ import { usdText } from "../cost.mjs";
 import { SCORE_NAMES, codingFirstFor, loadPolicy, lowerEffort, parseScoreFlags, scoreTierReason, scoresFlags, scoresLabel, scoresProblem, tierFirstFor, tierForScores, tierText, validScores } from "../policy.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { isCoordinatorCaller, listRuns } from "../runs.mjs";
+import { areaProblem, leftOutReason } from "../safeguards.mjs";
 import { EVIDENCE_MIN_TASKS, sinceDuration, taskStats, tierTime, timeText } from "../stats.mjs";
 import { cliModelId, die, emit } from "../util.mjs";
 
@@ -99,9 +100,10 @@ export function tierRuns(policy, agent, tier, status = null, maxEffort = null) {
   return { runs, left };
 }
 
-// Pure decision rule: given { type, tier, scores, needs, policy, byAgentTierType, tasks, readiness,
-// maxEffort }, returns either { ok: true, result } or { ok: false, error }.
-export function chooseAgent({ type, tier, scores = null, needs = [], policy, byAgentTierType = [], tasks = null, readiness = null, maxEffort = null }) {
+// Pure decision rule: given { type, tier, scores, needs, area, policy, byAgentTierType, tasks,
+// readiness, maxEffort }, returns either { ok: true, result } or { ok: false, error }. An `area`
+// Claude's safeguards flag (safeguards.mjs) leaves Claude out.
+export function chooseAgent({ type, tier, scores = null, needs = [], area = null, policy, byAgentTierType = [], tasks = null, readiness = null, maxEffort = null }) {
   const allTiers = availableTiers(policy);
   let normalizedScores = null;
   let derivedTier = null;
@@ -118,6 +120,8 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
   if (!tier) return { ok: false, error: `--tier is required (choose: ${allTiers.join(", ")})` };
   const unknownNeed = needs.find((n) => !Object.hasOwn(NEEDS, n));
   if (unknownNeed) return { ok: false, error: `unknown --needs "${unknownNeed}" (choose: ${Object.keys(NEEDS).join(", ")})` };
+  const badArea = areaProblem(area);
+  if (badArea) return { ok: false, error: badArea };
 
   const uniqueNeeds = [...new Set(needs)];
   const withTier = [];
@@ -134,15 +138,19 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
   const eligible = [];
   for (const agent of withTier) {
     const failed = uniqueNeeds.filter((n) => !NEEDS[n].allows(agent));
-    if (failed.length) {
+    if (area && agent === "claude") {
+      excluded.push({ agent, reason: leftOutReason(area) });
+    } else if (failed.length) {
       excluded.push({ agent, reason: failed.map((n) => NEEDS[n].reason).join("; ") });
     } else {
       eligible.push(agent);
     }
   }
+  // What narrowed the candidates, for an error.
+  const limits = [uniqueNeeds.length ? `--needs ${uniqueNeeds.join(", ")}` : null, area ? `--area ${area}` : null].filter(Boolean).join(" and ");
   if (!eligible.length) {
     const reasons = excluded.map((e) => `${e.agent}: ${e.reason}`).join("; ");
-    return { ok: false, error: `no candidate left for tier "${tier}" with --needs ${uniqueNeeds.join(", ")} (${reasons})` };
+    return { ok: false, error: `no candidate left for tier "${tier}" with ${limits} (${reasons})` };
   }
 
   const notReady = [];
@@ -170,7 +178,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
   }
   if (!remaining.length || !runs.length) {
     const reasons = notReady.map((e) => `${e.agent}: ${e.hint}`).join("; ");
-    return { ok: false, error: `no agent is ready for tier "${tier}"${uniqueNeeds.length ? ` with --needs ${uniqueNeeds.join(", ")}` : ""} (${reasons})` };
+    return { ok: false, error: `no agent is ready for tier "${tier}"${limits ? ` with ${limits}` : ""} (${reasons}${area ? `; claude: left out, ${leftOutReason(area)}` : ""})` };
   }
 
   // One kind of score per comparison, so models are ranked like for like: the coding score for
@@ -310,7 +318,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     });
     winner = sorted[0];
     if (records.length === 1) {
-      const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : notReady.length ? "only ready candidate" : `only agent with ${tier} tier`;
+      const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : notReady.length ? "only ready candidate" : `only ${area ? "other " : ""}agent with ${tier} tier`;
       why = `${nameOf(winner)} ${tier}: only candidate (${note})`;
     } else if (preferGemini && winner.agent === "gemini") {
       why = `${nameOf(winner)} ${tier}: Gemini's first coding tasks of this kind (${winner.finished} of ${EVIDENCE_MIN_TASKS} finished ${type} tasks)`;
@@ -331,7 +339,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     winner = sorted[0];
     const others = records.filter((c) => nameOf(c) !== nameOf(winner));
     if (!others.length) {
-      const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : notReady.length ? "only ready candidate" : `only agent with ${tier} tier`;
+      const note = uniqueNeeds.length ? `needs ${uniqueNeeds.join(", ")}` : notReady.length ? "only ready candidate" : `only ${area ? "other " : ""}agent with ${tier} tier`;
       why = `${nameOf(winner)} ${tier}: only candidate (${note}; ${pctText(winner.firstTryPct)} first try, ${usdText(winner.costPerAccepted)} per accepted)`;
     } else {
       const duration = (c) => c.timePerAcceptedMs == null ? "" : ` × ${(c.timePerAcceptedMs / 60000).toFixed(2)} min`;
@@ -342,6 +350,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
   if (notReady.length) {
     why += `; ${notReady.map((e) => `${e.agent} left out: ${e.reason}`).join("; ")}`;
   }
+  if (area) why += `; claude left out: ${leftOutReason(area)}`;
   if (normalizedScores) {
     const prefix = `${nameOf(winner)} ${tier}: `;
     const tag = `scores ${scoresLabel(normalizedScores)}`;
@@ -366,6 +375,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
       effort: winner.effort,
       why,
       rule,
+      ...(area ? { area } : {}),
       ...(windowed ? { rotationWindow } : {}),
       ...(normalizedScores ? {
         scores: normalizedScores,
@@ -392,6 +402,8 @@ export function cmdPick(args) {
   if (args.prefer !== undefined && !["capability", "cost"].includes(args.prefer)) die('--prefer must be "capability" or "cost"', 2);
   const parsedScores = parseScoreFlags(args);
   if (!parsedScores.ok) die(parsedScores.error, 2);
+  const badArea = areaProblem(args.area);
+  if (badArea) die(badArea, 2);
   const scores = parsedScores.scores;
   const effectiveTier = args.tier || (scores ? tierForScores(scores) : undefined);
   const policy = { ...loadPolicy(), ...(args.prefer ? { prefer: args.prefer } : {}) };
@@ -401,7 +413,7 @@ export function cmdPick(args) {
   const { byAgentTierType, tasks } = taskStats(runs, { policy, currentTierOnly: true });
   const needs = args.needs || [];
   const eligible = effectiveTier && needs.every((n) => Object.hasOwn(NEEDS, n))
-    ? Object.keys(AGENTS).filter((a) => policy[a]?.tiers && Object.hasOwn(policy[a].tiers, effectiveTier) && needs.every((n) => NEEDS[n].allows(a)))
+    ? Object.keys(AGENTS).filter((a) => policy[a]?.tiers && Object.hasOwn(policy[a].tiers, effectiveTier) && !(args.area && a === "claude") && needs.every((n) => NEEDS[n].allows(a)))
     : [];
   const readiness = eligible.length ? agentReadiness(eligible, { env: effectiveAgentEnv() }) : null;
   const choice = chooseAgent({
@@ -409,6 +421,7 @@ export function cmdPick(args) {
     tier: args.tier,
     scores,
     needs,
+    area: args.area,
     policy,
     byAgentTierType,
     tasks,
@@ -426,8 +439,8 @@ export function cmdPick(args) {
       : res.derivedTier !== res.tier
         ? [`note: --tier ${res.tier} differs from score-derived tier ${res.derivedTier} (scores ${scoresLabel(scores)}: ${res.scoreReason})`]
         : [];
-  // Ready-to-paste start flags: a tier variant's --variant, the scores, then --why.
-  const whyLine = `${res.variant ? `--variant ${res.variant} ` : ""}${scores ? `${res.scoreFlags} ` : ""}--why "${res.why}"`;
+  // Ready-to-paste start flags: a tier variant's --variant, the area, the scores, then --why.
+  const whyLine = `${res.variant ? `--variant ${res.variant} ` : ""}${res.area ? `--area ${res.area} ` : ""}${scores ? `${res.scoreFlags} ` : ""}--why "${res.why}"`;
   const lines = [
     ...scoreHeader,
     `pick: ${tierText(res.agent, res.tier, res.variant)}`,

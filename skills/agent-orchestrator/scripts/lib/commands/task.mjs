@@ -201,6 +201,8 @@ export function cmdResult(args) {
     `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}${a.billing === "api" ? " (API billing)" : ""}`).join(", ") || "none"}`,
     billingLine(d) ? `billing: ${billingLine(d)}` : null,
     d.why ? `why: ${d.why}` : null,
+    d.area ? `area: ${d.area}` : null,
+    d.safeguard ? `safeguard: ${d.safeguard.text}` : null,
     d.allowMerge ? "merge: allowed (--allow-merge; --admin stays denied)" : null,
     d.denyEnv ? "secret files: denied (.env* and similar files; denyEnv)" : null,
     d.scores ? `scores: ${scoresLabel(d.scores)} (scope ${d.scores.scope}, knowledge ${d.scores.knowledge}, ambiguity ${d.scores.ambiguity}; derived ${tierForScores(d.scores)})` : null,
@@ -213,8 +215,8 @@ export function cmdResult(args) {
     d.compactWindow ? `compact window: ${d.compactWindow.value ? `${d.compactWindow.value} tokens (${d.compactWindow.from === "default" ? "the default of AGENT_ORCH_CLAUDE_COMPACT_WINDOW" : `from ${d.compactWindow.from}`})` : `Claude Code's default (${d.compactWindow.from})`}` : null,
     !d.limitHit ? null
       : movedOn ? `USAGE LIMIT: ${agentName(d.agent)}'s plan allowance ran out, so the task continues on API billing in attempt ${continuedIn}; wait for it, and you need not ask the user`
-        : limitLine(d.agent, limitAhead, handOverText(d.agent))
-          || `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")`,
+        : limitLine(d.agent, limitAhead, handOverText(d.agent, { area: d.area }))
+          || `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent, { area: d.area })} (SKILL.md, "Usage limits")`,
     d.decisions ? `NEEDS DECISION: decide what the user's request covers and ${d.legacyGemini ? "start a fresh task" : "resume this session"} with the answer; ask the user only about scope, security posture, or cost${d.decisions.map((q) => `\n  - ${q}`).join("")}` : null,
     task.verifyOnStopSkipped ? `verify-on-stop: ${task.verifyOnStopSkipped}` : null,
     refusalBlock(d),

@@ -50,6 +50,8 @@ export function newSummary() {
     openTools: {},
     openCommands: {},
     permissionDenials: [],
+    // What Claude's safeguards last did in the session (safeguards.mjs), or null.
+    safeguard: null,
   };
 }
 
@@ -113,7 +115,7 @@ function readNewLines(entry, file, onLine) {
 // as long as it, and only when saved with this summary version (a summary from older code lacks
 // fields that a resumed parse would then miss).
 const PERSIST_MIN = 1 << 20;
-const SUMMARY_VERSION = 11;
+const SUMMARY_VERSION = 12;
 const summaryDir = () => path.join(STATE_ROOT, "cache", "summaries");
 const summaryPath = (file, kind) => path.join(summaryDir(), `${createHash("sha1").update(`${kind}:${file}`).digest("hex")}.json`);
 const toJson = (key, value) => (value instanceof Set ? { $set: [...value] } : value instanceof Map ? { $map: [...value] } : value);

@@ -525,7 +525,8 @@ export async function cmdWait(args, resumed = null) {
         const next = limitNext(t, taskDir(run, t.id), { untrusted: untrustedTask(loadTask(run, t.id)), env: agentEnv });
         (next === "continue" ? onApi : stoppedHard).push(t);
       }
-      const limited = stoppedHard.map((t) => `${shownName(t)} (${t.agent})`);
+      const limitedAgents = stoppedHard.map((t) => t.agent);
+      const limitedHint = (stopped, area) => (stopped.length ? `\n${stopped.map((t) => `${shownName(t)} (${t.agent})`).join(", ")} stopped on a usage limit: ping the user, and ${handOverText(limitedAgents, { area })} (SKILL.md, "Usage limits")` : "");
       const onApiAgents = [...new Set(onApi.map((t) => agentName(t.agent)))];
       const onApiLabel = onApiAgents.length === 1 ? `${onApiAgents[0]}'s` : "their";
       const claimedOwnHeld = new Set(claimedHolds.filter((c) => !c.item.run).map((c) => c.item.task));
@@ -537,7 +538,7 @@ export async function cmdWait(args, resumed = null) {
         needing.filter((item) => item.kind !== "changed-by-other").map((item) => `\n${itemLabel(item)}: ${item.label} — ${item.reason}`).join("") +
         (questions.length ? `\n${questions.join(", ")} asked ${main ? "the user" : "a question"} and ${questions.length > 1 ? "keep" : "keeps"} working: ${main ? "it waits on the dashboard for the user's answer" : `answer what your brief covers with \`node ${CLI_PATH} send ${run.id} <task> "<answer>"\``} (SKILL.md, "Decisions agents hand back"). Read ${questions.length > 1 ? "them" : "it"} in full with \`node ${CLI_PATH} questions ${run.id}\`` : "") +
         (asking.length ? `\n${asking.join(", ")} handed back a decision: read \`result\`, decide, and resume (SKILL.md, "Decisions agents hand back")` : "") +
-        (limited.length ? `\n${limited.join(", ")} stopped on a usage limit: ping the user, and ${handOverText(stoppedHard.map((t) => t.agent))} (SKILL.md, "Usage limits")` : "") +
+        limitedHint(stoppedHard.filter((t) => !t.area), false) + limitedHint(stoppedHard.filter((t) => t.area), true) +
         (onApi.length ? `\n${onApi.map(shownName).join(", ")} stopped on ${onApiLabel} plan allowance: its owner's next \`wait\` continues ${onApi.length > 1 ? "them" : "it"} on API billing, with no need to ask the user` : "") +
         [...lifecycleHints(run, tasks), ...reportHints(run, tasks, { heldIds: claimedOwnHeld }), ...passedHeldHints].map((line) => `\n${line}`).join("") +
         due.map((t) => `\n${remindText(run, t)}`).join("");

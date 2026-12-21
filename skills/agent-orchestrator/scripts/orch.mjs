@@ -83,6 +83,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   (default <run-dir>/briefs/TASK.md) or --out, and refuses to
                                   overwrite it without --force
   start RUN TASK --agent claude|codex|gemini --why TEXT --brief FILE --tier TIER [--variant ID] [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3]
+        [--area security-research|biology-research|cryptography-research|llm-pretraining]
         [--effort medium|high] [--persistent] [--cd DIR] [--read-only | --no-edit] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--allow-domain HOST]... [--strict-allowlist] [--scrub-env | --no-scrub-env] [--untrusted] [--protect GLOB]... [--verify-on-stop CMD]
         [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
@@ -471,14 +472,15 @@ Usage: node orch.mjs <command> [args] [--json]
                                   with input tokens, dollars and run time per accepted task.
                                   Below 5 finished tasks, tiers show public index time
   pick --type TYPE [--tier TIER] [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--needs web|offline] [--since DUR]
-        [--prefer capability|cost]
+        [--prefer capability|cost] [--area security-research|biology-research|cryptography-research|llm-pretraining]
                                   Choose by capability and record (default 30d). With --scope,
                                   --knowledge and --ambiguity (each 1..3), derive the tier when
                                   --tier is omitted (or note any disagreement) and print the score
                                   flags beside --why. With --prefer cost, alternate until each has
                                   5 finished tasks, then minimize dollars × minutes per accepted
                                   task. Print each time (public below 5) and a ready --why line.
-                                  --needs may be repeated
+                                  --needs may be repeated. --area leaves out Claude, whose
+                                  safeguards move that work to an older model
   cost [RUN TASK]                 What a task and the tasks it started have cost, against its tier's
                                   budget (inside a task, its own). Without a task, show each tier's
                                   API-equivalent dollars and time per accepted task (public index
@@ -518,7 +520,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "variant", "scope", "knowledge", "ambiguity", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "variant", "scope", "knowledge", "ambiguity", "area", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
@@ -533,7 +535,7 @@ const specs = {
   cleanup: { bool: ["force", "delete-branches", "adopt"] },
   runs: {},
   stats: { value: ["since"] },
-  pick: { value: ["type", "tier", "scope", "knowledge", "ambiguity", "since", "prefer"], multi: ["needs"] },
+  pick: { value: ["type", "tier", "scope", "knowledge", "ambiguity", "area", "since", "prefer"], multi: ["needs"] },
   cost: {},
   skill: { bool: ["loaded"] },
   brief: { value: ["type", "out", "memory"], bool: ["force", "read-only", "adopt"] },

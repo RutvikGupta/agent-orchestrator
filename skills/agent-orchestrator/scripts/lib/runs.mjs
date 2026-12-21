@@ -17,6 +17,7 @@ import { commandRuns, newSummary, shellNow, summarizeEvents, summarizeRollout } 
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
 import { COMMAND_AGENT, modelLabel, validScores } from "./policy.mjs";
 import { REMOTE_FILE, readRemote, remoteCost, remoteModelLabel, remoteNow } from "./remote.mjs";
+import { safeguardFact } from "./safeguards.mjs";
 import { isSandboxedOrUntrusted } from "./sandbox.mjs";
 import { die, readJson, tailText, writeJson } from "./util.mjs";
 
@@ -1089,6 +1090,8 @@ export function describe(run, task, status = taskStatus(task)) {
   const finishedText = [current.error, result?.error, result?.finalMessage, result?.stderrTail].filter(Boolean).join("\n");
   // Only the error counts: a full window or a limit status still leaves the team plans' extra usage.
   const limitHit = !running && !interrupting && !parked && !["prepared", "completed", "needs-decision", "stopped"].includes(state) && limitText(agentNow, finishedText, apiBilled(task, task.attempt));
+  // What Claude's safeguards did in a finished Claude session (safeguards.mjs): shown, never acted on.
+  const safeguard = agentNow === "claude" && !running && !interrupting && !parked && !["prepared", "closed"].includes(state) ? safeguardFact(current.safeguard, task.area) : null;
   // Where a running agent is in its turn: the foreground shell command it is in, if any, and, for a
   // Claude relay that ended its turn and stays alive on a background command of its own, `idle`
   // ({ since, background, steer }): it reads no message until that command ends.
@@ -1159,6 +1162,8 @@ export function describe(run, task, status = taskStatus(task)) {
     effort: task.effort || remote?.effort || null,
     tier: task.tier || null,
     ...(scores ? { scores } : {}),
+    ...(task.area ? { area: task.area } : {}),
+    ...(safeguard ? { safeguard } : {}),
     ...(task.persistent ? { persistent: true } : {}),
     ...(task.auto ? { auto: true } : {}),
     ...(task.allowMerge ? { allowMerge: true } : {}),

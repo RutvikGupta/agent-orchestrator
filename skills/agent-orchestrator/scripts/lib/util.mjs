@@ -112,8 +112,11 @@ export const agentLogin = (key, binPath, env = process.env) => agentAccess(key, 
 // Where a task stopped by a usage limit of `limited` (one agent key or several) can go on: "resume it
 // on another agent that is ready: codex or gemini". An agent is ready when its CLI and its relay are
 // installed and its CLI is logged in (and for Gemini, can list its policy models), as `agents` reports.
-export function handOverText(limited) {
+// `area`: the task is in an area Claude's safeguards flag (safeguards.mjs), so Claude is not named.
+export function handOverText(limited, { area = false } = {}) {
   const skip = new Set([limited].flat());
+  const note = area && !skip.has("claude") ? "; Claude is left out because its safeguards flag this work" : "";
+  if (area) skip.add("claude");
   const others = Object.keys(AGENTS).filter((key) => !skip.has(key));
   const ready = others.filter((key) => {
     const bin = which(AGENTS[key].bin);
@@ -121,8 +124,8 @@ export function handOverText(limited) {
     const auth = agentLogin(key, bin);
     return auth === "ok" || auth === "unknown";
   });
-  if (ready.length) return `resume it on another agent that is ready: ${ready.join(" or ")}`;
-  return others.length ? `resume it on another agent once one is ready (${others.join(", ")}: none is installed and logged in)` : "resume it once its usage window resets";
+  if (ready.length) return `resume it on another agent that is ready: ${ready.join(" or ")}${note}`;
+  return others.length ? `resume it on another agent once one is ready (${others.join(", ")}: none is installed and logged in)${note}` : `resume it once its usage window resets${note}`;
 }
 
 export function parseDuration(text) {

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { POLICY_PATH } from "./config.mjs";
 import { attemptReasonOf } from "./lifecycle.mjs";
 import { CLAUDE_DEFAULT_TIER, baseModelId, loadPolicy, peerAgent, peerTier, policyAgents, resolveModel, tierOrder } from "./policy.mjs";
+import { leftOutReason } from "./safeguards.mjs";
 import { cliModelId, readJson } from "./util.mjs";
 
 let policyMemo = null;
@@ -69,8 +70,8 @@ function tierRank(policy, agent, tier) {
   return Number.isInteger(spec.rank) ? spec.rank : Object.keys(tiers).indexOf(tier) + 1;
 }
 
-function preferReady(policy, targets, readiness) {
-  if (!readiness || targets.length <= 1) return targets;
+function preferReady(policy, targets, readiness, onlyReady = false) {
+  if (!readiness || (!onlyReady && targets.length <= 1)) return targets;
   const map = typeof readiness === "function" ? readiness(targets.map((t) => t.agent)) : readiness;
   if (!map) return targets;
   const ready = targets.filter(({ agent, tier }) => {
@@ -80,12 +81,19 @@ function preferReady(policy, targets, readiness) {
     const spec = policy[agent].tiers[tier];
     return !(status.missingModels || []).includes(cliModelId(spec.model, spec.effort));
   });
-  return ready.length ? ready : targets;
+  return ready.length || onlyReady ? ready : targets;
 }
 
 // Whether `agent` at `tier` has already reached the 2-failure limit on this task.
 const exhausted = (attempts, agent, tier) =>
   attempts.filter((a) => a.agent === agent && a.tier === tier && a.failed).length >= 2;
+
+// The targets a refusal may name: not exhausted on this task, ready ones first. A task in an area
+// Claude's safeguards flag (safeguards.mjs) leaves out Claude and any agent that is not ready.
+const openTargets = (policy, task, attempts, targets, readiness) => preferReady(policy,
+  targets.filter((t) => !exhausted(attempts, t.agent, t.tier) && !(task.area && t.agent === "claude")), readiness, Boolean(task.area));
+const claudeLeftOut = (task) => `Claude is left out because ${leftOutReason(task.area)}`;
+const noneLeft = (task, tier) => `${claudeLeftOut(task)}, and no other agent at ${tier} is ready and not already exhausted on this task; stop and ask the user how to proceed`;
 
 // Other agents offering `tier`, Claude first then Codex, putting ready ones first when `readiness`
 // (either an agentReadiness map or a function `(agents) => map`) is supplied.
@@ -134,24 +142,28 @@ export function escalationFor(task, attempts, { readiness = null } = {}) {
   const policy = loadPolicy();
   const curScore = generalScore(policy, agent, tier);
   const nextScore = next ? generalScore(policy, agent, next) : null;
-  if (next && curScore !== null && nextScore !== null && nextScore < curScore) {
+  const leaveClaude = Boolean(task.area) && agent === "claude";
+  if (next && (leaveClaude || (curScore !== null && nextScore !== null && nextScore < curScore))) {
     const allTargets = crossAgentTargets(policy, agent, next, null);
-    if (allTargets.length) {
-      const targets = preferReady(policy, allTargets.filter((t) => !exhausted(attempts, t.agent, t.tier)), readiness);
+    if (allTargets.length || leaveClaude) {
+      const targets = openTargets(policy, task, attempts, allTargets, readiness);
       if (!targets.length) {
+        if (task.area) return { refusal: `${failures} counted failures at ${agent} ${tier}; ${noneLeft(task, next)}.` };
         return { refusal: `${failures} counted failures at ${agent} ${tier}; every other agent at ${next} is already exhausted on this task; stop and ask the user how to proceed.` };
       }
       const [first, ...rest] = targets;
       const alt = rest.length ? ` (or ${rest.map((t) => `--agent ${t.agent} --tier ${t.tier}`).join(", ")})` : "";
-      return { refusal: `${failures} counted failures at ${agent} ${tier}; ${agent} ${next} scores below ${agent} ${tier} (${nextScore} vs ${curScore}), so it does not escalate there; start another agent at ${next} with a fresh brief: --agent ${first.agent} --tier ${first.tier}${alt} and a new --why.` };
+      const reason = leaveClaude ? claudeLeftOut(task) : `${agent} ${next} scores below ${agent} ${tier} (${nextScore} vs ${curScore}), so it does not escalate there`;
+      return { refusal: `${failures} counted failures at ${agent} ${tier}; ${reason}; start another agent at ${next} with a fresh brief: --agent ${first.agent} --tier ${first.tier}${alt} and a new --why.` };
     }
   }
   const alreadyUp = same.some((a) => task.automaticEscalations?.[a.n]?.to === tier);
   if (!next) {
     const allHigher = higherAgentTargets(policy, agent, tier, null);
     if (allHigher.length) {
-      const higher = preferReady(policy, allHigher.filter((t) => !exhausted(attempts, t.agent, t.tier)), readiness);
+      const higher = openTargets(policy, task, attempts, allHigher, readiness);
       if (!higher.length) {
+        if (task.area) return { refusal: `${failures} counted failures at ${agent} ${tier}; ${noneLeft(task, allHigher[0].tier)}.` };
         return { refusal: `${failures} counted failures at ${agent} ${tier}${alreadyUp ? " after automatic escalation" : ", the top tier"}; every agent at ${allHigher[0].tier} is already exhausted on this task; stop and ask the user how to proceed.` };
       }
       const [first, ...rest] = higher;
@@ -167,8 +179,9 @@ export function escalationFor(task, attempts, { readiness = null } = {}) {
         .map((a) => peerTier(agent, tier, a))
         .filter((p) => p.equalRank),
     ];
-    const available = preferReady(policy, peers.filter((p) => !exhausted(attempts, p.agent, p.tier)), readiness);
+    const available = openTargets(policy, task, attempts, peers, readiness);
     if (!available.length) {
+      if (task.area) return { refusal: `${failures} counted failures at ${agent} ${tier}; ${noneLeft(task, tier)}.` };
       return { refusal: `${failures} counted failures at ${agent} ${tier}${alreadyUp ? " after automatic escalation" : ", the top tier"}; every agent at ${tier} is already exhausted on this task; stop and ask the user how to proceed.` };
     }
     const peer = available[0];
@@ -191,12 +204,14 @@ export function failureHint(task, attempts, key, chosenTier) {
   const next = order[at + 1];
   const curScore = generalScore(policy, key, previous.tier);
   const nextScore = generalScore(policy, key, next);
-  if (curScore !== null && nextScore !== null && nextScore < curScore) {
-    const targets = crossAgentTargets(policy, key, next).filter((t) => !exhausted(attempts, t.agent, t.tier));
-    if (!targets.length) return null;
+  const leaveClaude = Boolean(task.area) && key === "claude";
+  if (leaveClaude || (curScore !== null && nextScore !== null && nextScore < curScore)) {
+    const targets = openTargets(policy, task, attempts, crossAgentTargets(policy, key, next), null);
+    const failed = `attempt ${task.attempt} at the ${previous.tier} tier ${previous.hintReason}`;
+    if (!targets.length) return task.area ? `${failed}; ${noneLeft(task, next)}` : null;
     const [first, ...rest] = targets;
     const alt = rest.length ? ` (or ${rest.map((t) => `--agent ${t.agent} --tier ${t.tier}`).join(", ")})` : "";
-    return `attempt ${task.attempt} at the ${previous.tier} tier ${previous.hintReason}; ${key} ${next} scores below ${key} ${previous.tier} (${nextScore} vs ${curScore}), so redo it on another agent at ${next}, with --agent ${first.agent} --tier ${first.tier}${alt} and a new --why`;
+    return `${failed}; ${leaveClaude ? claudeLeftOut(task) : `${key} ${next} scores below ${key} ${previous.tier} (${nextScore} vs ${curScore})`}, so redo it on another agent at ${next}, with --agent ${first.agent} --tier ${first.tier}${alt} and a new --why`;
   }
   return `attempt ${task.attempt} at the ${previous.tier} tier ${previous.hintReason}; redo it one tier up, with --tier ${next} and a new --why`;
 }

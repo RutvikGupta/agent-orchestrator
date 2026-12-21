@@ -119,6 +119,9 @@ a wake condition (`park-until`); their finish notices and questions still wake i
   agent or another coordinator is refused.
 - **Readable launcher model required.** If the run was not launched by Claude Code, or the main
   session's transcript has no readable model, `start` refuses and says why.
+- **No `--area` on a coordinator.** It always runs Claude. Give `--area` to the tasks it starts when
+  their work is research that Claude's safeguards flag (`references/tiers.md`, "Work Claude's
+  safeguards flag"). Secure coding and security review of our own code need no area.
 - **Still a task of its parent run.** It shows on the board and in `status` as `coordinator` with
   its model, its spend is priced by its model in `stats` and `cost`, its result returns through
   `wait` and `result`, and `stop` or `close` on it stops the tasks it started too. `takeover` does
