@@ -13,11 +13,12 @@ import { reviveParked } from "../park.mjs";
 import { heldHint, reportHints, resumeCommand } from "../report.mjs";
 import { retryTask } from "../retry.mjs";
 import { taskAttention } from "../escalate.mjs";
-import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, nodeBin } from "../config.mjs";
+import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, agentName, nodeBin } from "../config.mjs";
 import { addresseeOf, heldAttention } from "../dashboard-state.mjs";
 import { launcherLabel, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, ownsTask, touchOwner, unseenNotices } from "../ownership.mjs";
+import { effectiveAgentEnv } from "../readiness.mjs";
 import { describe, isHandoverCoordinator, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, shownName, taskDir } from "../runs.mjs";
-import { limitNext, untrustedTask } from "../codex-billing.mjs";
+import { limitNext, untrustedTask } from "../api-billing.mjs";
 import { SESSION_INBOX_FILE, hasOpenSessionInbox, markSessionMessagesRead, sessionMessageText, unreadSessionMessages } from "../user-inbox.mjs";
 import { die, emit, handOverText, parseDuration, readJson, writeJson } from "../util.mjs";
 import { renderTree, statusText } from "../views.mjs";
@@ -516,11 +517,17 @@ export async function cmdWait(args, resumed = null) {
       const asking = tasks.filter((t) => t.state === "needs-decision").map(shownName);
       // Questions this wait does not own: for the user, or, in a wait that an orch task runs, any.
       const questions = needing.filter((item) => item.kind === "question" && !item.run && !asked.some((t) => t.id === item.task)).map((item) => label(item.task));
-      // A Codex plan limit stop that the API-billing fallback continues needs no ping (codex-billing.mjs).
-      const continues = (t) => limitNext(t, taskDir(run, t.id), { untrusted: untrustedTask(loadTask(run, t.id)) }) === "continue";
-      const onApi = tasks.filter((t) => t.limitHit && continues(t));
-      const stoppedHard = tasks.filter((t) => t.limitHit && !continues(t));
+      // A Codex or Claude plan limit stop that the API-billing fallback continues needs no ping (api-billing.mjs).
+      const agentEnv = effectiveAgentEnv();
+      const onApi = [], stoppedHard = [];
+      for (const t of tasks) {
+        if (!t.limitHit) continue;
+        const next = limitNext(t, taskDir(run, t.id), { untrusted: untrustedTask(loadTask(run, t.id)), env: agentEnv });
+        (next === "continue" ? onApi : stoppedHard).push(t);
+      }
       const limited = stoppedHard.map((t) => `${shownName(t)} (${t.agent})`);
+      const onApiAgents = [...new Set(onApi.map((t) => agentName(t.agent)))];
+      const onApiLabel = onApiAgents.length === 1 ? `${onApiAgents[0]}'s` : "their";
       const claimedOwnHeld = new Set(claimedHolds.filter((c) => !c.item.run).map((c) => c.item.task));
       const passedHeldHints = claimedHolds
         .filter((c) => c.item.run && c.heldInfo)
@@ -531,7 +538,7 @@ export async function cmdWait(args, resumed = null) {
         (questions.length ? `\n${questions.join(", ")} asked ${main ? "the user" : "a question"} and ${questions.length > 1 ? "keep" : "keeps"} working: ${main ? "it waits on the dashboard for the user's answer" : `answer what your brief covers with \`node ${CLI_PATH} send ${run.id} <task> "<answer>"\``} (SKILL.md, "Decisions agents hand back"). Read ${questions.length > 1 ? "them" : "it"} in full with \`node ${CLI_PATH} questions ${run.id}\`` : "") +
         (asking.length ? `\n${asking.join(", ")} handed back a decision: read \`result\`, decide, and resume (SKILL.md, "Decisions agents hand back")` : "") +
         (limited.length ? `\n${limited.join(", ")} stopped on a usage limit: ping the user, and ${handOverText(stoppedHard.map((t) => t.agent))} (SKILL.md, "Usage limits")` : "") +
-        (onApi.length ? `\n${onApi.map(shownName).join(", ")} stopped on Codex's plan allowance: its owner's next \`wait\` continues ${onApi.length > 1 ? "them" : "it"} on API billing, with no need to ask the user` : "") +
+        (onApi.length ? `\n${onApi.map(shownName).join(", ")} stopped on ${onApiLabel} plan allowance: its owner's next \`wait\` continues ${onApi.length > 1 ? "them" : "it"} on API billing, with no need to ask the user` : "") +
         [...lifecycleHints(run, tasks), ...reportHints(run, tasks, { heldIds: claimedOwnHeld }), ...passedHeldHints].map((line) => `\n${line}`).join("") +
         due.map((t) => `\n${remindText(run, t)}`).join("");
       const unreadNames = [...finishedNow.map(shownName), ...unreadBelow.map(({ run: r, t }) => `${r.id}/${shownName(t)}`)];

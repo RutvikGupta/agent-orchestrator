@@ -41,6 +41,8 @@ node "<skill-dir>/scripts/relay.mjs" --brief brief.txt --cd /path/to/repo
 | `--session <id>` | Resume a specific session with Claude's `--resume <id>`; mutually exclusive with `--resume-last`. |
 | `--read-only` | Plan mode with only Read, Glob, and Grep, plus a Git-visible change tripwire. |
 | `--dangerously-skip-permissions` | Opt into Claude's `bypassPermissions`; mutually exclusive with `--read-only`. |
+| `--api-key-home <dir>` | Bill this run to the API key stored in `<dir>/api-key` via `apiKeyHelper` in per-run `profile.json`. Works for fresh and resumed runs. Refused with `--untrusted`, when `<dir>/api-key` is missing or not a regular file, or when others can read it on POSIX. See [API billing](#api-billing). |
+| `--allow-account-switch` | Pass `--allow-account-switch` to `claude -p` when resuming (`claude` 2.1.341+). Added automatically when resuming with `--api-key-home`. |
 | `-h`, `--help` | Print the relay header and option reference. |
 
 Values that can reach an npm `claude.cmd` launch on Windows are token- or number-validated. The brief
@@ -155,6 +157,7 @@ before exiting with `exitCode`. Core fields:
 Run metadata includes `lane`, `laneSource`, `workdir`, `model`, `effort`, `maxTurns`,
 `maxBudgetUsd`, optional `autocompact` (present only when requested), `timeout`, `readOnly`,
 `noEdit`, `allowedDomains`, `allowGoTls`, `allowWrite`, `allowPublish`, `resumed`, `resumeLast`,
+optional `billing` (`"api"`) and `apiKeyHome` (when `--api-key-home` is used),
 `toolSurface`, `shellSandbox`, `dangerouslySkipPermissions`, `startedAt`, `finishedAt`, and artifact
 paths (`briefPath`, `eventsPath`, `finalPath`, `stderrPath`, `settingsPath`). Failed, timed-out, and
 aborted runs include `stderrTail` when available; launch, watchdog, and signal failures include
@@ -196,6 +199,24 @@ files, because the uncommitted tree is the only copy of what the run produced.
 Native Windows has no Claude shell sandbox: the relay pre-approves PowerShell and uses `taskkill`
 for process-tree cleanup. The npm `claude.cmd` launch path is verified; direct `claude.exe` launch
 is implemented but not yet verified.
+
+## API billing
+
+`--api-key-home <dir>` bills a Claude run to an Anthropic API key stored in `<dir>/api-key`
+instead of a `claude.ai` subscription login. Create the file once through a pipe with mode `0600`:
+
+```sh
+printenv ANTHROPIC_API_KEY | (umask 077 && mkdir -p ~/.claude-api && chmod 700 ~/.claude-api && cat > ~/.claude-api/api-key && chmod 600 ~/.claude-api/api-key)
+```
+
+The relay validates that `<dir>/api-key` is a regular file readable only by the user (`0600`/`0400`
+on POSIX) and registers `scripts/api-key-helper.mjs` as `apiKeyHelper` in the run's `profile.json`
+(`--settings`), while clearing `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the child
+environment. The key never appears in argv, the child environment, task shell environments,
+`profile.json`, logs, or `result.json`, and `profile.json` denies Read/Edit/Write (and sandbox
+`denyRead`) on `<dir>/api-key`. On `claude` 2.1.341+, resuming with `--api-key-home` (or
+`--allow-account-switch`) passes `--allow-account-switch` so a session started on a plan can
+continue on the key (and back again once the plan resets).
 
 ## Commit boundary
 

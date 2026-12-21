@@ -1,12 +1,14 @@
 // Resume a transiently failed turn in its existing session, within a per-task retry budget, and
-// continue a Codex task that its plan's usage limit stopped on API billing (codex-billing.mjs).
+// continue a Codex or Claude task that its plan's usage limit stopped on API billing (api-billing.mjs).
 import fs from "node:fs";
 import path from "node:path";
-import { apiClaimFile, apiFallback, notePlanLimit, untrustedTask } from "./codex-billing.mjs";
+import { BILLING_AGENTS, apiClaimFile, apiFallback, notePlanLimit, untrustedTask } from "./api-billing.mjs";
+import { agentName } from "./config.mjs";
 import { budgetFor, usdText } from "./cost.mjs";
 import { summarizeEvents } from "./events.mjs";
 import { resumeSandbox } from "./park.mjs";
 import { loadPolicy } from "./policy.mjs";
+import { effectiveAgentEnv } from "./readiness.mjs";
 import { loadTask, taskDir } from "./runs.mjs";
 import { EVIDENCE_MIN_TASKS, tierEvidence } from "./stats.mjs";
 import { readJson } from "./util.mjs";
@@ -103,18 +105,21 @@ function takeClaim(file, text) {
   }
 }
 
-// A Codex attempt that its plan's usage limit stopped continues at once on API billing when the
-// fallback login is set up (codex-billing.mjs): in the same session when it has one, else in a fresh
-// attempt with the brief that attempt ran. It keeps the relay's options (timeout, web search,
-// read-only, sandbox), as an interrupt does. It does not for a task whose relay runs untrusted, for
-// an attempt that already ran on API billing (that stop is final), or past the tier's budget,
-// counted with the tasks it started as `cost` counts it. Returns what it did, or null to leave
+// A Codex or Claude attempt that its plan's usage limit stopped continues at once on API billing
+// when its fallback is set up (api-billing.mjs): in the same session when it has one, else in a
+// fresh attempt with the brief that attempt ran. It keeps the relay's options (timeout, web search,
+// read-only, sandbox), as an interrupt does. It does not for a coordinator, for a task whose relay
+// runs untrusted, for an attempt that already ran on API billing (that stop is final), or past the
+// tier's budget, counted with the tasks it started as `cost` counts it. When `start` refuses the
+// continuation (StartRefused), that refusal is recorded so the stop falls back to today's
+// usage-limit stop instead of retrying on every poll. Returns what it did, or null to leave
 // today's usage-limit stop.
 export function continueOnApi(run, row) {
-  if (row.agent !== "codex" || row.billing === "api" || row.closed || ["running", "prepared"].includes(row.state)) return null;
+  if (!BILLING_AGENTS.has(row.agent) || row.billing === "api" || row.closed || ["running", "prepared"].includes(row.state)) return null;
   const task = loadTask(run, row.id);
   if (!task || task.closedAt || task.stoppedAt || task.coordinator || untrustedTask(task) || task.attempt !== row.attempt) return null;
-  if (!apiFallback().ready) return null;
+  const env = effectiveAgentEnv();
+  if (!apiFallback(row.agent, env, { needSignIn: false }).ready) return null;
   const dir = taskDir(run, row.id);
   const claimFile = apiClaimFile(dir, row.attempt);
   // A decision already made for this stop stands: a refusal, or the attempt that continued it.
@@ -128,44 +133,45 @@ export function continueOnApi(run, row) {
   // The tier's budget still holds on API billing: past it, the stop stays for the user to decide.
   const policy = loadPolicy();
   const tier = task.tier || task.attemptTiers?.[task.attempt] || null;
-  const budget = tier ? budgetFor("codex", tier, tierEvidence(policy), EVIDENCE_MIN_TASKS, policy) : null;
+  const budget = tier ? budgetFor(row.agent, tier, tierEvidence(policy), EVIDENCE_MIN_TASKS, policy) : null;
   const spent = budget ? treeCost(run, task).usd : 0;
   if (budget && spent >= budget.usd) return refuse(`it has spent ${usdText(spent)} of its ${usdText(budget.usd)} budget (${budget.from})`);
+  const name = agentName(row.agent);
   const fresh = !row.session;
-  let text = "Codex's plan usage limit stopped your previous turn. This turn runs on API billing. Continue the task from where you left off; do not redo work that is already done. End with the same final report.\n";
+  let text = `${name}'s plan usage limit stopped your previous turn. This turn runs on API billing. Continue the task from where you left off; do not redo work that is already done. End with the same final report.\n`;
   if (fresh) {
     // Without a session, the brief the stopped attempt ran, as it ran it: its source may have
     // changed or gone since.
     const ran = ranBrief(task);
     if (ran === null) return refuse("the brief its stopped attempt ran cannot be read, so a fresh attempt could not repeat it");
-    text = `${ran.trimEnd()}\n\nAn earlier attempt of this task stopped on Codex's plan usage limit, in this same working directory. Check what it already did (git status, git log, the files) before you start, and do not redo it. This attempt runs on API billing.\n`;
+    text = `${ran.trimEnd()}\n\nAn earlier attempt of this task stopped on ${name}'s plan usage limit, in this same working directory. Check what it already did (git status, git log, the files) before you start, and do not redo it. This attempt runs on API billing.\n`;
   }
-  const record = notePlanLimit(run, row.id, row.attempt, row.startedAt);
+  const record = notePlanLimit(row.agent, run, row.id, row.attempt, row.startedAt);
   const brief = path.join(dir, `api-billing-${row.attempt + 1}.md`);
   fs.writeFileSync(brief, text);
   try {
     startTask({
-      _: [run.dir, row.id], agent: "codex", ...(tier ? { tier } : {}), why: row.why, brief,
+      _: [run.dir, row.id], agent: row.agent, ...(tier ? { tier } : {}), why: row.why, brief,
       // The relay's options, kept but for the brief, the folder and the session; --no-escalate: the
       // continuation keeps the tier.
       relayFrom: Array.isArray(task.argv) ? task.argv : [], "no-escalate": true,
       "read-only": Boolean(task.readOnly),
       "no-edit": Boolean(task.noEdit),
       // A resumed Codex session must name its sandbox when it has the network (park.mjs).
-      passthrough: fresh ? [] : [...resumeSandbox(task), "--session", row.session],
+      passthrough: fresh ? [] : [...(row.agent === "codex" ? resumeSandbox(task) : []), "--session", row.session],
     }, {
       attemptReason: "retry",
-      apiBilling: { at: record.at, resetsAt: record.resetsAt, attempt: row.attempt + 1 },
+      apiBilling: { agent: row.agent, at: record.at, resetsAt: record.resetsAt, attempt: row.attempt + 1 },
     });
   } catch (error) {
-    // No attempt started: release the claim so the next poll can try again, unless a safety check
-    // refused it, which keeps today's stop.
+    // A refusal from `start` stands: record it and fall back to today's usage-limit stop instead
+    // of leaving the stop open and retrying on every poll. Unexpected errors release the claim.
+    if (error instanceof StartRefused) return refuse(error.message);
     fs.rmSync(claimFile, { force: true });
-    if (error instanceof StartRefused) return null;
     throw error;
   }
   fs.writeFileSync(claimFile, `${JSON.stringify({ at: new Date().toISOString(), continued: row.attempt + 1 })}\n`);
-  return `continued ${row.id} on API billing: Codex's plan allowance ran out (attempt ${row.attempt + 1}${fresh ? ", a fresh session" : ", same session"})`;
+  return `continued ${row.id} on API billing: ${name}'s plan allowance ran out (attempt ${row.attempt + 1}${fresh ? ", a fresh session" : ", same session"})`;
 }
 
 // The caller's part of the brief that `task`'s latest attempt ran (start.mjs records its size as

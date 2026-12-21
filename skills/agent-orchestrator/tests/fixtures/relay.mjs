@@ -3,7 +3,7 @@
 // stream-json shape with no cost, puts the session id and usage in result.json, and, like the real
 // antigravity-delegate relay, exits 2 on a flag outside its contract (after writing invocation.json).
 // These literal capability markers match the real Claude relay's source checks:
-// "--allow-domain" "--allow-publish" "--no-sandbox" "--auto" "--strict-allowlist" "--untrusted" "--stop-hook" "--deny-env" "--deny-write" "--scrub-env"
+// "--allow-domain" "--allow-publish" "--no-sandbox" "--auto" "--strict-allowlist" "--untrusted" "--stop-hook" "--deny-env" "--deny-write" "--scrub-env" "--api-key-home" "--allow-account-switch"
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -79,7 +79,7 @@ function endTurn(exitCode, resultUsage) {
       ...(config.terminalReason ? { terminal_reason: config.terminalReason } : {}),
       ...(Array.isArray(config.permissionDenials) ? { permission_denials: config.permissionDenials } : {}),
       ...(resultUsage ? { usage: resultUsage } : {}),
-      ...(gemini || config.noCost ? {} : { total_cost_usd: 0.01 }) });
+      ...(gemini || config.noCost ? {} : { total_cost_usd: config.costUsd ?? 0.01 }) });
   } else {
     event({ type: 'item.completed', item: { id: 'message-1', type: 'agent_message', text: finalMessage } });
     event({ type: 'turn.completed', usage: { input_tokens: 120, cached_input_tokens: 20, output_tokens: 30 } });
@@ -103,7 +103,7 @@ function finish(status = config.status || 'completed', signal = null) {
     ...(argv.includes('--auto') ? { auto: true, permissionMode: 'auto' } : config.permissionMode ? { permissionMode: config.permissionMode } : {}),
     ...(Array.isArray(config.permissionDenials) ? { permissionDenials: config.permissionDenials } : argv.includes('--auto') ? { permissionDenials: [] } : {}),
     ...(config.terminalReason ? { terminalReason: config.terminalReason } : {}),
-    // As the real codex-delegate relay records a run billed to the API key (--api-key-home).
+    // As the real codex-delegate and claude-delegate relays record a run billed to the API key (--api-key-home).
     ...(argv.includes('--api-key-home') ? { billing: 'api', apiKeyHome: value('--api-key-home') } : {}),
   };
   fs.writeFileSync(path.join(out, 'result.json.tmp'), JSON.stringify(result));

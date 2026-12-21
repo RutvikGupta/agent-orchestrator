@@ -66,12 +66,12 @@ These are hard limits of the relays on this machine:
 | Credential file tools | Read, Edit and Write deny `CREDENTIAL_PATHS` (`scripts/lib/permissions.mjs`: SSH, cloud, git, CLI auth, and dashboard token files) plus configured Claude/Codex credential paths. An unsandboxed shell can still read these files | Unchanged | File tools cannot read or write the same `CREDENTIAL_PATHS` and configured credential paths as Claude. These rules do not restrict shell access |
 | `--sandbox` | Write-task file tools stay in the working directory. Shell sandbox: writes only in the working directory and tool caches; network to every host; GitHub over HTTPS | `workspace-write` sandbox with network access | Antigravity terminal sandbox on. Network off by default. Publishing denied |
 | Unavailable in the child | MCP servers other than the configured web server, skill invocation (it reads a skill's `SKILL.md` instead, as briefs ask for testing skills), slash commands, subagents | Unconfigured MCP servers and, with `--read-only`, shell networking | Not checked |
-| Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login`. Optional API-billing fallback for when a ChatGPT plan's allowance runs out: a second login in `~/.codex-api` (see below; `agents` shows it) | `agy login --status` and `agy models` (for policy models; a model it does not list leaves out only the tiers and variants that run it, and `start` refuses it; discard output) / `agy login` or set ADC quota project (`gcloud auth application-default set-quota-project <project>`) |
+| Login | `claude auth status` / `claude auth login`. Optional API-billing fallback for when a `claude.ai` plan's allowance runs out: a mode-0600 key file in `~/.claude-api/api-key` (see below; `agents` shows it, or `not needed: Claude is on API billing` while on API billing) | `codex login status` / `codex login`. Optional API-billing fallback for when a ChatGPT plan's allowance runs out: a second login in `~/.codex-api` (see below; `agents` shows it) | `agy login --status` and `agy models` (for policy models; a model it does not list leaves out only the tiers and variants that run it, and `start` refuses it; discard output) / `agy login` or set ADC quota project (`gcloud auth application-default set-quota-project <project>`) |
 
 ## Codex API-billing fallback
 
 When Codex signs in with a ChatGPT plan, a task that the plan's usage limit stops can continue on
-API billing (`references/monitor.md`, "Codex: continue on API billing"). Set it up once, in your own
+API billing (`references/monitor.md`, "Codex and Claude: continue on API billing"). Set it up once, in your own
 terminal, with an API key:
 
 ```sh
@@ -101,6 +101,44 @@ How the key is used:
   `auth.json`, at `~/.codex-api` and wherever `AGENT_ORCH_CODEX_API_HOME` puts it, as they are
   denied Codex's own.
 - The orchestrator never writes your `~/.codex` files.
+
+## Claude API-billing fallback
+
+When Claude Code signs in with a `claude.ai` plan (Pro, Max, Ultra, Team, or Enterprise), a
+delegated Claude task that the plan's usage limit stops can continue on API billing
+(`references/monitor.md`, "Codex and Claude: continue on API billing"). While Claude is already
+signed in on API billing (Console profile, API key, `apiKeyHelper`, or a cloud provider), the
+fallback does nothing at all; it switches on automatically as soon as `claude auth status` shows a
+plan sign-in. Set it up once, in your own terminal, with an Anthropic API key piped in (never in
+argv or shell history):
+
+```sh
+printenv ANTHROPIC_API_KEY | (umask 077 && mkdir -p ~/.claude-api && chmod 700 ~/.claude-api && cat > ~/.claude-api/api-key && chmod 600 ~/.claude-api/api-key)
+```
+
+On macOS you can pipe from the clipboard (`pbpaste | ...`) instead of `printenv ANTHROPIC_API_KEY`.
+The file must be a regular file readable only by you (mode `0600` or `0400`): any group- or
+world-readable key file is refused. Set `AGENT_ORCH_CLAUDE_API_HOME` to use another folder, and
+`AGENT_ORCH_CLAUDE_API_FALLBACK=0` to turn the fallback off. `agents` shows `configured`, `absent`,
+`off`, or `not needed: Claude is on API billing`, never the key.
+
+How the key is used:
+
+- The claude-delegate relay (`--api-key-home`) never puts `ANTHROPIC_API_KEY` in the child
+  environment (where unsandboxed Bash commands would inherit it). Instead it sets `apiKeyHelper` in
+  the run's per-run `profile.json` (`--settings`) to `api-key-helper.mjs`, which re-checks the
+  file's mode and prints the key directly to Claude Code. The key never enters arguments, briefs,
+  environment variables, logs, events or state files, and never reaches task shell environments.
+- Tasks keep running in your own `~/.claude` configuration directory, so the stopped session
+  resumes. On Claude Code 2.1.341+, the relay passes `--allow-account-switch` when resuming across
+  plan and API-key credentials.
+- Coordinators and main sessions are out of scope (only delegated Claude tasks use the fallback).
+- An untrusted task never gets the key, whether `start --untrusted` or `--untrusted` passed to the
+  relay after `--`. `--sandbox` and `--scrub-env` tasks do get the fallback, because `apiKeyHelper`
+  runs outside Claude's Bash sandbox while the sandbox denies reading the key file.
+- Sandboxed, offline and untrusted tasks of every agent are denied reading the key file, at
+  `~/.claude-api/api-key` and wherever `AGENT_ORCH_CLAUDE_API_HOME` puts it.
+- The orchestrator never writes your `~/.claude` files or the key file.
 
 ## Practical notes
 

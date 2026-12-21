@@ -1,5 +1,5 @@
 // Codex's API-billing fallback: a Codex task that its plan's usage limit stops continues on API
-// billing when an API-key login is set up (codex-billing.mjs, retry.mjs, the codex-delegate relay's
+// billing when an API-key login is set up (api-billing.mjs, retry.mjs, the codex-delegate relay's
 // --api-key-home). The CLI runs against temporary folders and the fake relay; the last test runs the
 // real codex-delegate relay against a fake `codex` binary. No test calls the real API.
 import test from 'node:test';
@@ -355,6 +355,31 @@ test('the budget counts what the tasks it started spent, as cost does', async (t
   const waited = await f.command(['wait', run.id, '--timeout', '1s']);
   assert.match(waited.stdout, /did not continue lead on API billing: it has spent \$\d+ of its \$\d+\.\d\d budget/);
   assert.equal(readJson(f.taskFile(run, 'lead')).attempt, 1);
+});
+
+test('when start refuses the continuation, the refusal is recorded and wait falls back to the ordinary stop', async (t) => {
+  const f = await fixture(t);
+  apiLogin(f);
+  const run = await f.newRun();
+  await f.start(run, 'limited', { agent: 'codex', config: LIMIT });
+  await f.finished(run, 'limited');
+  // Another task writes in the same checkout, so startTask refuses the continuation with StartRefused.
+  const blocker = await f.start(run, 'blocker', { agent: 'claude', config: { hold: true } });
+  await f.ready(blocker);
+  const waited = await f.command(['wait', run.id, 'limited', '--timeout', '1s']);
+  assert.match(waited.stdout, /did not continue limited on API billing: task blocker is already writing/);
+  assert.match(waited.stdout, /limited \(codex\) stopped on a usage limit: ping the user/);
+  assert.equal(readJson(f.taskFile(run, 'limited')).attempt, 1);
+  // A second wait does not retry or repeat the refusal.
+  const again = await f.command(['wait', run.id, 'limited', '--timeout', '1s']);
+  assert.doesNotMatch(again.stdout, /did not continue limited/);
+  assert.match(again.stdout, /limited \(codex\) stopped on a usage limit: ping the user/);
+  // Reading result closes the refused stop instead of leaving it open.
+  const result = await f.command(['result', run.id, 'limited']);
+  assert.match(result.stdout, /USAGE LIMIT: Codex's plan allowance ran out and the task was not continued on API billing: task blocker is already writing/);
+  assert.ok(readJson(f.taskFile(run, 'limited')).closedAt);
+  f.release(blocker);
+  await f.finished(run, 'blocker');
 });
 
 test('real codex-delegate relay hands the saved key to Codex through its environment only', (t) => {

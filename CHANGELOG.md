@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Added Claude's API-billing fallback (sharing `scripts/lib/api-billing.mjs` with Codex). While
+  Claude is signed in on API billing (`claude auth status`), nothing changes and `agents` reports
+  `not needed: Claude is on API billing`. Once Claude signs in with a `claude.ai` plan and a
+  mode-0600 key file exists in `~/.claude-api/api-key` (or `AGENT_ORCH_CLAUDE_API_HOME/api-key`),
+  delegated Claude tasks stopped by the plan's usage limit continue automatically on API billing in
+  the same session, with the same 30-minute/window-reset cooldown (`claude-plan-limit.json`),
+  `AGENT_ORCH_CLAUDE_API_FALLBACK=0` off switch, budget and `--untrusted` guards, credential deny
+  rules across all agents, API-quota stop handling (including Anthropic `Credit balance is too low`
+  / `billing_error` and Claude Code's `session`/`Opus`/`Sonnet`/spend limit messages while ignoring
+  `Server is temporarily limiting requests (not your usage limit)`), and `status`/`wait`/`result`/
+  `cost`/`stats`/`agents` reporting. Group- or world-readable key files and symlinks are refused.
+  `claude-delegate`'s relay gained `--api-key-home <dir>` and `--allow-account-switch`, using
+  `scripts/api-key-helper.mjs` through per-run `--settings` (`apiKeyHelper`) so the key never enters
+  argv, the child environment, or task shells.
+- Fixed both Codex and Claude API-billing fallbacks when `start` refuses a continuation
+  (`StartRefused`): the refusal is now recorded once and the task falls back to the ordinary
+  usage-limit stop instead of leaving the stop open and retrying on every `wait` poll.
+
 - Added Codex's API-billing fallback. When a Codex task stops because its ChatGPT plan's allowance
   ran out, and an API-key login is set up in `~/.codex-api` (or `AGENT_ORCH_CODEX_API_HOME`), the
   next `wait`, `dispatch` or `result` continues it at once on API billing, in the same session, with

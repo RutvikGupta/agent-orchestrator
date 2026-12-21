@@ -805,17 +805,18 @@ function parkedNow(p) {
 
 // What an earlier attempt's result.json says, reread only when the file changes: the dashboard
 // describes every task each second, and only the current attempt's result changes.
-const attemptResults = new Map(); // result.json path -> { mtimeMs, size, value }
-function attemptResult(dir) {
+const attemptResults = new Map(); // `${agent}:${result.json path}` -> { mtimeMs, size, value }
+function attemptResult(dir, agent) {
   const file = path.join(dir, "result.json");
+  const key = `${agent || ""}:${file}`;
   let st;
   try {
     st = fs.statSync(file);
   } catch {
-    attemptResults.delete(file);
+    attemptResults.delete(key);
     return null;
   }
-  const hit = attemptResults.get(file);
+  const hit = attemptResults.get(key);
   if (hit?.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;
   const result = readJson(file);
   const report = reportOutcome(result?.finalMessage);
@@ -828,7 +829,7 @@ function attemptResult(dir) {
     autoBlocked: Boolean(autoBlocked),
     outcome: report.outcome,
     failedCheck: Boolean(report.failedCheck),
-    limitHit: result.status !== "completed" && limitText([result.error && (typeof result.error === "string" ? result.error : JSON.stringify(result.error)), result.stderrTail, result.finalMessage].filter(Boolean).join("\n"), result.billing === "api"),
+    limitHit: result.status !== "completed" && limitText(agent, [result.error && (typeof result.error === "string" ? result.error : JSON.stringify(result.error)), result.stderrTail, result.finalMessage].filter(Boolean).join("\n"), result.billing === "api"),
     billing: result.billing === "api" ? "api" : null,
     parked: result.status === "completed" && Boolean(parkedSignal(result.finalMessage)),
     startedAt: result.startedAt || null,
@@ -839,23 +840,24 @@ function attemptResult(dir) {
     resumed: Boolean(result.resumed || result.resumeLast || result.session),
   };
   if (attemptResults.size >= 2000) attemptResults.delete(attemptResults.keys().next().value);
-  attemptResults.set(file, { mtimeMs: st.mtimeMs, size: st.size, value });
+  attemptResults.set(key, { mtimeMs: st.mtimeMs, size: st.size, value });
   return value;
 }
 
 // A relay that exited before writing a result may leave its usage error only in its log.
 // Cache that bounded tail too; running and prepared attempts never enter this path.
 const abortedLimits = new Map();
-function abortedLimit(dir, error) {
-  if (USAGE_LIMIT_RE.test(error || "")) return true;
+function abortedLimit(dir, agent, error) {
+  if (limitText(agent, error || "", false)) return true;
   const file = path.join(dir, "relay.log");
+  const key = `${agent || ""}:${file}`;
   let st;
-  try { st = fs.statSync(file); } catch { abortedLimits.delete(file); return false; }
-  const hit = abortedLimits.get(file);
+  try { st = fs.statSync(file); } catch { abortedLimits.delete(key); return false; }
+  const hit = abortedLimits.get(key);
   if (hit?.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;
-  const value = USAGE_LIMIT_RE.test(tailText(file, 16384) || "");
+  const value = limitText(agent, tailText(file, 16384) || "", false);
   if (abortedLimits.size >= 2000) abortedLimits.delete(abortedLimits.keys().next().value);
-  abortedLimits.set(file, { mtimeMs: st.mtimeMs, size: st.size, value });
+  abortedLimits.set(key, { mtimeMs: st.mtimeMs, size: st.size, value });
   return value;
 }
 
@@ -884,7 +886,7 @@ function attemptsOf(task, seen, row) {
   const list = seen.map(({ dir, agent, summary, tokens, remote }, i) => {
     const n = i + 1;
     const now = n === current;
-    const r = now ? null : attemptResult(dir);
+    const r = now ? null : attemptResult(dir, agent);
     const result = now ? row.result : null;
     const session = now ? row.session : r?.session || summary.sessionId || null;
     // The session this attempt resumed: the relay records it for Codex; the current attempt's
@@ -916,8 +918,8 @@ function attemptsOf(task, seen, row) {
     const failed = !["completed", "needs-decision", "running", "prepared", "parked", "interrupted", "stopped"].includes(state);
     return {
       n,
-      limitHit: now ? row.limitHit || (state === "aborted" && !result && abortedLimit(dir, summary.error)) : Boolean(r?.limitHit || (r && r.status !== "completed" && limitText(summary.error || "", apiBilled(task, n) || r.billing === "api")) || (!r && state === "aborted" && abortedLimit(dir, summary.error))),
-      // An attempt billed to the API key rather than Codex's plan (codex-billing.mjs).
+      limitHit: now ? row.limitHit || (state === "aborted" && !result && abortedLimit(dir, agent, summary.error)) : Boolean(r?.limitHit || (r && r.status !== "completed" && limitText(agent, summary.error || "", apiBilled(task, n) || r.billing === "api")) || (!r && state === "aborted" && abortedLimit(dir, agent, summary.error))),
+      // An attempt billed to the API key rather than the agent's plan (api-billing.mjs).
       ...(apiBilled(task, n) || (now ? result?.billing : r?.billing) === "api" ? { billing: "api" } : {}),
       failedCheck: now ? Boolean(row.report?.checks?.some((c) => c?.result === "fail")) : Boolean(r?.failedCheck),
       reason: attemptReasonOf(task, n),
@@ -1009,7 +1011,7 @@ export function describe(run, task, status = taskStatus(task)) {
   // Cost is what Claude reported for a finished attempt, else an estimate from tokens (cost.mjs).
   const tokens = { input: 0, cached: 0, output: 0 };
   let costUsd = null, costExact = true;
-  let billedUsd = null; // the part of costUsd that attempts on API billing spent (codex-billing.mjs)
+  let billedUsd = null; // the part of costUsd that attempts on API billing spent (api-billing.mjs)
   let exact = true;
   let current = newSummary();
   const attempts = attemptDirs(run, task);
@@ -1082,14 +1084,14 @@ export function describe(run, task, status = taskStatus(task)) {
   const quietMs = running && lastEventMs ? Date.now() - lastEventMs : null;
   // When the session last did anything: its latest event while running, else when it finished.
   const lastActiveMs = activityTime(task, result, running, lastEventMs);
+  const agentNow = attemptAgent(task, task.attempt);
   // A task that stopped because its agent ran out of usage: the one case where limits matter.
   const finishedText = [current.error, result?.error, result?.finalMessage, result?.stderrTail].filter(Boolean).join("\n");
   // Only the error counts: a full window or a limit status still leaves the team plans' extra usage.
-  const limitHit = !running && !interrupting && !parked && !["prepared", "completed", "needs-decision", "stopped"].includes(state) && limitText(finishedText, apiBilled(task, task.attempt));
+  const limitHit = !running && !interrupting && !parked && !["prepared", "completed", "needs-decision", "stopped"].includes(state) && limitText(agentNow, finishedText, apiBilled(task, task.attempt));
   // Where a running agent is in its turn: the foreground shell command it is in, if any, and, for a
   // Claude relay that ended its turn and stays alive on a background command of its own, `idle`
   // ({ since, background, steer }): it reads no message until that command ends.
-  const agentNow = attemptAgent(task, task.attempt);
   const shell = running && !command ? shellNow(agentNow, current) : null;
   const idle = running && agentNow === "claude" && current.turnEnded && task.outDir ? idleOf(run, task, path.join(task.outDir, "events.jsonl"), lastEventMs, current) : null;
   const endedTurn = agentNow === "claude" && current.turnEnded ? current.turnResult : null;
@@ -1222,14 +1224,28 @@ function verificationFacts(run, id) {
   return value;
 }
 
-// Errors that mean the agent's usage window is used up, as Claude Code and Codex word them.
+// Errors that mean a non-Claude agent's usage window is used up (Codex and Gemini). Kept exact so
+// Codex's usage-limit classification and counted failures never drift.
 const USAGE_LIMIT_RE = /usage limit|limit reached|hit your (?:usage )?limit|hit your spend cap|rate_limit_reached|(?:5-hour|five[_ -]hour|weekly|seven[_ -]day) limit/i;
-// Errors that mean an API key's quota or billing stops it (OpenAI's insufficient_quota, which Codex
+// Errors that mean an OpenAI API key's quota or billing stops it (insufficient_quota, which Codex
 // words "Quota exceeded. Check your plan and billing details."): a usage limit for an attempt on
 // API billing.
 const API_QUOTA_RE = /quota exceeded|exceeded your current quota|insufficient_quota|billing_not_active|billing hard limit/i;
-const limitText = (text, api) => USAGE_LIMIT_RE.test(text) || (api && API_QUOTA_RE.test(text));
-// Whether attempt `n` of `task` ran on API billing (start.mjs records it; codex-billing.mjs).
+// Claude-specific classifier: never matches bare "limit reached" (which catches HTTP 429 "Rate
+// limit reached", context limits, and budget caps), overloaded_error, or Claude's transient server
+// throttle "(not your usage limit)".
+const CLAUDE_NOT_PLAN_LIMIT_RE = /not your usage limit|server is temporarily limiting requests/gi;
+const CLAUDE_USAGE_LIMIT_RE = /usage limit|hit your (?:(?:usage|session|weekly|opus|sonnet|monthly spend|individual spend|org'?s monthly spend|channel'?s monthly spend|individual usage) )?limit|hit your (?:spend cap|team'?s shared budget)|(?:5-hour|five[_ -]hour|weekly|seven[_ -]day) limit/i;
+const CLAUDE_API_QUOTA_RE = /credit balance (?:is )?too low|billing_error|usage is paused for your organization|organization has been disabled|belongs to a disabled organization|quota exceeded|exceeded your current quota|insufficient_quota|billing_not_active|billing hard limit/i;
+const limitText = (agent, text, api) => {
+  const value = String(text || "");
+  if (agent === "claude") {
+    if (api && CLAUDE_API_QUOTA_RE.test(value)) return true;
+    return CLAUDE_USAGE_LIMIT_RE.test(value.replace(CLAUDE_NOT_PLAN_LIMIT_RE, ""));
+  }
+  return USAGE_LIMIT_RE.test(value) || (api && API_QUOTA_RE.test(value));
+};
+// Whether attempt `n` of `task` ran on API billing (start.mjs records it; api-billing.mjs).
 export const apiBilled = (task, n) => task?.attemptBilling?.[n] === "api";
 
 export function listTaskRecords(run) {

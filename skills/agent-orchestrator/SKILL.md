@@ -134,8 +134,8 @@ CLI you run in; none is the default.
 
 Do not choose an agent by usage or move work because a window is nearly full, because team plans expand windows
 on demand and usage-based routing distorts measured records. Act only after a `USAGE LIMIT` stop: ping the user,
-then resume on another ready agent (`references/monitor.md`, "Usage limits"). A Codex plan stop continues on
-API billing by itself when its fallback login is set up; then the line says so and you need not ask.
+then resume on another ready agent (`references/monitor.md`, "Usage limits"). A Codex or Claude plan stop continues
+on API billing by itself when its fallback key is set up; then the line says so and you need not ask.
 
 ## 2. Create the run and record the plan
 

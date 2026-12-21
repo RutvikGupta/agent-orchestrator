@@ -4,7 +4,7 @@ import { admissionReason, admissionEnabled, admissionSettingsError, AdmissionRev
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { AGENTS, CLI_PATH, COORDINATOR, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, nodeBin, parallelAt, relayFolder } from "../config.mjs";
+import { AGENTS, CLI_PATH, COORDINATOR, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, agentName, claudeApiHome, codexApiHome, nodeBin, parallelAt, relayFolder } from "../config.mjs";
 import { prefersFirecrawl, webNote, browserNote, coordinatorNote, costNote, decisionNote, nestingNote, noEditNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
 import { priceOf } from "../cost.mjs";
 import { durationText, formatElapsed } from "../format.mjs";
@@ -21,8 +21,8 @@ import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
-import { apiBillingFor, apiFallback, billingNote } from "../codex-billing.mjs";
-import { gitHttpsEnv, inspectGitCheckout, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
+import { BILLING_AGENTS, apiBillingFor, billingNote } from "../api-billing.mjs";
+import { gitHttpsEnv, inspectGitCheckout, relayHasApiKeyHome, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
@@ -197,8 +197,8 @@ function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   const out = [];
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i];
-    // Each attempt decides its own billing (codex-billing.mjs), so the earlier one's is not kept.
-    if (word === "--resume-last" || word.startsWith("--session=") || word.startsWith("--stop-hook=") || word.startsWith("--api-key-home=")) continue;
+    // Each attempt decides its own billing (api-billing.mjs), so the earlier one's is not kept.
+    if (word === "--resume-last" || word === "--allow-account-switch" || word.startsWith("--session=") || word.startsWith("--stop-hook=") || word.startsWith("--api-key-home=")) continue;
     if (word.startsWith("--out-dir=")) {
       out.push("--out-dir", outDir);
       continue;
@@ -375,6 +375,9 @@ function prepareStart(args, extra = {}) {
   if (passthrough.some((arg) => arg === "--cd" || arg.startsWith("--cd="))) {
     refuse("--cd cannot be passed after --: set the task directory before --", 2);
   }
+  if (isCoordinator && passthrough.some((arg) => arg === "--api-key-home" || arg.startsWith("--api-key-home="))) {
+    refuse("a coordinator task cannot use --api-key-home", 2);
+  }
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
   const parsedScores = parseScoreFlags(args);
   if (!parsedScores.ok) refuse(parsedScores.error, 2);
@@ -515,6 +518,13 @@ function prepareStart(args, extra = {}) {
   const untrusted = Boolean(args.untrusted || (hasPrev && prev.untrusted));
   const sandbox = Boolean(args.sandbox || untrusted || (hasPrev && prev.sandboxRequested));
   const strictAllowlist = Boolean(args["strict-allowlist"] || untrusted || (hasPrev && prev.strictAllowlist));
+  // `--untrusted` passed only to the relay (after `--`) stays out of task-level `untrusted` so
+  // task-level flag inference and refusals match bfb3aaf, while still persisting to follow-up relays.
+  const relayUntrusted = !untrusted && Boolean(
+    passthrough.includes("--untrusted")
+    || (keep && Array.isArray(args.relayFrom) && args.relayFrom.includes("--untrusted"))
+    || (hasPrev && (prev.relayUntrusted || (!prev.untrusted && Array.isArray(prev.argv) && prev.argv.includes("--untrusted")))),
+  );
   const allowDomains = Array.isArray(args["allow-domain"]) && args["allow-domain"].length
     ? [...new Set(args["allow-domain"])]
     : (hasPrev && Array.isArray(prev.allowDomains) ? prev.allowDomains : []);
@@ -723,7 +733,7 @@ function prepareStart(args, extra = {}) {
     }
     if (stopHookCmd) relayArgs.push("--stop-hook", stopHookCmd);
     // Hosted search also works in the read-only shell sandbox, except when strict/untrusted/domain allowlist blocks it.
-    if (key === "codex" && !offline && !strictAllowlist && !untrusted && !(allowDomains.length && !allowDomains.includes("*")) && prefersFirecrawl(policy?.firecrawl) &&
+    if (key === "codex" && !offline && !strictAllowlist && !untrusted && !relayUntrusted && !(allowDomains.length && !allowDomains.includes("*")) && prefersFirecrawl(policy?.firecrawl) &&
         !relayArgs.includes("--web-search") && !passthrough.includes("--web-search")) {
       relayArgs.push("--web-search", "live");
     }
@@ -734,19 +744,43 @@ function prepareStart(args, extra = {}) {
       relayArgs.push("--session", returned.session);
     }
     relayArgs.push(...passthrough);
+    if (relayUntrusted && !relayArgs.includes("--untrusted")) relayArgs.push("--untrusted");
     // Codex does not carry the default workspace sandbox over to a resumed session.
     if (key === "codex" && net.sandboxed && (sessionOf(relayArgs) || relayArgs.includes("--resume-last")) &&
         !relayArgs.some((arg) => arg === "--read-only" || arg === "--sandbox" || arg.startsWith("--sandbox="))) {
       relayArgs.push("--sandbox", "workspace-write");
     }
-    // A Codex attempt bills the API key instead of the plan when it continues a plan limit stop, or
-    // soon after one (codex-billing.mjs). The relay reads the key from that login itself: only its
-    // folder is passed, never the key. Never for a relay that runs untrusted, whether the task is
-    // --untrusted or the relay got --untrusted itself (after `--`).
-    const billingReason = key === "codex" ? apiBillingFor(prev, { continues: Boolean(extra.apiBilling), untrusted: untrusted || relayArgs.includes("--untrusted") }) : null;
-    const apiHome = billingReason ? apiFallback().home : null;
-    if (apiHome && !relayArgs.includes("--api-key-home")) relayArgs.push("--api-key-home", apiHome);
-    const apiBilled = key === "codex" && relayArgs.some((arg) => arg === "--api-key-home" || arg.startsWith("--api-key-home="));
+    // A Codex or Claude attempt bills the API key instead of the plan when it continues a plan
+    // limit stop, or soon after one (api-billing.mjs). The relay reads the key itself: only its
+    // folder is passed, never the key. Never for a coordinator, or for a relay that runs untrusted
+    // (whether the task is --untrusted or the relay got --untrusted itself after `--`).
+    const isUntrusted = untrusted || relayUntrusted || relayArgs.includes("--untrusted");
+    const billingReason = !isCoordinator && BILLING_AGENTS.has(key)
+      ? apiBillingFor(key, prev, { continues: Boolean(extra.apiBilling), untrusted: isUntrusted, env: combinedEnv })
+      : null;
+    if (extra.apiBilling && !billingReason) {
+      giveBack();
+      fs.rmSync(outDir, { recursive: true, force: true });
+      refuse(`${agentName(key)}'s API-billing fallback is no longer ready`, 2);
+    }
+    const apiHome = billingReason ? (key === "codex" ? codexApiHome(combinedEnv) : claudeApiHome(combinedEnv)) : null;
+    if (apiHome && !relayArgs.some((arg) => arg === "--api-key-home" || arg.startsWith("--api-key-home="))) {
+      if (key === "claude" && !relayHasApiKeyHome(relay)) {
+        giveBack();
+        fs.rmSync(outDir, { recursive: true, force: true });
+        refuse("the installed claude-delegate relay has no --api-key-home option; update claude-delegate", 2);
+      }
+      relayArgs.push("--api-key-home", apiHome);
+    }
+    const apiBilled = !isCoordinator && BILLING_AGENTS.has(key) && relayArgs.some((arg) => arg === "--api-key-home" || arg.startsWith("--api-key-home="));
+    // Resuming a Claude session back on the plan after an earlier API-billed attempt also crosses
+    // credentials, so tell the relay to pass --allow-account-switch when Claude supports it.
+    if (key === "claude" && !apiBilled && (sessionOf(relayArgs) || relayArgs.includes("--resume-last")) &&
+        Object.values(prev.attemptBilling || {}).includes("api") &&
+        !relayArgs.includes("--allow-account-switch") &&
+        relayHasApiKeyHome(relay)) {
+      relayArgs.push("--allow-account-switch");
+    }
     if (automatic?.tier) {
       const sessionAt = relayArgs.indexOf("--session");
       const hasSession = relayArgs.includes("--resume-last") || (sessionAt >= 0 && Boolean(relayArgs[sessionAt + 1])) || relayArgs.some((a) => a.startsWith("--session=") && a.length > "--session=".length);
@@ -828,6 +862,7 @@ function prepareStart(args, extra = {}) {
       offline,
       sandboxRequested: sandbox,
       ...(untrusted ? { untrusted: true } : prev.untrusted ? { untrusted: false } : {}),
+      ...(relayUntrusted ? { relayUntrusted: true } : prev.relayUntrusted ? { relayUntrusted: false } : {}),
       ...(strictAllowlist ? { strictAllowlist: true } : prev.strictAllowlist ? { strictAllowlist: false } : {}),
       ...(allowDomains.length ? { allowDomains } : prev.allowDomains ? { allowDomains: [] } : {}),
       ...(scrubEnv ? { scrubEnv: true, scrubbedEnvCount: scrubbed?.scrubbed.length ?? 0 } : args["no-scrub-env"] || prev.scrubEnv !== undefined ? { scrubEnv: false, scrubbedEnvCount: 0 } : {}),
@@ -967,7 +1002,7 @@ function prepareStart(args, extra = {}) {
       verifyOnStopSkipped ? `\nnote: --verify-on-stop ${verifyOnStopSkipped}` : "",
       escalation ? `\nnote: ${escalation}` : "",
       returnNote ? `\nnote: ${returnNote}` : "",
-      apiBilled ? `\nnote: ${billingNote(billingReason, apiHome || flagValue(relayArgs, "--api-key-home"))}` : "",
+      apiBilled ? `\nnote: ${billingNote(key, billingReason, apiHome || flagValue(relayArgs, "--api-key-home"))}` : "",
     ].join("");
     const warningLines = warnings.map((w) => `\nwarning: ${w}`).join("");
     return {

@@ -15,7 +15,9 @@ import { COMMAND_AGENT, scoresLabel, tierForScores } from "../policy.mjs";
 import { eventLog } from "../event-log.mjs";
 import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter, stripControlChars } from "../remote.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
-import { billingLine, continuedAttempt, limitLine, limitNext, untrustedTask } from "../codex-billing.mjs";
+import { billingLine, continuedAttempt, limitLine, limitNext, untrustedTask } from "../api-billing.mjs";
+import { agentName } from "../config.mjs";
+import { effectiveAgentEnv } from "../readiness.mjs";
 import { continueOnApi } from "../retry.mjs";
 import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, readJson, tail, writeJson } from "../util.mjs";
@@ -160,13 +162,13 @@ export function cmdResult(args) {
   // marks the decision seen, so `wait` stops waking for it. That is the owner's to do: for anyone
   // else `result` only reads, and the owner's `wait` still wakes for the task.
   const mine = ownsTask(run, task);
-  // A Codex plan limit stop continues on API billing at once when its fallback is set up
+  // A Codex or Claude plan limit stop continues on API billing at once when its fallback is set up
   // (retry.mjs), here or in a `wait` running meanwhile, so reading it must not close it. The task
   // then runs a new attempt; until one starts, the next `wait` starts it.
   if (mine && d.limitHit) continueOnApi(run, d);
   const continuedIn = d.limitHit ? continuedAttempt(taskDir(run, id), d.attempt) : null;
   const movedOn = Boolean(continuedIn) && (loadTask(run, id)?.attempt || 0) !== (task.attempt || 0);
-  const limitAhead = d.limitHit && !movedOn ? limitNext(d, taskDir(run, id), { untrusted: untrustedTask(task) }) : null;
+  const limitAhead = d.limitHit && !movedOn ? limitNext(d, taskDir(run, id), { untrusted: untrustedTask(task), env: effectiveAgentEnv() }) : null;
   const goesOn = movedOn || limitAhead === "continue";
   if (mine && d.reported && !d.reported.read) {
     markReported(d, "read");
@@ -210,8 +212,8 @@ export function cmdResult(args) {
     d.notParked ? `not parked: ${d.notParked}` : null,
     d.compactWindow ? `compact window: ${d.compactWindow.value ? `${d.compactWindow.value} tokens (${d.compactWindow.from === "default" ? "the default of AGENT_ORCH_CLAUDE_COMPACT_WINDOW" : `from ${d.compactWindow.from}`})` : `Claude Code's default (${d.compactWindow.from})`}` : null,
     !d.limitHit ? null
-      : movedOn ? `USAGE LIMIT: Codex's plan allowance ran out, so the task continues on API billing in attempt ${continuedIn}; wait for it, and you need not ask the user`
-        : limitLine(limitAhead, handOverText(d.agent))
+      : movedOn ? `USAGE LIMIT: ${agentName(d.agent)}'s plan allowance ran out, so the task continues on API billing in attempt ${continuedIn}; wait for it, and you need not ask the user`
+        : limitLine(d.agent, limitAhead, handOverText(d.agent))
           || `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")`,
     d.decisions ? `NEEDS DECISION: decide what the user's request covers and ${d.legacyGemini ? "start a fresh task" : "resume this session"} with the answer; ask the user only about scope, security posture, or cost${d.decisions.map((q) => `\n  - ${q}`).join("")}` : null,
     task.verifyOnStopSkipped ? `verify-on-stop: ${task.verifyOnStopSkipped}` : null,

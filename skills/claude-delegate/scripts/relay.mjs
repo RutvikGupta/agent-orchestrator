@@ -7,7 +7,10 @@
  * orchestrator can review.
  *
  * Trust posture: this relay makes no network calls of its own, reads or writes
- * no credentials, sends no telemetry, and has no dependencies (Node built-ins
+ * no credentials (except when --api-key-home is passed, where it validates
+ * <dir>/api-key and registers api-key-helper.mjs as Claude's apiKeyHelper via
+ * profile.json so the key never enters argv, the child environment, logs, or
+ * state files), sends no telemetry, and has no dependencies (Node built-ins
  * only). It launches `claude` and uses `git status --porcelain`; on Windows it
  * may also use cmd.exe for an npm .cmd shim and taskkill to terminate a process
  * tree. Claude authenticates and makes its own network calls exactly as it does
@@ -113,6 +116,13 @@
  *                                     checkout changes. Pair with --deny rules to
  *                                     block file-edit tools on the checkout. Not with
  *                                     --read-only.
+ *   --api-key-home <dir>              Bill this run to the API key stored in <dir>/api-key
+ *                                     via Claude's apiKeyHelper setting in profile.json
+ *                                     (never passed in argv or the child environment).
+ *                                     Refused with --untrusted or if others can read the file.
+ *   --allow-account-switch            Pass --allow-account-switch to claude -p when resuming
+ *                                     (claude 2.1.341+). Passed automatically when resuming
+ *                                     with --api-key-home.
  *   -h, --help                        Show this help.
  *
  * Claude is always launched with:
@@ -146,6 +156,7 @@ import {
   appendFileSync,
   constants as fsConstants,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -341,6 +352,8 @@ function parseArgs(argv) {
     noSandbox: false,
     noEdit: false,
     confine: false,
+    apiKeyHome: null,
+    allowAccountSwitch: false,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -396,6 +409,11 @@ function parseArgs(argv) {
       case "--confine": opts.confine = true; break;
       case "--no-sandbox": opts.noSandbox = true; break;
       case "--no-edit": opts.noEdit = true; flagged.add("noEdit"); break;
+      case "--api-key-home":
+        if (opts.apiKeyHome) fail("duplicate --api-key-home");
+        opts.apiKeyHome = resolve(next());
+        break;
+      case "--allow-account-switch": opts.allowAccountSwitch = true; break;
       default:
         fail(`unknown option: ${arg}`);
     }
@@ -441,6 +459,9 @@ function parseArgs(argv) {
   }
   if (opts.untrusted && opts.allowWrite.length) {
     fail("--untrusted cannot be combined with --allow-write");
+  }
+  if (opts.apiKeyHome && opts.untrusted) {
+    fail("--api-key-home cannot be combined with --untrusted");
   }
   if (opts.noEdit && opts.allowPublish) {
     fail("--no-edit cannot be combined with --allow-publish");
@@ -532,16 +553,80 @@ function readBrief(opts) {
   }
 }
 
-function childEnvironment() {
+function childEnvironment(opts) {
   const env = { ...process.env };
+  const drop = opts?.apiKeyHome
+    ? new Set(["CLAUDECODE", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
+    : new Set(["CLAUDECODE"]);
   if (process.platform === "win32") {
     for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === "CLAUDECODE") delete env[key];
+      if (drop.has(key.toUpperCase())) delete env[key];
     }
   } else {
-    delete env.CLAUDECODE;
+    for (const key of drop) delete env[key];
   }
   return env;
+}
+
+// Validate `<home>/api-key` before preparing artifacts or launching Claude. Refuses symlinks,
+// non-regular files, and files readable by group or others on POSIX. Never returns or prints the key.
+function validateApiKeyHome(home) {
+  const file = join(home, "api-key");
+  const setup = `printenv ANTHROPIC_API_KEY | (umask 077 && mkdir -p ${home} && chmod 700 ${home} && cat > ${file} && chmod 600 ${file})`;
+  let fd;
+  try {
+    const lst = lstatSync(file);
+    if (!lst.isFile()) fail(`--api-key-home ${home}: ${file} must be a regular file (not a symlink or directory)`);
+    if (process.platform !== "win32" && (lst.mode & 0o077) !== 0) {
+      fail(`--api-key-home ${home}: refusing ${file} (mode 0${(lst.mode & 0o777).toString(8)}) because others can read it; run: chmod 600 ${file}`);
+    }
+    fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) fail(`--api-key-home ${home}: ${file} must be a regular file`);
+    if (process.platform !== "win32" && (st.mode & 0o077) !== 0) {
+      fail(`--api-key-home ${home}: refusing ${file} (mode 0${(st.mode & 0o777).toString(8)}) because others can read it; run: chmod 600 ${file}`);
+    }
+    if (st.size === 0 || st.size > 16384) {
+      fail(`--api-key-home ${home} holds no valid API key (${file}); set up: ${setup}`);
+    }
+    const key = readFileSync(fd, "utf8").trim();
+    if (!/^[\x21-\x7e]{1,16384}$/.test(key)) {
+      fail(`--api-key-home ${home} holds no valid API key (${file}); set up: ${setup}`);
+    }
+  } catch (error) {
+    if (error?.code === "ENOENT") fail(`--api-key-home ${home} holds no API key (${file}); set up: ${setup}`);
+    fail(`--api-key-home ${home}: cannot read ${file} (${error?.code || "error"})`);
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
+function apiKeyHelperCommand(apiKeyHome) {
+  const helper = fileURLToPath(new URL("./api-key-helper.mjs", import.meta.url));
+  if (process.platform === "win32") {
+    return [process.execPath, helper, apiKeyHome].map(quoteCmdArgument).join(" ");
+  }
+  const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+  return `${quote(process.execPath)} ${quote(helper)} ${quote(apiKeyHome)}`;
+}
+
+function apiKeyFilePaths(apiKeyHome) {
+  const file = join(apiKeyHome, "api-key");
+  const out = [file];
+  try {
+    const real = join(realpathSync(apiKeyHome), "api-key");
+    if (real !== file) out.push(real);
+  } catch {}
+  return out;
+}
+
+function supportsAllowAccountSwitch(version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)\b/.exec(String(version || "").trim());
+  if (!m) return false;
+  const [major, minor, patch] = m.slice(1).map(Number);
+  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 341)));
 }
 
 function environmentValue(env, name) {
@@ -750,7 +835,7 @@ function profileSettings(opts, mcp, settingsPath = null) {
   const strict = Boolean(opts.strictAllowlist || opts.untrusted);
   if (opts.stopHook) hooks.Stop = [{ hooks: [{ type: "command", command: opts.stopHook, timeout: 120 }] }];
   const profilePaths = [];
-  if (settingsPath && inbox) {
+  if (settingsPath && (inbox || opts.apiKeyHome)) {
     profilePaths.push(settingsPath);
     try {
       const realDir = realpathSync(dirname(settingsPath));
@@ -762,9 +847,16 @@ function profileSettings(opts, mcp, settingsPath = null) {
     const norm = `//${p.replaceAll("\\", "/").replace(/^\/+/, "")}`;
     return [`Edit(${norm})`, `Write(${norm})`, `${shell}(*${p}*)`];
   });
+  const apiKeyPaths = opts.apiKeyHome ? apiKeyFilePaths(opts.apiKeyHome) : [];
+  const apiKeyDeny = apiKeyPaths.flatMap((p) => {
+    const norm = `//${p.replaceAll("\\", "/").replace(/^\/+/, "")}`;
+    return ["Read", "Edit", "Write"].map((tool) => `${tool}(${norm})`);
+  });
+  const sandboxDenyRead = [...new Set([...(mcp ? mcp.dirs : []), ...apiKeyPaths])];
   const sandboxDenyWrite = [...new Set([...(mcp ? mcp.dirs : []), ...profilePaths, ...opts.denyWrite])];
   return {
     disableClaudeAiConnectors: true,
+    ...(opts.apiKeyHome ? { apiKeyHelper: apiKeyHelperCommand(opts.apiKeyHome) } : {}),
     ...(Object.keys(hooks).length ? { hooks } : {}),
     ...(process.platform === "win32"
       ? { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: "1" } }
@@ -783,6 +875,7 @@ function profileSettings(opts, mcp, settingsPath = null) {
         ...(mcp ? mcp.dirs.flatMap(dir => ["Read", "Edit", "Write"].map(tool =>
           `${tool}(//${dir.replaceAll("\\", "/").replace(/^\/+/, "")}/**)`)) : []),
         ...profileDeny,
+        ...apiKeyDeny,
         ...CREDENTIAL_PATHS.flatMap((p) => ["Read", "Edit", "Write"].map((tool) => `${tool}(${p})`)),
         // Git wildcard forms cover `git -C <dir> push` too. Match relay execution,
         // rather than a skill directory name, so shell reads remain allowed.
@@ -805,7 +898,7 @@ function profileSettings(opts, mcp, settingsPath = null) {
             excludedCommands: [],
             filesystem: {
               disabled: false,
-              ...(mcp ? { denyRead: mcp.dirs } : {}),
+              ...(sandboxDenyRead.length ? { denyRead: sandboxDenyRead } : {}),
               ...(sandboxDenyWrite.length ? { denyWrite: sandboxDenyWrite } : {}),
               ...(opts.allowWrite.length ? { allowWrite: [...new Set(opts.allowWrite)] } : {}),
             },
@@ -904,7 +997,7 @@ function webServer() {
   }
 }
 
-function buildArgv(opts, run) {
+function buildArgv(opts, run, version = null) {
   const { mcp } = run;
   const allowed = run.web ? ["WebSearch", "WebFetch", ...(mcp?.allowed || [])] : [];
   const argv = [
@@ -942,6 +1035,9 @@ function buildArgv(opts, run) {
   // --continue/--resume, rather than assuming a session remembers it.
   if (opts.resumeLast) argv.push("--continue");
   else if (opts.session) argv.push("--resume", opts.session);
+  if ((opts.resumeLast || opts.session) && (opts.apiKeyHome || opts.allowAccountSwitch) && supportsAllowAccountSwitch(version)) {
+    argv.push("--allow-account-switch");
+  }
   if (opts.model) argv.push("--model", opts.model);
   if (opts.effort) argv.push("--effort", opts.effort);
   if (opts.maxTurns) argv.push("--max-turns", opts.maxTurns);
@@ -1421,6 +1517,7 @@ function makeResultWriter(opts, version, run, state, beforeTree, beforeFingerpri
       allowPublish: opts.allowPublish,
       resumed: Boolean(opts.resumeLast || opts.session),
       resumeLast: opts.resumeLast,
+      ...(opts.apiKeyHome ? { billing: "api", apiKeyHome: opts.apiKeyHome } : {}),
       permissionMode: state.permissionMode || selectedPermissionMode(opts),
       ...(opts.auto || permissionDenials.length ? { permissionDenials } : {}),
       ...(state.terminalReason ? { terminalReason: state.terminalReason } : {}),
@@ -1497,10 +1594,10 @@ function reportUnavailable(writeResult, opts, run) {
   process.exit(127);
 }
 
-function dispatch(opts, brief, launcher, env, run, state, writeResult) {
+function dispatch(opts, brief, launcher, env, run, state, writeResult, version) {
   let child;
   try {
-    const spec = launchSpec(launcher, buildArgv(opts, run), env);
+    const spec = launchSpec(launcher, buildArgv(opts, run, version), env);
     child = spawn(spec.command, spec.argv, {
       cwd: opts.cd,
       env,
@@ -1696,6 +1793,7 @@ function printSummary(result, resultPath) {
     lines.push("hint: the host killed claude (commonly an OOM killer or supervisor timeout); inspect the tree and host resources.");
   }
   if (result.resumed) lines.push("mode: resumed an existing Claude session");
+  if (result.billing === "api") lines.push(`billing: API key from ${result.apiKeyHome}`);
   if (result.sessionId) lines.push(`session id (resume with: --session ${result.sessionId}): ${result.sessionId}`);
   if (result.resultSubtype) lines.push(`result subtype: ${result.resultSubtype}`);
   if (typeof result.numTurns === "number") lines.push(`turns: ${result.numTurns}`);
@@ -1738,6 +1836,7 @@ function printSummary(result, resultPath) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.apiKeyHome) validateApiKeyHome(opts.apiKeyHome);
   const brief = readBrief(opts);
   if (!brief.trim()) fail("empty brief (pass --brief <file> or pipe the brief on stdin)");
   const briefBytes = Buffer.byteLength(brief, "utf8");
@@ -1745,7 +1844,7 @@ function main() {
     fail(`brief is ${Math.ceil(briefBytes / 1_000_000)}MB; Claude Code caps piped stdin at 10MB. Put large context in the workspace and reference it from a smaller brief.`);
   }
 
-  const env = childEnvironment();
+  const env = childEnvironment(opts);
   const launcher = resolveClaudeLauncher(env, opts.cd);
   let run;
   try {
@@ -1783,7 +1882,7 @@ function main() {
     reportUnavailable(writeResult, opts, run);
     return;
   }
-  dispatch(opts, brief, launcher, env, run, state, writeResult);
+  dispatch(opts, brief, launcher, env, run, state, writeResult, version);
 }
 
 main();

@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR, codexApiHome } from "./config.mjs";
+import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR, claudeApiHome, codexApiHome } from "./config.mjs";
 import { expandProtectedPattern, isSecretEnvVar, matchesProtected, validateAllowDomain } from "./sandbox.mjs";
 import { REPO_SECRET_EXTENSIONS, REPO_SECRET_LITERAL_FILES, isSecretFilePath } from "./deny-guard.mjs";
 
@@ -56,6 +56,10 @@ export function relayHasAutoPatch(relay) {
 
 export function relayHasHardenedSandbox(relay) {
   return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--strict-allowlist"'));
+}
+
+export function relayHasApiKeyHome(relay) {
+  return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--api-key-home"'));
 }
 
 // Narrow per-run autoMode.allow exception so the auto-mode classifier does not refuse the
@@ -454,10 +458,10 @@ function relaySafetyProfile({ key, relay, readOnly, noEdit = false, offline, san
 }
 
 // The configured paths of the credentials the orchestrator knows: the dashboard token, Claude's and
-// Codex's own, wherever CLAUDE_CONFIG_DIR and CODEX_HOME put them, and the API-key login of Codex's
-// API-billing fallback, at its default place and wherever AGENT_ORCH_CODEX_API_HOME puts it. That is
-// both where the orchestrator's environment puts them and where the relay's does (`env`:
-// agent-env.json can point the agent at other folders).
+// Codex's own, wherever CLAUDE_CONFIG_DIR and CODEX_HOME put them, and the API-billing fallback
+// credentials for Codex and Claude, at their default places and wherever AGENT_ORCH_CODEX_API_HOME
+// or AGENT_ORCH_CLAUDE_API_HOME puts them. That is both where the orchestrator's environment puts
+// them and where the relay's does (`env`: agent-env.json can point the agent at other folders).
 function configuredCredentials(env = process.env) {
   const envs = [process.env, env];
   const all = [
@@ -466,6 +470,8 @@ function configuredCredentials(env = process.env) {
     ...envs.map((e) => path.join(e.CODEX_HOME || path.join(HOME, ".codex"), "auth.json")),
     path.join(codexApiHome({}), "auth.json"),
     ...envs.map((e) => path.join(codexApiHome(e), "auth.json")),
+    path.join(claudeApiHome({}), "api-key"),
+    ...envs.map((e) => path.join(claudeApiHome(e), "api-key")),
   ];
   return [...new Set(all.map((p) => path.resolve(p)))];
 }
@@ -584,7 +590,7 @@ const PASSTHROUGH_VALUE_FLAGS = new Set([
   "--allow", "--deny", "--stop-hook", "--lane", "--keep-env", "--session",
   "--model", "--effort", "--timeout", "--max-turns", "--max-budget-usd",
   "--autocompact", "--auto-allow", "--deny-env", "--deny-write", "--deny-read",
-  "--protect", "--subagent-model", "--subagent-effort",
+  "--protect", "--subagent-model", "--subagent-effort", "--api-key-home",
 ]);
 
 function parsePassthroughFlags(passthrough) {
@@ -706,6 +712,9 @@ function passthroughConflict({
   }
   if (untrusted && has("--keep-env")) {
     return "cannot pass --keep-env through -- when --untrusted is active";
+  }
+  if (untrusted && has("--api-key-home")) {
+    return "cannot pass --api-key-home through -- when --untrusted is active";
   }
   if (effectiveScrubEnv && values("--keep-env").some((name) => name && isSecretEnvVar(name))) {
     return "cannot pass secret-looking variables via --keep-env when environment scrubbing is active";
@@ -830,7 +839,7 @@ export function relaySafetyArgs(options) {
   if (options.key === "gemini") return geminiSafety(options);
   const profile = relaySafetyProfile(options);
   if (options.key === "codex") {
-    const effectiveSandbox = Boolean(options.sandbox || options.offline || options.untrusted);
+    const effectiveSandbox = Boolean(options.readOnly || options.sandbox || options.offline || options.untrusted);
     const credDenyArgs = effectiveSandbox ? credentialFiles(options.env).flatMap((p) => ["--deny-read", p]) : [];
     const scrubArgs = options.scrubEnv ? ["--scrub-env"] : [];
     const protectArgs = codexProtectArgs(options.cd, options.protect);
