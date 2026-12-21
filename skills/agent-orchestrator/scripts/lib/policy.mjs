@@ -318,7 +318,10 @@ export function loadPolicy() {
 // Replace a retired model id with its replacement from policy.json's `retired` map.
 export function resolveModel(model, policy = loadPolicy()) {
   if (typeof model !== "string" || !isObject(policy?.retired)) return model;
-  return Object.hasOwn(policy.retired, model) ? policy.retired[model] : model;
+  if (Object.hasOwn(policy.retired, model)) return policy.retired[model];
+  const suffixed = /^([^[\]]+)(\[[^\]]*\])$/.exec(model);
+  if (suffixed && Object.hasOwn(policy.retired, suffixed[1])) return `${policy.retired[suffixed[1]]}${suffixed[2]}`;
+  return model;
 }
 
 // Replace any retired model id in inherited ceiling or model environment variables.
@@ -387,7 +390,7 @@ export function tierModelLabel(tiers, name) {
   return shared && tier.effort ? `${tier.model} ${tier.effort}` : tier.model;
 }
 
-// "light = claude-haiku-5-5, standard = ...": an agent's tiers with their models, for messages.
+// "light = claude-sonnet-5-6, standard = ...": an agent's tiers with their models, for messages.
 const tierList = (tiers) => Object.entries(tiers).map(([t, v]) => `${t} = ${v.model}`).join(", ");
 // One line per tier on when to use it, with how that tier has done on this machine in the last 30
 // days (stats.mjs), for the error that asks for --tier. The numbers are read only when the error
@@ -642,11 +645,25 @@ export function modelExceedsCeiling(agent, model, maxTier, policy = loadPolicy()
   if (!policy[agent]) return false;
   const resolved = resolveModel(model, policy);
   const tiers = policy[agent].tiers || {};
-  // Each tier's own model, then its variants (which take the tier's rank).
-  const matching = Object.keys(tiers).flatMap((tier) => [tiers[tier], ...(Array.isArray(tiers[tier].variants) ? tiers[tier].variants : [])]
-    .filter((spec) => spec.model === resolved).map((spec) => ({ tier, effort: spec.effort })));
-  const name = ((effort && matching.find((m) => m.effort === effort)) || matching[0])?.tier || null;
-  return Boolean(name && rankOf(policy, agent, name) > (typeof maxTier === "object" ? maxTier : ceilingFor(maxTier, policy)).rank);
+  // Each tier's own model, then its variants (which take the tier's rank), lightest rank first.
+  const matching = Object.keys(tiers)
+    .flatMap((tier) => [tiers[tier], ...(Array.isArray(tiers[tier].variants) ? tiers[tier].variants : [])]
+      .filter((spec) => spec.model === resolved)
+      .map((spec) => ({ tier, rank: rankOf(policy, agent, tier), effort: spec.effort || null, persistent: Boolean(spec.persistent) })))
+    .sort((a, b) => a.rank - b.rank);
+  if (!matching.length) return false;
+  let chosen = matching[0];
+  if (effort) {
+    const exact = matching.find((m) => m.effort === effort || (effort === "persistent" && m.persistent));
+    if (exact) chosen = exact;
+    else if (matching.length > 1) {
+      const idx = effortLevels.indexOf(effort);
+      chosen = idx < 0
+        ? matching.at(-1)
+        : matching.find((m) => m.effort && effortLevels.indexOf(m.effort) >= idx) || matching.at(-1);
+    }
+  }
+  return chosen.rank > (typeof maxTier === "object" ? maxTier : ceilingFor(maxTier, policy)).rank;
 }
 
 export function ceilingEnv(name, env = process.env) {
@@ -656,7 +673,10 @@ export function ceilingEnv(name, env = process.env) {
   const effort = lowerEffort(cap.effort, env.AGENT_ORCH_MAX_EFFORT);
   const rankOfModel = (model) => {
     const resolved = resolveModel(model, policy);
-    const tier = Object.keys(policy.claude.tiers).find((tier) => policy.claude.tiers[tier].model === resolved);
+    const tier = Object.keys(policy.claude.tiers).find((t) => {
+      const spec = policy.claude.tiers[t];
+      return spec.model === resolved || (Array.isArray(spec.variants) && spec.variants.some((v) => v.model === resolved));
+    });
     return tier ? rankOf(policy, "claude", tier) : null;
   };
   const aliases = Object.fromEntries(Object.entries({ HAIKU: "light", SONNET: "standard", OPUS: "complex", FABLE: "frontier" })

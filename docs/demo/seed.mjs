@@ -225,7 +225,7 @@ const claudeProject = path.join(dirs.claude, "projects", repo.replace(/[^A-Za-z0
 
 // A Claude Code transcript (a session's, or one of its sub-agents'), written from story entries.
 // A tool call marked `pending` gets its result when the next entry is added, as in a live session.
-function claudeWriter(file, { sessionId, model = "claude-opus-5-5", effort = "xhigh", agentId = null }) {
+function claudeWriter(file, { sessionId, model = "claude-opus-5-6", effort = "xhigh", agentId = null }) {
   // A main session has read far more than a sub-agent by the time it orchestrates.
   const usage = usageModel(file, agentId ? 24000 : 60000);
   const lines = [];

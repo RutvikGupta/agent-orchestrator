@@ -444,7 +444,7 @@ test('tier records (agents, cost budget, pick) count only the tier\'s current mo
   fs.cpSync(fileURLToPath(new URL('../scripts', import.meta.url)), path.join(copy, 'scripts'), { recursive: true });
   fs.copyFileSync(fileURLToPath(new URL('../prices.json', import.meta.url)), path.join(copy, 'prices.json'));
   const shiftedPolicy = structuredClone(loadPolicy());
-  shiftedPolicy.claude.tiers.light = { ...shiftedPolicy.claude.tiers.light, model: 'claude-sonnet-5-5', effort: 'low', budget: 4 };
+  shiftedPolicy.claude.tiers.light = { ...shiftedPolicy.claude.tiers.light, model: 'claude-opus-5-6', effort: 'low', budget: 4 };
   // A model the fixture's fake agy lists (gemini-4-neon-medium): readiness checks each policy model id,
   // and one it does not list would leave Gemini light out of pick.
   shiftedPolicy.gemini.tiers.light = { ...shiftedPolicy.gemini.tiers.light, model: 'gemini-4-neon', effort: 'medium', budget: 5 };
@@ -467,7 +467,7 @@ test('tier records (agents, cost budget, pick) count only the tier\'s current mo
     assert.equal(cand.firstTryPct, null);
   }
   const shiftedStats = shiftedJson(['stats']);
-  assert.ok(shiftedStats.byAgent.some((g) => g.agent === 'claude' && g.modelLabel.includes('haiku-5-5') && g.tasks === 5));
+  assert.ok(shiftedStats.byAgent.some((g) => g.agent === 'claude' && g.modelLabel.includes('sonnet-5-6') && g.tasks === 5));
   assert.ok(shiftedStats.byAgent.some((g) => g.agent === 'gemini' && g.modelLabel.includes('helium') && g.tasks === 5));
 });
 
@@ -787,4 +787,82 @@ test('a retired gemini-4-hydrogen task resumes on gemini-helium at its tier effo
   const wokeArgv = readJson(path.join(wokeTask.outDir, 'invocation.json')).argv;
   assert.equal(valueOf(wokeArgv, '--model'), 'gemini-helium');
   assert.equal(valueOf(wokeArgv, '--effort'), 'high');
+});
+
+test('retired claude-opus-5-5 and claude-sonnet-5-5 move to 5.6 on resume/rework/ceilings while keeping 5.5 prices; mid-session reroutes finish and price normally', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const policy = loadPolicy();
+
+  assert.equal(resolveModel('claude-opus-5-5', policy), 'claude-opus-5-6');
+  assert.equal(resolveModel('claude-opus-5-5[1m]', policy), 'claude-opus-5-6[1m]');
+  assert.equal(resolveModel('claude-sonnet-5-5', policy), 'claude-sonnet-5-6');
+  assert.equal(resolveModel('claude-sonnet-5-5[1m]', policy), 'claude-sonnet-5-6[1m]');
+  const resolvedEnv = resolveRetiredEnv({
+    AGENT_ORCH_MAX_MODEL_CLAUDE: 'claude-opus-5-5',
+    ANTHROPIC_MODEL: 'claude-sonnet-5-5',
+    ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-5',
+  }, policy);
+  assert.deepEqual(resolvedEnv, {
+    AGENT_ORCH_MAX_MODEL_CLAUDE: 'claude-opus-5-6',
+    ANTHROPIC_MODEL: 'claude-sonnet-5-6',
+    ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-6',
+  });
+  assert.equal(ceilingEnv('standard', { ANTHROPIC_MODEL: 'claude-opus-5-5' }).ANTHROPIC_MODEL, 'claude-sonnet-5-6');
+  assert.equal(ceilingEnv('strong', { ANTHROPIC_MODEL: 'claude-opus-5-5' }).ANTHROPIC_MODEL, 'claude-opus-5-6');
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-5', 'standard', policy, 'high'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-5', 'strong', policy, 'high'), false);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-5', 'strong', policy, 'xhigh'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-sonnet-5-5', 'light', policy, 'xhigh'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-sonnet-5-5', 'standard', policy, 'xhigh'), false);
+
+  // 1. Resuming tasks recorded on retired claude-opus-5-5 and claude-sonnet-5-5 moves them to 5.6,
+  //    while keeping attempt 1's recorded 5.5 model and pricing intact.
+  for (const [id, tier, oldModel, newModel, effort] of [
+    ['old-opus', 'complex', 'claude-opus-5-5', 'claude-opus-5-6', 'xhigh'],
+    ['old-sonnet', 'standard', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'xhigh'],
+  ]) {
+    await f.start(run, id, { agent: 'claude', flags: ['--tier', tier] });
+    await f.finished(run, id);
+    stampOldModel(f, run, id, { model: oldModel, effort });
+    const resumed = await f.json(['start', run.id, id, '--agent', 'claude', '--brief', f.brief(`${id}-next`), '--', '--session', 'fixture-claude']);
+    await f.finished(run, id);
+    assert.equal(resumed.model, newModel);
+    assert.equal(resumed.effort, effort);
+    assert.deepEqual(resumed.attemptModels, { 1: oldModel, 2: newModel });
+    const invoked = readJson(path.join(resumed.outDir, 'invocation.json')).argv;
+    assert.equal(valueOf(invoked, '--model'), newModel);
+    assert.equal(valueOf(invoked, '--effort'), effort);
+  }
+
+  // 2. Mid-session Claude rerouting: a 5.6 task whose events.jsonl names claude-opus-5-5,
+  //    claude-opus-5, and claude-sonnet-5-5 must finish, show, and price normally without refusal.
+  const rerouted = await f.start(run, 'rerouted', { agent: 'claude', flags: ['--tier', 'complex'] });
+  await f.finished(run, 'rerouted');
+  // Write events with no total_cost_usd so attemptCost prices every call individually:
+  //   msg-1 (claude-opus-5-6):   1M input ($4) + 0.1M out ($2)       = $6.00
+  //   msg-2 (claude-opus-5-5):   1M input ($4) + 0.1M out ($2)       = $6.00
+  //   msg-3 (claude-opus-5):     1M input ($4) + 0.1M out ($2)       = $6.00 (falls back to task.model opus-5-6)
+  //   msg-4 (claude-sonnet-5-5): 1M input ($2) + 0.1M out ($1)       = $3.00
+  //   total = $21.00
+  jsonl(path.join(rerouted.outDir, 'events.jsonl'), [
+    { type: 'system', subtype: 'init', session_id: 'reroute-sess', model: 'claude-opus-5-6' },
+    { type: 'assistant', message: { id: 'msg-1', model: 'claude-opus-5-6', content: [{ type: 'text', text: 'step 1' }], usage: { input_tokens: 1_000_000, output_tokens: 100_000 } } },
+    { type: 'assistant', message: { id: 'msg-2', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'step 2' }], usage: { input_tokens: 1_000_000, output_tokens: 100_000 } } },
+    { type: 'assistant', message: { id: 'msg-3', model: 'claude-opus-5', content: [{ type: 'text', text: 'step 3' }], usage: { input_tokens: 1_000_000, output_tokens: 100_000 } } },
+    { type: 'assistant', message: { id: 'msg-4', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 1_000_000, output_tokens: 100_000 } } },
+    { type: 'result', session_id: 'reroute-sess', usage: { input_tokens: 4_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 400_000 } },
+  ]);
+  const statusRow = (await f.json(['status', run.id])).tasks.find((x) => x.id === 'rerouted');
+  assert.equal(statusRow.state, 'completed');
+  assert.equal(statusRow.model, 'claude-opus-5-6');
+  assert.ok(Math.abs(statusRow.costUsd - 21) < 1e-6, `expected $21.00 across rerouted calls, got ${statusRow.costUsd}`);
+  const resultOut = await f.json(['result', run.id, 'rerouted']);
+  assert.equal(resultOut.state, 'completed');
+  assert.ok(Math.abs(resultOut.costUsd - 21) < 1e-6);
+  const costOut = await f.json(['cost', run.id, 'rerouted']);
+  assert.ok(Math.abs(costOut.usd - 21) < 1e-6);
+  const statsOut = await f.json(['stats', run.id]);
+  const opusGroup = statsOut.byAgent.find((g) => g.agent === 'claude' && g.modelLabel === 'opus-5-6 xhigh');
+  assert.ok(opusGroup && opusGroup.tasks >= 1, 'rerouted task stays counted in stats cleanly');
 });

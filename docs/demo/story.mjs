@@ -63,12 +63,12 @@ export function story(ids) {
           { t: "write", file: `~/.local/state/agent-orchestrator/runs/${checkout}/plan-draft.json` },
           { at: 57, t: "bash", cmd: `${ORCH} plan ${checkout} ~/.local/state/agent-orchestrator/runs/${checkout}/plan-draft.json`, out: "plan recorded: 6 tasks (1 depends on others); briefs to write: 6" },
           { at: 56, t: "bash", cmd: `${ORCH} dispatch ${checkout}`, out: "started schema-review → codex gpt-6.1-terra (effort medium, standard tier, read-only)\nwaiting on a brief: address-form, e2e-checkout, tax-rounding, cart-totals\nblocked promo-codes: waits on schema-review (running)" },
-          { at: 49, t: "bash", cmd: `${ORCH} dispatch ${checkout}`, out: "started address-form → claude claude-opus-5-5 (effort xhigh, write, may commit and push, no sandbox)" },
+          { at: 49, t: "bash", cmd: `${ORCH} dispatch ${checkout}`, out: "started address-form → claude claude-opus-5-6 (effort xhigh, write, may commit and push, no sandbox)" },
           { at: 47, t: "bash", cmd: `${ORCH} result ${checkout} schema-review`, out: "task schema-review → codex (read-only), attempt 1: completed (exit 0)\n…\nOne breaking change: Cart.total changed from Float! to Money!." },
           { t: "bash", cmd: `${ORCH} dashboard --detach --open`, out: "dashboard: http://127.0.0.1:4777/  (background pid 48213, opened in the browser)" },
           { at: 41, t: "bash", cmd: `${ORCH} dispatch ${checkout}`, out: "started e2e-checkout → codex gpt-6.1-terra (effort medium, standard tier, write)\nstarted promo-codes → codex gpt-6-astra (effort high, complex tier, write)" },
           { at: 33, t: "bash", cmd: `${ORCH} dispatch ${checkout}`, out: "started tax-rounding → codex gpt-6.1-terra (effort medium, standard tier, write)" },
-          { at: 27, t: "bash", cmd: `${ORCH} dispatch ${checkout}`, out: "started cart-totals → claude claude-opus-5-5 (effort xhigh, write)" },
+          { at: 27, t: "bash", cmd: `${ORCH} dispatch ${checkout}`, out: "started cart-totals → claude claude-opus-5-6 (effort xhigh, write)" },
           { at: 8, t: "bash", cmd: `${ORCH} wait ${checkout} --timeout 0`, out: "attention: e2e-checkout failed (Codex ran out of room in the model's context window)\nawaiting review: address-form (3m); review, commit, then run `accept`" },
           { at: 5, t: "bash", cmd: `${ORCH} result ${checkout} tax-rounding`, out: "task tax-rounding → codex (write), attempt 1: needs-decision\nNEEDS DECISION: …\n  - Should tax round per line item or once on the order total?" },
           { at: 4, t: "agent", type: "general-purpose", description: "Compare tax rounding rules", background: true, prompt: "Read src/tax, src/orders/receipt.ts and the refunds service. Report which rounding rule each one applies and what changes if checkout rounds per line item.", out: "Async agent launched in the background. You will be notified when it completes." },
@@ -90,7 +90,7 @@ export function story(ids) {
           { t: "read", file: `~/.local/state/agent-orchestrator/runs/${checkout}/worktrees/address-form/src/checkout/SavedAddressPicker.test.tsx`, out: "     1\timport { render, screen } from '@testing-library/react';" },
         ],
         natives: [
-          { type: "Explore", description: "Map checkout components", model: "claude-haiku-5-5", effort: "", startedMin: 61, endedMin: 59,
+          { type: "Explore", description: "Map checkout components", model: "claude-sonnet-5-6", effort: "", startedMin: 61, endedMin: 59,
             prompt: "Map the checkout flow in src/checkout, src/cart and src/promo: components, hooks, API calls, and which exports the mobile app imports.",
             steps: [
               { t: "glob", pattern: "src/{checkout,cart,promo}/**/*.ts*", out: "src/cart/index.ts\nsrc/cart/totals.ts\nsrc/cart/useCart.ts\nsrc/checkout/AddressForm.tsx\nsrc/checkout/CheckoutPage.tsx\nsrc/checkout/postcode.ts\nsrc/promo/apply.ts\nsrc/promo/rules.ts" },
@@ -100,7 +100,7 @@ export function story(ids) {
               { t: "read", file: "src/promo/apply.ts" },
             ],
             final: "Checkout flow:\n- CheckoutPage renders AddressForm only; there is no saved-address picker yet.\n- Totals come from calculateTotals (src/cart/totals.ts): subtotal only, no tax, discounts or shipping. apps/mobile/src/CartScreen.tsx imports it, so keep that export.\n- Promo codes are applied client-side in src/promo/apply.ts with two hard-coded rules; nothing enforces expiry or per-customer limits." },
-          { type: "general-purpose", description: "Compare tax rounding rules", model: "claude-opus-5-5", effort: "xhigh", startedMin: 4, running: true,
+          { type: "general-purpose", description: "Compare tax rounding rules", model: "claude-opus-5-6", effort: "xhigh", startedMin: 4, running: true,
             prompt: "Read src/tax, src/orders/receipt.ts and the refunds service. Report which rounding rule each one applies and what changes if checkout rounds per line item.",
             steps: [
               { t: "read", file: "src/tax/round.ts" },
@@ -120,7 +120,7 @@ export function story(ids) {
             { t: "bash", cmd: `${ORCH} agents`, out: "AGENT  VERSION  LOGIN  RELAY  READY\nclaude 2.3.4    yes    yes    yes\ncodex  0.98.0   yes    yes    yes" },
             { t: "bash", cmd: `${ORCH} new --repo ~/src/example-shop --name search-ranking --goal "Rank multi-word product searches by how many query words match, then by phrase proximity"`, out: `run ${search}\n  repo: ~/src/example-shop\n  base: main @ 4c1e9b07d2aa` },
             { t: "bash", cmd: `${ORCH} start ${search} synonyms-research --agent codex --tier strong --read-only --why "needs live web search, which only Codex has" --brief briefs/synonyms-research.md -- --web-search live`, out: "started synonyms-research → codex gpt-6.1-sol (effort medium, strong tier, read-only)" },
-            { t: "bash", cmd: `${ORCH} start ${search} ranking-fix --agent claude --tier complex --why "ranking change where tokenizer and scoring interact; Claude at xhigh is strongest for it" --brief briefs/ranking-fix.md`, out: "started ranking-fix → claude claude-opus-5-5 (effort xhigh, write, may commit and push, no sandbox)" },
+            { t: "bash", cmd: `${ORCH} start ${search} ranking-fix --agent claude --tier complex --why "ranking change where tokenizer and scoring interact; Claude at xhigh is strongest for it" --brief briefs/ranking-fix.md`, out: "started ranking-fix → claude claude-opus-5-6 (effort xhigh, write, may commit and push, no sandbox)" },
             { at: 22, t: "bash", cmd: `${ORCH} wait ${search} --timeout 9m`, out: "finished: ranking-fix (completed)" },
             { t: "bash", cmd: `git -C ~/.local/state/agent-orchestrator/runs/${search}/worktrees/ranking-fix diff main --stat`, out: " src/search/rank.ts           | 48 ++++++++++++++++++++++------\n src/search/rank.test.ts      | 61 ++++++++++++++++++++++++++++++++\n src/search/tokenize.ts       | 14 ++++++--\n 3 files changed, 109 insertions(+), 14 deletions(-)" },
             { t: "bash", cmd: "npm test -- src/search", out: " ✓ src/search/rank.test.ts (17 tests) 22ms\n ✓ src/search/tokenize.test.ts (8 tests) 4ms\n\n Test Files  2 passed (2)\n      Tests  25 passed (25)" },
@@ -152,7 +152,7 @@ export function story(ids) {
           { t: "read", file: "src/pages/ProductPage.tsx", out: "    40\t  <img src={thumb(product.image, 480)} loading=\"lazy\" />" },
         ],
         natives: [
-          { type: "Explore", description: "Find image resize callers", model: "claude-haiku-5-5", effort: "", startedMin: 30, endedMin: 26,
+          { type: "Explore", description: "Find image resize callers", model: "claude-sonnet-5-6", effort: "", startedMin: 30, endedMin: 26,
             prompt: "Find every caller of resizeImage and generateThumbnails, and whether each runs during the upload request or in the background queue.",
             steps: [
               { t: "grep", pattern: "generateThumbnails|resizeImage", path: "src", out: "src/api/uploads.ts:57:  await generateThumbnails(file, SIZES);\nsrc/jobs/reencode.ts:18:    await resizeImage(image, size);\nsrc/media/thumbnails.ts:9:export async function generateThumbnails(file, sizes) {" },
@@ -160,7 +160,7 @@ export function story(ids) {
               { t: "read", file: "src/api/uploads.ts" },
             ],
             final: "generateThumbnails runs inside the upload request (src/api/uploads.ts:57) and makes four sizes one after another (src/media/thumbnails.ts:9-31). Commit b81f0c2 raised it from one size to four. resizeImage is also called by the nightly re-encode job (src/jobs/reencode.ts:18), outside any request." },
-          { type: "general-purpose", description: "Profile the upload handler", model: "claude-opus-5-5", effort: "xhigh", startedMin: 13, running: true,
+          { type: "general-purpose", description: "Profile the upload handler", model: "claude-opus-5-6", effort: "xhigh", startedMin: 13, running: true,
             prompt: "Profile POST /api/uploads with 20 sample images from fixtures/images. Report where the time goes and compare thumbnail generation inside the request with a queued job.",
             steps: [
               { t: "read", file: "src/api/uploads.ts" },
@@ -289,7 +289,7 @@ export function story(ids) {
               { t: "bash", cmd: "npm test -- src/promo", out: " ✓ src/promo/apply.test.ts (14 tests) 29ms\n ✓ src/promo/stacking.test.ts (6 tests) 7ms\n\n Test Files  2 passed (2)\n      Tests  20 passed (20)" },
               { t: "todo", items: ["Make stacking rules explicit", "Expiry and per-customer limits", "Server-side apply endpoint", "Tests and a cross-model review"], done: 2 },
               { t: "bash", cmd: `${ORCH} new --repo . --name promo-codes-checks --goal "Edge-case tests and a cross-model review for promo stacking"`, out: `run ${nested}\n  repo: ~/.local/state/agent-orchestrator/runs/${checkout}/worktrees/promo-codes\n  base: orch/${checkout}/promo-codes @ 4c1e9b07d2aa` },
-              { t: "bash", cmd: `${ORCH} start ${nested} stacking-review --agent claude --tier complex --read-only --why "reviews Codex's stacking rules, so a different model looks at them" --brief briefs/stacking-review.md`, out: "started stacking-review → claude claude-opus-5-5 (effort xhigh, read-only)" },
+              { t: "bash", cmd: `${ORCH} start ${nested} stacking-review --agent claude --tier complex --read-only --why "reviews Codex's stacking rules, so a different model looks at them" --brief briefs/stacking-review.md`, out: "started stacking-review → claude claude-opus-5-6 (effort xhigh, read-only)" },
               { t: "bash", cmd: `${ORCH} start ${nested} promo-edge-tests --agent codex --tier standard --why "writes and runs edge-case tests, no source edits; the standard tier fits" --brief briefs/promo-edge-tests.md`, out: "started promo-edge-tests → codex gpt-6.1-terra (effort medium, standard tier, write)" },
               { t: "write", file: "src/api/promo.ts" },
               { t: "edit", files: ["src/promo/apply.ts", "src/promo/limits.ts"] },

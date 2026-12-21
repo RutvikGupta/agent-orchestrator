@@ -9,7 +9,7 @@ import { failureHistory, failureHint } from '../scripts/lib/escalation.mjs';
 
 const policy = readJson(new URL('../policy.json', import.meta.url));
 const tiersOf = (agent) => Object.entries(policy[agent].tiers);
-// "light = claude-haiku-5-5, standard = ...", as the error messages list an agent's tiers.
+// "light = claude-sonnet-5-6, standard = ...", as the error messages list an agent's tiers.
 const tierList = (agent) => tiersOf(agent).map(([tier, choice]) => `${tier} = ${choice.model}`).join(', ');
 
 test('model policy rejects direct and passthrough overrides and unknown tiers before dispatch', async (t) => {
@@ -27,8 +27,7 @@ test('model policy rejects direct and passthrough overrides and unknown tiers be
   for (const [agent, tier, message] of [
     ['claude', 'imaginary', `unknown --tier "imaginary" for Claude (choose: ${tierList('claude')})`],
     ['claude', 'constructor', 'unknown --tier "constructor" for Claude'],
-    ['codex', 'imaginary', 'unknown --tier "imaginary" (choose: light, standard, strong, complex)'],
-    ['codex', 'frontier', 'unknown --tier "frontier"'],
+    ['codex', 'imaginary', 'unknown --tier "imaginary" (choose: light, standard, strong, complex, frontier)'],
     ['gemini', 'imaginary', 'unknown --tier "imaginary" (choose: light, standard, strong, complex)'],
     ['gemini', 'frontier', 'unknown --tier "frontier"'],
   ]) {
@@ -43,29 +42,43 @@ test('model policy rejects direct and passthrough overrides and unknown tiers be
   assert.deepEqual(fs.readdirSync(path.join(run.dir, 'tasks')), []);
 });
 
-test('the frontier tier runs Fable at high, or medium with --effort, and never above high', async (t) => {
+test('Claude frontier runs Opus 5.6 at max (or xhigh) and Codex frontier runs Astra at xhigh (never max, never persistent)', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  const frontier = policy.claude.tiers.frontier;
-  assert.equal(frontier.model, 'claude-fable-5-2');
-  assert.deepEqual([frontier.effort, frontier.efforts], ['high', ['medium', 'high']]);
-  const medium = await f.start(run, 'long-medium', { flags: ['--tier', 'frontier', '--effort', 'medium'] });
-  assert.deepEqual([medium.model, medium.effort], ['claude-fable-5-2', 'medium']);
-  await f.finished(run, 'long-medium');
-  const { argv } = readJson(path.join(medium.outDir, 'invocation.json'));
-  assert.equal(argv[argv.indexOf('--effort') + 1], 'medium');
-  for (const level of ['xhigh', 'max', 'low']) {
+  const claudeFrontier = policy.claude.tiers.frontier;
+  assert.equal(claudeFrontier.model, 'claude-opus-5-6');
+  assert.deepEqual([claudeFrontier.effort, claudeFrontier.efforts], ['max', ['xhigh', 'max']]);
+  const xhigh = await f.start(run, 'long-xhigh', { flags: ['--tier', 'frontier', '--effort', 'xhigh'] });
+  assert.deepEqual([xhigh.model, xhigh.effort], ['claude-opus-5-6', 'xhigh']);
+  await f.finished(run, 'long-xhigh');
+  const { argv } = readJson(path.join(xhigh.outDir, 'invocation.json'));
+  assert.equal(argv[argv.indexOf('--effort') + 1], 'xhigh');
+  for (const level of ['medium', 'high', 'low']) {
     const refused = await f.command(['start', run.id, `too-${level}`, '--agent', 'claude', '--tier', 'frontier', '--effort', level,
       '--why', 'Policy regression', '--brief', f.brief('refused')], { code: 2 });
-    assert.match(refused.stderr, new RegExp(`--effort ${level} is not allowed for the claude frontier tier: choose medium or high \\(never higher\\)`));
+    assert.match(refused.stderr, new RegExp(`--effort ${level} is not allowed for the claude frontier tier: choose xhigh or max \\(never higher\\)`));
   }
+  const codexFrontier = policy.codex.tiers.frontier;
+  assert.equal(codexFrontier.model, 'gpt-6.3-astra');
+  assert.deepEqual([codexFrontier.effort, codexFrontier.efforts, codexFrontier.persistent], ['xhigh', ['xhigh'], undefined]);
+  const codexFr = await f.start(run, 'codex-frontier', { agent: 'codex', flags: ['--tier', 'frontier', '--effort', 'xhigh'] });
+  assert.deepEqual([codexFr.model, codexFr.effort], ['gpt-6.3-astra', 'xhigh']);
+  await f.finished(run, 'codex-frontier');
+  for (const level of ['max', 'high', 'medium', 'low']) {
+    const refused = await f.command(['start', run.id, `codex-too-${level}`, '--agent', 'codex', '--tier', 'frontier', '--effort', level,
+      '--why', 'Policy regression', '--brief', f.brief('refused')], { code: 2 });
+    assert.match(refused.stderr, new RegExp(`--effort ${level} is not allowed for the codex frontier tier: choose xhigh \\(never higher\\)`));
+  }
+  const codexPersist = await f.command(['start', run.id, 'codex-fr-persist', '--agent', 'codex', '--tier', 'frontier', '--persistent',
+    '--why', 'Policy regression', '--brief', f.brief('refused')], { code: 2 });
+  assert.match(codexPersist.stderr, /--persistent needs Codex complex/);
   // Every other tier runs at its own effort only.
   for (const [agent, tier] of [['claude', 'complex'], ['codex', 'complex'], ['gemini', 'complex']]) {
     const refused = await f.command(['start', run.id, `${agent}-effort`, '--agent', agent, '--tier', tier, '--effort', 'high',
       '--why', 'Policy regression', '--brief', f.brief('refused')], { code: 2 });
     assert.match(refused.stderr, new RegExp(`the ${agent} ${tier} tier runs at \\w+ only`));
   }
-  assert.deepEqual(fs.readdirSync(path.join(run.dir, 'tasks')).sort(), ['long-medium']);
+  assert.deepEqual(fs.readdirSync(path.join(run.dir, 'tasks')).sort(), ['codex-frontier', 'long-xhigh']);
 });
 
 test('every tier reaches the relay with its policy model and effort, and status shows the tier', async (t) => {
@@ -197,10 +210,19 @@ test('review changes and reject count once per attempt, while usage limits and o
   assert.equal(row.failureCount, 0);
 });
 
-test('top-tier failures and two failures after escalation refuse with the other agent tier', async (t) => {
+test('top-tier failures and two failures after escalation refuse with the other agent tier; Codex complex escalates to Codex frontier; Gemini complex escalates to Claude frontier first, then Codex frontier', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  for (const [agent, tier, peer, peerTier] of [['codex', 'complex', 'claude', 'complex'], ['claude', 'frontier', 'codex', 'complex']]) {
+  // Codex complex escalates automatically to Codex frontier (gpt-6.3-astra xhigh).
+  for (let n = 0; n < 2; n++) {
+    await f.start(run, 'codex-up', { agent: 'codex', flags: ['--tier', 'complex'], config: { status: 'failed' } });
+    await f.finished(run, 'codex-up');
+  }
+  const escalated = await f.json(['start', run.id, 'codex-up', '--agent', 'codex', '--brief', f.brief('codex-frontier')]);
+  assert.deepEqual([escalated.tier, escalated.model, escalated.effort], ['frontier', 'gpt-6.3-astra', 'xhigh']);
+  await f.finished(run, 'codex-up');
+
+  for (const [agent, tier, peer, peerTier] of [['codex', 'frontier', 'claude', 'frontier'], ['claude', 'frontier', 'codex', 'frontier']]) {
     const id = `top-${agent}`;
     for (let n = 0; n < 2; n++) {
       await f.start(run, id, { agent, flags: ['--tier', tier], config: { status: 'failed' } });
@@ -208,11 +230,32 @@ test('top-tier failures and two failures after escalation refuse with the other 
     }
     const refused = await f.command(['start', run.id, id, '--agent', agent, '--brief', f.brief('top-again')], { code: 2 });
     assert.match(refused.stderr, new RegExp(`fresh brief: --agent ${peer} --tier ${peerTier}`));
+    assert.match(refused.stderr, /equal rank in policy\.json/);
     assert.equal(readJson(f.taskFile(run, id)).attempt, 2);
     const switched = await f.json(['start', run.id, id, '--agent', peer, '--tier', peerTier, '--why', 'Different approach', '--brief', f.brief('switch')]);
     assert.equal(switched.agent, peer);
+    assert.equal(switched.tier, peerTier);
     await f.finished(run, id);
   }
+
+  // Failed Gemini complex escalates to Claude frontier first, then Codex frontier (and falls back to Codex frontier when Claude is not ready).
+  for (let n = 0; n < 2; n++) {
+    await f.start(run, 'gem-top', { agent: 'gemini', flags: ['--tier', 'complex'], config: { status: 'failed' } });
+    await f.finished(run, 'gem-top');
+  }
+  const gemRefused = await f.command(['start', run.id, 'gem-top', '--agent', 'gemini', '--brief', f.brief('gem-again')], { code: 2 });
+  assert.match(gemRefused.stderr, /fresh brief: --agent claude --tier frontier \(or --agent codex --tier frontier\)/);
+  assert.equal(readJson(f.taskFile(run, 'gem-top')).attempt, 2);
+  const noClaudeBin = path.join(f.root, 'no-claude-bin');
+  fs.mkdirSync(noClaudeBin, { recursive: true });
+  fs.writeFileSync(path.join(noClaudeBin, 'claude'), '#!/bin/sh\ncase "$1" in --version) echo 2.1.354 ;; auth) echo \'{"loggedIn":false}\' ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+  const gemFallback = await f.command(['start', run.id, 'gem-top', '--agent', 'gemini', '--brief', f.brief('gem-again-2')], {
+    code: 2, env: { PATH: `${noClaudeBin}${path.delimiter}${f.env.PATH}` },
+  });
+  assert.match(gemFallback.stderr, /fresh brief: --agent codex --tier frontier and a new --why/);
+  const gemHint = failureHint({ attempt: 1, agent: 'gemini', tier: 'complex' }, failureHistory({ attempt: 1, agent: 'gemini', tier: 'complex' }, [{ n: 1, agent: 'gemini', state: 'failed' }]).attempts, 'gemini', 'complex');
+  assert.match(gemHint, /redo it at frontier on another agent, with --agent claude --tier frontier \(or --agent codex --tier frontier\)/);
+
   for (let n = 0; n < 2; n++) {
     await f.start(run, 'ladder', { flags: ['--tier', 'light'], config: { status: 'failed' } });
     await f.finished(run, 'ladder');
@@ -304,10 +347,14 @@ test('a bad policy.json stops start with a message that names the problem', asyn
       /tierFirst shares at tier "standard" total 100%, which must be below 100/],
     [JSON.stringify({ ...policy, tierFirst: [{ agent: 'gemini', share: 30, tiers: ['standard'] }, { agent: 'gemini', share: 20, tiers: ['standard'] }] }),
       /tierFirst pins gemini more than once at tier "standard"/],
-    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'gemini', share: 40, tiers: ['complex'] }] }),
+    [JSON.stringify({ ...policy, codingFirst: [{ agent: 'gemini', share: 40, tiers: ['complex'] }], tierFirst: [{ agent: 'gemini', share: 40, tiers: ['complex'] }] }),
       /codingFirst and tierFirst both pin gemini at tier "complex"/],
-    [JSON.stringify({ ...policy, tierFirst: [{ agent: 'claude', share: 20, tiers: ['complex'] }] }),
+    [JSON.stringify({ ...policy, codingFirst: [{ agent: 'codex', share: 45, tiers: ['complex'] }, { agent: 'gemini', share: 40, tiers: ['complex'] }], tierFirst: [{ agent: 'claude', share: 20, tiers: ['complex'] }] }),
       /codingFirst and tierFirst shares at tier "complex" total 105%, which must be below 100/],
+    [JSON.stringify({ ...policy, claude: { ...policy.claude, tiers: { ...policy.claude.tiers, complex: { ...policy.claude.tiers.complex, model: 'claude-opus-5-5' } } } }),
+      /claude\.tiers\.complex\.model "claude-opus-5-5" is retired \(use "claude-opus-5-6"\)/],
+    [JSON.stringify({ ...policy, claude: { ...policy.claude, tiers: { ...policy.claude.tiers, standard: { ...policy.claude.tiers.standard, model: 'claude-sonnet-5-5' } } } }),
+      /claude\.tiers\.standard\.model "claude-sonnet-5-5" is retired \(use "claude-sonnet-5-6"\)/],
     [JSON.stringify({ ...policy, gemini: { ...policy.gemini, tiers: { ...policy.gemini.tiers, light: { ...policy.gemini.tiers.light, model: 'gemini-4-hydrogen' } } } }),
       /gemini\.tiers\.light\.model "gemini-4-hydrogen" is retired \(use "gemini-helium"\)/],
   ]) {
@@ -374,7 +421,7 @@ test('a delegated task never starts a stronger tier than its own, on either agen
     ['luna', 'claude', 'light', 0],
     ['sol', 'claude', 'complex', 2, 'codex strong (gpt-6.3-astra medium)'],
     ['sol', 'claude', 'standard', 0],
-    ['opus', 'claude', 'frontier', 2, 'claude complex (claude-opus-5-5 xhigh)'],
+    ['opus', 'claude', 'frontier', 2, 'claude complex (claude-opus-5-6 xhigh)'],
     ['opus', 'codex', 'complex', 0],
   ];
   for (const [caller, agent, tier, code, own] of cases) {
@@ -539,13 +586,15 @@ test('a removed tier is refused instead of escalating to the lightest model', as
   assert.equal(readJson(file).attempt, 2);
 });
 
-test('every shipped tier has its public index and minutes, and custom tiers may omit minutes', async () => {
+test('every shipped tier has its public v5.1 index (and published minutes where available), and custom tiers may omit minutes', async () => {
   const { policyProblems } = await import('../scripts/lib/policy.mjs');
   for (const [agent, expected] of Object.entries({
-    claude: [[35, 9.8], [50, 14.6], [52, 9.2], [58, 15.5], [62, 15.4]],
-    codex: [[43, 0.9], [43, 0.9], [57, 2.3], [61, 4.2]],
-    gemini: [[25, 1.1], [50, 6.4], [55, 7.3], [62, 20.8]],
+    claude: [[46, undefined], [57, undefined], [61, undefined], [62, undefined], [65, undefined]],
+    codex: [[39, 1.2], [39, 1.2], [54, 2.9], [58, 5.0], [59, 7.4]],
+    gemini: [[25, 1.1], [50, 6.5], [51, 7.4], [59, 20.0]],
   })) assert.deepEqual(tiersOf(agent).map(([, tier]) => [tier.capability.general, tier.timePerTask]), expected);
+  assert.deepEqual([policy.claude.tiers.frontier.variants[0].capability.general, policy.claude.tiers.frontier.variants[0].timePerTask], [58, 18.4]);
+  assert.deepEqual([policy.gemini.tiers.strong.variants[0].capability.general, policy.gemini.tiers.strong.variants[0].timePerTask], [55, 11.4]);
   const custom = structuredClone(policy);
   delete custom.codex.tiers.light.timePerTask;
   assert.deepEqual(policyProblems(custom), []);

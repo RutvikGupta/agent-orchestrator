@@ -117,7 +117,20 @@ test('rank comparisons and effort limits are independent', () => {
   assert.equal(modelExceedsCeiling('claude', policy.claude.tiers.standard.model, 'standard'), false);
   assert.equal(modelExceedsCeiling('claude', 'unrecognized-model', 'standard'), false);
   assert.equal(modelExceedsCeiling('claude', policy.claude.tiers.complex.model, null), false);
-  assert.equal(boundedModel('claude', 'light', { AGENT_ORCH_MAX_TIER: 'frontier' }).effort, 'high');
+  assert.equal(boundedModel('claude', 'standard', { AGENT_ORCH_MAX_TIER: 'strong' }).effort, 'high');
+  assert.equal(boundedModel('claude', 'light', { AGENT_ORCH_MAX_TIER: 'frontier' }).effort, 'low');
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6', 'strong', policy, 'high'), false);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6', 'strong', policy, 'xhigh'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6', 'complex', policy, 'xhigh'), false);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6', 'complex', policy, 'max'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6', 'frontier', policy, 'max'), false);
+  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2', 'complex', policy, 'high'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2', 'complex', policy, 'medium'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2', 'frontier', policy, 'high'), false);
+  assert.equal(modelExceedsCeiling('codex', 'gpt-6.3-astra', 'complex', policy, 'high'), false);
+  assert.equal(modelExceedsCeiling('codex', 'gpt-6.3-astra', 'complex', policy, 'xhigh'), true);
+  assert.equal(modelExceedsCeiling('codex', 'gpt-6.3-astra', 'complex', policy, 'max'), true);
+  assert.equal(modelExceedsCeiling('codex', 'gpt-6.3-astra', 'frontier', policy, 'xhigh'), false);
 });
 
 test('higher ceilings preserve lighter model, subagent and effort choices without forcing child models', async (t) => {
@@ -147,9 +160,18 @@ test('effort and model overrides are emitted only to lower an existing choice', 
   assert.equal(Object.hasOwn(env, 'ANTHROPIC_DEFAULT_MODEL'), false);
   assert.equal(Object.hasOwn(env, 'CLAUDE_CODE_EFFORT_LEVEL'), false);
   assert.equal(Object.hasOwn(env, 'CLAUDE_CODE_SUBAGENT_EFFORT'), false);
-  const lowered = ceilingEnv('frontier', { CLAUDE_CODE_EFFORT_LEVEL: 'xhigh', CLAUDE_CODE_SUBAGENT_EFFORT: 'max' });
-  assert.equal(lowered.CLAUDE_CODE_EFFORT_LEVEL, 'high');
-  assert.equal(lowered.CLAUDE_CODE_SUBAGENT_EFFORT, 'high');
+  assert.equal(env.AGENT_ORCH_MAX_EFFORT, 'max');
+  const frontierNotLowered = ceilingEnv('frontier', { CLAUDE_CODE_EFFORT_LEVEL: 'xhigh', CLAUDE_CODE_SUBAGENT_EFFORT: 'max' });
+  assert.equal(Object.hasOwn(frontierNotLowered, 'CLAUDE_CODE_EFFORT_LEVEL'), false);
+  assert.equal(Object.hasOwn(frontierNotLowered, 'CLAUDE_CODE_SUBAGENT_EFFORT'), false);
+  const strongLowered = ceilingEnv('strong', { CLAUDE_CODE_EFFORT_LEVEL: 'xhigh', CLAUDE_CODE_SUBAGENT_EFFORT: 'max' });
+  assert.equal(strongLowered.CLAUDE_CODE_EFFORT_LEVEL, 'high');
+  assert.equal(strongLowered.CLAUDE_CODE_SUBAGENT_EFFORT, 'high');
+  const complexLowered = ceilingEnv('complex', { CLAUDE_CODE_EFFORT_LEVEL: 'max', CLAUDE_CODE_SUBAGENT_EFFORT: 'max', ANTHROPIC_MODEL: 'claude-fable-5-2' });
+  assert.equal(complexLowered.CLAUDE_CODE_EFFORT_LEVEL, 'xhigh');
+  assert.equal(complexLowered.CLAUDE_CODE_SUBAGENT_EFFORT, 'xhigh');
+  assert.equal(complexLowered.ANTHROPIC_MODEL, policy.claude.tiers.complex.model);
+  assert.equal(ceilingEnv('frontier', { ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2' }).ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-fable-5-2');
   assert.equal(ceilingEnv('light', { ANTHROPIC_MODEL: policy.claude.tiers.complex.model }).ANTHROPIC_MODEL,
     policy.claude.tiers.light.model);
 });
@@ -244,7 +266,7 @@ test('modeled starts lower tier and explicit effort to the inherited effort ceil
   const f = await fixture(t);
   const run = await f.newRun();
   for (const [agent, flags] of [['claude', ['--tier', 'complex']], ['codex', ['--tier', 'complex']],
-    ['claude', ['--tier', 'frontier', '--effort', 'high']]]) {
+    ['claude', ['--tier', 'frontier', '--effort', 'xhigh']], ['codex', ['--tier', 'frontier']]]) {
     const id = `effort-${agent}-${flags[1]}`;
     const task = await f.start(run, id, { agent, flags, env: { AGENT_ORCH_MAX_EFFORT: 'medium' } });
     await f.finished(run, id);
@@ -281,4 +303,98 @@ test('an effort level the cap does not know is lowered to the cap, and a known o
   assert.equal(lowerEffort('xhigh', 'medium'), 'medium');
   assert.equal(lowerEffort('ultracode', null), 'ultracode', 'no cap, no change');
   assert.equal(ceilingEnv('standard', { CLAUDE_CODE_EFFORT_LEVEL: 'ultracode', AGENT_ORCH_MAX_EFFORT: 'medium' }).CLAUDE_CODE_EFFORT_LEVEL, 'medium');
+});
+
+test('main sessions (Fable 5.2, Opus 5.6, Opus 5.5, Codex Astra) start every tier including frontier; delegated strong/complex Opus 5.6, Codex complex, and Gemini complex cannot exceed their own tier', async (t) => {
+  const f = await fixture(t);
+
+  // 1. Main sessions (depth 0, no delegated task ceiling) on Fable 5.2 (any effort), Opus 5.6 (any effort),
+  //    or Opus 5.5 can start every tier including frontier, directly and via a coordinator.
+  const mainRun = await f.newRun('main-claude');
+  for (const [id, agent, flags, expectedModel, expectedEffort] of [
+    ['cl-light', 'claude', ['--tier', 'light'], 'claude-sonnet-5-6', 'low'],
+    ['cl-std', 'claude', ['--tier', 'standard'], 'claude-sonnet-5-6', 'xhigh'],
+    ['cl-strong', 'claude', ['--tier', 'strong'], 'claude-opus-5-6', 'high'],
+    ['cl-complex', 'claude', ['--tier', 'complex'], 'claude-opus-5-6', 'xhigh'],
+    ['cl-frontier', 'claude', ['--tier', 'frontier'], 'claude-opus-5-6', 'max'],
+    ['cl-frontier-xhigh', 'claude', ['--tier', 'frontier', '--effort', 'xhigh'], 'claude-opus-5-6', 'xhigh'],
+    ['cl-fable', 'claude', ['--tier', 'frontier', '--variant', 'fable-high'], 'claude-fable-5-2', 'high'],
+    ['cx-frontier', 'codex', ['--tier', 'frontier'], 'gpt-6.3-astra', 'xhigh'],
+  ]) {
+    const started = await f.start(mainRun, id, { agent, flags });
+    assert.deepEqual([started.model, started.effort], [expectedModel, expectedEffort], id);
+    await f.finished(mainRun, id);
+  }
+
+  // Main Claude sessions on Fable 5.2 (medium/high), Opus 5.6 (high/xhigh/max), or retired Opus 5.5
+  // launching a coordinator: each coordinator holds main-session standing and starts frontier cleanly.
+  const projDir = path.join(f.claude, 'projects', 'fixture-proj');
+  fs.mkdirSync(projDir, { recursive: true });
+  for (const [tag, model, effort, expectedCoordModel] of [
+    ['fable-med', 'claude-fable-5-2', 'medium', 'claude-fable-5-2'],
+    ['fable-high', 'claude-fable-5-2', 'high', 'claude-fable-5-2'],
+    ['opus56-high', 'claude-opus-5-6', 'high', 'claude-opus-5-6'],
+    ['opus56-max', 'claude-opus-5-6', 'max', 'claude-opus-5-6'],
+    ['opus55-xhigh', 'claude-opus-5-5', 'xhigh', 'claude-opus-5-6'],
+  ]) {
+    const sessionId = `main-${tag}`;
+    const r = await f.newRun(`run-${tag}`);
+    const launchEnv = f.launchingSession(r, sessionId, 'claude');
+    fs.writeFileSync(path.join(projDir, `${sessionId}.jsonl`), `${JSON.stringify({
+      type: 'assistant', sessionId, cwd: f.repo, perTurnEffort: effort,
+      message: { id: `m-${tag}`, role: 'assistant', model, content: [{ type: 'text', text: 'ready' }] },
+    })}\n`);
+    const coord = await f.json(['start', r.id, 'coord', '--coordinator', '--why', `coord from ${tag}`, '--brief', f.brief(`c-${tag}`, { hold: true })], { env: launchEnv });
+    assert.deepEqual([coord.model, coord.effort], [expectedCoordModel, effort], tag);
+    await f.ready(coord);
+    const coordEnv = {
+      AGENT_ORCH_RUN: r.id, AGENT_ORCH_TASK: 'coord', AGENT_ORCH_DEPTH: '1',
+      AGENT_ORCH_COORDINATOR: '1', AGENT_ORCH_COORDINATOR_ATTEMPT: String(coord.attempt),
+    };
+    const fr = await f.start(r, 'fr', { agent: 'claude', flags: ['--tier', 'frontier', '--read-only'], env: coordEnv });
+    assert.deepEqual([fr.model, fr.effort], ['claude-opus-5-6', 'max']);
+    await f.finished(r, 'fr');
+    await f.command(['stop', r.id, 'coord'], { env: launchEnv });
+  }
+
+  // 2. Delegated Claude `strong` (Opus 5.6 high) and `complex` (Opus 5.6 xhigh) tasks share claude-opus-5-6
+  //    with `frontier`, yet must never start a tier above their own (directly or through a command task).
+  const delParent = await f.newRun('delegated-parent');
+  for (const [id, agent, tier, refusedTiers, allowedTier, expectedEffort] of [
+    ['cl-strong', 'claude', 'strong', [['claude', ['--tier', 'complex']], ['claude', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier', '--variant', 'fable-high']], ['codex', ['--tier', 'complex']], ['codex', ['--tier', 'frontier']]], ['claude', ['--tier', 'strong']], 'high'],
+    ['cl-complex', 'claude', 'complex', [['claude', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier', '--variant', 'fable-high']], ['codex', ['--tier', 'frontier']]], ['claude', ['--tier', 'complex']], 'xhigh'],
+    ['cx-complex', 'codex', 'complex', [['codex', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier', '--variant', 'fable-high']]], ['codex', ['--tier', 'complex']], 'high'],
+    ['gm-complex', 'gemini', 'complex', [['claude', ['--tier', 'frontier']], ['codex', ['--tier', 'frontier']]], ['gemini', ['--tier', 'complex']], 'xhigh'],
+  ]) {
+    await f.start(delParent, id, { agent, flags: ['--tier', tier] });
+    await f.finished(delParent, id);
+    const env = { AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: delParent.id, AGENT_ORCH_TASK: id };
+    const child = await f.newRun(`child-${id}`, env);
+    for (const [rAgent, rFlags] of refusedTiers) {
+      const res = await f.command(['start', child.id, 'too-strong', '--agent', rAgent, ...rFlags, '--why', 'Test ceiling', '--brief', f.brief('too-strong')], { env, code: 2 });
+      assert.match(res.stderr, /is stronger\. A delegated agent never starts a stronger model than its own/, `${id} must refuse ${rAgent} ${rFlags.join(' ')}`);
+    }
+    const ok = await f.start(child, 'same-tier', { agent: allowedTier[0], flags: allowedTier[1], env });
+    assert.equal(ok.tier, tier, `${id} may start its own tier`);
+    await f.finished(child, 'same-tier');
+    const cmd = await command(f, child, 'cmd-cap', [], env);
+    assert.equal(cmd.vars.AGENT_ORCH_MAX_TIER, tier, `${id} command ceiling tier`);
+    assert.equal(cmd.vars.AGENT_ORCH_MAX_EFFORT, expectedEffort, `${id} command ceiling effort`);
+  }
+
+  // 3. Codex frontier effort cap: under AGENT_ORCH_MAX_EFFORT=high, Codex frontier lowers to high;
+  //    under AGENT_ORCH_MAX_TIER=complex, Codex frontier is refused; a delegated Codex frontier task may start frontier.
+  const cxRun = await f.newRun('codex-frontier-caps');
+  const lowered = await f.start(cxRun, 'cx-capped-effort', { agent: 'codex', flags: ['--tier', 'frontier'], env: { AGENT_ORCH_MAX_EFFORT: 'high' } });
+  assert.deepEqual([lowered.model, lowered.effort], ['gpt-6.3-astra', 'high']);
+  await f.finished(cxRun, 'cx-capped-effort');
+  const cappedTier = await f.command(['start', cxRun.id, 'cx-refused', '--agent', 'codex', '--tier', 'frontier', '--why', 'Above cap', '--brief', f.brief('cx-ref')], { env: { AGENT_ORCH_MAX_TIER: 'complex' }, code: 2 });
+  assert.match(cappedTier.stderr, /is stronger/);
+  await f.start(delParent, 'cx-frontier', { agent: 'codex', flags: ['--tier', 'frontier'] });
+  await f.finished(delParent, 'cx-frontier');
+  const cxFrEnv = { AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: delParent.id, AGENT_ORCH_TASK: 'cx-frontier' };
+  const cxFrChild = await f.newRun('child-cx-frontier', cxFrEnv);
+  const cxFrOk = await f.start(cxFrChild, 'fr-ok', { agent: 'codex', flags: ['--tier', 'frontier'], env: cxFrEnv });
+  assert.deepEqual([cxFrOk.tier, cxFrOk.effort], ['frontier', 'xhigh']);
+  await f.finished(cxFrChild, 'fr-ok');
 });

@@ -81,7 +81,7 @@ has no web or shell).
 - `--persistent` opts a Codex `complex` task into Persistent mode (`--effort persistent`, never
   flagged `silent` or `held` while alive; refused elsewhere and on older Codex CLIs; carried over
   to follow-up attempts). `dispatch` passes `"persistent": true` from the plan (`references/agents.md`, "Codex Persistent mode").
-- `--variant <id>` runs one of the tier's variants, such as Gemini `strong`'s `helium-xhigh`: its own
+- `--variant <id>` runs one of the tier's variants, such as Claude `frontier`'s `fable-high` or Gemini `strong`'s `helium-xhigh`: its own
   model and effort, with the tier's rank and budget (`references/tiers.md`, "Tier variants"). `pick`
   prints the flag when it picks a variant. Later attempts that keep the agent and tier keep it.
   `dispatch` passes `"variant"` from the plan.

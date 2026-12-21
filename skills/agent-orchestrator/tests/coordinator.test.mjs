@@ -33,12 +33,12 @@ function assistantEntry(model, effort = undefined) {
   };
 }
 
-test('start --coordinator reads model and effort from launcher transcript, appends coordinator note, and runs unknown models', async (t) => {
+test('start --coordinator reads model and effort from launcher transcript, appends coordinator note, resolves retired 5.5 models, and runs unknown models', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun('coord-basic');
   const { env, file } = seedClaudeLauncher(f, run, 'claude-main-1', [
-    { type: 'system', subtype: 'init', session_id: 'claude-main-1', model: 'claude-sonnet-5-5' },
-    assistantEntry('claude-opus-5-5', 'xhigh'),
+    { type: 'system', subtype: 'init', session_id: 'claude-main-1', model: 'claude-sonnet-5-6' },
+    assistantEntry('claude-opus-5-6', 'xhigh'),
   ]);
 
   const started = await f.json([
@@ -49,13 +49,13 @@ test('start --coordinator reads model and effort from launcher transcript, appen
   assert.equal(started.coordinator, true);
   assert.equal(started.agent, 'claude');
   assert.equal(started.tier, null);
-  assert.equal(started.model, 'claude-opus-5-5');
+  assert.equal(started.model, 'claude-opus-5-6');
   assert.equal(started.effort, 'xhigh');
-  assert.deepEqual(started.attemptModels, { 1: 'claude-opus-5-5' });
+  assert.deepEqual(started.attemptModels, { 1: 'claude-opus-5-6' });
 
   await f.finished(run, 'coord');
   const inv = readJson(path.join(started.outDir, 'invocation.json'));
-  assert.equal(inv.argv[inv.argv.indexOf('--model') + 1], 'claude-opus-5-5');
+  assert.equal(inv.argv[inv.argv.indexOf('--model') + 1], 'claude-opus-5-6');
   assert.equal(inv.argv[inv.argv.indexOf('--effort') + 1], 'xhigh');
   assert.equal(inv.depth, '1');
   assert.equal(inv.coordinator, '1');
@@ -69,9 +69,19 @@ test('start --coordinator reads model and effort from launcher transcript, appen
   assert.match(brief, /Decisions for the user:/);
   assert.match(brief, /Main-session steps:/);
   assert.match(brief, /close every agent you started before you finish/i);
-  assert.match(brief, /You run `claude-opus-5-5` \(coordinator\)/);
+  assert.match(brief, /You run `claude-opus-5-6` \(coordinator\)/);
   assert.doesNotMatch(brief, /Never forward your whole task/i);
   assert.doesNotMatch(brief, /Never pass its work to a stronger model/i);
+
+  // Retired 5.5 launcher model resolves to 5.6.
+  appendJsonl(file, [assistantEntry('claude-opus-5-5', 'high')]);
+  const retired = await f.json([
+    'start', run.id, 'coord-retired', '--coordinator',
+    '--why', 'Retired 5.5 main session resolves to 5.6',
+    '--brief', f.brief('coord-retired'),
+  ], { env });
+  assert.deepEqual([retired.model, retired.effort], ['claude-opus-5-6', 'high']);
+  await f.finished(run, 'coord-retired');
 
   // Unknown model IDs outside policy.json still run and are priced as unknown.
   appendJsonl(file, [assistantEntry('claude-custom-preview-9')]);
@@ -94,29 +104,29 @@ test('coordinator re-resolves model at every new attempt (resume, steer interrup
   const f = await fixture(t);
   const run = await f.newRun('coord-model-change');
   const { env, file } = seedClaudeLauncher(f, run, 'claude-main-2', [
-    assistantEntry('claude-sonnet-5-5', 'medium'),
+    assistantEntry('claude-sonnet-5-6', 'medium'),
   ]);
 
-  // Attempt 1: claude-sonnet-5-5 / medium
+  // Attempt 1: claude-sonnet-5-6 / medium
   const a1 = await f.json([
     'start', run.id, 'coord', '--coordinator',
     '--why', 'Coordinates multi-task work',
     '--brief', f.brief('coord-a1'),
   ], { env });
-  assert.equal(a1.model, 'claude-sonnet-5-5');
+  assert.equal(a1.model, 'claude-sonnet-5-6');
   assert.equal(a1.effort, 'medium');
   const r1 = await f.finished(run, 'coord');
   assert.ok(r1.session);
 
   // Main session changes model; manual resume (attempt 2) runs the new model.
-  appendJsonl(file, [assistantEntry('claude-opus-5-5', 'high')]);
+  appendJsonl(file, [assistantEntry('claude-opus-5-6', 'high')]);
   const a2 = await f.json([
     'start', run.id, 'coord', '--coordinator',
     '--brief', f.brief('coord-a2', { hold: true }),
     '--', '--session', r1.session,
   ], { env });
   assert.equal(a2.attempt, 2);
-  assert.equal(a2.model, 'claude-opus-5-5');
+  assert.equal(a2.model, 'claude-opus-5-6');
   assert.equal(a2.effort, 'high');
   await f.ready(a2);
 
@@ -156,16 +166,16 @@ test('coordinator re-resolves model at every new attempt (resume, steer interrup
 
   const finalRecord = readJson(f.taskFile(run, 'coord'));
   assert.deepEqual(finalRecord.attemptModels, {
-    1: 'claude-sonnet-5-5',
-    2: 'claude-opus-5-5',
+    1: 'claude-sonnet-5-6',
+    2: 'claude-opus-5-6',
     3: 'claude-fable-5-2',
     4: 'claude-haiku-5-5',
   });
   const row = (await f.json(['status', run.id], { env })).tasks.find((task) => task.id === 'coord');
   const modelsByAttempt = Object.fromEntries(row.attempts.map((a) => [a.n, a.model]));
   assert.deepEqual(modelsByAttempt, {
-    1: 'claude-sonnet-5-5',
-    2: 'claude-opus-5-5',
+    1: 'claude-sonnet-5-6',
+    2: 'claude-opus-5-6',
     3: 'claude-fable-5-2',
     4: 'claude-haiku-5-5',
   });
@@ -422,7 +432,7 @@ test('status, stats, cost, wait, result, stop/close tree, and dashboard handle c
   const f = await fixture(t);
   const run = await f.newRun('coord-views');
   const { env } = seedClaudeLauncher(f, run, 'claude-main-5', [
-    assistantEntry('claude-opus-5-5', 'high'),
+    assistantEntry('claude-opus-5-6', 'high'),
   ]);
 
   const coord = await f.json([
@@ -449,11 +459,11 @@ test('status, stats, cost, wait, result, stop/close tree, and dashboard handle c
   const dashCoord = section.tasks.find((task) => task.id === 'coord');
   assert.equal(dashCoord.coordinator, true);
   assert.equal(dashCoord.tier, null);
-  assert.equal(dashCoord.model, 'claude-opus-5-5');
+  assert.equal(dashCoord.model, 'claude-opus-5-6');
 
   // status shows coordinator with its model
   const statusOut = (await f.command(['status', run.id], { env })).stdout;
-  assert.match(statusOut, /\bcoord\b.*\bcoordinator\b.*opus-5-5 high/);
+  assert.match(statusOut, /\bcoord\b.*\bcoordinator\b.*opus-5-6 high/);
   assert.match(statusOut, /claude coordinator: Coordinates a multi-task run/);
 
   // stop on the coordinator stops both the coordinator and the task it started!
@@ -489,17 +499,17 @@ test('status, stats, cost, wait, result, stop/close tree, and dashboard handle c
   const costJson = await f.json(['cost', run.id, 'coord-done'], { env });
   assert.equal(costJson.coordinator, true);
   assert.equal(costJson.tier, null);
-  assert.equal(costJson.model, 'claude-opus-5-5');
+  assert.equal(costJson.model, 'claude-opus-5-6');
   assert.ok(costJson.ownUsd > 0);
   const costOut = (await f.command(['cost', run.id, 'coord-done'], { env })).stdout;
-  assert.match(costOut, /coord-done \(coordinator, claude-opus-5-5, attempt 1\): \$0\.01 itself/);
+  assert.match(costOut, /coord-done \(coordinator, claude-opus-5-6, attempt 1\): \$0\.01 itself/);
 });
 
 test('parked coordinator resumed by a message re-resolves model, and coordinator dispatch runs at main standing', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun('coord-park-dispatch');
   const { env, file } = seedClaudeLauncher(f, run, 'claude-main-6', [
-    assistantEntry('claude-sonnet-5-5', 'medium'),
+    assistantEntry('claude-sonnet-5-6', 'medium'),
   ]);
 
   // Start a coordinator that parks (waiting on a condition that never triggers on its own).
@@ -522,7 +532,7 @@ test('parked coordinator resumed by a message re-resolves model, and coordinator
   }, 'coordinator did not enter parked state');
 
   // Switch the main session's model, then send a message to wake the parked coordinator.
-  appendJsonl(file, [assistantEntry('claude-opus-5-5', 'high')]);
+  appendJsonl(file, [assistantEntry('claude-opus-5-6', 'high')]);
   await f.command(['send', run.id, 'coord', 'Carry on with the updated plan'], {
     env: { ...env, FAKE_RELAY_CONFIG: JSON.stringify({ hold: true }) },
   });
@@ -532,9 +542,9 @@ test('parked coordinator resumed by a message re-resolves model, and coordinator
     return rec.attempt === 2 ? rec : null;
   }, 'parked coordinator was not resumed by message');
   await f.ready({ outDir: resumed.outDir });
-  assert.equal(resumed.model, 'claude-opus-5-5');
+  assert.equal(resumed.model, 'claude-opus-5-6');
   assert.equal(resumed.effort, 'high');
-  assert.deepEqual(resumed.attemptModels, { 1: 'claude-sonnet-5-5', 2: 'claude-opus-5-5' });
+  assert.deepEqual(resumed.attemptModels, { 1: 'claude-sonnet-5-6', 2: 'claude-opus-5-6' });
 
   // Coordinator can `dispatch` a planned run containing complex and frontier tasks while running.
   const resumedCoordEnv = {
@@ -638,7 +648,7 @@ test('Finding 4: sidechain replies do not supply launcher model or effort', asyn
   const f = await fixture(t);
   const r4 = await f.newRun('f4-sidechain');
   const { env: env4 } = seedClaudeLauncher(f, r4, 'claude-f4', [
-    assistantEntry('claude-opus-5-5', 'high'),
+    assistantEntry('claude-opus-5-6', 'high'),
     {
       type: 'assistant',
       isSidechain: true,
@@ -654,7 +664,7 @@ test('Finding 4: sidechain replies do not supply launcher model or effort', asyn
     'start', r4.id, 'coord', '--coordinator',
     '--why', 'Sidechain must not override launcher model', '--brief', f.brief('f4'),
   ], { env: env4 });
-  assert.equal(c4.model, 'claude-opus-5-5');
+  assert.equal(c4.model, 'claude-opus-5-6');
   assert.equal(c4.effort, 'high');
   await f.finished(r4, 'coord');
 
@@ -774,12 +784,12 @@ test('Finding 7: queued coordinator start resolves model after admission', async
   queued.stdout.on('data', (d) => { queuedOut += d; });
   queued.stderr.on('data', (d) => { queuedErr += d; });
   await eventually(() => (queuedErr.includes('waiting:') ? true : null), 'queued coordinator did not enter admission wait');
-  appendJsonl(file7, [assistantEntry('claude-opus-5-5', 'high')]);
+  appendJsonl(file7, [assistantEntry('claude-opus-5-6', 'high')]);
   f.release(blocker);
   const qCode = await new Promise((resolve) => queued.once('exit', resolve));
   assert.equal(qCode, 0, `queued start failed: ${queuedErr}`);
   const c7 = JSON.parse(queuedOut);
-  assert.equal(c7.model, 'claude-opus-5-5', 'queued start must resolve launcher model after admission');
+  assert.equal(c7.model, 'claude-opus-5-6', 'queued start must resolve launcher model after admission');
   assert.equal(c7.effort, 'high');
   await f.finished(r7, 'coord');
 });
@@ -829,7 +839,7 @@ test('Finding 10: transcript lookup prefers recorded hostRoot over caller CLAUDE
   const hostRoot = path.join(f.root, 'claude-host-root');
   const callerRoot = path.join(f.root, 'claude-caller-root');
   const sid10 = 'shared-session-10';
-  jsonl(path.join(hostRoot, 'projects', 'proj-a', `${sid10}.jsonl`), [assistantEntry('claude-opus-5-5', 'high')]);
+  jsonl(path.join(hostRoot, 'projects', 'proj-a', `${sid10}.jsonl`), [assistantEntry('claude-opus-5-6', 'high')]);
   jsonl(path.join(callerRoot, 'projects', 'proj-b', `${sid10}.jsonl`), [assistantEntry('claude-haiku-5-5', 'low')]);
   const runPath10 = path.join(f.state, 'runs', r10.id, 'run.json');
   const runRec10 = readJson(runPath10);
@@ -839,7 +849,7 @@ test('Finding 10: transcript lookup prefers recorded hostRoot over caller CLAUDE
     'start', r10.id, 'coord', '--coordinator',
     '--why', 'Prefer recorded hostRoot over caller root', '--brief', f.brief('f10'),
   ], { env: { CLAUDE_CONFIG_DIR: callerRoot } });
-  assert.equal(c10.model, 'claude-opus-5-5');
+  assert.equal(c10.model, 'claude-opus-5-6');
   await f.finished(r10, 'coord');
 });
 
@@ -847,7 +857,7 @@ test('Finding 11: pre-upgrade v6 summary cache ending in <synthetic> is invalida
   const f = await fixture(t);
   const r11 = await f.newRun('f11-cache');
   const { env: env11, file: file11 } = seedClaudeLauncher(f, r11, 'claude-f11', [
-    assistantEntry('claude-opus-5-5', 'high'),
+    assistantEntry('claude-opus-5-6', 'high'),
     { type: 'user', message: { role: 'user', content: 'x'.repeat(1_100_000) } },
     assistantEntry('<synthetic>', null),
   ]);
@@ -866,7 +876,7 @@ test('Finding 11: pre-upgrade v6 summary cache ending in <synthetic> is invalida
     'start', r11.id, 'coord', '--coordinator',
     '--why', 'Stale v6 summary cache must be invalidated', '--brief', f.brief('f11'),
   ], { env: env11 });
-  assert.equal(c11.model, 'claude-opus-5-5');
+  assert.equal(c11.model, 'claude-opus-5-6');
   await f.finished(r11, 'coord');
 });
 

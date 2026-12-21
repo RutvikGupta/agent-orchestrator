@@ -1250,9 +1250,9 @@ test('a task\'s activity is its own whatever its latest event is, and its agent\
 
 test('folded command agent ceiling warnings distinguish above, equal, below, and no ceiling', () => {
   const task = { run: 'r', id: 'work', agent: 'command', maxTier: 'standard', attempt: 1 };
-  const child = (id, model) => ({ run: 'r', id, parent: 'work', taskAgent: true, agent: 'claude', model, state: 'running', taskAttempt: 1 });
-  const rows = [task, child('above', 'claude-opus-5-5'), child('equal', 'claude-sonnet-5-5'), child('below', 'claude-haiku-5-5')];
-  assert.equal(foldCommandAgents(rows)[0].now, '⚠ above (claude claude-opus-5-5) exceeds the standard ceiling');
+  const child = (id, model, effort = null) => ({ run: 'r', id, parent: 'work', taskAgent: true, agent: 'claude', model, ...(effort ? { effort } : {}), state: 'running', taskAttempt: 1 });
+  const rows = [task, child('above', 'claude-opus-5-6', 'xhigh'), child('equal', 'claude-sonnet-5-6', 'xhigh'), child('below', 'claude-sonnet-5-6', 'low')];
+  assert.equal(foldCommandAgents(rows)[0].now, '⚠ above (claude claude-opus-5-6) exceeds the standard ceiling');
   assert.equal(foldCommandAgents([{ ...task, maxTier: undefined }, ...rows.slice(1)])[0].now, undefined);
 });
 
@@ -1269,9 +1269,9 @@ test('folded command warnings include native descendants and unrecognized models
 
 test('folded command warnings check native rows sharing an id', () => {
   const task = { run: 'r', id: 'work', agent: 'command', maxTier: 'standard' };
-  const lead = { run: 'r', id: 'outer', parent: 'work', taskAgent: true, agent: 'claude', model: 'claude-sonnet-5-5' };
+  const lead = { run: 'r', id: 'outer', parent: 'work', taskAgent: true, agent: 'claude', model: 'claude-sonnet-5-6', effort: 'xhigh' };
   const native = { run: 'r', id: 'same', parent: 'outer', native: true, agent: 'claude' };
-  const result = foldCommandAgents([task, lead, { ...native, model: 'claude-haiku-5-5' }, { ...native, model: 'claude-opus-5-5' }]);
+  const result = foldCommandAgents([task, lead, { ...native, model: 'claude-sonnet-5-6', effort: 'low' }, { ...native, model: 'claude-opus-5-5' }]);
   assert.equal(result[0].now, '⚠ same (claude claude-opus-5-5) exceeds the standard ceiling');
 });
 

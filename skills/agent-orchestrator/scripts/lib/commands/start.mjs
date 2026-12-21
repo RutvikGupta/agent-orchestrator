@@ -416,7 +416,7 @@ function prepareStart(args, extra = {}) {
   // again at every new attempt.
   const prevTier = isCoordinator ? null : sameAgent ? prev.tier || (key === "claude" ? CLAUDE_DEFAULT_TIER : null) : null;
   const automatic = !isCoordinator && sameAgent && !args.tier && !args["no-escalate"]
-    ? escalationFor(prev, previousAttempts) : null;
+    ? escalationFor(prev, previousAttempts, { readiness: (agents) => agentReadiness(agents, { env: effectiveAgentEnv() }) }) : null;
   if (automatic?.refusal) refuse(automatic.refusal, 2);
   let escalation = automatic?.note || null;
   const tierArgs = automatic?.tier ? { ...args, tier: automatic.tier } : args;

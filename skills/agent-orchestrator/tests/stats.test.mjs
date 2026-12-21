@@ -138,7 +138,7 @@ test('stats separates persistent and retired attempts from the current tier and 
   assert.equal(byAgentTierType.length, 3);
   const current = byAgentTierType.find((row) => !row.modelLabel);
   assert.equal(current.timePerAcceptedMs, 60000);
-  assert.equal(current.publicTimePerTaskMinutes, 4.2);
+  assert.equal(current.publicTimePerTaskMinutes, 5);
   assert.equal(byAgentTierType.find((row) => row.modelLabel === '6.3-astra persistent').timePerAcceptedMs, 900000);
   assert.equal(byAgentTierType.find((row) => row.modelLabel === '6.2-astra high').timePerAcceptedMs, 300000);
   assert.ok(byAgentTierType.filter((row) => row.modelLabel).every((row) => !('publicTimePerTaskMinutes' in row)));
