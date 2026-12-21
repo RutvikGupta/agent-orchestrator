@@ -41,7 +41,7 @@ export function apiFallback(env = process.env) {
 export function apiFallbackText(env = process.env) {
   const f = apiFallback(env);
   const where = f.home.startsWith(`${HOME}${path.sep}`) ? `~/${path.relative(HOME, f.home)}` : f.home;
-  if (!f.configured) return `Codex API-billing fallback: absent (no API-key login in ${where}; set up: mkdir -p ${where} && CODEX_HOME=${where} codex login --with-api-key)`;
+  if (!f.configured) return `Codex API-billing fallback: absent (no API-key login in ${where}; set up: mkdir -p ${where} && printenv OPENAI_API_KEY | CODEX_HOME=${where} codex login --with-api-key)`;
   return `Codex API-billing fallback: ${f.off ? "off (AGENT_ORCH_CODEX_API_FALLBACK=0)" : "configured"} (API-key login in ${where})`;
 }
 

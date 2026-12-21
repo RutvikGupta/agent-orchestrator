@@ -52,7 +52,7 @@ test('without the fallback login a Codex usage limit stops as before', async (t)
   assert.equal(readJson(f.taskFile(run, 'limited')).attempt, 1);
   assert.equal(fs.existsSync(path.join(f.state, 'codex-plan-limit.json')), false);
   const agents = await f.command(['agents']);
-  assert.match(agents.stdout, /Codex API-billing fallback: absent \(no API-key login in ~\/\.codex-api; set up: mkdir -p ~\/\.codex-api && CODEX_HOME=~\/\.codex-api codex login --with-api-key\)/);
+  assert.match(agents.stdout, /Codex API-billing fallback: absent \(no API-key login in ~\/\.codex-api; set up: mkdir -p ~\/\.codex-api && printenv OPENAI_API_KEY \| CODEX_HOME=~\/\.codex-api codex login --with-api-key\)/);
 });
 
 test('with the fallback login, wait continues the same session on API billing and shows it', async (t) => {
@@ -419,7 +419,7 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, 
   const empty = path.join(root, 'empty-home');
   fs.mkdirSync(empty);
   const missing = relay('missing', ['--api-key-home', empty], 2);
-  assert.match(missing.r.stderr, /holds no API-key login; sign it in with: CODEX_HOME=.* codex login --with-api-key/);
+  assert.match(missing.r.stderr, /holds no API-key login; sign it in with: printenv OPENAI_API_KEY \| CODEX_HOME=.* codex login --with-api-key/);
   assert.equal(missing.mock, null);
 
   assert.deepEqual(filesWithKey(root, login), []);

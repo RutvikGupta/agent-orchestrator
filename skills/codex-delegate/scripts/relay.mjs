@@ -471,7 +471,7 @@ function savedApiKey(home) {
     key = null;
   }
   if (typeof key !== "string" || !key.trim()) {
-    fail(`--api-key-home ${home} holds no API-key login; sign it in with: CODEX_HOME=${home} codex login --with-api-key`);
+    fail(`--api-key-home ${home} holds no API-key login; sign it in with: printenv OPENAI_API_KEY | CODEX_HOME=${home} codex login --with-api-key`);
   }
   return key.trim();
 }

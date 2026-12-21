@@ -75,10 +75,11 @@ API billing (`references/monitor.md`, "Codex: continue on API billing"). Set it 
 terminal, with an API key:
 
 ```sh
-mkdir -p ~/.codex-api && CODEX_HOME=~/.codex-api codex login --with-api-key
+mkdir -p ~/.codex-api && printenv OPENAI_API_KEY | CODEX_HOME=~/.codex-api codex login --with-api-key
 ```
 
-`codex login --with-api-key` reads the key from standard input: paste it, then press Ctrl-D. Codex
+`codex login --with-api-key` takes the key only through a pipe, never typed: pipe it from a variable
+as above, or from the clipboard (`pbpaste |` on macOS). Codex
 saves it in `~/.codex-api/auth.json`; nothing else is needed. Set `AGENT_ORCH_CODEX_API_HOME` to use
 another folder, and `AGENT_ORCH_CODEX_API_FALLBACK=0` to turn the fallback off. `agents` shows
 `configured`, `absent` or `off`, never the key.
