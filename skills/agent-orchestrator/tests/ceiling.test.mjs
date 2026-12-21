@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fixture, readJson, writeJson } from './helpers.mjs';
 import { boundedModel, ceilingEnv, ceilingFor, lowerEffort, modelExceedsCeiling } from '../scripts/lib/policy.mjs';
+import { foldCommandAgents } from '../scripts/lib/dashboard-state.mjs';
 
 const policy = readJson(new URL('../policy.json', import.meta.url));
 const keys = ['ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL', 'AGENT_ORCH_MAX_TIER', 'AGENT_ORCH_MAX_MODEL_CLAUDE', 'AGENT_ORCH_MAX_MODEL_CODEX',
@@ -397,4 +398,31 @@ test('main sessions (Fable 5.2, Opus 5.6, Opus 5.5, Codex Astra) start every tie
   const cxFrOk = await f.start(cxFrChild, 'fr-ok', { agent: 'codex', flags: ['--tier', 'frontier'], env: cxFrEnv });
   assert.deepEqual([cxFrOk.tier, cxFrOk.effort], ['frontier', 'xhigh']);
   await f.finished(cxFrChild, 'fr-ok');
+});
+
+test('context-suffixed Claude IDs (e.g. [1m]) obey model ceilings, env limits, and dashboard recognition while keeping suffix on allowed launches', () => {
+  // Rank checks strip [1m] suffix.
+  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2[1m]', 'complex', policy, 'high'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2[1m]', 'frontier', policy, 'high'), false);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-5[1m]', 'standard', policy, 'high'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6[1m]', 'complex', policy, 'max'), true);
+  assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6[1m]', 'complex', policy, 'xhigh'), false);
+
+  // Inherited env ceilings lower suffixed models above the cap and preserve the suffix only when allowed.
+  assert.equal(ceilingEnv('complex', { ANTHROPIC_MODEL: 'claude-fable-5-2[1m]' }).ANTHROPIC_MODEL, 'claude-opus-5-6');
+  assert.equal(ceilingEnv('standard', { ANTHROPIC_MODEL: 'claude-opus-5-5[1m]' }).ANTHROPIC_MODEL, 'claude-sonnet-5-6');
+  assert.equal(ceilingEnv('complex', { ANTHROPIC_MODEL: 'claude-opus-5-5[1m]' }).ANTHROPIC_MODEL, 'claude-opus-5-6[1m]');
+  assert.equal(ceilingEnv('frontier', { ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2[1m]' }).ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-fable-5-2[1m]');
+  assert.equal(ceilingEnv('complex', { ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2[1m]' }).ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-opus-5-6');
+
+  // Dashboard command-agent folding recognizes suffixed models and warns exceeds rather than unrecognized.
+  const fold = (maxTier, model, effort = 'high') => foldCommandAgents([
+    { run: 'r', id: 'cmd', agent: 'command', maxTier, attempt: 1, state: 'running', now: 'run', steps: 0, tokensIn: 0, tokensCached: 0, tokensOut: 0 },
+    { run: 'r', id: 'child', agent: 'claude', taskAgent: true, parent: 'cmd', taskAttempt: 1, state: 'running', model, effort, modelLabel: model, now: 'work', steps: 1, tokensIn: 10, tokensCached: 0, tokensOut: 5 },
+  ], () => policy)[0].now;
+  assert.match(fold('complex', 'claude-fable-5-2[1m]'), /exceeds the complex ceiling/);
+  assert.doesNotMatch(fold('complex', 'claude-fable-5-2[1m]'), /unrecognized model/);
+  assert.doesNotMatch(fold('frontier', 'claude-fable-5-2[1m]'), /unrecognized model|exceeds/);
+  assert.match(fold('standard', 'claude-opus-5-5[1m]'), /exceeds the standard ceiling/);
+  assert.doesNotMatch(fold('standard', 'claude-opus-5-5[1m]'), /unrecognized model/);
 });

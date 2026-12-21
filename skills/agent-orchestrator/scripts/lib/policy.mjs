@@ -315,6 +315,10 @@ export function loadPolicy() {
   catch (error) { die(error.message); }
 }
 
+// Strip a launch context-window suffix such as "[1m]" when comparing models against policy tiers,
+// ceilings, and prices; allowed launches keep the suffix.
+export const baseModelId = (model) => (typeof model === "string" ? model.replace(/\[[^\]]*\]$/, "") : model);
+
 // Replace a retired model id with its replacement from policy.json's `retired` map.
 export function resolveModel(model, policy = loadPolicy()) {
   if (typeof model !== "string" || !isObject(policy?.retired)) return model;
@@ -617,15 +621,15 @@ export function lowerCeiling(...names) {
   return names.filter((name) => name !== undefined && name !== null).map((name) => ceilingFor(name)).sort((a, b) => a.rank - b.rank)[0]?.tier || null;
 }
 
-const effortLevels = ["minimal", "low", "medium", "high", "xhigh", "max"];
+export const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 export const lowerEffort = (wanted, cap) => {
   if (!cap) return wanted;
-  if (!effortLevels.includes(cap)) refuse(`unknown effort ceiling "${cap}"`);
+  if (!EFFORT_LEVELS.includes(cap)) refuse(`unknown effort ceiling "${cap}"`);
   if (!wanted) return cap;
   // A level this list does not know, such as one a newer CLI adds, cannot be shown to be at or
   // below the cap, so the cap replaces it.
-  if (!effortLevels.includes(wanted)) return cap;
-  return effortLevels.indexOf(wanted) > effortLevels.indexOf(cap) ? cap : wanted;
+  if (!EFFORT_LEVELS.includes(wanted)) return cap;
+  return EFFORT_LEVELS.indexOf(wanted) > EFFORT_LEVELS.indexOf(cap) ? cap : wanted;
 };
 
 export function boundedModel(key, name, env = process.env) {
@@ -643,7 +647,7 @@ export function boundedModel(key, name, env = process.env) {
 export function modelExceedsCeiling(agent, model, maxTier, policy = loadPolicy(), effort = null) {
   if (!maxTier || !model) return false;
   if (!policy[agent]) return false;
-  const resolved = resolveModel(model, policy);
+  const resolved = baseModelId(resolveModel(model, policy));
   const tiers = policy[agent].tiers || {};
   // Each tier's own model, then its variants (which take the tier's rank), lightest rank first.
   const matching = Object.keys(tiers)
@@ -657,10 +661,10 @@ export function modelExceedsCeiling(agent, model, maxTier, policy = loadPolicy()
     const exact = matching.find((m) => m.effort === effort || (effort === "persistent" && m.persistent));
     if (exact) chosen = exact;
     else if (matching.length > 1) {
-      const idx = effortLevels.indexOf(effort);
+      const idx = EFFORT_LEVELS.indexOf(effort);
       chosen = idx < 0
         ? matching.at(-1)
-        : matching.find((m) => m.effort && effortLevels.indexOf(m.effort) >= idx) || matching.at(-1);
+        : matching.find((m) => m.effort && EFFORT_LEVELS.indexOf(m.effort) >= idx) || matching.at(-1);
     }
   }
   return chosen.rank > (typeof maxTier === "object" ? maxTier : ceilingFor(maxTier, policy)).rank;
@@ -672,7 +676,7 @@ export function ceilingEnv(name, env = process.env) {
   const cap = ceilingFor(name, policy);
   const effort = lowerEffort(cap.effort, env.AGENT_ORCH_MAX_EFFORT);
   const rankOfModel = (model) => {
-    const resolved = resolveModel(model, policy);
+    const resolved = baseModelId(resolveModel(model, policy));
     const tier = Object.keys(policy.claude.tiers).find((t) => {
       const spec = policy.claude.tiers[t];
       return spec.model === resolved || (Array.isArray(spec.variants) && spec.variants.some((v) => v.model === resolved));
@@ -693,7 +697,8 @@ export function ceilingEnv(name, env = process.env) {
   // leaving effort unset lets a script's --effort and cheaper model defaults keep working.
   for (const key of ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]) {
     const resolved = resolveModel(env[key], policy);
-    if (rankOfModel(resolved) > cap.rank) lowered[key] = cap.claude.model;
+    const rank = rankOfModel(resolved);
+    if (rank !== null && rank > cap.rank) lowered[key] = cap.claude.model;
     else if (env[key] && resolved !== env[key]) lowered[key] = resolved;
   }
   for (const key of ["CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_EFFORT"]) {

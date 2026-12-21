@@ -256,6 +256,29 @@ test('top-tier failures and two failures after escalation refuse with the other 
   const gemHint = failureHint({ attempt: 1, agent: 'gemini', tier: 'complex' }, failureHistory({ attempt: 1, agent: 'gemini', tier: 'complex' }, [{ n: 1, agent: 'gemini', state: 'failed' }]).attempts, 'gemini', 'complex');
   assert.match(gemHint, /redo it at frontier on another agent, with --agent claude --tier frontier \(or --agent codex --tier frontier\)/);
 
+  // Escalation excludes already-exhausted frontier agents and stops to ask the user once none remain (never cycles).
+  for (let n = 0; n < 2; n++) {
+    await f.start(run, 'exhaust', { agent: 'gemini', flags: ['--tier', 'complex'], config: { status: 'failed' } });
+    await f.finished(run, 'exhaust');
+  }
+  const ex1 = await f.command(['start', run.id, 'exhaust', '--agent', 'gemini', '--brief', f.brief('ex-1')], { code: 2 });
+  assert.match(ex1.stderr, /--agent claude --tier frontier \(or --agent codex --tier frontier\)/);
+  for (let n = 0; n < 2; n++) {
+    await f.start(run, 'exhaust', { agent: 'claude', flags: ['--tier', 'frontier'], config: { status: 'failed' } });
+    await f.finished(run, 'exhaust');
+  }
+  const ex2 = await f.command(['start', run.id, 'exhaust', '--agent', 'claude', '--brief', f.brief('ex-2')], { code: 2 });
+  assert.match(ex2.stderr, /--agent codex --tier frontier/);
+  assert.doesNotMatch(ex2.stderr, /--agent claude --tier frontier/);
+  for (let n = 0; n < 2; n++) {
+    await f.start(run, 'exhaust', { agent: 'codex', flags: ['--tier', 'frontier'], config: { status: 'failed' } });
+    await f.finished(run, 'exhaust');
+  }
+  const ex3 = await f.command(['start', run.id, 'exhaust', '--agent', 'codex', '--brief', f.brief('ex-3')], { code: 2 });
+  assert.match(ex3.stderr, /exhausted.*ask the user/i);
+  assert.doesNotMatch(ex3.stderr, /--agent claude --tier frontier/);
+  assert.doesNotMatch(ex3.stderr, /--agent codex --tier frontier/);
+
   for (let n = 0; n < 2; n++) {
     await f.start(run, 'ladder', { flags: ['--tier', 'light'], config: { status: 'failed' } });
     await f.finished(run, 'ladder');

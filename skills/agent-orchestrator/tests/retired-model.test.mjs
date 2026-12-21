@@ -842,9 +842,9 @@ test('retired claude-opus-5-5 and claude-sonnet-5-5 move to 5.6 on resume/rework
   // Write events with no total_cost_usd so attemptCost prices every call individually:
   //   msg-1 (claude-opus-5-6):   1M input ($4) + 0.1M out ($2)       = $6.00
   //   msg-2 (claude-opus-5-5):   1M input ($4) + 0.1M out ($2)       = $6.00
-  //   msg-3 (claude-opus-5):     1M input ($4) + 0.1M out ($2)       = $6.00 (falls back to task.model opus-5-6)
+  //   msg-3 (claude-opus-5):     1M input ($5) + 0.1M out ($2.50)    = $7.50 (explicit Opus 5 price)
   //   msg-4 (claude-sonnet-5-5): 1M input ($2) + 0.1M out ($1)       = $3.00
-  //   total = $21.00
+  //   total = $22.50
   jsonl(path.join(rerouted.outDir, 'events.jsonl'), [
     { type: 'system', subtype: 'init', session_id: 'reroute-sess', model: 'claude-opus-5-6' },
     { type: 'assistant', message: { id: 'msg-1', model: 'claude-opus-5-6', content: [{ type: 'text', text: 'step 1' }], usage: { input_tokens: 1_000_000, output_tokens: 100_000 } } },
@@ -856,12 +856,12 @@ test('retired claude-opus-5-5 and claude-sonnet-5-5 move to 5.6 on resume/rework
   const statusRow = (await f.json(['status', run.id])).tasks.find((x) => x.id === 'rerouted');
   assert.equal(statusRow.state, 'completed');
   assert.equal(statusRow.model, 'claude-opus-5-6');
-  assert.ok(Math.abs(statusRow.costUsd - 21) < 1e-6, `expected $21.00 across rerouted calls, got ${statusRow.costUsd}`);
+  assert.ok(Math.abs(statusRow.costUsd - 22.5) < 1e-6, `expected $22.50 across rerouted calls, got ${statusRow.costUsd}`);
   const resultOut = await f.json(['result', run.id, 'rerouted']);
   assert.equal(resultOut.state, 'completed');
-  assert.ok(Math.abs(resultOut.costUsd - 21) < 1e-6);
+  assert.ok(Math.abs(resultOut.costUsd - 22.5) < 1e-6);
   const costOut = await f.json(['cost', run.id, 'rerouted']);
-  assert.ok(Math.abs(costOut.usd - 21) < 1e-6);
+  assert.ok(Math.abs(costOut.usd - 22.5) < 1e-6);
   const statsOut = await f.json(['stats', run.id]);
   const opusGroup = statsOut.byAgent.find((g) => g.agent === 'claude' && g.modelLabel === 'opus-5-6 xhigh');
   assert.ok(opusGroup && opusGroup.tasks >= 1, 'rerouted task stays counted in stats cleanly');

@@ -815,6 +815,46 @@ test('Finding 8: agent-env CLAUDE_CODE_EFFORT_LEVEL cannot override coordinator 
   assert.equal(inv8.effortEnv, 'high', 'relay env must carry authoritative resolved effort');
 });
 
+test('a Claude child runs at its own tier effort even when its coordinator or caller environment sets CLAUDE_CODE_EFFORT_LEVEL=max', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('coord-child-effort');
+  const { env } = seedClaudeLauncher(f, run, 'claude-max-coord', [
+    assistantEntry('claude-opus-5-6', 'max'),
+  ]);
+  const coord = await f.json([
+    'start', run.id, 'coord', '--coordinator',
+    '--why', 'Coordinator at max effort',
+    '--brief', f.brief('coord-max', { hold: true }),
+  ], { env });
+  await f.ready(coord);
+  const coordInv = readJson(path.join(coord.outDir, 'invocation.json'));
+  assert.equal(coordInv.effortEnv, 'max');
+
+  // Inside the coordinator (which runs with CLAUDE_CODE_EFFORT_LEVEL=max in its environment),
+  // a strong child must receive CLAUDE_CODE_EFFORT_LEVEL=high and a light child must receive low.
+  const coordEnv = {
+    AGENT_ORCH_DEPTH: '1', AGENT_ORCH_COORDINATOR: '1', AGENT_ORCH_COORDINATOR_ATTEMPT: '1',
+    AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'coord',
+    CLAUDE_CODE_EFFORT_LEVEL: 'max',
+  };
+  const strongChild = await f.json([
+    'start', run.id, 'strong-child', '--agent', 'claude', '--tier', 'strong', '--read-only',
+    '--why', 'Strong child under max coordinator', '--brief', f.brief('strong-child'),
+  ], { env: coordEnv });
+  await f.finished(run, 'strong-child');
+  assert.equal(readJson(path.join(strongChild.outDir, 'invocation.json')).effortEnv, 'high');
+
+  const lightChild = await f.json([
+    'start', run.id, 'light-child', '--agent', 'claude', '--tier', 'light', '--read-only',
+    '--why', 'Light child under max coordinator', '--brief', f.brief('light-child'),
+  ], { env: coordEnv });
+  await f.finished(run, 'light-child');
+  assert.equal(readJson(path.join(lightChild.outDir, 'invocation.json')).effortEnv, 'low');
+
+  f.release(coord);
+  await f.finished(run, 'coord');
+});
+
 test('Finding 9: /model preserves context-window suffix like [1m]', async (t) => {
   const f = await fixture(t);
   const r9 = await f.newRun('f9-suffix');

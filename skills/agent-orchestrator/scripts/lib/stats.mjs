@@ -9,7 +9,7 @@ import { summarizeEvents } from "./events.mjs";
 import { compact, formatElapsed } from "./format.mjs";
 import { phaseOf } from "./lifecycle.mjs";
 import { TASK_TYPES } from "./plan.mjs";
-import { COMMAND_AGENT, POLICY_AGENTS, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores, variantOf } from "./policy.mjs";
+import { COMMAND_AGENT, EFFORT_LEVELS, POLICY_AGENTS, baseModelId, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores, variantOf } from "./policy.mjs";
 import { parseReport, reportFields } from "./report.mjs";
 import { apiBilled, attemptAgent, describe, relayAlive } from "./runs.mjs";
 import { die, readJson, writeJson } from "./util.mjs";
@@ -251,21 +251,33 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     return tiers[tier]?.rank ?? (Object.keys(tiers).includes(tier) ? Object.keys(tiers).indexOf(tier) + 1 : Infinity);
   };
   // Keep older models and persistent effort visible in stats, separate from the
-  // current tier's record. Pick counts running and parked tasks toward each share.
+  // current tier's record. Pick counts running and parked tasks toward each share,
+  // including attempts whose effort was lowered by a ceiling (kept out of benchmark stats).
   const tierItems = [];
+  const rotationItems = currentTierOnly ? [] : null;
   for (const item of items) {
     const variant = matchedVariant(policy, item.first);
     const matched = variant ? item.first.tier : matchedTier(policy, item.first);
-    if (currentTierOnly && !matched) continue;
-    const historical = !matched && item.first?.model ? modelLabel(item.first) : null;
-    tierItems.push({ ...item, agent: item.first?.agent || item.agent, tier: matched || item.tier, ...(variant ? { variant } : {}), historical });
+    if (matched) {
+      const entry = { ...item, agent: item.first?.agent || item.agent, tier: matched, ...(variant ? { variant } : {}), historical: null };
+      tierItems.push(entry);
+      if (rotationItems) rotationItems.push(entry);
+      continue;
+    }
+    if (currentTierOnly) {
+      const lowered = loweredRotation(policy, item.first);
+      if (lowered) rotationItems.push({ ...item, agent: item.first?.agent || item.agent, ...lowered });
+      continue;
+    }
+    const historical = item.first?.model ? modelLabel(item.first) : null;
+    tierItems.push({ ...item, agent: item.first?.agent || item.agent, tier: item.tier, historical });
   }
   const byAgentTierType = group(tierItems, ({ agent, tier, variant, type, historical }) =>
     ({ agent, tier, ...(variant ? { variant } : {}), type, ...(historical ? { modelLabel: historical } : {}) }));
   byAgentTierType.sort((a, b) => a.type.localeCompare(b.type) || a.agent.localeCompare(b.agent)
     || rank(a) - rank(b) || a.tier.localeCompare(b.tier) || (a.variant || "").localeCompare(b.variant || ""));
   const tasks = currentTierOnly
-    ? tierItems
+    ? rotationItems
       .map(({ agent, tier, variant, type, startedMs, scores }) => ({ agent, tier, ...(variant ? { variant } : {}), type, startedMs, ...(scores ? { scores } : {}) }))
       .sort((a, b) => a.startedMs - b.startedMs)
     : undefined;
@@ -401,6 +413,25 @@ function matchedVariant(policy, first) {
   const sameModel = !first.model || first.model === spec.model;
   const sameEffort = first.effort == null || first.effort === (spec.effort ?? null);
   return sameModel && sameEffort ? first.variant : null;
+}
+
+// A first attempt whose effort was capped below its tier's or variant's configured effort
+// (for example under AGENT_ORCH_MAX_EFFORT). Counted toward pick's rotation window so capped
+// launches still rotate across agents, while staying out of the tier's benchmark and cost record.
+function loweredRotation(policy, first) {
+  if (!first?.tier) return null;
+  const tierSpec = policy[first.agent]?.tiers?.[first.tier];
+  if (!tierSpec) return null;
+  const spec = first.variant ? variantOf(tierSpec, first.variant) : tierSpec;
+  if (!spec?.effort) return null;
+  const { model, effort } = normalizeModelEffort(first.agent, first.model, first.effort, policy);
+  if (!effort) return null;
+  const base = baseModelId(model);
+  if (base && spec.model !== base) return null;
+  const actual = EFFORT_LEVELS.indexOf(effort);
+  const expected = EFFORT_LEVELS.indexOf(spec.effort);
+  if (actual < 0 || expected < 0 || actual >= expected) return null;
+  return { tier: first.tier, ...(first.variant ? { variant: first.variant } : {}) };
 }
 
 // One entry per policy tier, in policy order (claude, codex, then gemini, lightest first), from the

@@ -54,6 +54,17 @@ function capabilityFor(capability, kind) {
   return typeof score === "number" ? score : null;
 }
 
+// Whole-percent shares summing to 100 (largest remainder, breaking ties by earlier candidate).
+function sharePcts(weights) {
+  const total = weights.reduce((a, b) => a + b, 0);
+  const exact = weights.map((w) => (w / total) * 100);
+  const floors = exact.map((x) => Math.floor(x));
+  const left = 100 - floors.reduce((a, b) => a + b, 0);
+  const byRem = exact.map((x, i) => ({ i, rem: x - floors[i] })).sort((a, b) => b.rem - a.rem || a.i - b.i);
+  for (let k = 0; k < left; k++) floors[byRem[k].i] += 1;
+  return floors;
+}
+
 // Compare dollars × minutes per accepted task. If either time is unknown,
 // keep the dollar tie-break without mixing index estimates into local results.
 function byCostAndTime(a, b) {
@@ -259,12 +270,12 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
       ...presentPinned.map((p) => p.share),
       ...(restTotal > 0 ? rest.map((w) => (w / restTotal) * restShare) : []),
     ];
-    const total = weights.reduce((a, b) => a + b, 0);
+    const pcts = sharePcts(weights);
     const windowed = recentCounts !== null;
     shared = ranked.map((c, i) => {
       const recent = windowed ? (recentCounts.get(nameOf(c)) || 0) : null;
       const count = windowed ? recent : c.finished;
-      return { ...c, ...(windowed ? { recent } : {}), sharePct: Math.round((weights[i] / total) * 100), behind: count / weights[i], order: i };
+      return { ...c, ...(windowed ? { recent } : {}), sharePct: pcts[i], behind: count / weights[i], order: i };
     });
   }
   const byCapability = shared !== null;

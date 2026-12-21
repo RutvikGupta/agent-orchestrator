@@ -17,7 +17,7 @@ import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
 import { claudeNativeAgents, listNative, mainRow, mainTranscript } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
 import { DASHBOARD_CALLER, ownershipOf, resetHostView, sessionsEnded } from "./ownership.mjs";
-import { ceilingFor, modelExceedsCeiling, readPolicy, resolveModel } from "./policy.mjs";
+import { baseModelId, ceilingFor, modelExceedsCeiling, readPolicy, resolveModel } from "./policy.mjs";
 import { exists, isParked, listRuns, listTasks, loadTask, processSnapshot, relayAlive, resumeBlockedMs } from "./runs.mjs";
 import { INBOX_HANDLED_FILE, buildSectionInbox, hasOpenSessionInbox } from "./user-inbox.mjs";
 import { fileStat, parseDuration, tailText } from "./util.mjs";
@@ -587,7 +587,7 @@ export function foldCommandAgents(rows, policyReader = readPolicy) {
         } while (added);
         for (const a of [...agents, ...descendants]) {
           if (!a.model) continue;
-          const resolved = resolveModel(a.model, policy);
+          const resolved = baseModelId(resolveModel(a.model, policy));
           const known = Object.values(policy[a.agent]?.tiers || {}).some((tier) =>
             tier.model === resolved || (Array.isArray(tier.variants) && tier.variants.some((v) => v.model === resolved)));
           if (!known) warnings.push(`⚠ ${a.id} (${a.agent} ${a.model}) unrecognized model`);

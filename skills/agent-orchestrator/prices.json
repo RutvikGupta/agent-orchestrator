@@ -1,5 +1,5 @@
 {
-  "note": "API list prices in US dollars per million tokens, used to compare what models cost per task. They are API-equivalent figures, not the subscription bill. input is ordinary input; cacheWrite a cache write (Claude: the 1-hour write, which `claude -p` sessions use; Codex and Gemini: none charged, so ordinary input); cacheRead a cache read; output output. longContext applies to a call whose prompt is over `over` tokens. Claude: Anthropic's pricing page, read 2026-12-22 for claude-opus-5-6 and claude-sonnet-5-6 (same rates as 5.5, no long-context surcharge) and 2026-11-09 rate card for earlier models (5.5 prices kept for historical tasks and mid-session reroutes). Codex: OpenAI's API prices; gpt-6.3-astra from the vendor pricing page, read 2026-12-11, short-context rates (prompts up to 272k tokens; above 272k, the whole request is $16 input, $0.80 cached input, $60 output); gpt-6.2 from its 2026-11-17 release as reported by secondary sources, short-context rates (prompts up to 272k tokens). Gemini: Google's Gemini API standard paid-tier prices, checked 2026-11-23 (2026-12-18 for gemini-helium; implicit caching only, so no cache-write charge: ordinary input).",
+  "note": "API list prices in US dollars per million tokens, used to compare what models cost per task. They are API-equivalent figures, not the subscription bill. input is ordinary input; cacheWrite a cache write (Claude: the 1-hour write, which `claude -p` sessions use; Codex and Gemini: none charged, so ordinary input); cacheRead a cache read; output output. longContext applies to a call whose prompt is over `over` tokens. Claude: Anthropic's pricing page, read 2026-12-22 for claude-opus-5-6, claude-sonnet-5-6 (same rates as 5.5, no long-context surcharge) and older reroute targets claude-opus-5, claude-opus-4-8, claude-sonnet-5 and claude-fable-5-1, plus 2026-11-09 rate card for earlier models (5.5 prices kept for historical tasks and mid-session reroutes). Codex: OpenAI's API prices; gpt-6.3-astra from the vendor pricing page, read 2026-12-11, short-context rates (prompts up to 272k tokens; above 272k, the whole request is $16 input, $0.80 cached input, $60 output); gpt-6.2 from its 2026-11-17 release as reported by secondary sources, short-context rates (prompts up to 272k tokens). Gemini: Google's Gemini API standard paid-tier prices, checked 2026-11-23 (2026-12-18 for gemini-helium; implicit caching only, so no cache-write charge: ordinary input).",
   "claude-haiku-5-5": {
     "input": 0.1,
     "cacheWrite": 0.2,
@@ -13,6 +13,12 @@
       "output": 2.5
     }
   },
+  "claude-sonnet-5": {
+    "input": 2,
+    "cacheWrite": 4,
+    "cacheRead": 0.2,
+    "output": 10
+  },
   "claude-sonnet-5-5": {
     "input": 2,
     "cacheWrite": 4,
@@ -25,6 +31,18 @@
     "cacheRead": 0.1,
     "output": 10
   },
+  "claude-opus-4-8": {
+    "input": 5,
+    "cacheWrite": 10,
+    "cacheRead": 0.5,
+    "output": 25
+  },
+  "claude-opus-5": {
+    "input": 5,
+    "cacheWrite": 10,
+    "cacheRead": 0.5,
+    "output": 25
+  },
   "claude-opus-5-5": {
     "input": 4,
     "cacheWrite": 8,
@@ -36,6 +54,12 @@
     "cacheWrite": 8,
     "cacheRead": 0.2,
     "output": 20
+  },
+  "claude-fable-5-1": {
+    "input": 10,
+    "cacheWrite": 20,
+    "cacheRead": 0.25,
+    "output": 50
   },
   "claude-fable-5-2": {
     "input": 8,

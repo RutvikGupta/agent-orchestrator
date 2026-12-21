@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { POLICY_PATH } from "./config.mjs";
 import { attemptReasonOf } from "./lifecycle.mjs";
-import { CLAUDE_DEFAULT_TIER, loadPolicy, peerTier, policyAgents, resolveModel, tierOrder } from "./policy.mjs";
+import { CLAUDE_DEFAULT_TIER, baseModelId, loadPolicy, peerAgent, peerTier, policyAgents, resolveModel, tierOrder } from "./policy.mjs";
 import { cliModelId, readJson } from "./util.mjs";
 
 let policyMemo = null;
@@ -19,7 +19,7 @@ function tierForModel(agent, model, effort = null) {
     return null;
   }
   if (policyMemo?.stamp !== stamp) policyMemo = { stamp, value: readJson(POLICY_PATH) };
-  const resolved = resolveModel(model, policyMemo.value);
+  const resolved = baseModelId(resolveModel(model, policyMemo.value));
   const tiers = policyMemo.value?.[agent]?.tiers || {};
   const matching = Object.keys(tiers).flatMap((t) => [tiers[t], ...(Array.isArray(tiers[t]?.variants) ? tiers[t].variants : [])]
     .filter((spec) => spec?.model === resolved)
@@ -83,6 +83,10 @@ function preferReady(policy, targets, readiness) {
   return ready.length ? ready : targets;
 }
 
+// Whether `agent` at `tier` has already reached the 2-failure limit on this task.
+const exhausted = (attempts, agent, tier) =>
+  attempts.filter((a) => a.agent === agent && a.tier === tier && a.failed).length >= 2;
+
 // Other agents offering `tier`, Claude first then Codex, putting ready ones first when `readiness`
 // (either an agentReadiness map or a function `(agents) => map`) is supplied.
 function crossAgentTargets(policy, agent, tier, readiness = null) {
@@ -131,8 +135,12 @@ export function escalationFor(task, attempts, { readiness = null } = {}) {
   const curScore = generalScore(policy, agent, tier);
   const nextScore = next ? generalScore(policy, agent, next) : null;
   if (next && curScore !== null && nextScore !== null && nextScore < curScore) {
-    const targets = crossAgentTargets(policy, agent, next, readiness);
-    if (targets.length) {
+    const allTargets = crossAgentTargets(policy, agent, next, null);
+    if (allTargets.length) {
+      const targets = preferReady(policy, allTargets.filter((t) => !exhausted(attempts, t.agent, t.tier)), readiness);
+      if (!targets.length) {
+        return { refusal: `${failures} counted failures at ${agent} ${tier}; every other agent at ${next} is already exhausted on this task; stop and ask the user how to proceed.` };
+      }
       const [first, ...rest] = targets;
       const alt = rest.length ? ` (or ${rest.map((t) => `--agent ${t.agent} --tier ${t.tier}`).join(", ")})` : "";
       return { refusal: `${failures} counted failures at ${agent} ${tier}; ${agent} ${next} scores below ${agent} ${tier} (${nextScore} vs ${curScore}), so it does not escalate there; start another agent at ${next} with a fresh brief: --agent ${first.agent} --tier ${first.tier}${alt} and a new --why.` };
@@ -140,15 +148,30 @@ export function escalationFor(task, attempts, { readiness = null } = {}) {
   }
   const alreadyUp = same.some((a) => task.automaticEscalations?.[a.n]?.to === tier);
   if (!next) {
-    const higher = higherAgentTargets(policy, agent, tier, readiness);
-    if (higher.length) {
+    const allHigher = higherAgentTargets(policy, agent, tier, null);
+    if (allHigher.length) {
+      const higher = preferReady(policy, allHigher.filter((t) => !exhausted(attempts, t.agent, t.tier)), readiness);
+      if (!higher.length) {
+        return { refusal: `${failures} counted failures at ${agent} ${tier}${alreadyUp ? " after automatic escalation" : ", the top tier"}; every agent at ${allHigher[0].tier} is already exhausted on this task; stop and ask the user how to proceed.` };
+      }
       const [first, ...rest] = higher;
       const alt = rest.length ? ` (or ${rest.map((t) => `--agent ${t.agent} --tier ${t.tier}`).join(", ")})` : "";
       return { refusal: `${failures} counted failures at ${agent} ${tier}${alreadyUp ? " after automatic escalation" : ", the top tier"}; escalate to another agent at ${first.tier} with a fresh brief: --agent ${first.agent} --tier ${first.tier}${alt} and a new --why.` };
     }
   }
   if (!next || alreadyUp) {
-    const peer = peerTier(agent, tier);
+    const peers = [
+      peerTier(agent, tier),
+      ...policyAgents(policy)
+        .filter((a) => a !== agent && a !== peerAgent(agent))
+        .map((a) => peerTier(agent, tier, a))
+        .filter((p) => p.equalRank),
+    ];
+    const available = preferReady(policy, peers.filter((p) => !exhausted(attempts, p.agent, p.tier)), readiness);
+    if (!available.length) {
+      return { refusal: `${failures} counted failures at ${agent} ${tier}${alreadyUp ? " after automatic escalation" : ", the top tier"}; every agent at ${tier} is already exhausted on this task; stop and ask the user how to proceed.` };
+    }
+    const peer = available[0];
     return { refusal: `${failures} counted failures at ${agent} ${tier}${alreadyUp ? " after automatic escalation" : ", the top tier"}; start another agent with a fresh brief: --agent ${peer.agent} --tier ${peer.tier} and a new --why (${peer.equalRank ? "equal rank in policy.json" : "no equal rank in policy.json; closest lower rank"}).` };
   }
   return { tier: next, note: `automatically escalated ${agent} from ${tier} to ${next}: ${failures} counted failures at the ${tier} tier` };
@@ -164,7 +187,7 @@ export function failureHint(task, attempts, key, chosenTier) {
   if (at < 0 || order.indexOf(chosenTier) > at) return null;
   const policy = loadPolicy();
   if (at === order.length - 1) {
-    const higher = higherAgentTargets(policy, key, previous.tier);
+    const higher = higherAgentTargets(policy, key, previous.tier).filter((t) => !exhausted(attempts, t.agent, t.tier));
     if (!higher.length) return null;
     const [first, ...rest] = higher;
     const alt = rest.length ? ` (or ${rest.map((t) => `--agent ${t.agent} --tier ${t.tier}`).join(", ")})` : "";
@@ -174,7 +197,7 @@ export function failureHint(task, attempts, key, chosenTier) {
   const curScore = generalScore(policy, key, previous.tier);
   const nextScore = generalScore(policy, key, next);
   if (curScore !== null && nextScore !== null && nextScore < curScore) {
-    const targets = crossAgentTargets(policy, key, next);
+    const targets = crossAgentTargets(policy, key, next).filter((t) => !exhausted(attempts, t.agent, t.tier));
     if (!targets.length) return null;
     const [first, ...rest] = targets;
     const alt = rest.length ? ` (or ${rest.map((t) => `--agent ${t.agent} --tier ${t.tier}`).join(", ")})` : "";

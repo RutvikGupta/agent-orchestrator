@@ -1108,3 +1108,49 @@ test('changing Gemini policy models misses the cached readiness entry instead of
   assert.deepEqual(strong.candidates.map((c) => [nameOf(c), c.sharePct]), [['claude', 50], ['gemini', 33], ['codex', 17]]);
   assert.ok(strong.excluded.some((e) => e.agent === 'gemini/helium-xhigh' && e.reason === 'not ready: agy does not list gemini-helium-xhigh'));
 });
+
+test('capped-effort launches rotate pick shares while staying out of the tier benchmark record', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('capped-rotation');
+  const env = { AGENT_ORCH_MAX_EFFORT: 'medium' };
+  const picked = { claude: 0, codex: 0 };
+  for (let i = 1; i <= 10; i++) {
+    const res = await f.json(['pick', '--type', 'implement', '--tier', 'frontier'], { env });
+    assert.deepEqual(res.candidates.map((c) => [nameOf(c), c.sharePct]), [['claude', 72], ['codex', 28]]);
+    // Lowered-effort attempts must never enter the tier's benchmark record.
+    for (const c of res.candidates) {
+      assert.equal(c.finished, 0, `${c.agent} benchmark finished must stay 0 under lowered effort`);
+      assert.equal(c.firstTryPct, null);
+    }
+    picked[res.agent] += 1;
+    const task = await f.start(run, `t-${i}`, { agent: res.agent, flags: ['--tier', 'frontier'], env });
+    assert.equal(task.effort, 'medium');
+    await f.finished(run, `t-${i}`);
+    const file = f.taskFile(run, `t-${i}`);
+    writeJson(file, { ...readJson(file), plan: { type: 'implement' }, acceptedAt: new Date().toISOString(), acceptedAttempt: 1 });
+  }
+  assert.ok(picked.claude >= 6 && picked.claude <= 8, `expected claude ~7 (72% of 10), got ${JSON.stringify(picked)}`);
+  assert.ok(picked.codex >= 2 && picked.codex <= 4, `expected codex ~3 (28% of 10), got ${JSON.stringify(picked)}`);
+});
+
+test('displayed pick shares always sum to 100 across missing-candidate subsets at every tier', () => {
+  const policy = loadPolicy();
+  const subsets = [
+    {},
+    { readiness: { claude: { ok: false, reason: 'logged out' } } },
+    { readiness: { codex: { ok: false, reason: 'logged out' } } },
+    { readiness: { gemini: { ok: false, reason: 'logged out' } } },
+    { readiness: { gemini: { ok: true, missingModels: ['gemini-4-neon-medium'] } } },
+    { readiness: { gemini: { ok: true, missingModels: ['gemini-helium-xhigh'] } } },
+    { maxEffort: 'medium' },
+    { needs: ['offline'] },
+  ];
+  for (const tier of ['light', 'standard', 'strong', 'complex', 'frontier']) {
+    for (const extra of subsets) {
+      const out = chooseAgent({ type: 'implement', tier, policy, byAgentTierType: [], ...extra });
+      if (!out.ok || out.result.candidates.length < 2) continue;
+      const sum = out.result.candidates.reduce((n, c) => n + c.sharePct, 0);
+      assert.equal(sum, 100, `${tier} ${JSON.stringify(extra)} summed to ${sum}: ${JSON.stringify(out.result.candidates.map((c) => [nameOf(c), c.sharePct]))}`);
+    }
+  }
+});

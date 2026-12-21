@@ -134,3 +134,21 @@ test('cost, stats and pick switch from index time to measured time at five finis
     }
   }
 });
+
+test('rerouted Claude models (Opus 5, Opus 4.8, Sonnet 5, Fable 5.1) price at their own rates regardless of launching model', () => {
+  const table = prices();
+  assert.deepEqual(priceOf('claude-opus-5', table), { input: 5, cacheWrite: 10, cacheRead: 0.5, output: 25 });
+  assert.deepEqual(priceOf('claude-opus-4-8', table), { input: 5, cacheWrite: 10, cacheRead: 0.5, output: 25 });
+  assert.deepEqual(priceOf('claude-sonnet-5', table), { input: 2, cacheWrite: 4, cacheRead: 0.2, output: 10 });
+  assert.deepEqual(priceOf('claude-fable-5-1', table), { input: 10, cacheWrite: 20, cacheRead: 0.25, output: 50 });
+
+  // An identical claude-opus-5 call (1M input + 100k output = $7.50) must cost $7.50 regardless of launching model.
+  const summary = {
+    model: 'claude-opus-5',
+    messages: new Map([['m1', { model: 'claude-opus-5', input_tokens: 1_000_000, output_tokens: 100_000 }]]),
+  };
+  for (const launcher of ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2']) {
+    const res = attemptCost('claude', summary, launcher, table);
+    close(res.usd, 7.5, `claude-opus-5 under ${launcher} must price at $7.50`);
+  }
+});

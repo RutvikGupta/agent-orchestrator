@@ -176,6 +176,7 @@ test('agents, the --tier error and stats show each tier\'s results from the last
     standard: 'last 30d: 5 tasks, 100% accepted first try (4 of 4 reviewed), median first attempt 1m00s, 150 input tokens ($0.00) per accepted task',
     strong: tooFew(4),
     complex: tooFew(0),
+    frontier: tooFew(0),
   };
 
   // `agents`: one line per tier, the numbers beside the model.

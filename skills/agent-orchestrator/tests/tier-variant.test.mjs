@@ -111,9 +111,9 @@ test('a variant whose model agy does not list is left out alone; without Gemini 
   }
   near(rotate('implement', 100, { readiness: missing }), { claude: 50, gemini: 33, codex: 17 }, 'variant unlisted');
 
-  // Neon unlisted leaves the variant in: Claude 45, Helium 10, Codex 15 scale to 64 / 14 / 21.
+  // Neon unlisted leaves the variant in: Claude 45, Helium 10, Codex 15 scale to 64 / 14 / 22 (sum 100).
   const noNeon = chooseAgent({ type: 'research', tier: 'strong', policy, readiness: { gemini: { ok: true, missingModels: ['gemini-4-neon-medium'] } }, byAgentTierType: [] }).result;
-  assert.deepEqual(shares(noNeon), [['claude', 64], ['gemini/helium-xhigh', 14], ['codex', 21]]);
+  assert.deepEqual(shares(noNeon), [['claude', 64], ['gemini/helium-xhigh', 14], ['codex', 22]]);
 
   // Gemini absent (not ready, or --needs offline): Claude's 45% and Codex's 15% scale to 75 / 25.
   for (const args of [{ readiness: { gemini: { ok: false, reason: 'logged out' } } }, { needs: ['offline'] }]) {

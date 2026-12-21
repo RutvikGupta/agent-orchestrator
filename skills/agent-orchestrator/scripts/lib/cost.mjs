@@ -105,7 +105,7 @@ function savedModel(dir) {
 
 // The price of `model`, as { input, cacheWrite, cacheRead, output, longContext? }, or null.
 export function priceOf(model, table = prices()) {
-  const price = model && table[model];
+  const price = typeof model === "string" ? (table[model] || table[model.replace(/\[[^\]]*\]$/, "")]) : null;
   return price && typeof price === "object" && Number.isFinite(price.input) ? price : null;
 }
 
