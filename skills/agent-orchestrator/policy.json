@@ -4,7 +4,7 @@
     "tools": ["firecrawl_search", "firecrawl_scrape"]
   },
   "claude": {
-    "note": "Tiers are listed lightest first. Every new task names its tier with --tier: start with the lightest one that does the task well, and move up after a failure. Work that only waits, or waits and then runs fixed commands, needs no model: a command task, never an agent of any tier (an agent that must judge after a wait parks with park-until). light runs Sonnet 5.6 at low effort, standard runs Sonnet 5.6 at xhigh, strong runs Opus 5.6 at high, and complex runs Opus 5.6 at xhigh. frontier runs Opus 5.6 at max effort by default (--effort xhigh is its other choice) and also offers Claude Fable 5.2 at high effort as a tier variant (start --variant fable-high) for a second strong model, with frontier's rank and budget.",
+    "note": "Tiers are listed lightest first. Every new task names its tier with --tier: start with the lightest one that does the task well, and move up after a failure. Work that only waits, or waits and then runs fixed commands, needs no model: a command task, never an agent of any tier (an agent that must judge after a wait parks with park-until). light runs Sonnet 5.6 at low effort, standard runs Sonnet 5.6 at xhigh, strong runs Opus 5.6 at high, and complex runs Opus 5.6 at xhigh. frontier runs Opus 5.6 at max effort by default (--effort xhigh is its other choice).",
     "tiers": {
       "light": {
         "model": "claude-sonnet-5-6",
@@ -58,20 +58,7 @@
         "budget": 100,
         "capability": {
           "general": 65
-        },
-        "variants": [
-          {
-            "id": "fable-high",
-            "model": "claude-fable-5-2",
-            "effort": "high",
-            "use": "the same work as Claude frontier, on a second strong model: Claude Fable 5.2 at high effort, with frontier's rank and budget",
-            "timePerTask": 18.4,
-            "capability": {
-              "general": 58,
-              "coding": 58.2
-            }
-          }
-        ]
+        }
       }
     }
   },
@@ -211,6 +198,7 @@
   "retired": {
     "claude-opus-5-5": "claude-opus-5-6",
     "claude-sonnet-5-5": "claude-sonnet-5-6",
+    "claude-fable-5-2": "claude-opus-5-6",
     "gpt-6.2-astra": "gpt-6.3-astra",
     "gpt-6.2-sol": "gpt-6.3-astra",
     "gpt-6.1-terra": "gpt-6.3-astra",
@@ -220,22 +208,22 @@
   "retiredNote": "retired maps retired model ids to their replacement: no tier may name a retired model, and any resume, rework, retry, park wake, interrupt or inherited ceiling replaces a retired id with its tier's current model and effort (or the mapped replacement when no tier applies). Finished tasks keep their recorded model for history and pricing, and Claude tasks whose events name an older rerouted model still finish and price normally.",
   "prefer": "capability",
   "tierFirst": [
-    { "agent": "claude", "share": 45, "tiers": ["light"] },
-    { "agent": "claude", "share": 45, "tiers": ["standard"] },
-    { "agent": "gemini", "share": 35, "tiers": ["standard"] },
-    { "agent": "claude", "share": 45, "tiers": ["strong"] },
-    { "agent": "gemini", "share": 30, "tiers": ["strong"] },
-    { "agent": "gemini", "variant": "helium-xhigh", "share": 10, "tiers": ["strong"] },
-    { "agent": "claude", "share": 45, "tiers": ["complex"] },
+    { "agent": "claude", "share": 40, "tiers": ["light"] },
+    { "agent": "codex", "share": 40, "tiers": ["light"] },
+    { "agent": "claude", "share": 40, "tiers": ["standard"] },
+    { "agent": "codex", "share": 30, "tiers": ["standard"] },
+    { "agent": "claude", "share": 35, "tiers": ["strong"] },
+    { "agent": "gemini", "share": 35, "tiers": ["strong"] },
+    { "agent": "codex", "share": 25, "tiers": ["strong"] },
+    { "agent": "claude", "share": 35, "tiers": ["complex"] },
     { "agent": "gemini", "share": 35, "tiers": ["complex"] },
-    { "agent": "claude", "share": 65, "tiers": ["frontier"] },
-    { "agent": "codex", "share": 25, "tiers": ["frontier"] }
+    { "agent": "claude", "share": 50, "tiers": ["frontier"] }
   ],
-  "tierFirstNote": "The user's choice (2026-12-22): rank Claude (Opus 5.6 and Sonnet 5.6) first at every tier for every task type, replacing the 2026-12-18 Gemini-first pins and 2026-12-11 Codex-first complex coding pins while keeping Neon ahead of Helium at strong. Shares: light Claude 45% (Codex and Gemini split the remaining 55% by score); standard Claude 45%, Gemini 35%, Codex 20%; strong Claude 45%, Gemini Neon 30%, Gemini Helium xhigh (helium-xhigh) 10%, Codex 15%; complex Claude 45%, Gemini 35%, Codex 20%; frontier Claude Opus 5.6 (max) 65%, Codex Astra (xhigh) 25%, Claude Fable 5.2 (fable-high) 10%, in that order. Anthropic's launch table (best effort unless noted) places Opus 5.6 and Sonnet 5.6 ahead on Index v5.1 (Opus 5.6 65, Fable 5.2 62, Astra 61, Sonnet 5.6 59, Neon 59, Helium 55), FrontierCode 2.0 (Opus 5.6 57.6 xhigh, Sonnet 5.6 52.1 xhigh, Fable 50.2 xhigh, Neon 46.2 high, Astra 44.1, Helium 37.0) and Terminal-Bench 4.1 (73.0, 67.9, Fable 68.0, Neon 65.2, Astra 67.3), though Opus 5.6 does not lead everywhere (Neon leads AutomationBench 71 to 63). Pinned shares hold when a pinned candidate is missing; the others scale to 100%. Remove tierFirst to rank by score alone.",
+  "tierFirstNote": "The user's choice (2026-12-22): drop Claude Fable 5.2 for now, run frontier mostly on Opus 5.6 and Astra, and give Astra and Neon more of the work at every tier, for every task type. Shares, in this order: light Claude 40%, Codex 40%, Gemini 20%; standard Claude 40%, Codex 30%, Gemini 30%; strong Claude 35%, Gemini Neon 35%, Codex 25%, Gemini Helium xhigh (helium-xhigh) 5%; complex Claude 35%, Gemini 35%, Codex 30%; frontier Claude Opus 5.6 (max) 50%, Codex Astra (xhigh) 50%. The pinned shares of a tier total below 100, so each tier's last candidate is not listed here: it gets the rest. Candidates with equal shares take turns. When a candidate is missing, the others scale to 100%. The benchmarks behind the order are in references/tiers.md. Remove tierFirst to rank by score alone.",
   "rotationWindow": 20,
   "rotationWindowNote": "rotationWindow: number of most recent tasks of a tier and task type (across the candidate agents) counted when deciding whose turn it is to hold the shares going forward (default 20).",
-  "capabilityNote": "Every general score is on Artificial Analysis Intelligence Index v5.1 at that tier's effort, read 2026-12-21/2026-12-22 (Opus 5.6 max 65, xhigh 62, high 61; Sonnet 5.6 xhigh 57, low 46; Fable 5.2 high 58 vs 62 at max; Astra xhigh 59 [58.9 exact], high 58, medium 54, low 39; Neon xhigh 59, medium 51; Helium xhigh 55, high 50, low 25). Coding scores are the Coding Agent Index v2.1 (none published for Opus 5.6, Sonnet 5.6, Gemini Helium, or Astra xhigh; Anthropic's launch benchmarks are documented in tierFirstNote and references/tiers.md and are not stored as coding). For implement, debug and review, pick uses coding when every candidate has it; because every tier includes a candidate without a published Coding Agent Index score, pick currently compares general scores on one v5.1 scale across all tiers. With prefer set to capability, pick blends that score with first-try acceptance on this machine (over the full record window) and shares work by rank (50%, 30%, 20%) subject to tierFirst and codingFirst, deciding whose turn it is over only the last rotationWindow tasks of that tier and type so shares hold going forward. With cost, pick minimizes dollars per accepted task times minutes per accepted task. The same product breaks capability ties.",
-  "timeNote": "timePerTask is Artificial Analysis's estimated weighted-average minutes per Intelligence Index v5.1 task, read 2026-12-21 for Codex Astra (low 1.2, medium 2.9, high 5.0, xhigh 7.4), Claude Fable 5.2 high (18.4), and Gemini (Helium low 1.1, high 6.5, xhigh 11.4; Neon medium 7.4, xhigh 20.0). Each benchmark's answer and reasoning tokens per task are divided by API output speed and weighted as in the index. This is an estimate, not a timed run; an index task is different from one of our tasks. Opus 5.6 and Sonnet 5.6 have no published timePerTask yet (omitted), and Astra has none at persistent effort.",
+  "capabilityNote": "Every general score is on Artificial Analysis Intelligence Index v5.1 at that tier's effort, read 2026-12-21/2026-12-22 (Opus 5.6 max 65, xhigh 62, high 61; Sonnet 5.6 xhigh 57, low 46; Astra xhigh 59 [58.9 exact], high 58, medium 54, low 39; Neon xhigh 59, medium 51; Helium xhigh 55, high 50, low 25). Coding scores are the Coding Agent Index v2.1 (none published for Opus 5.6, Sonnet 5.6, Gemini Helium, or Astra xhigh; Anthropic's launch benchmarks are documented in references/tiers.md and are not stored as coding). For implement, debug and review, pick uses coding when every candidate has it; because every tier includes a candidate without a published Coding Agent Index score, pick currently compares general scores on one v5.1 scale across all tiers. With prefer set to capability, pick blends that score with first-try acceptance on this machine (over the full record window) and shares work by rank (50%, 30%, 20%) subject to tierFirst and codingFirst, deciding whose turn it is over only the last rotationWindow tasks of that tier and type so shares hold going forward. With cost, pick minimizes dollars per accepted task times minutes per accepted task. The same product breaks capability ties.",
+  "timeNote": "timePerTask is Artificial Analysis's estimated weighted-average minutes per Intelligence Index v5.1 task, read 2026-12-21 for Codex Astra (low 1.2, medium 2.9, high 5.0, xhigh 7.4) and Gemini (Helium low 1.1, high 6.5, xhigh 11.4; Neon medium 7.4, xhigh 20.0). Each benchmark's answer and reasoning tokens per task are divided by API output speed and weighted as in the index. This is an estimate, not a timed run; an index task is different from one of our tasks. Opus 5.6 and Sonnet 5.6 have no published timePerTask yet (omitted), and Astra has none at persistent effort.",
   "rankNote": "rank is how strong a tier's model is, on one scale for every agent. A delegated task may start tasks at its own rank or lower, never higher (start refuses it).",
   "budgetNote": "budget: a tier's default cost budget per task in US dollars, used until the tier has 5 finished tasks on this machine; after that the budget is the tier's measured cost per accepted task (orch.mjs cost)."
 }

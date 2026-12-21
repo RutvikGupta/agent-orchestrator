@@ -24,7 +24,7 @@ import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { BILLING_AGENTS, apiBillingFor, billingNote } from "../api-billing.mjs";
 import { gitHttpsEnv, inspectGitCheckout, relayHasApiKeyHome, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
-import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
+import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores, variantOf } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { cliModelId, die, emit, findRelay, parseDuration, readJson, writeJson } from "../util.mjs";
@@ -423,6 +423,7 @@ function prepareStart(args, extra = {}) {
   let choice;
   let policy = null;
   let persistent = false;
+  let droppedVariant = false;
   if (isCoordinator) {
     const resolved = launcherClaudeModel(run);
     if (!resolved.ok) refuse(resolved.reason, 2);
@@ -440,7 +441,11 @@ function prepareStart(args, extra = {}) {
       // A tier variant (--variant) carries over to every later attempt that keeps the agent and tier
       // (a rework, resume, retry, park wake or interrupt), as --persistent does.
       const keptTier = !tierArgs.tier || tierArgs.tier === prevTier;
-      const variant = args.variant ?? (sameAgent && keptTier && prev.variant ? prev.variant : undefined);
+      // One that policy.json no longer lists (such as Claude frontier's old fable-high) is dropped,
+      // and the task goes on with its tier's own model.
+      const kept = args.variant === undefined && sameAgent && keptTier && prev.variant ? prev.variant : null;
+      droppedVariant = Boolean(kept && !variantOf(policy[key]?.tiers?.[prevTier], kept));
+      const variant = args.variant ?? (kept && !droppedVariant ? kept : undefined);
       const modelArgs = { ...(!tierArgs.tier && prevTier ? { ...tierArgs, tier: prevTier } : tierArgs), ...(variant !== undefined ? { variant } : {}) };
       choice = modelFor(key, modelArgs, prevTier);
       persistent = Boolean(args.persistent || (sameAgent && prev.persistent && keptTier));
@@ -472,14 +477,16 @@ function prepareStart(args, extra = {}) {
   const { tier } = choice;
   // A resume that keeps the relay's arguments keeps the model and effort they name, except for a
   // coordinator (resolved fresh from the main session's transcript) and a retired model (replaced
-  // with the tier's current model and effort, or its `retired` map target when no tier applies).
+  // with the tier's current model and effort, or its `retired` map target when no tier applies), and
+  // for a variant policy.json no longer lists.
   const keep = Array.isArray(args.relayFrom) && args.relayFrom.includes("--brief") && args.relayFrom.includes("--out-dir") && sameAgent;
   const relayModel = keep ? flagValue(args.relayFrom, "--model") : null;
   const rawModel = keep && !isCoordinator ? (prev.model ?? relayModel ?? choice.model) : choice.model;
   const rawRetired = Boolean((rawModel && resolveModel(rawModel, policy) !== rawModel)
     || (relayModel && resolveModel(relayModel, policy) !== relayModel));
-  const model = rawRetired ? (choice.model || resolveModel(rawModel, policy)) : resolveModel(rawModel, policy);
-  const effort = keep && !isCoordinator && !rawRetired ? (prev.effort ?? null) : choice.effort;
+  const replaced = rawRetired || droppedVariant;
+  const model = replaced ? (choice.model || resolveModel(rawModel, policy)) : resolveModel(rawModel, policy);
+  const effort = keep && !isCoordinator && !replaced ? (prev.effort ?? null) : choice.effort;
   if (!isCoordinator && !escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
   if (!isCoordinator) refuseStronger(key, tier, choice.variant || null);
   if (!isCoordinator) refuseUnlisted(key, model, effort);
@@ -506,8 +513,9 @@ function prepareStart(args, extra = {}) {
   const cd = path.resolve(args.cd || prev.cd || run.repo);
   if (!fs.existsSync(cd)) refuse(missingDirectory(run, id, prev, cd));
   // The orchestrator chooses the agent and tier by assessing the task; record why. A follow-up
-  // attempt with the same agent and tier keeps the earlier reason unless a new one is given.
-  const keepsChoice = isCoordinator ? Boolean(sameAgent && prev.coordinator) : sameAgent && prevTier === tier && (prev.variant || null) === (choice.variant || null);
+  // attempt with the same agent and tier keeps the earlier reason unless a new one is given, also when
+  // its variant was dropped from policy.json.
+  const keepsChoice = isCoordinator ? Boolean(sameAgent && prev.coordinator) : sameAgent && prevTier === tier && (droppedVariant || (prev.variant || null) === (choice.variant || null));
   // --offline, --sandbox, --untrusted, --strict-allowlist, --allow-domain, --scrub-env, and
   // --protect are task-level security settings: carry them over across every later attempt and
   // agent change unless the manager explicitly changes them.
@@ -721,7 +729,7 @@ function prepareStart(args, extra = {}) {
       ? writeVerifyOnStopConfig({ outDir, cmd: verifyOnStop, cwd: cd, agent: key })
       : null;
     const relayArgs = keep
-      ? rebaseRelayArgs(args.relayFrom, brief, outDir, isCoordinator || rawRetired || launchModel !== rawModel ? { model: launchModel, effort: launchEffort } : null, policy)
+      ? rebaseRelayArgs(args.relayFrom, brief, outDir, isCoordinator || replaced || launchModel !== rawModel ? { model: launchModel, effort: launchEffort } : null, policy)
       : ["--brief", brief, "--cd", cd, "--out-dir", outDir];
     if (!keep) {
       if (readOnly) relayArgs.push("--read-only");

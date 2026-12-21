@@ -71,8 +71,8 @@ test('pick derives the tier from scores, notes disagreement with --tier, validat
   assert.match(missingTier.stderr, /--tier is required/);
 
   // Without --tier: derives tier for each branch, picks the same agent as `--tier <derived>`,
-  // prints tier + reason + ready-to-paste flags + scores in --why. Every tier ranks Claude first
-  // by the user's choice (2026-12-22, policy.json tierFirst).
+  // prints tier + reason + ready-to-paste flags + scores in --why. With no
+  // record, Claude has the first turn at every tier (policy.json tierFirst lists it first).
   for (const [s, k, a, tier, agent] of [
     ['1', '1', '1', 'light', 'claude'],
     ['2', '1', '1', 'standard', 'claude'],

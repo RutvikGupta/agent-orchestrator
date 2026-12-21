@@ -130,7 +130,8 @@ test('coordinator re-resolves model at every new attempt (resume, steer interrup
   assert.equal(a2.effort, 'high');
   await f.ready(a2);
 
-  // Main session changes model again; an interrupting message (`send --steer`) resumes attempt 3 on the new model.
+  // Main session moves to Fable 5.2, which is retired, so the coordinator runs its replacement at the
+  // main session's effort; an interrupting message (`send --steer`) resumes attempt 3 on the new model.
   appendJsonl(file, [assistantEntry('claude-fable-5-2', 'xhigh')]);
   const steerRes = await f.json(
     ['send', run.id, 'coord', 'Please include the docs update', '--steer'],
@@ -141,11 +142,11 @@ test('coordinator re-resolves model at every new attempt (resume, steer interrup
     const rec = readJson(f.taskFile(run, 'coord'));
     return rec.attempt === 3 ? rec : null;
   }, 'interrupt did not start attempt 3');
-  assert.equal(a3Task.model, 'claude-fable-5-2');
+  assert.equal(a3Task.model, 'claude-opus-5-6');
   assert.equal(a3Task.effort, 'xhigh');
   await f.finished(run, 'coord');
   const inv3 = readJson(path.join(a3Task.outDir, 'invocation.json'));
-  assert.equal(inv3.argv[inv3.argv.indexOf('--model') + 1], 'claude-fable-5-2');
+  assert.equal(inv3.argv[inv3.argv.indexOf('--model') + 1], 'claude-opus-5-6');
   assert.equal(inv3.argv[inv3.argv.indexOf('--effort') + 1], 'xhigh');
 
   // Rework (attempt 4) also re-resolves the main session's latest model.
@@ -168,7 +169,7 @@ test('coordinator re-resolves model at every new attempt (resume, steer interrup
   assert.deepEqual(finalRecord.attemptModels, {
     1: 'claude-sonnet-5-6',
     2: 'claude-opus-5-6',
-    3: 'claude-fable-5-2',
+    3: 'claude-opus-5-6',
     4: 'claude-haiku-5-5',
   });
   const row = (await f.json(['status', run.id], { env })).tasks.find((task) => task.id === 'coord');
@@ -176,7 +177,7 @@ test('coordinator re-resolves model at every new attempt (resume, steer interrup
   assert.deepEqual(modelsByAttempt, {
     1: 'claude-sonnet-5-6',
     2: 'claude-opus-5-6',
-    3: 'claude-fable-5-2',
+    3: 'claude-opus-5-6',
     4: 'claude-haiku-5-5',
   });
 });

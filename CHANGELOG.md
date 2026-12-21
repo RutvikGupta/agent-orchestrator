@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Dropped Claude Fable 5.2 and gave Astra and Neon more of the work, by user choice (2026-12-22: "we can drop fable altogether for now, mostly use astra and opus on frontier. We should use more astra and neon"):
+  - `tierFirst` shares for every task type: `light` Claude 40% / Codex 40% / Gemini 20%, `standard` Claude 40% / Codex 30% / Gemini 30%, `strong` Claude 35% / Neon 35% / Codex 25% / `helium-xhigh` 5%, `complex` Claude 35% / Gemini 35% / Codex 30%, `frontier` Claude 50% / Codex 50%. These replace the shares in the entry below.
+  - `pick` now alternates candidates with equal shares: a tie goes to the one whose last task at the tier is oldest, instead of always to the first one listed.
+  - Removed the `fable-high` variant and mapped `claude-fable-5-2` to `claude-opus-5-6` in `retired`, so an inherited `ANTHROPIC_MODEL` that names Fable is replaced and stays under a tier ceiling, and a coordinator started from a main session on Fable runs Opus 5.6. Fable's prices stay for old tasks.
+  - A resume, rework, retry, park wake or interrupt of a task whose recorded variant `policy.json` no longer lists runs the tier's own model instead of failing on an unknown variant.
+  - After one failed attempt or review at an agent's top tier, `start` again prints no note that suggests another agent's `frontier`; the author reworks it. Two counted failures still name one.
 - Moved Claude to Opus 5.6 and Sonnet 5.6 across all tiers, added a Codex `frontier` tier (`gpt-6.3-astra` at `xhigh`, never `max`), and ranked Claude first at every tier by user choice (2026-12-22):
   - Claude tiers: `light` (`claude-sonnet-5-6` `low`, budget $3), `standard` (`claude-sonnet-5-6` `xhigh`, $10), `strong` (`claude-opus-5-6` `high`, $25), `complex` (`claude-opus-5-6` `xhigh`, $50), `frontier` (`claude-opus-5-6` `max`, `efforts: ["xhigh", "max"]`, $100) with Fable 5.2 (`high`) kept as the `fable-high` tier variant.
   - Codex `frontier`: `gpt-6.3-astra` at `xhigh` (`efforts: ["xhigh"]`, budget $50, persistent mode remains on `complex` only). Gemini keeps four tiers (no `frontier`); failed Gemini `complex` tasks escalate to Claude `frontier` first, then Codex `frontier`.

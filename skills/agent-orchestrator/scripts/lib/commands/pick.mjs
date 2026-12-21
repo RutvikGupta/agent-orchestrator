@@ -212,16 +212,18 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     ? policy.rotationWindow
     : DEFAULT_ROTATION_WINDOW;
   let recentCounts = null;
+  const lastStarted = new Map(); // candidate name -> place of its latest task at this tier
   if (Array.isArray(tasks)) {
     const candidateSet = new Set(records.map(nameOf));
-    const matching = tasks
-      .filter((t) => t.tier === tier && t.type === type && candidateSet.has(nameOf(t)))
+    const atTier = tasks
+      .filter((t) => t.tier === tier && candidateSet.has(nameOf(t)))
       .map((t, index) => {
         const ms = typeof t.startedMs === "number" ? t.startedMs : Date.parse(t.startedAt || "");
-        return { agent: nameOf(t), startedMs: Number.isFinite(ms) ? ms : 0, index };
+        return { agent: nameOf(t), type: t.type, startedMs: Number.isFinite(ms) ? ms : 0, index };
       })
-      .sort((a, b) => a.startedMs - b.startedMs || a.index - b.index)
-      .slice(-rotationWindow);
+      .sort((a, b) => a.startedMs - b.startedMs || a.index - b.index);
+    atTier.forEach((item, place) => lastStarted.set(item.agent, place));
+    const matching = atTier.filter((item) => item.type === type).slice(-rotationWindow);
     recentCounts = new Map();
     for (const item of matching) recentCounts.set(item.agent, (recentCounts.get(item.agent) || 0) + 1);
   }
@@ -275,7 +277,7 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
     shared = ranked.map((c, i) => {
       const recent = windowed ? (recentCounts.get(nameOf(c)) || 0) : null;
       const count = windowed ? recent : c.finished;
-      return { ...c, ...(windowed ? { recent } : {}), sharePct: pcts[i], behind: count / weights[i], order: i };
+      return { ...c, ...(windowed ? { recent } : {}), sharePct: pcts[i], weight: weights[i], behind: count / weights[i], order: i };
     });
   }
   const byCapability = shared !== null;
@@ -287,7 +289,11 @@ export function chooseAgent({ type, tier, scores = null, needs = [], policy, byA
   let winner;
   let why;
   if (byCapability) {
-    const next = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
+    // Candidates equally far behind on equal shares take turns: the one whose last task at this tier,
+    // of any type, is oldest goes next, so the first one listed does not win every tie.
+    const first = [...shared].sort((a, b) => a.behind - b.behind || a.order - b.order)[0];
+    const next = shared.filter((c) => c.behind === first.behind && c.weight === first.weight)
+      .sort((a, b) => (lastStarted.get(nameOf(a)) ?? -1) - (lastStarted.get(nameOf(b)) ?? -1) || a.order - b.order)[0];
     winner = records.find((c) => nameOf(c) === nameOf(next));
     const list = shared.map((c) => `${nameOf(c)} ${c.sharePct}% (${windowed ? `${c.recent} of last ${rotationWindow}; ` : ""}score ${c.score}: ${kind} benchmark ${c.capability}, ${c.firstTryPct === null ? "no record yet" : `${c.firstTryPct}% first try over ${c.judged}`}; ${c.finished} finished)`).join(", ");
     why = `${nameOf(winner)} ${tier}: its turn${windowed ? ` over the last ${rotationWindow} tasks` : ""} among the agents ranked for ${type} work by benchmark and record${pinned?.length ? ` (${pinned.join(", then ")} first${pinnedScope === "coding" ? " for coding" : ""}, by the user's choice)` : ""}: ${list}`;
