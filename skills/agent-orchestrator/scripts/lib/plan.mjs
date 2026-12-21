@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { AGENTS, TASK_ID, agentName } from "./config.mjs";
 import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec, scoresProblem, variantOf } from "./policy.mjs";
+import { areaProblem } from "./safeguards.mjs";
 import { normalizeProtectGlob, validateAllowDomain } from "./sandbox.mjs";
 import { readJson } from "./util.mjs";
 
@@ -143,6 +144,8 @@ export function validatePlan(plan, held = new Map()) {
     if (!filled(task.why)) bad("why is empty: one line on why your assessment picked this agent");
     const badScores = scoresProblem(task.scores);
     if (badScores) bad(badScores);
+    const badArea = areaProblem(task.area, "area");
+    if (badArea) bad(badArea);
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
     if (stringList(task.protect)) {
       for (const glob of task.protect) {

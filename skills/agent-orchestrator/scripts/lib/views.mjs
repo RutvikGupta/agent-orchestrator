@@ -121,6 +121,7 @@ export function statusText(run, tasks, notices = unseenNotices(run)) {
     ...tasks.filter((t) => t.state !== "closed").flatMap((t) => [
       `  ${shownName(t)}: ${t.failureCount || 0} counted failures; attempts: ${(t.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${t.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}${a.billing === "api" ? " (API billing)" : ""}`).join(", ") || "none"}`,
       ...(billingLine(t) ? [`  ${shownName(t)}: ${billingLine(t)}`] : []),
+      ...(t.safeguard ? [`  ${shownName(t)}: ${t.safeguard.text}`] : []),
     ]),
     ...(changed.length ? ["changed by someone other than you, the owner:", ...changed.map((line) => `  ${line}`)] : []),
   ].join("\n");

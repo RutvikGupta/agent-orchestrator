@@ -4,6 +4,7 @@
 import { relPath, shortText } from "./format.mjs";
 import { lastReportBlock } from "./briefs.mjs";
 import { claudeLimits } from "./limits.mjs";
+import { noteSafeguard } from "./safeguards.mjs";
 
 export function claudeTool(name, input, cwd, width = 60) {
   if (name === "Bash") return `$ ${width ? shortText(input.command, width) : input.command}`;
@@ -207,6 +208,7 @@ export function applyClaudeEvent(s, e, cwd) {
   s.beforeCommand = null;
   const text = e.type === "user" && typeof e.message?.content === "string" ? e.message.content : "";
   const own = !subagentEvent(e);
+  if (own) noteSafeguard(s, e);
   if (own && e.type === "user" && !e.isMeta && !e.isCompactSummary && !e.isVisibleInTranscriptOnly) {
     const input = userText(e).trim();
     if (/^\/(exit|quit)$|^<command-name>\/(exit|quit)<\/command-name>(?:\s|$)/.test(input)) {

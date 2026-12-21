@@ -23,6 +23,7 @@ import { callerIdentity, guard, mayAct, ownershipOf, recordChange, runNamed } fr
 import { COMMAND_AGENT, POLICY_AGENTS, readPolicy, peerAgent, tierOrder } from "../policy.mjs";
 import { describe, listRuns, loadRun, loadTask, relayAlive, taskDir, validTask } from "../runs.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
+import { leftOutReason } from "../safeguards.mjs";
 import { sinceDuration, taskStats } from "../stats.mjs";
 import { chooseAgent, effortCeiling, tierRuns } from "./pick.mjs";
 import { die, emit, readJson } from "../util.mjs";
@@ -102,7 +103,7 @@ export function cmdReview(args) {
   const size = sizeOf(change, { full, agent, upgrade });
   const tier = upgrade ? "complex" : args.tier || size.tier;
   const { round, name } = nextReview(run, id, previous);
-  const chosen = args.agent === undefined ? "the other model" : "chosen with --agent";
+  const chosen = args.agent === undefined ? (author.area ? `Claude left out: ${leftOutReason(author.area)}` : "the other model") : "chosen with --agent";
   const why = `${agent} reviews ${id}'s ${author.agent} work, ${chosen}; ${size.text}${tier !== size.tier ? `; --tier ${args.tier} given` : ""}`;
   // When the author's checkout is gone and the reviewer needs --no-edit (to run tests or commands
   // against the author's code), check out the reviewed commit into a detached temporary worktree
@@ -142,6 +143,7 @@ export function cmdReview(args) {
         // A reviewer is never a plan entry: it reads one task's work and reserves nothing.
         _: [run.dir, name], agent, tier, why, brief: file, cd: reviewChange.dir || run.repo,
         ...(noEdit ? { "no-edit": true } : { "read-only": true }), unplanned: true,
+        ...(author.area ? { area: author.area } : {}),
         ...(args.force ? { force: true } : {}),
         ...(timeout ? { timeout } : {}),
         title: `review of ${id}${round > 1 ? ` (round ${round})` : ""}`, passthrough: [],
@@ -183,10 +185,19 @@ export function cmdReview(args) {
 // The agent that reviews `author`'s work: the one --agent names, or by default another model (Codex
 // reviews Claude's and Gemini's work, Claude reviews Codex's: policy.mjs, peerAgent).
 function reviewerOf(author, wanted) {
-  if (wanted === undefined) return peerAgent(author.agent);
+  if (wanted === undefined) return author.area ? areaReviewer(author) : peerAgent(author.agent);
   const agent = String(wanted).trim();
   if (!POLICY_AGENTS.includes(agent)) die(`--agent must name the reviewing agent: ${POLICY_AGENTS.join(", ")}`, 2);
   return agent;
+}
+
+// The reviewer of work in an area Claude's safeguards flag (safeguards.mjs): the first ready agent
+// that is neither Claude nor the author's. With none, the caller chooses.
+function areaReviewer(author) {
+  const others = POLICY_AGENTS.filter((a) => a !== "claude" && a !== author.agent);
+  const readiness = agentReadiness(others, { env: effectiveAgentEnv() });
+  return others.find((a) => readiness[a].ok)
+    || die(`no agent is left to review ${author.id}: Claude is left out because ${leftOutReason(author.area)}, and ${others.map((a) => `${a} is not ready (${readiness[a].reason || "unknown"})`).join(", ")}; choose the reviewer yourself with --agent (${POLICY_AGENTS.join(", ")}), or ask the user`, 2);
 }
 
 // Why a task's work cannot be reviewed with `review`, or null.
@@ -900,7 +911,7 @@ function reviewerVerdict(reviewer) {
 // Prefer a third provider. A new task without --session is independent even on a two-provider setup.
 function validatorFor(author, reviewer) {
   const policy = readPolicy();
-  const standard = POLICY_AGENTS.filter((a) => policy[a]?.tiers?.standard);
+  const standard = POLICY_AGENTS.filter((a) => policy[a]?.tiers?.standard && !(author.area && a === "claude"));
   const peers = standard.filter((a) => a !== author.agent && a !== reviewer.agent);
   const env = effectiveAgentEnv();
   const readiness = agentReadiness(peers, { env });
@@ -915,7 +926,7 @@ function validatorFor(author, reviewer) {
   const cutoff = Date.now() - sinceDuration();
   const stats = standard.filter((a) => readiness[a].ok).length > 1
     ? taskStats(listRuns().filter((r) => Date.parse(r.createdAt) >= cutoff), { policy, currentTierOnly: true }) : {};
-  const choice = chooseAgent({ type: "review", tier: "standard", policy, readiness, maxEffort, ...stats });
+  const choice = chooseAgent({ type: "review", tier: "standard", area: author.area, policy, readiness, maxEffort, ...stats });
   if (!choice.ok) throw new Error(choice.error);
   return choice.result;
 }
@@ -965,7 +976,7 @@ ${fence}
     fs.writeFileSync(file, quoter().text(brief));
     startTask({
       _: [run.dir, id], agent, tier, ...(variant ? { variant } : {}), why, brief: file, cd: reviewer.cd || run.repo,
-      "read-only": true, unplanned: true, ...(force ? { force: true } : {}), title: `validate findings of ${reviewer.id}`, passthrough: [],
+      "read-only": true, unplanned: true, ...(author.area ? { area: author.area } : {}), ...(force ? { force: true } : {}), title: `validate findings of ${reviewer.id}`, passthrough: [],
     }, { validates: { reviewer: reviewer.id, attempt: reviewer.attempt } });
   } finally {
     fs.unlinkSync(lock);

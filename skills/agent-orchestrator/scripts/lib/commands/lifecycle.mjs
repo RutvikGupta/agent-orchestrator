@@ -335,6 +335,7 @@ function dispatchWave(args, until = null) {
           ...(entry.tier ? { tier: entry.tier } : {}),
           ...(entry.variant !== undefined ? { variant: entry.variant } : {}),
           ...(entry.scores ? { scope: entry.scores.scope, knowledge: entry.scores.knowledge, ambiguity: entry.scores.ambiguity } : {}),
+          ...(entry.area ? { area: entry.area } : {}),
           ...(entry.persistent ? { persistent: true } : {}),
           ...(entry.auto === true ? { auto: true } : entry.auto === false ? { "no-auto": true } : {}),
           ...(entry.sandbox ? { sandbox: true } : {}),

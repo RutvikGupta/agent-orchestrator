@@ -21,6 +21,7 @@ import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
+import { areaProblem, claudeAreaWarning, validArea } from "../safeguards.mjs";
 import { BILLING_AGENTS, apiBillingFor, billingNote } from "../api-billing.mjs";
 import { gitHttpsEnv, inspectGitCheckout, relayHasApiKeyHome, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
@@ -93,7 +94,7 @@ export async function cmdStart(args) {
 const COMMAND_RELAY = path.join(SKILL_DIR, "scripts", "command-relay.mjs");
 // The options a command task has no use for: it has no brief or sandbox. The model
 // policy refuses --tier, --model and --effort for it (policy.mjs).
-const NOT_FOR_COMMANDS = ["brief", "no-edit", "sandbox", "confine", "offline", "no-publish", "allow-merge", "allow-domain", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "protect", "verify-on-stop"];
+const NOT_FOR_COMMANDS = ["brief", "no-edit", "sandbox", "confine", "offline", "no-publish", "allow-merge", "allow-domain", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "protect", "verify-on-stop", "area"];
 const DURATION = /^\d+(?:\.\d+)?(?:ms|s|m|h)?$/;
 
 // A command task's command and its options, checked: { argv, done, timeout, reused }. Started
@@ -280,6 +281,8 @@ function planChecks(run, id, args, previous, { note = false } = {}) {
     if (badScores) {
       refuse(`cannot start ${id}: ${badScores}; fix or remove scores in the plan and record it again`);
     }
+    const badArea = !args.coordinator && args.agent !== COMMAND_AGENT && entry && areaProblem(entry.area, "area");
+    if (badArea) refuse(`cannot start ${id}: ${badArea}; fix or remove it in the plan and record it again`);
     const nonEditing = Boolean(args["read-only"] || args["no-edit"] || args.agent === COMMAND_AGENT || args.coordinator);
     const reservation = { ...(entry || { id, owns: nonEditing ? [] : ["."] }), ...(args.coordinator ? { owns: [], resources: [] } : {}), agent: args.agent, readOnly: nonEditing };
     const phases = phaseMap(run, rows, plan);
@@ -346,6 +349,7 @@ function prepareStart(args, extra = {}) {
     if (hasScoreFlags) refuse(`task ${id} is a coordinator and follows the main session's model; omit score flags (--scope, --knowledge, --ambiguity)`, 2);
   }
   const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
+  if (isCoordinator && args.area !== undefined) refuse("a coordinator takes no --area: it always runs Claude; give --area to the tasks it starts", 2);
   if (args.handover && !isCoordinator) refuse("--handover applies to --coordinator only", 2);
   // A legacy coordinator started before `--handover` existed has no `handover` marker on its task
   // record: while live (park wake, interrupt resume, or automatic retry) it keeps whole-run scope;
@@ -381,6 +385,8 @@ function prepareStart(args, extra = {}) {
   if (!Object.hasOwn(AGENTS, key)) refuse(`unsupported agent "${key}" (choose: ${Object.keys(AGENTS).join(", ")}, or ${COMMAND_AGENT} to run a command with no model)`, 2);
   const parsedScores = parseScoreFlags(args);
   if (!parsedScores.ok) refuse(parsedScores.error, 2);
+  const badArea = areaProblem(args.area);
+  if (badArea) refuse(badArea, 2);
   const readOnly = Boolean(args["read-only"]);
   const noEdit = Boolean(args["no-edit"]);
   if (noEdit && process.platform === "win32") {
@@ -406,7 +412,13 @@ function prepareStart(args, extra = {}) {
   }
   const relay = findRelay(key) || refuse(`no ${relayFolder(key)} relay found in: ${SKILL_ROOTS.join(", ")}`);
 
-  const prev = loadTask(run, id) || { id, createdAt: new Date().toISOString() };
+  const saved = loadTask(run, id) || { id, createdAt: new Date().toISOString() };
+  // The area Claude's safeguards flag (safeguards.mjs) stays with the task: every later attempt and
+  // suggestion reads it from the record. `launch` reads it again, since the plan can change while a
+  // start waits for the machine.
+  const areaNow = () => (isCoordinator ? null : args.area || validArea(saved.area) || validArea(readPlan(run.dir)?.tasks?.find((t) => t.id === id)?.area));
+  const plannedArea = areaNow();
+  const prev = plannedArea ? { ...saved, area: plannedArea } : saved;
   const previousRow = prev.attempt ? describe(run, prev) : null;
   const previousAttempts = (previousRow?.attempts || []).slice().reverse();
   const sameAgent = Boolean(prev.attempt && prev.agent === key);
@@ -634,7 +646,8 @@ function prepareStart(args, extra = {}) {
     // Another start that began and ended meanwhile: this one was validated against the attempt before.
     if ((current.attempt || 0) !== (prev.attempt || 0)) refuse(`task ${id} was started meanwhile, in attempt ${current.attempt}, so this start started nothing; run \`status\` to see it`);
     // The plan's constraints and the run's limits as they are now, not as validation saw them.
-    const fields = { ...extra, ...planChecks(run, id, effectiveArgs, previous) };
+    const area = areaNow();
+    const fields = { ...extra, ...planChecks(run, id, effectiveArgs, previous), area: area || undefined };
     const running = checkSlots(run, id, args, cd, { writes: !readOnly && !noEdit });
     oneCoordinator();
     if (admissionEnabled()) {
@@ -977,6 +990,7 @@ function prepareStart(args, extra = {}) {
       sandbox,
       noPublish,
     }).map((w) => w.message);
+    if (area && key === "claude") warnings.push(claudeAreaWarning(launchModel, area));
     const commands = running.filter((t) => t.agent === COMMAND_AGENT);
     if (!readOnly && !noEdit && commands.length) {
       const checkout = checkoutRoot(cd) || cd;

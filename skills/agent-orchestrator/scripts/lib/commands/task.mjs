@@ -20,6 +20,7 @@ import { agentName } from "../config.mjs";
 import { effectiveAgentEnv } from "../readiness.mjs";
 import { continueOnApi } from "../retry.mjs";
 import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask, waitForExit } from "../runs.mjs";
+import { claudeDeclined } from "../safeguards.mjs";
 import { die, emit, handOverText, readJson, tail, writeJson } from "../util.mjs";
 
 const short = (sha) => String(sha || "").slice(0, 12);
@@ -170,6 +171,7 @@ export function cmdResult(args) {
   const movedOn = Boolean(continuedIn) && (loadTask(run, id)?.attempt || 0) !== (task.attempt || 0);
   const limitAhead = d.limitHit && !movedOn ? limitNext(d, taskDir(run, id), { untrusted: untrustedTask(task), env: effectiveAgentEnv() }) : null;
   const goesOn = movedOn || limitAhead === "continue";
+  const handOver = d.limitHit ? handOverText(d.agent, { area: d.area, declined: claudeDeclined(d.attempts) }) : null;
   if (mine && d.reported && !d.reported.read) {
     markReported(d, "read");
     d.reported.read = true;
@@ -201,6 +203,8 @@ export function cmdResult(args) {
     `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}${a.billing === "api" ? " (API billing)" : ""}`).join(", ") || "none"}`,
     billingLine(d) ? `billing: ${billingLine(d)}` : null,
     d.why ? `why: ${d.why}` : null,
+    d.area ? `area: ${d.area}` : null,
+    d.safeguard ? `safeguard: ${d.safeguard.text}` : null,
     d.allowMerge ? "merge: allowed (--allow-merge; --admin stays denied)" : null,
     d.denyEnv ? "secret files: denied (.env* and similar files; denyEnv)" : null,
     d.scores ? `scores: ${scoresLabel(d.scores)} (scope ${d.scores.scope}, knowledge ${d.scores.knowledge}, ambiguity ${d.scores.ambiguity}; derived ${tierForScores(d.scores)})` : null,
@@ -213,8 +217,8 @@ export function cmdResult(args) {
     d.compactWindow ? `compact window: ${d.compactWindow.value ? `${d.compactWindow.value} tokens (${d.compactWindow.from === "default" ? "the default of AGENT_ORCH_CLAUDE_COMPACT_WINDOW" : `from ${d.compactWindow.from}`})` : `Claude Code's default (${d.compactWindow.from})`}` : null,
     !d.limitHit ? null
       : movedOn ? `USAGE LIMIT: ${agentName(d.agent)}'s plan allowance ran out, so the task continues on API billing in attempt ${continuedIn}; wait for it, and you need not ask the user`
-        : limitLine(d.agent, limitAhead, handOverText(d.agent))
-          || `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")`,
+        : limitLine(d.agent, limitAhead, handOver)
+          || `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOver} (SKILL.md, "Usage limits")`,
     d.decisions ? `NEEDS DECISION: decide what the user's request covers and ${d.legacyGemini ? "start a fresh task" : "resume this session"} with the answer; ask the user only about scope, security posture, or cost${d.decisions.map((q) => `\n  - ${q}`).join("")}` : null,
     task.verifyOnStopSkipped ? `verify-on-stop: ${task.verifyOnStopSkipped}` : null,
     refusalBlock(d),

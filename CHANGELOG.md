@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added `--area security-research|biology-research|cryptography-research|llm-pretraining` for research that Claude's safeguards move to an older Claude model, so it goes to Codex or Gemini from the start:
+  - `pick --area` leaves out every Claude tier and scales the other agents' shares to 100%. `start --area` saves the area on the task, and a plan entry takes `"area"`. `start --agent claude` with an area warns which older model the session can drop to, and goes ahead.
+  - Every later attempt, `rework` included, keeps the area. Escalation, usage-limit advice, `review` and its validation leave Claude out for such a task, and say so when no other agent is ready.
+  - `status` and `result` show one line when a safeguard moved a finished Claude session to an older model, or when Claude declined the request. After a declined request, escalation, failure and usage-limit advice name no other agent and say to tell the user. When a task counts as failed does not change.
 - Dropped Claude Fable 5.2 and gave Astra and Neon more of the work, by user choice (2026-12-22: "we can drop fable altogether for now, mostly use astra and opus on frontier. We should use more astra and neon"):
   - `tierFirst` shares for every task type: `light` Claude 40% / Codex 40% / Gemini 20%, `standard` Claude 40% / Codex 30% / Gemini 30%, `strong` Claude 35% / Neon 35% / Codex 25% / `helium-xhigh` 5%, `complex` Claude 35% / Gemini 35% / Codex 30%, `frontier` Claude 50% / Codex 50%. These replace the shares in the entry below.
   - `pick` now alternates candidates with equal shares: a tie goes to the one whose last task at the tier is oldest, instead of always to the first one listed.
