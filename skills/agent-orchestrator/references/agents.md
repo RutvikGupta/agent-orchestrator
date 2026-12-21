@@ -91,10 +91,14 @@ How the key is used:
 - The codex-delegate relay reads the key and passes it to Codex as `CODEX_API_KEY` in its
   environment only. It never goes into arguments, briefs, logs, events or state files. Codex keeps
   it out of the shell commands it runs.
-- An `--untrusted` task never gets the key, so code from an untrusted repository cannot reach a
-  credential it would not otherwise have; its stop is handled as before. `--sandbox` and
+- An untrusted task never gets the key, so code from an untrusted repository cannot reach a
+  credential it would not otherwise have; its stop is handled as before. That covers
+  `start --untrusted` and `--untrusted` passed to the relay after `--`. `--sandbox` and
   `--scrub-env` tasks do get the fallback, because the key reaches only the Codex process, not
   their shells.
+- Sandboxed, offline and untrusted tasks of every agent are denied reading the login's
+  `auth.json`, at `~/.codex-api` and wherever `AGENT_ORCH_CODEX_API_HOME` puts it, as they are
+  denied Codex's own.
 - The orchestrator never writes your `~/.codex` files.
 
 ## Practical notes

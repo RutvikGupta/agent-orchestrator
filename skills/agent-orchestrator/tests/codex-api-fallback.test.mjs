@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixture, readJson, writeJson } from './helpers.mjs';
+import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const CODEX_RELAY = path.join(REPO_ROOT, 'skills', 'codex-delegate', 'scripts', 'relay.mjs');
@@ -26,6 +26,9 @@ function apiLogin(f) {
 }
 
 const argvOf = (dir) => readJson(path.join(dir, 'invocation.json')).argv;
+const flagValues = (argv, flag) => argv.flatMap((arg, i) => (argv[i - 1] === flag ? [arg] : []));
+// A Codex turn whose tokens cost more than the standard tier's budget.
+const COSTLY_TURN = { type: 'turn.completed', usage: { input_tokens: 50_000_000, cached_input_tokens: 0, output_tokens: 100_000 } };
 const attemptDir = (run, id, n) => path.join(run.dir, 'tasks', id, `attempt-${n}`);
 
 // Every file under `dir` that holds the fake key, but the login that the user wrote.
@@ -196,6 +199,26 @@ test('an untrusted task never continues on API billing', async (t) => {
   assert.deepEqual(filesWithKey(f.root, path.join(home, 'auth.json')), []);
 });
 
+test('sandboxed tasks are denied the fallback login, at its default and its configured place', async (t) => {
+  const f = await fixture(t);
+  const moved = path.join(f.root, 'elsewhere', 'codex-api');
+  const env = { AGENT_ORCH_CODEX_API_HOME: moved };
+  const logins = [path.join(f.root, 'home', '.codex-api', 'auth.json'), path.join(moved, 'auth.json')];
+  const run = await f.newRun();
+  // Codex: an --untrusted task's sandbox profile denies reading both.
+  const codex = await f.start(run, 'untrusted', { agent: 'codex', flags: ['--untrusted'], env });
+  await f.finished(run, 'untrusted');
+  const denied = [];
+  const codexArgv = readJson(path.join(codex.outDir, 'invocation.json')).argv;
+  codexArgv.forEach((arg, i) => { if (codexArgv[i - 1] === '--deny-read') denied.push(arg); });
+  for (const login of logins) assert.ok(denied.includes(login), `${login} not in ${denied.join(' ')}`);
+  // Claude: a sandboxed task gets Read, Edit and Write deny rules for both.
+  const claude = await f.start(run, 'claude', { flags: ['--read-only', '--offline'], env });
+  await f.finished(run, 'claude');
+  const claudeArgv = readJson(path.join(claude.outDir, 'invocation.json')).argv;
+  for (const login of logins) for (const tool of ['Read', 'Edit', 'Write']) assert.ok(claudeArgv.includes(`${tool}(/${login})`), `${tool}(/${login})`);
+});
+
 test('the plan-limit marker lapses after its cooldown or the reported reset', async (t) => {
   const f = await fixture(t);
   apiLogin(f);
@@ -219,8 +242,7 @@ test('the tier budget still applies: past it the stop stays for the user', async
   const f = await fixture(t);
   apiLogin(f);
   const run = await f.newRun();
-  // A turn whose tokens cost more than the standard tier's budget.
-  const costly = { ...LIMIT, extraEvents: [{ type: 'turn.completed', usage: { input_tokens: 50_000_000, cached_input_tokens: 0, output_tokens: 100_000 } }] };
+  const costly = { ...LIMIT, extraEvents: [COSTLY_TURN] };
   await f.start(run, 'costly', { agent: 'codex', config: costly });
   await f.finished(run, 'costly');
   const waited = await f.command(['wait', run.id, '--timeout', '1s']);
@@ -228,6 +250,111 @@ test('the tier budget still applies: past it the stop stays for the user', async
   assert.equal(readJson(f.taskFile(run, 'costly')).attempt, 1);
   const result = await f.command(['result', run.id, 'costly']);
   assert.match(result.stdout, /USAGE LIMIT: Codex's plan allowance ran out and the task was not continued on API billing: it has spent/);
+});
+
+test('the continuation keeps the relay options, and a relay run untrusted never continues', async (t) => {
+  const f = await fixture(t);
+  apiLogin(f);
+  const run = await f.newRun();
+  // Options for the relay itself go after `--`: one task is untrusted only there.
+  await f.start(run, 'kept', { agent: 'codex', config: LIMIT, flags: ['--read-only', '--timeout', '2m', '--', '--web-search', 'disabled'] });
+  await f.start(run, 'guarded', { agent: 'codex', config: LIMIT, flags: ['--read-only', '--timeout', '2m', '--', '--web-search', 'disabled', '--untrusted'] });
+  await f.finished(run, 'kept');
+  await f.finished(run, 'guarded');
+  const waited = await f.command(['wait', run.id, '--timeout', '20s']);
+  assert.match(waited.stdout, /continued kept on API billing: Codex's plan allowance ran out \(attempt 2, same session\)/);
+  assert.doesNotMatch(waited.stdout, /continued guarded/);
+  assert.match(waited.stdout, /guarded \(codex\) stopped on a usage limit: ping the user/);
+  await f.finished(run, 'kept');
+  const argv = argvOf(attemptDir(run, 'kept', 2));
+  assert.ok(argv.includes('--read-only'), argv.join(' '));
+  assert.deepEqual(flagValues(argv, '--timeout'), ['2m']);
+  assert.deepEqual(flagValues(argv, '--web-search'), ['disabled']);
+  assert.deepEqual(flagValues(argv, '--session'), ['fixture-codex']);
+  assert.equal(flagValues(argv, '--api-key-home').length, 1);
+
+  assert.equal(readJson(f.taskFile(run, 'guarded')).attempt, 1);
+  assert.match((await f.command(['result', run.id, 'guarded'])).stdout, /USAGE LIMIT: codex reached a usage limit\. Ping the user once/);
+  // Nor does a new task whose relay is untrusted start on API billing after the limit.
+  assert.ok(fs.existsSync(path.join(f.state, 'codex-plan-limit.json')));
+  const later = await f.start(run, 'later', { agent: 'codex', flags: ['--', '--untrusted'] });
+  await f.finished(run, 'later');
+  assert.equal(argvOf(later.outDir).includes('--api-key-home'), false);
+});
+
+test('a result read while wait continues the stop never undoes the new attempt', async (t) => {
+  const f = await fixture(t);
+  apiLogin(f);
+  const run = await f.newRun();
+  await f.start(run, 'limited', { agent: 'codex', config: LIMIT });
+  await f.finished(run, 'limited');
+  // Hold `result` after it read attempt 1, as it is about to claim the continuation itself
+  // (fixtures/pause-at-write.cjs).
+  const marker = path.join(f.root, 'result-paused');
+  const preload = fileURLToPath(new URL('./fixtures/pause-at-write.cjs', import.meta.url));
+  const env = { NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, TEST_PAUSE_SCRIPT: 'orch\\.mjs$', TEST_PAUSE_SUB: 'result', TEST_PAUSE_FILE: '[\\\\/]tasks[\\\\/]limited[\\\\/]api-billing-1\\.json$', TEST_PAUSE_MARKER: marker };
+  const reading = f.command(['result', run.id, 'limited'], { env });
+  await eventually(() => fs.existsSync(marker), 'result did not reach the claim');
+  // Meanwhile `wait` continues the task and saves attempt 2.
+  const waited = await f.command(['wait', run.id, '--timeout', '20s']);
+  assert.match(waited.stdout, /continued limited on API billing/);
+  assert.equal(readJson(f.taskFile(run, 'limited')).attempt, 2);
+  fs.writeFileSync(`${marker}.release`, '');
+  const result = await reading;
+  assert.match(result.stdout, /USAGE LIMIT: Codex's plan allowance ran out, so the task continues on API billing in attempt 2/);
+  const task = readJson(f.taskFile(run, 'limited'));
+  assert.equal(task.attempt, 2);
+  assert.equal(task.closedAt ?? null, null);
+});
+
+test('a continuation without a session reruns the brief its attempt ran, or refuses when that is gone', async (t) => {
+  const f = await fixture(t);
+  apiLogin(f);
+  const run = await f.newRun();
+  // The stop comes before Codex reported a session.
+  const stop = JSON.stringify({ ...LIMIT, noSession: true });
+  const begin = async (id) => {
+    const brief = path.join(f.root, `${id}-brief.md`);
+    fs.writeFileSync(brief, `Brief A for ${id}: add the left wing.\n`);
+    await f.json(['start', run.id, id, '--agent', 'codex', '--tier', 'standard', '--why', 'Exercises the fallback', '--brief', brief], { env: { FAKE_RELAY_CONFIG: stop } });
+    assert.equal((await f.finished(run, id)).session ?? null, null);
+    return brief;
+  };
+  const changed = await begin('changed');
+  const gone = await begin('gone');
+  // After the attempts started, one brief's source changes; the other's source and saved copy go.
+  fs.writeFileSync(changed, 'Brief B: delete the right wing.\n');
+  fs.rmSync(gone);
+  fs.rmSync(path.join(attemptDir(run, 'gone', 1), 'orch-brief.md'));
+  const waited = await f.command(['wait', run.id, '--timeout', '20s']);
+  assert.match(waited.stdout, /continued changed on API billing: Codex's plan allowance ran out \(attempt 2, a fresh session\)/);
+  const ran = fs.readFileSync(path.join(attemptDir(run, 'changed', 2), 'orch-brief.md'), 'utf8');
+  assert.doesNotMatch(ran, /Brief B/);
+  assert.match(ran, /^Brief A for changed: add the left wing\.\n\nAn earlier attempt of this task stopped on Codex's plan usage limit/);
+  assert.equal(ran.split('\n## Messages').length, 2, 'the orchestrator notes appear once');
+  assert.equal(argvOf(attemptDir(run, 'changed', 2)).includes('--session'), false);
+  assert.match(waited.stdout, /did not continue gone on API billing: the brief its stopped attempt ran cannot be read/);
+  assert.equal(readJson(f.taskFile(run, 'gone')).attempt, 1);
+  assert.match((await f.command(['result', run.id, 'gone'])).stdout, /USAGE LIMIT: Codex's plan allowance ran out and the task was not continued on API billing: the brief its stopped attempt ran cannot be read/);
+});
+
+test('the budget counts what the tasks it started spent, as cost does', async (t) => {
+  const f = await fixture(t);
+  apiLogin(f);
+  const run = await f.newRun();
+  await f.start(run, 'lead', { agent: 'codex', config: LIMIT });
+  await f.finished(run, 'lead');
+  // A task `lead` started, in a run of its own, that spent more than lead's budget.
+  const as = { AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'lead' };
+  const child = await f.newRun('helpers', as);
+  await f.start(child, 'helper', { agent: 'codex', config: { extraEvents: [COSTLY_TURN] }, env: as });
+  await f.finished(child, 'helper');
+  const cost = await f.json(['cost', run.id, 'lead']);
+  assert.equal(cost.over, true);
+  assert.ok(cost.ownUsd < cost.budget, `lead alone spent ${cost.ownUsd} of ${cost.budget}`);
+  const waited = await f.command(['wait', run.id, '--timeout', '1s']);
+  assert.match(waited.stdout, /did not continue lead on API billing: it has spent \$\d+ of its \$\d+\.\d\d budget/);
+  assert.equal(readJson(f.taskFile(run, 'lead')).attempt, 1);
 });
 
 test('real codex-delegate relay hands the saved key to Codex through its environment only', (t) => {

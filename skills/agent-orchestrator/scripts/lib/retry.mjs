@@ -2,13 +2,15 @@
 // continue a Codex task that its plan's usage limit stopped on API billing (codex-billing.mjs).
 import fs from "node:fs";
 import path from "node:path";
-import { apiClaimFile, apiFallback, notePlanLimit } from "./codex-billing.mjs";
+import { apiClaimFile, apiFallback, notePlanLimit, untrustedTask } from "./codex-billing.mjs";
 import { budgetFor, usdText } from "./cost.mjs";
 import { summarizeEvents } from "./events.mjs";
+import { resumeSandbox } from "./park.mjs";
 import { loadPolicy } from "./policy.mjs";
 import { loadTask, taskDir } from "./runs.mjs";
 import { EVIDENCE_MIN_TASKS, tierEvidence } from "./stats.mjs";
 import { readJson } from "./util.mjs";
+import { treeCost } from "./commands/cost.mjs";
 import { startTask, StartRefused } from "./commands/start.mjs";
 
 // How long an uncounted retry claim may stand before another caller takes it over. A live claim
@@ -103,13 +105,15 @@ function takeClaim(file, text) {
 
 // A Codex attempt that its plan's usage limit stopped continues at once on API billing when the
 // fallback login is set up (codex-billing.mjs): in the same session when it has one, else in a fresh
-// attempt with the full brief. It does not for an --untrusted task, for an attempt that already ran
-// on API billing (that stop is final), or past the tier's budget. Returns what it did, or null to
-// leave today's usage-limit stop.
+// attempt with the brief that attempt ran. It keeps the relay's options (timeout, web search,
+// read-only, sandbox), as an interrupt does. It does not for a task whose relay runs untrusted, for
+// an attempt that already ran on API billing (that stop is final), or past the tier's budget,
+// counted with the tasks it started as `cost` counts it. Returns what it did, or null to leave
+// today's usage-limit stop.
 export function continueOnApi(run, row) {
   if (row.agent !== "codex" || row.billing === "api" || row.closed || ["running", "prepared"].includes(row.state)) return null;
   const task = loadTask(run, row.id);
-  if (!task || task.closedAt || task.stoppedAt || task.coordinator || task.untrusted || task.attempt !== row.attempt) return null;
+  if (!task || task.closedAt || task.stoppedAt || task.coordinator || untrustedTask(task) || task.attempt !== row.attempt) return null;
   if (!apiFallback().ready) return null;
   const dir = taskDir(run, row.id);
   const claimFile = apiClaimFile(dir, row.attempt);
@@ -123,25 +127,32 @@ export function continueOnApi(run, row) {
   };
   // The tier's budget still holds on API billing: past it, the stop stays for the user to decide.
   const policy = loadPolicy();
-  const budget = task.tier ? budgetFor("codex", task.tier, tierEvidence(policy), EVIDENCE_MIN_TASKS, policy) : null;
-  if (budget && (row.costUsd || 0) >= budget.usd) return refuse(`it has spent ${usdText(row.costUsd)} of its ${usdText(budget.usd)} budget (${budget.from})`);
+  const tier = task.tier || task.attemptTiers?.[task.attempt] || null;
+  const budget = tier ? budgetFor("codex", tier, tierEvidence(policy), EVIDENCE_MIN_TASKS, policy) : null;
+  const spent = budget ? treeCost(run, task).usd : 0;
+  if (budget && spent >= budget.usd) return refuse(`it has spent ${usdText(spent)} of its ${usdText(budget.usd)} budget (${budget.from})`);
+  const fresh = !row.session;
+  let text = "Codex's plan usage limit stopped your previous turn. This turn runs on API billing. Continue the task from where you left off; do not redo work that is already done. End with the same final report.\n";
+  if (fresh) {
+    // Without a session, the brief the stopped attempt ran, as it ran it: its source may have
+    // changed or gone since.
+    const ran = ranBrief(task);
+    if (ran === null) return refuse("the brief its stopped attempt ran cannot be read, so a fresh attempt could not repeat it");
+    text = `${ran.trimEnd()}\n\nAn earlier attempt of this task stopped on Codex's plan usage limit, in this same working directory. Check what it already did (git status, git log, the files) before you start, and do not redo it. This attempt runs on API billing.\n`;
+  }
   const record = notePlanLimit(run, row.id, row.attempt, row.startedAt);
   const brief = path.join(dir, `api-billing-${row.attempt + 1}.md`);
-  const fresh = !row.session;
-  const note = "Codex's plan usage limit stopped your previous turn. This turn runs on API billing. Continue the task from where you left off; do not redo work that is already done. End with the same final report.\n";
-  let text = note;
-  if (fresh) {
-    let original = "";
-    try { original = fs.readFileSync(task.briefSource, "utf8"); } catch { original = ""; }
-    text = `${original.trimEnd()}\n\nAn earlier attempt of this task stopped on Codex's plan usage limit, in this same working directory. Check what it already did (git status, git log, the files) before you start, and do not redo it. This attempt runs on API billing.\n`;
-  }
   fs.writeFileSync(brief, text);
   try {
     startTask({
-      _: [run.dir, row.id], agent: "codex", tier: row.tier, why: row.why, brief,
+      _: [run.dir, row.id], agent: "codex", ...(tier ? { tier } : {}), why: row.why, brief,
+      // The relay's options, kept but for the brief, the folder and the session; --no-escalate: the
+      // continuation keeps the tier.
+      relayFrom: Array.isArray(task.argv) ? task.argv : [], "no-escalate": true,
       "read-only": Boolean(task.readOnly),
       "no-edit": Boolean(task.noEdit),
-      passthrough: fresh ? [] : ["--session", row.session],
+      // A resumed Codex session must name its sandbox when it has the network (park.mjs).
+      passthrough: fresh ? [] : [...resumeSandbox(task), "--session", row.session],
     }, {
       attemptReason: "retry",
       apiBilling: { at: record.at, resetsAt: record.resetsAt, attempt: row.attempt + 1 },
@@ -155,4 +166,19 @@ export function continueOnApi(run, row) {
   }
   fs.writeFileSync(claimFile, `${JSON.stringify({ at: new Date().toISOString(), continued: row.attempt + 1 })}\n`);
   return `continued ${row.id} on API billing: Codex's plan allowance ran out (attempt ${row.attempt + 1}${fresh ? ", a fresh session" : ", same session"})`;
+}
+
+// The caller's part of the brief that `task`'s latest attempt ran (start.mjs records its size as
+// briefBytes), or the whole saved brief for a task recorded before that; null when it cannot be read.
+function ranBrief(task) {
+  let saved;
+  try {
+    saved = fs.readFileSync(path.join(task.outDir, "orch-brief.md"));
+  } catch {
+    return null;
+  }
+  const bytes = Number.isSafeInteger(task.briefBytes) && task.briefBytes > 0 ? task.briefBytes : saved.length;
+  if (bytes > saved.length) return null;
+  const text = saved.subarray(0, bytes).toString("utf8");
+  return text.trim() ? text : null;
 }

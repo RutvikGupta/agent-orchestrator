@@ -664,12 +664,16 @@ function prepareStart(args, extra = {}) {
     // Codex can read its inbox but cannot write questions, replies or wake conditions.
     const canWriteState = shell && !(readOnly && key === "codex");
     const canDelegate = !readOnly && !noEdit && !offline && !sandbox && (isCoordinator || childDepth < MAX_NEST_DEPTH);
+    // How much of the attempt's brief is the caller's: its source and data, before the notes below.
+    // A fresh continuation reruns that part as the attempt ran it (retry.mjs, continueOnApi).
+    let briefBytes = 0;
     try {
       owner();
       fs.mkdirSync(outDir, { recursive: true });
       fs.copyFileSync(briefSource, brief);
       // Data the brief carries, such as messages, is passed on as it is: never checked for markers.
       if (args.briefData) fs.appendFileSync(brief, `\n${String(args.briefData).trim()}\n`);
+      briefBytes = fs.statSync(brief).size;
       if (isCoordinator) {
         fs.appendFileSync(brief, coordinatorNote({ readOnly, noEdit, offline, sandbox }));
       } else if (canDelegate) {
@@ -737,8 +741,9 @@ function prepareStart(args, extra = {}) {
     }
     // A Codex attempt bills the API key instead of the plan when it continues a plan limit stop, or
     // soon after one (codex-billing.mjs). The relay reads the key from that login itself: only its
-    // folder is passed, never the key.
-    const billingReason = key === "codex" ? apiBillingFor(prev, { continues: Boolean(extra.apiBilling), untrusted }) : null;
+    // folder is passed, never the key. Never for a relay that runs untrusted, whether the task is
+    // --untrusted or the relay got --untrusted itself (after `--`).
+    const billingReason = key === "codex" ? apiBillingFor(prev, { continues: Boolean(extra.apiBilling), untrusted: untrusted || relayArgs.includes("--untrusted") }) : null;
     const apiHome = billingReason ? apiFallback().home : null;
     if (apiHome && !relayArgs.includes("--api-key-home")) relayArgs.push("--api-key-home", apiHome);
     const apiBilled = key === "codex" && relayArgs.some((arg) => arg === "--api-key-home" || arg.startsWith("--api-key-home="));
@@ -817,6 +822,7 @@ function prepareStart(args, extra = {}) {
       relay,
       cd,
       briefSource,
+      briefBytes,
       readOnly,
       noEdit,
       offline,

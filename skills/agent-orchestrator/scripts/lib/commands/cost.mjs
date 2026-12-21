@@ -12,7 +12,7 @@ import { EVIDENCE_MIN_TASKS, tierEvidence, tierTime, timeText } from "../stats.m
 import { die, emit } from "../util.mjs";
 
 // The cost of a task and, below it, of every task it started, each once.
-function treeCost(run, task, seen = new Set()) {
+export function treeCost(run, task, seen = new Set()) {
   const key = `${run.id}/${task.id}`;
   if (seen.has(key)) return { usd: 0, billed: 0, exact: true, tasks: 0, priced: false, ownPriced: false };
   seen.add(key);

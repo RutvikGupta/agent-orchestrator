@@ -110,6 +110,8 @@ export const CLAUDE_PROJECTS = path.join(process.env.CLAUDE_CONFIG_DIR || path.j
 // Claude Code writes <pid>.json here for each running session, headless ones included.
 export const CLAUDE_SESSIONS = path.join(path.dirname(CLAUDE_PROJECTS), "sessions");
 export const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, ".codex");
+// The Codex home that holds the API-key login of the API-billing fallback (codex-billing.mjs).
+export const codexApiHome = (env = process.env) => path.resolve(env.AGENT_ORCH_CODEX_API_HOME || path.join(HOME, ".codex-api"));
 
 // Files under the skill and the state root.
 export const POLICY_PATH = path.join(SKILL_DIR, "policy.json");

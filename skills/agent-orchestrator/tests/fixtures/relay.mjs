@@ -17,7 +17,8 @@ const config = JSON.parse(/<!-- fake-relay (.*?) -->/.exec(brief)?.[1] || proces
 const vendor = process.argv[1].includes('claude-delegate') ? 'claude' : process.argv[1].includes('antigravity-delegate') ? 'gemini' : 'codex';
 const gemini = vendor === 'gemini';
 const claude = vendor !== 'codex'; // Claude's event shape: Claude, and Gemini through the antigravity relay
-const session = argv.includes('--session') ? value('--session') : `fixture-${vendor}`;
+// `noSession`: the agent stopped before its CLI reported a session (no session event or id).
+const session = argv.includes('--session') ? value('--session') : config.noSession ? null : `fixture-${vendor}`;
 const startedAt = new Date().toISOString();
 const model = value('--model');
 const effort = value('--effort');
@@ -52,7 +53,7 @@ if (gemini) {
 }
 // A larger last model call: `contextTokens` input tokens.
 const usage = { input_tokens: config.contextTokens ? config.contextTokens - 20 : 100, cache_read_input_tokens: 20, output_tokens: 30 };
-event(claude
+if (session) event(claude
   ? { type: 'system', subtype: 'init', session_id: session, model: eventModel }
   : { type: 'thread.started', thread_id: session });
 for (const extra of config.extraEvents || []) event(extra);

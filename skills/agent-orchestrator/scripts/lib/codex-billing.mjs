@@ -13,7 +13,7 @@
 // Never an --untrusted task's: it gets no credential it would not otherwise have.
 import fs from "node:fs";
 import path from "node:path";
-import { HOME, STATE_ROOT } from "./config.mjs";
+import { HOME, STATE_ROOT, codexApiHome } from "./config.mjs";
 import { codexLimits } from "./limits.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
@@ -25,7 +25,7 @@ export const PLAN_LIMIT_FILE = path.join(STATE_ROOT, "codex-plan-limit.json");
 // The fallback login: { home, configured, off, ready }. `configured` says whether `home` holds an
 // API-key login; the key itself is never returned, and no error here quotes the file.
 export function apiFallback(env = process.env) {
-  const home = path.resolve(env.AGENT_ORCH_CODEX_API_HOME || path.join(HOME, ".codex-api"));
+  const home = codexApiHome(env);
   let configured = false;
   try {
     const key = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"))?.OPENAI_API_KEY;
@@ -44,6 +44,10 @@ export function apiFallbackText(env = process.env) {
   if (!f.configured) return `Codex API-billing fallback: absent (no API-key login in ${where}; set up: mkdir -p ${where} && CODEX_HOME=${where} codex login --with-api-key)`;
   return `Codex API-billing fallback: ${f.off ? "off (AGENT_ORCH_CODEX_API_FALLBACK=0)" : "configured"} (API-key login in ${where})`;
 }
+
+// Whether `task`'s relay runs untrusted: the task's own --untrusted, or --untrusted passed to the
+// relay itself (after `--`), which its saved relay arguments keep.
+export const untrustedTask = (task) => Boolean(task?.untrusted || (Array.isArray(task?.argv) && task.argv.includes("--untrusted")));
 
 // When the plan's binding window resets, as Codex's session logs record it at the limit: the latest
 // reset of a window that is full, read since the attempt started; null when they say nothing.
@@ -100,8 +104,15 @@ export function billingNote(reason, home) {
 }
 
 // The record of what retry.mjs decided for the limit stop of attempt `n`: { at, refused } once it
-// declined to continue on API billing, or a claim while it starts the attempt.
+// declined to continue on API billing, { at, continued } once it started attempt `continued`, or
+// { at, claimed } while it starts that attempt.
 export const apiClaimFile = (dir, n) => path.join(dir, `api-billing-${n}.json`);
+
+// The attempt that continued the limit stop of attempt `n` on API billing, or null.
+export function continuedAttempt(dir, n) {
+  const continued = readJson(apiClaimFile(dir, n))?.continued;
+  return Number.isSafeInteger(continued) ? continued : null;
+}
 
 // What follows a usage-limit stop of `row` (a describe() row of a task in folder `dir`):
 // "continue" (the next `wait` or `dispatch` continues it on API billing), "api-failed" (the attempt

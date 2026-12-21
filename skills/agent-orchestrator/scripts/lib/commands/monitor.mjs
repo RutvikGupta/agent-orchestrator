@@ -17,7 +17,7 @@ import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, nodeBin } from "../con
 import { addresseeOf, heldAttention } from "../dashboard-state.mjs";
 import { launcherLabel, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, ownsTask, touchOwner, unseenNotices } from "../ownership.mjs";
 import { describe, isHandoverCoordinator, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, shownName, taskDir } from "../runs.mjs";
-import { limitNext } from "../codex-billing.mjs";
+import { limitNext, untrustedTask } from "../codex-billing.mjs";
 import { SESSION_INBOX_FILE, hasOpenSessionInbox, markSessionMessagesRead, sessionMessageText, unreadSessionMessages } from "../user-inbox.mjs";
 import { die, emit, handOverText, parseDuration, readJson, writeJson } from "../util.mjs";
 import { renderTree, statusText } from "../views.mjs";
@@ -517,7 +517,7 @@ export async function cmdWait(args, resumed = null) {
       // Questions this wait does not own: for the user, or, in a wait that an orch task runs, any.
       const questions = needing.filter((item) => item.kind === "question" && !item.run && !asked.some((t) => t.id === item.task)).map((item) => label(item.task));
       // A Codex plan limit stop that the API-billing fallback continues needs no ping (codex-billing.mjs).
-      const continues = (t) => limitNext(t, taskDir(run, t.id), { untrusted: loadTask(run, t.id)?.untrusted }) === "continue";
+      const continues = (t) => limitNext(t, taskDir(run, t.id), { untrusted: untrustedTask(loadTask(run, t.id)) }) === "continue";
       const onApi = tasks.filter((t) => t.limitHit && continues(t));
       const stoppedHard = tasks.filter((t) => t.limitHit && !continues(t));
       const limited = stoppedHard.map((t) => `${shownName(t)} (${t.agent})`);
