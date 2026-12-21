@@ -21,6 +21,7 @@ import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
+import { apiBillingFor, apiFallback, billingNote } from "../codex-billing.mjs";
 import { gitHttpsEnv, inspectGitCheckout, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
@@ -191,12 +192,13 @@ function flagValue(argv, flag) {
   return null;
 }
 
-const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow", "--allow-write", "--auto-allow", "--deny-env", "--deny-write", "--deny-read", "--protect", "--stop-hook", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env"]);
+const VALUE_FLAGS = new Set(["--brief", "--cd", "--lane", "--out-dir", "--timeout", "--model", "--effort", "--max-turns", "--max-budget-usd", "--autocompact", "--session", "--allow-domain", "--deny", "--allow", "--allow-write", "--auto-allow", "--deny-env", "--deny-write", "--deny-read", "--protect", "--stop-hook", "--subagent-model", "--subagent-effort", "--web-search", "--sandbox", "--keep-env", "--api-key-home"]);
 function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
   const out = [];
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i];
-    if (word === "--resume-last" || word.startsWith("--session=") || word.startsWith("--stop-hook=")) continue;
+    // Each attempt decides its own billing (codex-billing.mjs), so the earlier one's is not kept.
+    if (word === "--resume-last" || word.startsWith("--session=") || word.startsWith("--stop-hook=") || word.startsWith("--api-key-home=")) continue;
     if (word.startsWith("--out-dir=")) {
       out.push("--out-dir", outDir);
       continue;
@@ -215,7 +217,7 @@ function rebaseRelayArgs(argv, brief, outDir, override = null, policy = null) {
       continue;
     }
     const value = argv[++i];
-    if (word === "--session" || word === "--stop-hook") continue;
+    if (word === "--session" || word === "--stop-hook" || word === "--api-key-home") continue;
     if (override && (word === "--model" || word === "--effort")) continue;
     const nextValue = word === "--brief" ? brief
       : word === "--out-dir" ? outDir
@@ -733,6 +735,13 @@ function prepareStart(args, extra = {}) {
         !relayArgs.some((arg) => arg === "--read-only" || arg === "--sandbox" || arg.startsWith("--sandbox="))) {
       relayArgs.push("--sandbox", "workspace-write");
     }
+    // A Codex attempt bills the API key instead of the plan when it continues a plan limit stop, or
+    // soon after one (codex-billing.mjs). The relay reads the key from that login itself: only its
+    // folder is passed, never the key.
+    const billingReason = key === "codex" ? apiBillingFor(prev, { continues: Boolean(extra.apiBilling), untrusted }) : null;
+    const apiHome = billingReason ? apiFallback().home : null;
+    if (apiHome && !relayArgs.includes("--api-key-home")) relayArgs.push("--api-key-home", apiHome);
+    const apiBilled = key === "codex" && relayArgs.some((arg) => arg === "--api-key-home" || arg.startsWith("--api-key-home="));
     if (automatic?.tier) {
       const sessionAt = relayArgs.indexOf("--session");
       const hasSession = relayArgs.includes("--resume-last") || (sessionAt >= 0 && Boolean(relayArgs[sessionAt + 1])) || relayArgs.some((a) => a.startsWith("--session=") && a.length > "--session=".length);
@@ -801,6 +810,7 @@ function prepareStart(args, extra = {}) {
         : null),
       attemptReason,
       attemptReasons: { ...(prev.attemptReasons || {}), [attempt]: attemptReason },
+      ...(apiBilled || prev.attemptBilling ? { attemptBilling: { ...(prev.attemptBilling || {}), [attempt]: apiBilled ? "api" : "plan" } } : {}),
       resumedFrom: returned ? returned.attempt : null,
       ...(returned ? { attemptResumedFrom: { ...(prev.attemptResumedFrom || {}), [attempt]: returned.attempt } } : {}),
       title: args.title ?? prev.title ?? null,
@@ -951,6 +961,7 @@ function prepareStart(args, extra = {}) {
       verifyOnStopSkipped ? `\nnote: --verify-on-stop ${verifyOnStopSkipped}` : "",
       escalation ? `\nnote: ${escalation}` : "",
       returnNote ? `\nnote: ${returnNote}` : "",
+      apiBilled ? `\nnote: ${billingNote(billingReason, apiHome || flagValue(relayArgs, "--api-key-home"))}` : "",
     ].join("");
     const warningLines = warnings.map((w) => `\nwarning: ${w}`).join("");
     return {

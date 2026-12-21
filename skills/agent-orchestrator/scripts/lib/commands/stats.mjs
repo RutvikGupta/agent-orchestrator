@@ -26,9 +26,12 @@ export function cmdStats(args) {
     "first elapsed": formatElapsed(g.medianFirstAttemptMs), "review wait": formatElapsed(g.medianReviewWaitMs),
     "tokens in": compact(g.tokensIn), "tokens out": compact(g.tokensOut),
     "tokens in per accepted": compact(g.tokensInPerAccepted),
-    cost: costCell(g.costUsd, g.costPartial), "cost per accepted": costCell(g.costPerAccepted, g.costPartial), time: timeText(g),
+    cost: costCell(g.costUsd, g.costPartial), billed: g.billedUsd ? usdText(g.billedUsd) : "-", "cost per accepted": costCell(g.costPerAccepted, g.costPartial), time: timeText(g),
   }));
-  const columns = ["group", "tasks", "attempts", "first accepted", "accepted", "integrated", "failed", "limit hits", "transient", "first elapsed", "review wait", "tokens in", "tokens out", "tokens in per accepted", "cost", "cost per accepted", "time"];
+  // Cost is an API-equivalent estimate for plan attempts; `billed` is the part that ran on API
+  // billing after Codex's plan allowance ran out, shown only when there is some (codex-billing.mjs).
+  const anyBilled = groups.byAgent.some((g) => g.billedUsd > 0);
+  const columns = ["group", "tasks", "attempts", "first accepted", "accepted", "integrated", "failed", "limit hits", "transient", "first elapsed", "review wait", "tokens in", "tokens out", "tokens in per accepted", "cost", ...(anyBilled ? ["billed"] : []), "cost per accepted", "time"];
   const scoreRows = (entries) => entries.map((g) => ({
     scores: g.scores,
     "derived tier": g.derivedTier,

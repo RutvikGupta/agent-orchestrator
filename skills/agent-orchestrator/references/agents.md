@@ -66,7 +66,36 @@ These are hard limits of the relays on this machine:
 | Credential file tools | Read, Edit and Write deny `CREDENTIAL_PATHS` (`scripts/lib/permissions.mjs`: SSH, cloud, git, CLI auth, and dashboard token files) plus configured Claude/Codex credential paths. An unsandboxed shell can still read these files | Unchanged | File tools cannot read or write the same `CREDENTIAL_PATHS` and configured credential paths as Claude. These rules do not restrict shell access |
 | `--sandbox` | Write-task file tools stay in the working directory. Shell sandbox: writes only in the working directory and tool caches; network to every host; GitHub over HTTPS | `workspace-write` sandbox with network access | Antigravity terminal sandbox on. Network off by default. Publishing denied |
 | Unavailable in the child | MCP servers other than the configured web server, skill invocation (it reads a skill's `SKILL.md` instead, as briefs ask for testing skills), slash commands, subagents | Unconfigured MCP servers and, with `--read-only`, shell networking | Not checked |
-| Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login` | `agy login --status` and `agy models` (for policy models; a model it does not list leaves out only the tiers and variants that run it, and `start` refuses it; discard output) / `agy login` or set ADC quota project (`gcloud auth application-default set-quota-project <project>`) |
+| Login | `claude auth status` / `claude auth login` | `codex login status` / `codex login`. Optional API-billing fallback for when a ChatGPT plan's allowance runs out: a second login in `~/.codex-api` (see below; `agents` shows it) | `agy login --status` and `agy models` (for policy models; a model it does not list leaves out only the tiers and variants that run it, and `start` refuses it; discard output) / `agy login` or set ADC quota project (`gcloud auth application-default set-quota-project <project>`) |
+
+## Codex API-billing fallback
+
+When Codex signs in with a ChatGPT plan, a task that the plan's usage limit stops can continue on
+API billing (`references/monitor.md`, "Codex: continue on API billing"). Set it up once, in your own
+terminal, with an API key:
+
+```sh
+mkdir -p ~/.codex-api && CODEX_HOME=~/.codex-api codex login --with-api-key
+```
+
+`codex login --with-api-key` reads the key from standard input: paste it, then press Ctrl-D. Codex
+saves it in `~/.codex-api/auth.json`; nothing else is needed. Set `AGENT_ORCH_CODEX_API_HOME` to use
+another folder, and `AGENT_ORCH_CODEX_API_FALLBACK=0` to turn the fallback off. `agents` shows
+`configured`, `absent` or `off`, never the key.
+
+How the key is used:
+
+- That folder only holds the key. Tasks keep running in your own Codex home, so a stopped session
+  resumes, and your config, hooks and MCP servers stay the same. A second Codex home cannot resume
+  a session from the first, which is why the key is not used by switching `CODEX_HOME`.
+- The codex-delegate relay reads the key and passes it to Codex as `CODEX_API_KEY` in its
+  environment only. It never goes into arguments, briefs, logs, events or state files. Codex keeps
+  it out of the shell commands it runs.
+- An `--untrusted` task never gets the key, so code from an untrusted repository cannot reach a
+  credential it would not otherwise have; its stop is handled as before. `--sandbox` and
+  `--scrub-env` tasks do get the fallback, because the key reaches only the Codex process, not
+  their shells.
+- The orchestrator never writes your `~/.codex` files.
 
 ## Practical notes
 

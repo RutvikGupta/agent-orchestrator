@@ -9,9 +9,10 @@
  * orchestrator-agnostic. Verified on Claude Code; other shell-capable agents
  * (OpenCode, Cursor, …) are designed-for but not yet verified.
  *
- * Trust posture: relay.mjs itself makes no network calls, reads or writes no
- * credentials, and sends no telemetry; it has no dependencies (Node built-ins
- * only). It shells out only to `codex` and `git`. The `codex` process it
+ * Trust posture: relay.mjs itself makes no network calls, writes no
+ * credentials, and sends no telemetry; it reads one only when --api-key-home
+ * names a Codex home to bill (see that option); it has no dependencies (Node
+ * built-ins only). It shells out only to `codex` and `git`. The `codex` process it
  * launches does authenticate — exactly as you do at the terminal. Read this
  * file before you run it.
  *
@@ -84,6 +85,14 @@
  *                           useful for isolated reviews that must not start ambient MCP servers.
  *   --keep-env <name>       Keep one additional variable under --clean-env (repeatable).
  *                           Required for environment-backed auth and other stripped variables.
+ *   --api-key-home <dir>    Bill this run to the API key saved in <dir>/auth.json, a second
+ *                           Codex home signed in once with
+ *                           `CODEX_HOME=<dir> codex login --with-api-key`. The relay gives the
+ *                           key to Codex as CODEX_API_KEY in its environment only (never argv,
+ *                           result.json or the logs), keeps it out of the shell commands Codex
+ *                           runs, and leaves CODEX_HOME alone, so sessions, config, hooks and
+ *                           MCP servers stay the same and a resume works. Refused with
+ *                           --untrusted.
  *   --skip-git-repo-check   Allow running outside a git repository (passed automatically
  *                           when --cd is not inside a git work tree).
  *   --timeout <dur>         Relay-side watchdog (default: off). Durations use h/m/s
@@ -222,6 +231,7 @@ function parseArgs(argv) {
     cleanEnv: false,
     ignoreUserConfig: false,
     keepEnv: [],
+    apiKeyHome: null,
     skipGitRepoCheck: false,
     timeout: null,
     outDir: null,
@@ -266,6 +276,10 @@ function parseArgs(argv) {
       case "--clean-env": opts.cleanEnv = true; break;
       case "--ignore-user-config": opts.ignoreUserConfig = true; break;
       case "--keep-env": opts.keepEnv.push(next()); break;
+      case "--api-key-home":
+        if (opts.apiKeyHome) fail("duplicate --api-key-home");
+        opts.apiKeyHome = resolve(next());
+        break;
       case "--skip-git-repo-check": opts.skipGitRepoCheck = true; break;
       case "--timeout": opts.timeout = next(); flagged.add("timeout"); break;
       case "--out-dir":
@@ -313,6 +327,10 @@ function parseArgs(argv) {
   }
   if (opts.untrusted && opts.keepEnv.length) {
     fail("--keep-env cannot be combined with --untrusted");
+  }
+  // An untrusted repository's run gets no credential it would not otherwise have.
+  if (opts.untrusted && opts.apiKeyHome) {
+    fail("--api-key-home cannot be combined with --untrusted");
   }
   // An unqualified resume runs under Codex's configured sandbox, which may be read-only
   // and drop the override without a word; require the sandbox named so the record holds.
@@ -438,7 +456,24 @@ function versionProbeTimeout(opts) {
 function codexEnv(opts) {
   const env = opts.cleanEnv ? cleanEnvironment(opts) : { ...process.env };
   if (process.platform === "win32" && opts.sandbox !== "danger-full-access") removeWindowsAppsFromPath(env);
+  // `codex exec` bills a run to CODEX_API_KEY ahead of the login in CODEX_HOME.
+  if (opts.apiKeyHome) env.CODEX_API_KEY = savedApiKey(opts.apiKeyHome);
   return env;
+}
+
+// The API key a Codex home's `codex login --with-api-key` saved. Nothing here prints the key or
+// the file's contents, parse errors included.
+function savedApiKey(home) {
+  let key = null;
+  try {
+    key = JSON.parse(readFileSync(join(home, "auth.json"), "utf8"))?.OPENAI_API_KEY;
+  } catch {
+    key = null;
+  }
+  if (typeof key !== "string" || !key.trim()) {
+    fail(`--api-key-home ${home} holds no API-key login; sign it in with: CODEX_HOME=${home} codex login --with-api-key`);
+  }
+  return key.trim();
 }
 
 function cleanEnvironment(opts) {
@@ -853,6 +888,9 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null, outsideGit = null,
     argv.push("-c", "shell_environment_policy.ignore_default_excludes=false");
     argv.push("-c", `shell_environment_policy.filters={ ${filterPairs} }`);
   }
+  // Codex passes its own environment to the shell commands it runs; keep the billing key out of
+  // them, so an `env` an agent runs never copies it into a log. After the table above, so it adds to it.
+  if (opts.apiKeyHome) argv.push("-c", 'shell_environment_policy.filters.CODEX_API_KEY="exclude"');
   if (opts.untrusted) {
     argv.push("-c", `projects.${JSON.stringify(safeRealpath(opts.cd))}.trust_level="untrusted"`);
   }
@@ -932,6 +970,7 @@ function makeResultWriter(opts, version, run, tripwire) {
       cleanEnv: opts.cleanEnv,
       ignoreUserConfig: opts.ignoreUserConfig,
       keepEnv: opts.keepEnv,
+      ...(opts.apiKeyHome ? { billing: "api", apiKeyHome: opts.apiKeyHome } : {}),
       codexVersion: version,
       startedAt: run.startedAt,
       finishedAt: new Date().toISOString(),
@@ -1228,6 +1267,7 @@ function printSummary(result, resultPath) {
   if (result.signal === "SIGTERM" && result.status === "failed") lines.push("hint: something outside the relay terminated codex (a supervisor, the session ending, or a manual kill) — when the relay itself does the killing it reports status \"timeout\" or \"aborted\" instead; inspect the working tree before re-dispatching.");
   if (result.resumeLast) lines.push("mode: resumed most recent session");
   if (result.session) lines.push(`mode: resumed session ${result.session}`);
+  if (result.billing === "api") lines.push(`billing: API key from ${result.apiKeyHome}`);
   if (result.threadId) lines.push(`thread id (resume with: --session ${result.threadId}): ${result.threadId}`);
   if (result.readOnlyViolation === true) {
     lines.push("warning: a git-visible change was detected during this --no-edit run; inspect the working tree immediately.");

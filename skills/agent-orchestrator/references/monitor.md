@@ -303,3 +303,30 @@ usage limit (`USAGE LIMIT` in `wait` or `result`), not on what `agents` shows ev
    DM through the `post-on-slack` skill where it is available, otherwise in your reply.
 2. Resume the work on another agent if it is ready (a fresh session, a full brief, and a `--why`
    naming the limit). If all are limited, say so in the ping, and retry once one works again.
+
+### Codex: continue on API billing
+
+Codex may sign in with a ChatGPT plan. When that plan's allowance runs out, a task can go on billed
+to an API key instead, with no ping and no question. This needs a second Codex login with an API key,
+set up once (`references/agents.md`, "Codex API-billing fallback"). `agents` shows whether it is
+configured. Claude and Gemini stops stay as above.
+
+- **When it continues.** A Codex task stops on a usage limit and the fallback login exists. The next
+  `wait` or `dispatch` poll, or reading the stop with `result`, starts the next attempt on API billing
+  at once. It resumes the same session when the task has one, otherwise a fresh attempt with the full
+  brief. `wait` prints `continued <task> on API billing: Codex's plan allowance ran out`. You need
+  not ask the user.
+- **How it shows.** `status`, `wait` and `result` show one line:
+  `Codex plan allowance ran out, continued on API billing (attempt N)`. The attempts list marks
+  those attempts `(API billing)`. `cost` and `stats` show the part of the dollars that was billed to
+  the API key; plan attempts stay API-equivalent estimates.
+- **What stays on API billing.** The task's later attempts, until Codex reports that the plan's
+  window resets, or for 30 minutes when it reports no reset time. A new Codex task in that time
+  also starts on API billing, so a fan-out does not hit the limit once per task. After that, new
+  tasks try the plan first. The latest limit is kept in `<state root>/codex-plan-limit.json`.
+- **When it does not continue.** With `AGENT_ORCH_CODEX_API_FALLBACK=0`, without the login, for an
+  `--untrusted` task, or when the task has already spent its tier's budget (`cost`). Then the stop is
+  handled as above. The budget also holds during the API attempt, as for any attempt.
+- **If API billing stops too.** An attempt on API billing that stops for the key's quota or billing
+  is a usage limit as well. `result` says `Codex stopped on API billing too`. Nothing continues it:
+  tell the user, and resume on another agent as above.

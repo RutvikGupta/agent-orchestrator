@@ -102,6 +102,8 @@ function finish(status = config.status || 'completed', signal = null) {
     ...(argv.includes('--auto') ? { auto: true, permissionMode: 'auto' } : config.permissionMode ? { permissionMode: config.permissionMode } : {}),
     ...(Array.isArray(config.permissionDenials) ? { permissionDenials: config.permissionDenials } : argv.includes('--auto') ? { permissionDenials: [] } : {}),
     ...(config.terminalReason ? { terminalReason: config.terminalReason } : {}),
+    // As the real codex-delegate relay records a run billed to the API key (--api-key-home).
+    ...(argv.includes('--api-key-home') ? { billing: 'api', apiKeyHome: value('--api-key-home') } : {}),
   };
   fs.writeFileSync(path.join(out, 'result.json.tmp'), JSON.stringify(result));
   fs.renameSync(path.join(out, 'result.json.tmp'), path.join(out, 'result.json'));

@@ -3,6 +3,7 @@
 
 import path from "node:path";
 import { refusalSummary } from "./claude.mjs";
+import { billingLine } from "./codex-billing.mjs";
 import { CLI_PATH } from "./config.mjs";
 import { compact, formatElapsed, shortText, table } from "./format.mjs";
 import { listNative, mainRow } from "./native.mjs";
@@ -117,7 +118,10 @@ export function statusText(run, tasks, notices = unseenNotices(run)) {
     ...nestedLines(run, names),
     ...whyLines(tasks),
     ...acceptedOverrideLines(tasks),
-    ...tasks.filter((t) => t.state !== "closed").map((t) => `  ${shownName(t)}: ${t.failureCount || 0} counted failures; attempts: ${(t.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${t.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`),
+    ...tasks.filter((t) => t.state !== "closed").flatMap((t) => [
+      `  ${shownName(t)}: ${t.failureCount || 0} counted failures; attempts: ${(t.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${t.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}${a.billing === "api" ? " (API billing)" : ""}`).join(", ") || "none"}`,
+      ...(billingLine(t) ? [`  ${shownName(t)}: ${billingLine(t)}`] : []),
+    ]),
     ...(changed.length ? ["changed by someone other than you, the owner:", ...changed.map((line) => `  ${line}`)] : []),
   ].join("\n");
 }
