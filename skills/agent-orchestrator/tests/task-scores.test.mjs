@@ -61,9 +61,9 @@ test('pick derives the tier from scores, notes disagreement with --tier, validat
   // Without scores: output is unchanged (no tier:/note: header, no --scope flags, no score fields in JSON).
   const plainHuman = (await f.command(['pick', '--type', 'implement', '--tier', 'strong'])).stdout;
   const plainJson = await f.json(['pick', '--type', 'implement', '--tier', 'strong']);
-  assert.ok(plainHuman.startsWith('pick: gemini strong '), plainHuman);
+  assert.ok(plainHuman.startsWith('pick: claude strong '), plainHuman);
   assert.doesNotMatch(plainHuman, /^tier:|^note:|--scope|scores \d\/\d\/\d/m);
-  assert.match(plainHuman, /^--why "gemini strong: its turn /m);
+  assert.match(plainHuman, /^--why "claude strong: its turn /m);
   assert.equal('scores' in plainJson, false);
   assert.equal('derivedTier' in plainJson, false);
   assert.equal('scoreFlags' in plainJson, false);
@@ -71,13 +71,13 @@ test('pick derives the tier from scores, notes disagreement with --tier, validat
   assert.match(missingTier.stderr, /--tier is required/);
 
   // Without --tier: derives tier for each branch, picks the same agent as `--tier <derived>`,
-  // prints tier + reason + ready-to-paste flags + scores in --why. Standard and strong rank Gemini
-  // first by the user's choice (policy.json tierFirst).
+  // prints tier + reason + ready-to-paste flags + scores in --why. Every tier ranks Claude first
+  // by the user's choice (2026-12-22, policy.json tierFirst).
   for (const [s, k, a, tier, agent] of [
-    ['1', '1', '1', 'light', 'codex'],
-    ['2', '1', '1', 'standard', 'gemini'],
-    ['2', '1', '2', 'strong', 'gemini'],
-    ['3', '1', '2', 'complex', 'codex'],
+    ['1', '1', '1', 'light', 'claude'],
+    ['2', '1', '1', 'standard', 'claude'],
+    ['2', '1', '2', 'strong', 'claude'],
+    ['3', '1', '2', 'complex', 'claude'],
     ['3', '1', '3', 'frontier', 'claude'],
   ]) {
     const baseline = await f.json(['pick', '--type', 'implement', '--tier', tier]);
@@ -102,9 +102,9 @@ test('pick derives the tier from scores, notes disagreement with --tier, validat
 
   // With --tier agreeing with derived tier: no disagreement note, scores still in --why and flags printed.
   const agrees = (await f.command(['pick', '--type', 'implement', '--tier', 'strong', '--scope', '2', '--knowledge', '1', '--ambiguity', '2'])).stdout;
-  assert.ok(agrees.startsWith('pick: gemini strong '), agrees);
+  assert.ok(agrees.startsWith('pick: claude strong '), agrees);
   assert.doesNotMatch(agrees, /^note:|^tier:/m);
-  assert.match(agrees, /^--scope 2 --knowledge 1 --ambiguity 2 --why "gemini strong: scores 2\/1\/2; /m);
+  assert.match(agrees, /^--scope 2 --knowledge 1 --ambiguity 2 --why "claude strong: scores 2\/1\/2; /m);
 
   // With --tier differing from derived tier: keeps given tier, prints one note line naming both (no refusal).
   const overrideOut = (await f.command(['pick', '--type', 'implement', '--tier', 'complex', '--scope', '2', '--knowledge', '1', '--ambiguity', '2'])).stdout;
@@ -112,12 +112,12 @@ test('pick derives the tier from scores, notes disagreement with --tier, validat
   assert.equal(overrideJson.tier, 'complex');
   assert.equal(overrideJson.derivedTier, 'strong');
   assert.equal(overrideJson.tierDisagrees, true);
-  assert.equal(overrideJson.agent, 'codex');
+  assert.equal(overrideJson.agent, 'claude');
   assert.ok(overrideJson.why.includes('scores 2/1/2'));
   const overrideLines = overrideOut.trim().split('\n');
   assert.match(overrideLines[0], /^note: --tier complex differs from score-derived tier strong \(scores 2\/1\/2: .+\)$/);
-  assert.match(overrideLines[1], /^pick: codex complex /);
-  assert.match(overrideLines.at(-1), /^--scope 2 --knowledge 1 --ambiguity 2 --why "codex complex: scores 2\/1\/2; /);
+  assert.match(overrideLines[1], /^pick: claude complex /);
+  assert.match(overrideLines.at(-1), /^--scope 2 --knowledge 1 --ambiguity 2 --why "claude complex: scores 2\/1\/2; /);
 
   // Validation errors: partial flags and out-of-range values exit 2.
   const partial = await f.command(['pick', '--type', 'implement', '--scope', '2'], { code: 2 });

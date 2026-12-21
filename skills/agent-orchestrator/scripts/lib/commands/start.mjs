@@ -416,7 +416,7 @@ function prepareStart(args, extra = {}) {
   // again at every new attempt.
   const prevTier = isCoordinator ? null : sameAgent ? prev.tier || (key === "claude" ? CLAUDE_DEFAULT_TIER : null) : null;
   const automatic = !isCoordinator && sameAgent && !args.tier && !args["no-escalate"]
-    ? escalationFor(prev, previousAttempts) : null;
+    ? escalationFor(prev, previousAttempts, { readiness: (agents) => agentReadiness(agents, { env: effectiveAgentEnv() }) }) : null;
   if (automatic?.refusal) refuse(automatic.refusal, 2);
   let escalation = automatic?.note || null;
   const tierArgs = automatic?.tier ? { ...args, tier: automatic.tier } : args;
@@ -913,13 +913,13 @@ function prepareStart(args, extra = {}) {
         AGENT_ORCH_INBOX_HOOK: path.join(SKILL_DIR, "scripts", "hooks", "orch-inbox.mjs"),
         ...(net.httpsGit ? gitHttpsEnv(process.env) : {}),
         ...(compact?.env || {}),
-        ...(isCoordinator && launchEffort ? { CLAUDE_CODE_EFFORT_LEVEL: launchEffort } : {}),
+        ...(key === "claude" && launchEffort ? { CLAUDE_CODE_EFFORT_LEVEL: launchEffort } : {}),
       };
       started = spawnRelay(run, id, relay, relayArgs, outDir, cd, relayEnv, {
         coordinator: isCoordinator,
         attempt,
         clearCeilings: isCoordinator || callerIsCoordinator,
-        clearEffortEnv: isCoordinator && !launchEffort,
+        clearEffortEnv: key === "claude" && !launchEffort,
         scrubAgent: scrubEnv ? key : null,
         allowMerge: effectiveAllowMerge,
         denyEnv: effectiveDenyEnv,

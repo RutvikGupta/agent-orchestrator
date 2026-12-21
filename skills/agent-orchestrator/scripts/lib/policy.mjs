@@ -315,10 +315,17 @@ export function loadPolicy() {
   catch (error) { die(error.message); }
 }
 
+// Strip a launch context-window suffix such as "[1m]" when comparing models against policy tiers,
+// ceilings, and prices; allowed launches keep the suffix.
+export const baseModelId = (model) => (typeof model === "string" ? model.replace(/\[[^\]]*\]$/, "") : model);
+
 // Replace a retired model id with its replacement from policy.json's `retired` map.
 export function resolveModel(model, policy = loadPolicy()) {
   if (typeof model !== "string" || !isObject(policy?.retired)) return model;
-  return Object.hasOwn(policy.retired, model) ? policy.retired[model] : model;
+  if (Object.hasOwn(policy.retired, model)) return policy.retired[model];
+  const suffixed = /^([^[\]]+)(\[[^\]]*\])$/.exec(model);
+  if (suffixed && Object.hasOwn(policy.retired, suffixed[1])) return `${policy.retired[suffixed[1]]}${suffixed[2]}`;
+  return model;
 }
 
 // Replace any retired model id in inherited ceiling or model environment variables.
@@ -387,7 +394,7 @@ export function tierModelLabel(tiers, name) {
   return shared && tier.effort ? `${tier.model} ${tier.effort}` : tier.model;
 }
 
-// "light = claude-haiku-5-5, standard = ...": an agent's tiers with their models, for messages.
+// "light = claude-sonnet-5-6, standard = ...": an agent's tiers with their models, for messages.
 const tierList = (tiers) => Object.entries(tiers).map(([t, v]) => `${t} = ${v.model}`).join(", ");
 // One line per tier on when to use it, with how that tier has done on this machine in the last 30
 // days (stats.mjs), for the error that asks for --tier. The numbers are read only when the error
@@ -614,15 +621,15 @@ export function lowerCeiling(...names) {
   return names.filter((name) => name !== undefined && name !== null).map((name) => ceilingFor(name)).sort((a, b) => a.rank - b.rank)[0]?.tier || null;
 }
 
-const effortLevels = ["minimal", "low", "medium", "high", "xhigh", "max"];
+export const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 export const lowerEffort = (wanted, cap) => {
   if (!cap) return wanted;
-  if (!effortLevels.includes(cap)) refuse(`unknown effort ceiling "${cap}"`);
+  if (!EFFORT_LEVELS.includes(cap)) refuse(`unknown effort ceiling "${cap}"`);
   if (!wanted) return cap;
   // A level this list does not know, such as one a newer CLI adds, cannot be shown to be at or
   // below the cap, so the cap replaces it.
-  if (!effortLevels.includes(wanted)) return cap;
-  return effortLevels.indexOf(wanted) > effortLevels.indexOf(cap) ? cap : wanted;
+  if (!EFFORT_LEVELS.includes(wanted)) return cap;
+  return EFFORT_LEVELS.indexOf(wanted) > EFFORT_LEVELS.indexOf(cap) ? cap : wanted;
 };
 
 export function boundedModel(key, name, env = process.env) {
@@ -640,13 +647,27 @@ export function boundedModel(key, name, env = process.env) {
 export function modelExceedsCeiling(agent, model, maxTier, policy = loadPolicy(), effort = null) {
   if (!maxTier || !model) return false;
   if (!policy[agent]) return false;
-  const resolved = resolveModel(model, policy);
+  const resolved = baseModelId(resolveModel(model, policy));
   const tiers = policy[agent].tiers || {};
-  // Each tier's own model, then its variants (which take the tier's rank).
-  const matching = Object.keys(tiers).flatMap((tier) => [tiers[tier], ...(Array.isArray(tiers[tier].variants) ? tiers[tier].variants : [])]
-    .filter((spec) => spec.model === resolved).map((spec) => ({ tier, effort: spec.effort })));
-  const name = ((effort && matching.find((m) => m.effort === effort)) || matching[0])?.tier || null;
-  return Boolean(name && rankOf(policy, agent, name) > (typeof maxTier === "object" ? maxTier : ceilingFor(maxTier, policy)).rank);
+  // Each tier's own model, then its variants (which take the tier's rank), lightest rank first.
+  const matching = Object.keys(tiers)
+    .flatMap((tier) => [tiers[tier], ...(Array.isArray(tiers[tier].variants) ? tiers[tier].variants : [])]
+      .filter((spec) => spec.model === resolved)
+      .map((spec) => ({ tier, rank: rankOf(policy, agent, tier), effort: spec.effort || null, persistent: Boolean(spec.persistent) })))
+    .sort((a, b) => a.rank - b.rank);
+  if (!matching.length) return false;
+  let chosen = matching[0];
+  if (effort) {
+    const exact = matching.find((m) => m.effort === effort || (effort === "persistent" && m.persistent));
+    if (exact) chosen = exact;
+    else if (matching.length > 1) {
+      const idx = EFFORT_LEVELS.indexOf(effort);
+      chosen = idx < 0
+        ? matching.at(-1)
+        : matching.find((m) => m.effort && EFFORT_LEVELS.indexOf(m.effort) >= idx) || matching.at(-1);
+    }
+  }
+  return chosen.rank > (typeof maxTier === "object" ? maxTier : ceilingFor(maxTier, policy)).rank;
 }
 
 export function ceilingEnv(name, env = process.env) {
@@ -655,8 +676,11 @@ export function ceilingEnv(name, env = process.env) {
   const cap = ceilingFor(name, policy);
   const effort = lowerEffort(cap.effort, env.AGENT_ORCH_MAX_EFFORT);
   const rankOfModel = (model) => {
-    const resolved = resolveModel(model, policy);
-    const tier = Object.keys(policy.claude.tiers).find((tier) => policy.claude.tiers[tier].model === resolved);
+    const resolved = baseModelId(resolveModel(model, policy));
+    const tier = Object.keys(policy.claude.tiers).find((t) => {
+      const spec = policy.claude.tiers[t];
+      return spec.model === resolved || (Array.isArray(spec.variants) && spec.variants.some((v) => v.model === resolved));
+    });
     return tier ? rankOf(policy, "claude", tier) : null;
   };
   const aliases = Object.fromEntries(Object.entries({ HAIKU: "light", SONNET: "standard", OPUS: "complex", FABLE: "frontier" })
@@ -673,7 +697,8 @@ export function ceilingEnv(name, env = process.env) {
   // leaving effort unset lets a script's --effort and cheaper model defaults keep working.
   for (const key of ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]) {
     const resolved = resolveModel(env[key], policy);
-    if (rankOfModel(resolved) > cap.rank) lowered[key] = cap.claude.model;
+    const rank = rankOfModel(resolved);
+    if (rank !== null && rank > cap.rank) lowered[key] = cap.claude.model;
     else if (env[key] && resolved !== env[key]) lowered[key] = resolved;
   }
   for (const key of ["CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_EFFORT"]) {

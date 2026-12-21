@@ -142,9 +142,9 @@ Usage: node orch.mjs <command> [args] [--json]
                                   agent and tier, or start escalates it automatically.
                                   --tier picks the model from policy.json and is
                                   required for a new task: Claude light|standard|strong|complex|frontier, Codex
-                                  light|standard|strong|complex, Gemini light|standard|strong|complex
+                                  light|standard|strong|complex|frontier, Gemini light|standard|strong|complex
                                   (Gemini Helium and Gemini 4 Neon, run through Antigravity's agy CLI).
-                                  Only frontier takes --effort (medium or high).
+                                  Only frontier takes --effort (Claude: xhigh or max; Codex: xhigh only).
                                   --variant ID runs one of the tier's variants (a second model
                                   policy.json lists under the tier, which pick prints) at its own
                                   model and effort, with the tier's rank and budget. Later attempts

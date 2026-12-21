@@ -70,7 +70,7 @@ test('a task brief carries its model, price and budget, and `cost` reports its s
   const task = await f.start(run, 'lead', { flags: ['--read-only'] });
   const brief = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
   const section = brief.slice(brief.indexOf('## Cost'));
-  assert.match(section, /^## Cost\n\nYou run `claude-opus-5-5` \(claude complex\) at \$4 input and \$20 output per million tokens\. Your budget is the complex tier's cost per accepted task on this machine, or \$50 \(its default\) until the tier has 5 finished tasks\./);
+  assert.match(section, /^## Cost\n\nYou run `claude-opus-5-6` \(claude complex\) at \$4 input and \$20 output per million tokens\. Your budget is the complex tier's cost per accepted task on this machine, or \$50 \(its default\) until the tier has 5 finished tasks\./);
   assert.doesNotMatch(section, /orch\.mjs cost|agents you started|Start an agent/);
   assert.match(brief, /## Messages[\s\S]*$/, 'the inbox note stays last');
   assert.ok(brief.indexOf('## Cost') < brief.lastIndexOf('---'));
@@ -93,7 +93,14 @@ test('a task brief carries its model, price and budget, and `cost` reports its s
   // Outside any task, the tier table.
   const tiers = await f.command(['cost']);
   assert.match(tiers.stdout, /^What each tier costs here/);
-  assert.match(tiers.stdout, /^claude complex\s+claude-opus-5-5 xhigh\s+\$4\/\$20/m);
+  assert.match(tiers.stdout, /^claude complex\s+claude-opus-5-6 xhigh\s+\$4\/\$20.*-\s*$/m);
+  // Claude 5.6 tiers omit timePerTask: cost, stats and pick render "-" cleanly with no null/NaN.
+  const tiersJson = await f.json(['cost']);
+  for (const tName of ['light', 'standard', 'strong', 'complex', 'frontier']) {
+    const r = tiersJson.tiers.find((x) => x.agent === 'claude' && x.tier === tName);
+    assert.equal(r.publicTimePerTaskMinutes, null, `claude ${tName} has no published timePerTask`);
+  }
+  assert.doesNotMatch(tiers.stdout, /\b(?:null|NaN|undefined)\b/);
 });
 
 test('cost, stats and pick switch from index time to measured time at five finished tasks', async (t) => {
@@ -117,13 +124,31 @@ test('cost, stats and pick switch from index time to measured time at five finis
       const row = (data.tiers ?? data.byAgentTierType ?? data.candidates).find((r) => r.agent === 'codex' && r.tier === 'complex');
       const text = (await f.command(args)).stdout;
       if (i === 4) {
-        assert.equal(row.publicTimePerTaskMinutes, 4.2);
-        assert.match(text, /codex complex.*4\.2 min per index task \(public\)/);
+        assert.equal(row.publicTimePerTaskMinutes, 5);
+        assert.match(text, /codex complex.*5 min per index task \(public\)/);
       } else {
         assert.equal(row.timePerAcceptedMs, 300000);
         assert.equal(row.publicTimePerTaskMinutes, undefined);
         assert.match(text, /codex complex.*5m00s per accepted/);
       }
     }
+  }
+});
+
+test('rerouted Claude models (Opus 5, Opus 4.8, Sonnet 5, Fable 5.1) price at their own rates regardless of launching model', () => {
+  const table = prices();
+  assert.deepEqual(priceOf('claude-opus-5', table), { input: 5, cacheWrite: 10, cacheRead: 0.5, output: 25 });
+  assert.deepEqual(priceOf('claude-opus-4-8', table), { input: 5, cacheWrite: 10, cacheRead: 0.5, output: 25 });
+  assert.deepEqual(priceOf('claude-sonnet-5', table), { input: 2, cacheWrite: 4, cacheRead: 0.2, output: 10 });
+  assert.deepEqual(priceOf('claude-fable-5-1', table), { input: 10, cacheWrite: 20, cacheRead: 0.25, output: 50 });
+
+  // An identical claude-opus-5 call (1M input + 100k output = $7.50) must cost $7.50 regardless of launching model.
+  const summary = {
+    model: 'claude-opus-5',
+    messages: new Map([['m1', { model: 'claude-opus-5', input_tokens: 1_000_000, output_tokens: 100_000 }]]),
+  };
+  for (const launcher of ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2']) {
+    const res = attemptCost('claude', summary, launcher, table);
+    close(res.usd, 7.5, `claude-opus-5 under ${launcher} must price at $7.50`);
   }
 });

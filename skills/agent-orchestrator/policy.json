@@ -4,76 +4,79 @@
     "tools": ["firecrawl_search", "firecrawl_scrape"]
   },
   "claude": {
-    "note": "Tiers are listed lightest first. Every new task names its tier with --tier: start with the lightest one that does the task well, and move up after a failure. Work that only waits, or waits and then runs fixed commands, needs no model: a command task, never an agent of any tier (an agent that must judge after a wait parks with park-until). light, standard and complex run at xhigh effort; strong runs Opus at high effort, beside Codex strong and Gemini strong. frontier runs Claude Fable 5.2, the strongest model, at high effort by default; --effort medium is its only other choice, and it never runs above high.",
+    "note": "Tiers are listed lightest first. Every new task names its tier with --tier: start with the lightest one that does the task well, and move up after a failure. Work that only waits, or waits and then runs fixed commands, needs no model: a command task, never an agent of any tier (an agent that must judge after a wait parks with park-until). light runs Sonnet 5.6 at low effort, standard runs Sonnet 5.6 at xhigh, strong runs Opus 5.6 at high, and complex runs Opus 5.6 at xhigh. frontier runs Opus 5.6 at max effort by default (--effort xhigh is its other choice) and also offers Claude Fable 5.2 at high effort as a tier variant (start --variant fable-high) for a second strong model, with frontier's rank and budget.",
     "tiers": {
       "light": {
-        "model": "claude-haiku-5-5",
+        "model": "claude-sonnet-5-6",
         "rank": 1,
-        "effort": "xhigh",
-        "use": "mechanical steps with nothing to judge: fetching CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merging or enqueueing; inventories, summaries, mechanical edits",
-        "budget": 1,
-        "timePerTask": 9.8,
+        "effort": "low",
+        "use": "mechanical steps with nothing to judge: fetching CI results or logs, spot-checks, review requests, Slack posts, routine reviewer replies, merging or enqueueing; inventories, summaries, mechanical edits. Sonnet 5.6 at low effort",
+        "budget": 3,
         "capability": {
-          "general": 35,
-          "coding": 29.6
+          "general": 46
         }
       },
       "standard": {
-        "model": "claude-sonnet-5-5",
+        "model": "claude-sonnet-5-6",
         "rank": 2,
         "effort": "xhigh",
-        "use": "small changes with clear done criteria and follow-on fixes; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; a first review of a small diff; status reports",
+        "use": "small changes with clear done criteria and follow-on fixes; fact-gathering investigations and triage; drafting queries, permission requests and plans for a known area; a first review of a small diff; status reports. Sonnet 5.6 at xhigh effort",
         "budget": 10,
-        "timePerTask": 14.6,
         "capability": {
-          "general": 50,
-          "coding": 56.3
+          "general": 57
         }
       },
       "strong": {
-        "model": "claude-opus-5-5",
+        "model": "claude-opus-5-6",
         "rank": 3,
         "effort": "high",
-        "use": "bounded work that needs more judgment than standard: research, debugging in a known area, reviews of medium diffs, a change across a few modules from a clear design, a failed standard attempt. Opus at high effort; complex runs it at xhigh",
+        "use": "bounded work that needs more judgment than standard: research, debugging in a known area, reviews of medium diffs, a change across a few modules from a clear design, a failed standard attempt. Opus 5.6 at high effort; complex runs it at xhigh",
         "budget": 25,
-        "timePerTask": 9.2,
         "capability": {
-          "general": 52,
-          "coding": 58.2
+          "general": 61
         }
       },
       "complex": {
-        "model": "claude-opus-5-5",
+        "model": "claude-opus-5-6",
         "rank": 4,
         "effort": "xhigh",
-        "use": "implementation across modules or with costly mistakes; independent reviews of large or risky diffs; a failed standard attempt",
+        "use": "implementation across modules or with costly mistakes; independent reviews of large or risky diffs; a failed strong or standard attempt. Opus 5.6 at xhigh effort",
         "budget": 50,
-        "timePerTask": 15.5,
         "capability": {
-          "general": 58,
-          "coding": 58.2
+          "general": 62
         }
       },
       "frontier": {
-        "model": "claude-fable-5-2",
+        "model": "claude-opus-5-6",
         "rank": 5,
-        "effort": "high",
+        "effort": "max",
         "efforts": [
-          "medium",
-          "high"
+          "xhigh",
+          "max"
         ],
-        "use": "design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed complex attempt. Not for routine or mechanical work, small reviews or waiting. --effort high (default) or medium, never above",
+        "use": "design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed complex attempt. Not for routine or mechanical work, small reviews or waiting. Opus 5.6 at --effort max (default) or xhigh",
         "budget": 100,
-        "timePerTask": 15.4,
         "capability": {
-          "general": 62,
-          "coding": 58.2
-        }
+          "general": 65
+        },
+        "variants": [
+          {
+            "id": "fable-high",
+            "model": "claude-fable-5-2",
+            "effort": "high",
+            "use": "the same work as Claude frontier, on a second strong model: Claude Fable 5.2 at high effort, with frontier's rank and budget",
+            "timePerTask": 18.4,
+            "capability": {
+              "general": 58,
+              "coding": 58.2
+            }
+          }
+        ]
       }
     }
   },
   "codex": {
-    "note": "Tiers are listed lightest first; start with the lightest one that does the task well. Every tier runs gpt-6.3-astra: light and standard at low effort (different rank, budget and use), strong at medium, complex at high. Design and the hardest work go to Claude frontier.",
+    "note": "Tiers are listed lightest first; start with the lightest one that does the task well. Every tier runs gpt-6.3-astra: light and standard at low effort (different rank, budget and use), strong at medium, complex at high (with opt-in Persistent mode), and frontier at xhigh (never max).",
     "tiers": {
       "light": {
         "model": "gpt-6.3-astra",
@@ -81,9 +84,9 @@
         "effort": "low",
         "use": "work with nothing to judge: lookups, inventories and summaries, reproducing a bug from given steps, mechanical edits. astra at low effort",
         "budget": 1,
-        "timePerTask": 0.9,
+        "timePerTask": 1.2,
         "capability": {
-          "general": 43,
+          "general": 39,
           "coding": 34
         }
       },
@@ -93,9 +96,9 @@
         "effort": "low",
         "use": "well-specified, bounded coding: small changes with clear done criteria, tests for existing behavior, lint or type fixes, reviews of small diffs. astra at low effort",
         "budget": 2,
-        "timePerTask": 0.9,
+        "timePerTask": 1.2,
         "capability": {
-          "general": 43,
+          "general": 39,
           "coding": 34
         }
       },
@@ -105,9 +108,9 @@
         "effort": "medium",
         "use": "bounded work that needs more judgment: research, reviews of medium diffs, debugging in a known area, a standard attempt that failed. astra at medium effort",
         "budget": 5,
-        "timePerTask": 2.3,
+        "timePerTask": 2.9,
         "capability": {
-          "general": 57,
+          "general": 54,
           "coding": 50
         }
       },
@@ -120,16 +123,30 @@
         },
         "use": "hard or high-risk implementation: several modules, costly or subtle mistakes, a large unfamiliar subsystem, a large or risky review, a failed strong attempt",
         "budget": 15,
-        "timePerTask": 4.2,
+        "timePerTask": 5.0,
         "capability": {
-          "general": 61,
+          "general": 58,
           "coding": 54
+        }
+      },
+      "frontier": {
+        "model": "gpt-6.3-astra",
+        "rank": 5,
+        "effort": "xhigh",
+        "efforts": [
+          "xhigh"
+        ],
+        "use": "design and difficult work: complicated or long development, an unsettled design across modules, hard investigation or root-cause analysis, verification of complicated work, a failed complex attempt. Not for routine or mechanical work, small reviews or waiting. astra at xhigh effort (never max)",
+        "budget": 50,
+        "timePerTask": 7.4,
+        "capability": {
+          "general": 59
         }
       }
     }
   },
   "gemini": {
-    "note": "Through Antigravity's agy CLI (the antigravity-delegate relay). Tiers are listed lightest first. Gemini 4 Neon remains the main Gemini model (strong at medium, complex at xhigh), first on public agentic-coding indexes; Gemini Helium replaces Hydrogen as the fast, cheap model (light at low, standard at high). Antigravity puts the effort in the model id (gemini-helium-high, gemini-4-neon-xhigh). xhigh is used at complex only, where costly or subtle mistakes make two index points (62 vs 60) outweigh the extra time (20.8 vs 11.6 min per index task) and higher token spend ($6.44 vs $3.74; verbose output, ~56s first token vs ~25s); strong stays at Neon medium. strong also offers Gemini Helium at xhigh as its own candidate (variants: start --variant helium-xhigh), with strong's rank and budget.",
+    "note": "Through Antigravity's agy CLI (the antigravity-delegate relay). Tiers are listed lightest first. Gemini 4 Neon remains the main Gemini model (strong at medium, complex at xhigh); Gemini Helium is the fast, cheap model (light at low, standard at high, and strong's helium-xhigh variant via start --variant helium-xhigh, with strong's rank and budget). Antigravity puts the effort in the model id (gemini-helium-high, gemini-4-neon-xhigh). Gemini has no frontier tier; failed Gemini complex tasks escalate to Claude frontier first, then Codex frontier.",
     "tiers": {
       "light": {
         "model": "gemini-helium",
@@ -148,7 +165,7 @@
         "effort": "high",
         "use": "well-specified, bounded coding: small changes with clear done criteria in 1 to 5 files, tests for existing behavior, lint or type fixes, follow-on fixes",
         "budget": 3,
-        "timePerTask": 6.4,
+        "timePerTask": 6.5,
         "capability": {
           "general": 50
         }
@@ -159,9 +176,9 @@
         "effort": "medium",
         "use": "bounded work that needs more judgment: research, coding across a few modules from a clear design, debugging in a known area, reviews of medium diffs, a standard attempt that failed",
         "budget": 6,
-        "timePerTask": 7.3,
+        "timePerTask": 7.4,
         "capability": {
-          "general": 55,
+          "general": 51,
           "coding": 58.6
         },
         "variants": [
@@ -170,7 +187,7 @@
             "model": "gemini-helium",
             "effort": "xhigh",
             "use": "the same work as Gemini strong, on a second model: Gemini Helium at xhigh effort, with strong's rank and budget",
-            "timePerTask": 11.0,
+            "timePerTask": 11.4,
             "capability": {
               "general": 55
             }
@@ -183,39 +200,42 @@
         "effort": "xhigh",
         "use": "hard or high-risk implementation: several modules, an interface other code depends on, a large unfamiliar subsystem, a large or risky review, a failed strong attempt",
         "budget": 20,
-        "timePerTask": 20.8,
+        "timePerTask": 20.0,
         "capability": {
-          "general": 62,
+          "general": 59,
           "coding": 59
         }
       }
     }
   },
   "retired": {
+    "claude-opus-5-5": "claude-opus-5-6",
+    "claude-sonnet-5-5": "claude-sonnet-5-6",
     "gpt-6.2-astra": "gpt-6.3-astra",
     "gpt-6.2-sol": "gpt-6.3-astra",
     "gpt-6.1-terra": "gpt-6.3-astra",
     "gpt-6-luna": "gpt-6.3-astra",
     "gemini-4-hydrogen": "gemini-helium"
   },
-  "retiredNote": "retired maps retired model ids to their replacement: no tier may name a retired model, and any resume, rework, retry, park wake, interrupt or inherited ceiling replaces a retired id with its tier's current model and effort (or the mapped replacement when no tier applies). Finished tasks keep their recorded model for history and pricing.",
+  "retiredNote": "retired maps retired model ids to their replacement: no tier may name a retired model, and any resume, rework, retry, park wake, interrupt or inherited ceiling replaces a retired id with its tier's current model and effort (or the mapped replacement when no tier applies). Finished tasks keep their recorded model for history and pricing, and Claude tasks whose events name an older rerouted model still finish and price normally.",
   "prefer": "capability",
   "tierFirst": [
-    { "agent": "gemini", "share": 50, "tiers": ["standard"] },
-    { "agent": "gemini", "share": 40, "tiers": ["strong"] },
-    { "agent": "gemini", "variant": "helium-xhigh", "share": 25, "tiers": ["strong"] },
-    { "agent": "claude", "share": 20, "tiers": ["strong"] }
+    { "agent": "claude", "share": 45, "tiers": ["light"] },
+    { "agent": "claude", "share": 45, "tiers": ["standard"] },
+    { "agent": "gemini", "share": 35, "tiers": ["standard"] },
+    { "agent": "claude", "share": 45, "tiers": ["strong"] },
+    { "agent": "gemini", "share": 30, "tiers": ["strong"] },
+    { "agent": "gemini", "variant": "helium-xhigh", "share": 10, "tiers": ["strong"] },
+    { "agent": "claude", "share": 45, "tiers": ["complex"] },
+    { "agent": "gemini", "share": 35, "tiers": ["complex"] },
+    { "agent": "claude", "share": 65, "tiers": ["frontier"] },
+    { "agent": "codex", "share": 25, "tiers": ["frontier"] }
   ],
-  "tierFirstNote": "The user's choice (2026-12-18): for every task type where Gemini is a candidate, pick ranks Gemini first at standard (Helium high, 50%; Claude Sonnet and Codex astra split the remaining 50% by score) and at strong (2026-12-18): Neon medium 40%, Gemini Helium at xhigh (the helium-xhigh variant) 25%, Claude Opus high 20%, and Codex astra the remaining 15%, in that order. Helium xhigh scores 55 on the Intelligence Index v5.1 (read 2026-12-18) against 51 for Neon medium, 48 for Opus high and 54 for Opus xhigh, and costs $3.80 per index task against $4.17 for Opus high. Pinned shares hold when a pinned candidate is missing; the others scale to 100%. Remove tierFirst to rank by score alone.",
-  "codingFirst": [
-    { "agent": "codex", "share": 45, "tiers": ["complex"] },
-    { "agent": "gemini", "share": 40, "tiers": ["complex"] }
-  ],
-  "codingFirstNote": "The user's choice (2026-12-11): for coding work (implement, debug, review) at complex, pick ranks Codex astra (high) first with 45% of the tasks, Gemini Neon second with 40%, and Claude Opus takes the remaining 15%. Remove codingFirst to rank by score alone.",
+  "tierFirstNote": "The user's choice (2026-12-22): rank Claude (Opus 5.6 and Sonnet 5.6) first at every tier for every task type, replacing the 2026-12-18 Gemini-first pins and 2026-12-11 Codex-first complex coding pins while keeping Neon ahead of Helium at strong. Shares: light Claude 45% (Codex and Gemini split the remaining 55% by score); standard Claude 45%, Gemini 35%, Codex 20%; strong Claude 45%, Gemini Neon 30%, Gemini Helium xhigh (helium-xhigh) 10%, Codex 15%; complex Claude 45%, Gemini 35%, Codex 20%; frontier Claude Opus 5.6 (max) 65%, Codex Astra (xhigh) 25%, Claude Fable 5.2 (fable-high) 10%, in that order. Anthropic's launch table (best effort unless noted) places Opus 5.6 and Sonnet 5.6 ahead on Index v5.1 (Opus 5.6 65, Fable 5.2 62, Astra 61, Sonnet 5.6 59, Neon 59, Helium 55), FrontierCode 2.0 (Opus 5.6 57.6 xhigh, Sonnet 5.6 52.1 xhigh, Fable 50.2 xhigh, Neon 46.2 high, Astra 44.1, Helium 37.0) and Terminal-Bench 4.1 (73.0, 67.9, Fable 68.0, Neon 65.2, Astra 67.3), though Opus 5.6 does not lead everywhere (Neon leads AutomationBench 71 to 63). Pinned shares hold when a pinned candidate is missing; the others scale to 100%. Remove tierFirst to rank by score alone.",
   "rotationWindow": 20,
   "rotationWindowNote": "rotationWindow: number of most recent tasks of a tier and task type (across the candidate agents) counted when deciding whose turn it is to hold the shares going forward (default 20).",
-  "capabilityNote": "General scores are the Artificial Analysis Intelligence Index v5.0.2 at each tier's effort, read 2026-12-11 (2026-12-14 for Gemini complex), except the Gemini Helium rows (light, standard and the strong helium-xhigh variant), which are Intelligence Index v5.1, read 2026-12-18. Coding scores are the Coding Agent Index v2.1, read 2026-11-26 at max or xhigh with each vendor's harness (none published yet for Gemini Helium, so a strong pick uses general scores while the helium-xhigh variant is a candidate; Neon xhigh read 2026-12-14 with the Antigravity CLI). Astra's coding scores come from the Models table on Artificial Analysis's Codex vs. Claude Code page, read 2026-12-11 at each tier's effort. For implement, debug and review, pick uses coding when every candidate has it. Otherwise it uses general. With prefer set to capability, pick blends that score with first-try acceptance on this machine (over the full record window) and shares work by rank (50%, 30%, 20%) subject to tierFirst and codingFirst, deciding whose turn it is over only the last rotationWindow tasks of that tier and type so shares hold going forward. With cost, pick minimizes dollars per accepted task times minutes per accepted task. The same product breaks capability ties.",
-  "timeNote": "timePerTask is Artificial Analysis's estimated weighted-average minutes per Intelligence Index task, read 2026-12-11 (2026-12-14 for Gemini complex, 2026-12-18 for Gemini Helium, including the strong helium-xhigh variant). Each benchmark's answer and reasoning tokens per task are divided by API output speed and weighted as in the index. This is an estimate, not a timed run. An index task is different from one of our tasks. Astra has no published time at max or persistent effort.",
+  "capabilityNote": "Every general score is on Artificial Analysis Intelligence Index v5.1 at that tier's effort, read 2026-12-21/2026-12-22 (Opus 5.6 max 65, xhigh 62, high 61; Sonnet 5.6 xhigh 57, low 46; Fable 5.2 high 58 vs 62 at max; Astra xhigh 59 [58.9 exact], high 58, medium 54, low 39; Neon xhigh 59, medium 51; Helium xhigh 55, high 50, low 25). Coding scores are the Coding Agent Index v2.1 (none published for Opus 5.6, Sonnet 5.6, Gemini Helium, or Astra xhigh; Anthropic's launch benchmarks are documented in tierFirstNote and references/tiers.md and are not stored as coding). For implement, debug and review, pick uses coding when every candidate has it; because every tier includes a candidate without a published Coding Agent Index score, pick currently compares general scores on one v5.1 scale across all tiers. With prefer set to capability, pick blends that score with first-try acceptance on this machine (over the full record window) and shares work by rank (50%, 30%, 20%) subject to tierFirst and codingFirst, deciding whose turn it is over only the last rotationWindow tasks of that tier and type so shares hold going forward. With cost, pick minimizes dollars per accepted task times minutes per accepted task. The same product breaks capability ties.",
+  "timeNote": "timePerTask is Artificial Analysis's estimated weighted-average minutes per Intelligence Index v5.1 task, read 2026-12-21 for Codex Astra (low 1.2, medium 2.9, high 5.0, xhigh 7.4), Claude Fable 5.2 high (18.4), and Gemini (Helium low 1.1, high 6.5, xhigh 11.4; Neon medium 7.4, xhigh 20.0). Each benchmark's answer and reasoning tokens per task are divided by API output speed and weighted as in the index. This is an estimate, not a timed run; an index task is different from one of our tasks. Opus 5.6 and Sonnet 5.6 have no published timePerTask yet (omitted), and Astra has none at persistent effort.",
   "rankNote": "rank is how strong a tier's model is, on one scale for every agent. A delegated task may start tasks at its own rank or lower, never higher (start refuses it).",
   "budgetNote": "budget: a tier's default cost budget per task in US dollars, used until the tier has 5 finished tasks on this machine; after that the budget is the tier's measured cost per accepted task (orch.mjs cost)."
 }

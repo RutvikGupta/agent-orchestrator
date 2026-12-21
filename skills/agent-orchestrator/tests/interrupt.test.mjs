@@ -287,7 +287,7 @@ test('an interrupt is refused for a parked task: its park watcher delivers messa
 test('a resume keeps every relay option of the attempt it replaces: permission rules and effort too', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
-  const first = JSON.parse((await f.command(['start', run.id, 'keeper', '--agent', 'claude', '--tier', 'frontier', '--effort', 'medium', '--why', 'Exercises the CLI with a local fake relay',
+  const first = JSON.parse((await f.command(['start', run.id, 'keeper', '--agent', 'claude', '--tier', 'frontier', '--effort', 'xhigh', '--why', 'Exercises the CLI with a local fake relay',
     '--brief', f.brief('keeper', { hold: true }), '--json', '--', '--deny', 'Bash(curl *)', '--max-turns', '40'])).stdout);
   await f.ready(first);
   const sent = await f.json(['send', run.id, 'keeper', 'Carry on.', '--steer'], { env: HOLD });
@@ -297,9 +297,9 @@ test('a resume keeps every relay option of the attempt it replaces: permission r
   const argvOf = (n) => readJson(path.join(attemptDir(run, 'keeper', n), 'invocation.json')).argv.map((word) => word.replace(`attempt-${n}`, 'attempt-N'));
   assert.deepEqual(argvOf(2), [...argvOf(1), '--session', 'fixture-claude']);
   assert.ok(argvOf(2).includes('Bash(curl *)'));
-  assert.deepEqual(argvOf(2).slice(argvOf(2).indexOf('--effort'), argvOf(2).indexOf('--effort') + 2), ['--effort', 'medium']);
+  assert.deepEqual(argvOf(2).slice(argvOf(2).indexOf('--effort'), argvOf(2).indexOf('--effort') + 2), ['--effort', 'xhigh']);
   const record = readJson(f.taskFile(run, 'keeper'));
-  assert.deepEqual([record.tier, record.effort, record.model], ['frontier', 'medium', first.model]);
+  assert.deepEqual([record.tier, record.effort, record.model], ['frontier', 'xhigh', first.model]);
   f.release({ outDir: attemptDir(run, 'keeper', 2) });
   await f.finished(run, 'keeper');
 });

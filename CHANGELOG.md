@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Moved Claude to Opus 5.6 and Sonnet 5.6 across all tiers, added a Codex `frontier` tier (`gpt-6.3-astra` at `xhigh`, never `max`), and ranked Claude first at every tier by user choice (2026-12-22):
+  - Claude tiers: `light` (`claude-sonnet-5-6` `low`, budget $3), `standard` (`claude-sonnet-5-6` `xhigh`, $10), `strong` (`claude-opus-5-6` `high`, $25), `complex` (`claude-opus-5-6` `xhigh`, $50), `frontier` (`claude-opus-5-6` `max`, `efforts: ["xhigh", "max"]`, $100) with Fable 5.2 (`high`) kept as the `fable-high` tier variant.
+  - Codex `frontier`: `gpt-6.3-astra` at `xhigh` (`efforts: ["xhigh"]`, budget $50, persistent mode remains on `complex` only). Gemini keeps four tiers (no `frontier`); failed Gemini `complex` tasks escalate to Claude `frontier` first, then Codex `frontier`.
+  - Pinned `tierFirst` shares for every task type (removing `codingFirst` from `policy.json`): `light` Claude 45% (rest by score), `standard` 45/35/20, `strong` Claude 45% / Neon 30% / `helium-xhigh` 10% / Codex 15%, `complex` 45/35/20, `frontier` Claude Opus 5.6 65% / Codex Astra 25% / `fable-high` 10%.
+  - Refreshed every tier's `general` score and `timePerTask` onto Artificial Analysis Intelligence Index v5.1 (omitting `timePerTask` and `coding` for 5.6 where none are published), added `claude-opus-5-6` and `claude-sonnet-5-6` to `prices.json`, mapped `claude-opus-5-5` and `claude-sonnet-5-5` in `retired` (keeping 5.5 prices for historical tasks and mid-session Claude reroutes), and updated `ceilingEnv`, `modelExceedsCeiling`, and `foldCommandAgents` for tier variants and shared model ids.
+
+
 - Added Claude's API-billing fallback (sharing `scripts/lib/api-billing.mjs` with Codex). While
   Claude is signed in on API billing (`claude auth status`), nothing changes and `agents` reports
   `not needed: Claude is on API billing`. Once Claude signs in with a `claude.ai` plan and a

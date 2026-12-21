@@ -1,6 +1,6 @@
 # Tiers: cost and evidence
 
-Read this before you choose Claude `frontier`, and when cost, the models, a tier's measured results or
+Read this before you choose `frontier`, and when cost, the models, a tier's measured results or
 the choice between the agents bear on a decision. How to choose a tier is in `SKILL.md`, "Choose the agent and model"; `../policy.json`
 holds each tier's model, effort and one-line use.
 
@@ -28,7 +28,7 @@ in a plan entry). Pass all three flags or none; scores stay optional everywhere.
 Without `--tier`, `pick` derives the tier, prints why the scores gave it, and prints the
 ready-to-paste score flags beside `--why` (which includes `scores s/k/a`). With `--tier`, `pick`
 keeps the given tier and prints a note when it differs from the derived tier (no refusal). Existing
-tier rules stay in force: only Claude has `frontier` in `policy.json`, delegated tasks cannot start
+tier rules stay in force: Claude and Codex have `frontier` in `policy.json` (Gemini has none), delegated tasks cannot start
 a tier above their own `rank`, and command tasks take no tier or scores.
 
 **First guess, not measured.** This mapping is a starting hypothesis, not a measured rule. Once
@@ -40,8 +40,11 @@ scores predict first-try acceptance and refine the mapping from the records.
 `../policy.json` (and `$ORCH agents`) holds each agent and tier's exact model, effort, default
 budget, benchmark scores (`capability`), and public `timePerTask`. Non-obvious caveats:
 
-- Fable (`frontier`) defaults to `high` and never goes above it (`--effort medium` is its only other
-  choice). Astra has no published time at `max` or `persistent`.
+- Claude `frontier` runs Opus 5.6 at `max` by default (`--effort xhigh` is its other choice) and
+  offers Fable 5.2 at `high` as a tier variant (`--variant fable-high`). Codex `frontier` runs
+  Astra at `xhigh` (`--effort xhigh` only, never `max`).
+- Opus 5.6 and Sonnet 5.6 have no published `timePerTask` yet (omitted in `policy.json`, displayed
+  as `-` until 5 tasks finish). Astra has no published time at `persistent` effort.
 - Gemini takes no `--model` or `--effort` override; the tier selects the model and effort in
   `../policy.json`.
 - Public `timePerTask` is an output-speed weighted estimate from Artificial Analysis, not a timed run;
@@ -138,10 +141,13 @@ for a clear reason (and state it). A budget is a point to reassess, not a hard c
 `../prices.json` (and `$ORCH cost`) holds API list prices per million tokens used to calculate
 API-equivalent task costs (subscription bills can differ). Non-obvious pricing caveats:
 
-- Long-context price steps apply above 100k prompt tokens on `claude-haiku-5-5` (5×) and above 272k
-  prompt tokens on `gpt-6.3-astra`; Gemini has no long-context step.
+- Long-context price steps apply above 272k prompt tokens on `gpt-6.3-astra` (and above 100k on
+  historical `claude-haiku-5-5` tasks, 5×); `claude-opus-5-6`, `claude-sonnet-5-6`, and Gemini have
+  no long-context step.
 - Claude bills 1-hour cache writes (`claude -p`); Codex and Gemini use implicit caching with no
-  separate cache-write charge. `prices.json` retains retired models for pricing historical tasks.
+  separate cache-write charge. `prices.json` retains retired 5.5 models for pricing historical tasks
+  and mid-session Claude reroutes (Claude Code may reroute a flagged request to Opus 5.5, Opus 5, or
+  Sonnet 5.5; tasks whose events name an older model still finish, show, and price normally).
 
 How a task's cost is found. A finished Claude attempt reports its own cost, which is used as is.
 Otherwise it is estimated: a Claude attempt call by call at that call's model and long-context band,
@@ -213,17 +219,26 @@ task type":
 4. Write the deciding numbers in `--why`; `$ORCH pick` skips unready agents and prints the choice
    and omitted reasons.
 
-**Pinned shares (`tierFirst`, `codingFirst`).** `tierFirst` in `../policy.json` pins per-tier agent
-shares across every task type by user choice. At `standard`, Gemini gets 50%. At `strong`, Gemini
-Neon gets 40%, Gemini Helium at `xhigh` (the `helium-xhigh` variant, below) 25% and Claude 20%, in
-that order; Codex takes the remaining 15%. `codingFirst` pins per-tier agent shares for coding work
-(implementation, debugging, code review) at `complex`. When a candidate is unavailable (not ready,
-`--offline`, or a model its CLI does not list), the remaining weights scale to 100%: without Gemini
-at `strong`, Claude gets 57% and Codex 43%. Remove `tierFirst` or `codingFirst` to rank by score alone. Research (`--type research`) ranks
-all ready agents by `general` score without `codingFirst` pinning (`tierFirst` still applies at
-`standard` and `strong`). Gemini is excluded from `frontier` and `--offline`. There is no default
-agent because past task mixes vary heavily across agents; building per-type records compares like
-with like (`references/agents.md`, "Practical notes").
+**Pinned shares (`tierFirst`, `codingFirst`).** By the user's choice (2026-12-22), `tierFirst` in
+`../policy.json` ranks Claude (Opus 5.6 and Sonnet 5.6) first at every tier for every task type,
+replacing the 2026-12-18 Gemini-first pins and 2026-12-11 Codex-first complex coding pins
+(`codingFirst` is removed from `policy.json`, though the mechanism remains available if added back):
+
+- `light`: Claude 45%, Codex and Gemini split the remaining 55% by score (34% / 21%).
+- `standard`: Claude 45%, Gemini 35%, Codex 20%.
+- `strong`: Claude 45%, Gemini Neon 30%, Gemini Helium at `xhigh` (`helium-xhigh`) 10%, Codex 15%
+  (keeping Neon ahead of Helium).
+- `complex`: Claude 45%, Gemini 35%, Codex 20%, for coding and non-coding alike.
+- `frontier`: Claude Opus 5.6 (`max`) 65%, Codex Astra (`xhigh`) 25%, Claude Fable 5.2 (`fable-high`)
+  10%, in that order.
+
+When a candidate is unavailable (not ready, `--offline`, or a model its CLI does not list), the
+remaining weights scale to 100%: without Gemini at `strong`, Claude gets 75% and Codex 25%; without
+Codex at `frontier`, Opus 5.6 gets 87% and `fable-high` 13%. Remove `tierFirst` to rank by score
+alone. Gemini is excluded from `frontier` (no `frontier` tier in `policy.json`; failed Gemini
+`complex` tasks escalate to Claude `frontier` first, then Codex `frontier`) and `--offline`. There
+is no default agent because past task mixes vary heavily across agents; building per-type records
+compares like with like (`references/agents.md`, "Practical notes").
 
 ### Tier variants
 
@@ -239,27 +254,38 @@ treat it as its tier. Under `AGENT_ORCH_MAX_EFFORT` below a variant's effort, `p
 variant out and `start --variant` refuses it, because a lowered effort would not count toward its
 record. Readiness checks every model id: a model the agent's CLI does not list leaves out only the
 tiers and variants that run it, and `start` refuses to launch it on every path (dispatch, resume,
-rework, retry, park wake, review). Gemini `strong` has one variant, `helium-xhigh`. Helium
-has no coding score, so while it is a candidate `strong` compares general scores for every task type.
+rework, retry, park wake, review). Claude `frontier` has one variant, `fable-high` (Fable 5.2 at
+`high`), and Gemini `strong` has one variant, `helium-xhigh` (Gemini Helium at `xhigh`). Because
+Opus 5.6, Sonnet 5.6, Gemini Helium, and Astra `xhigh` have no published Coding Agent Index v2.1
+score yet, `pick` compares Artificial Analysis Intelligence Index v5.1 `general` scores across all
+tiers on one scale.
 
 ## Why Gemini 4 Neon for coding
 
-By user choice, Gemini 4 Neon remains the main Gemini model and Gemini Helium replaces Hydrogen as
-the fast model (`../policy.json` holds exact models, efforts, scores, budgets, and `timePerTask`):
-Neon takes `strong` (`medium`) and `complex` (`xhigh`, where higher coding/intelligence scores
-outweigh slower first-token latency and extra verbosity on costly work), while Helium takes `light`
-(`low`) and `standard` (`high`); Carbon and Argon are unused because Neon scores higher and runs
-faster or cheaper. At `strong`, Helium at `xhigh` is also a candidate of its own (the `helium-xhigh`
-variant), ranked above Claude by user choice: on the Intelligence Index v5.1 (read 2026-12-18) it
-scores 55, against 51 for Neon `medium`, 48 for Opus `high` and 54 for Opus `xhigh`, and costs
-$3.80 per index task against $4.17 for Opus `high`. Check `$ORCH stats` and `$ORCH cost` for measured first-try acceptance, dollars,
-and run time on your actual work.
+By user choice, Gemini 4 Neon remains the main Gemini model and Gemini Helium is the fast model
+(`../policy.json` holds exact models, efforts, scores, budgets, and `timePerTask`): Neon takes
+`strong` (`medium`) and `complex` (`xhigh`, where higher coding/intelligence scores outweigh slower
+first-token latency and extra verbosity on costly work), while Helium takes `light` (`low`),
+`standard` (`high`), and `strong`'s `helium-xhigh` variant (`xhigh`). Carbon and Argon are unused
+because Neon scores higher and runs faster or cheaper. On 2026-12-22, the user moved Claude to Opus
+5.6 and Sonnet 5.6 and ranked Claude first at every tier while keeping Gemini second at `standard`,
+`strong` (Neon 30% ahead of Helium `xhigh` 10%) and `complex` (35%); Opus 5.6 does not lead
+everywhere (Neon leads AutomationBench 71 to 63). Check `$ORCH stats` and `$ORCH cost` for measured
+first-try acceptance, dollars, and run time on your actual work.
 
 ## Why `frontier`
 
-- Fable 5.2 leads Opus 5.5 and Codex astra on agentic coding (FrontierSWE v2: 69.9% vs. 62.3% and
-  65.5%), sustains long jobs to completion, and at `high` matches Opus's best at roughly half the
-  cost per task.
-- Reserve it for design and difficult work (complicated or long development, hard investigation,
-  complex verification), and avoid routing routine work, small reviews, or waiting to it because
-  lighter tiers handle those at a fraction of the cost.
+- Both Claude (`claude-opus-5-6` at `max`, with `--effort xhigh` for less hard work and `--variant
+  fable-high` for Fable 5.2 at `high`) and Codex (`gpt-6.3-astra` at `xhigh`, never `max`) run at
+  `frontier` (65% / 25% / 10% by user choice, 2026-12-22). Failed Gemini `complex` tasks escalate to
+  Claude `frontier` first, then Codex `frontier`.
+- Anthropic's launch table (best effort unless noted) is the documented rationale for ranking Claude
+  5.6 first (these figures are not stored as `coding` scores): Intelligence Index v5.1 — Opus 5.6
+  65, Fable 5.2 62 (58 at `high`), Astra 61 (59 at `xhigh`), Sonnet 5.6 59, Neon 59, Helium 55;
+  FrontierCode 2.0 — Opus 5.6 57.6 (`xhigh`), Sonnet 5.6 52.1 (`xhigh`), Fable 50.2 (`xhigh`), Neon
+  46.2 (`high`), Astra 44.1, Helium 37.0; Terminal-Bench 4.1 — Opus 5.6 73.0, Sonnet 5.6 67.9, Fable
+  68.0, Neon 65.2, Astra 67.3. Opus 5.6 does not lead everywhere (Neon leads AutomationBench 71 to
+  63).
+- Reserve `frontier` for design and difficult work (complicated or long development, hard
+  investigation, complex verification), and avoid routing routine work, small reviews, or waiting to
+  it because lighter tiers handle those at a fraction of the cost.
