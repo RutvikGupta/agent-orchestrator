@@ -22,6 +22,7 @@
 // same agent that starts soon after a plan limit (planLimitFile), so a fan-out does not hit the
 // limit once per task. Never a coordinator's, and never an --untrusted task's.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, STATE_ROOT, USAGE_CACHE, agentName, claudeApiHome, codexApiHome } from "./config.mjs";
@@ -69,48 +70,79 @@ export function claudeKeyStatus(home) {
   }
 }
 
+// Brief in-process cache and bounded timeout for `claude auth status --json`, so a command such as
+// `wait` or `status` probes at most once even across multiple tasks or poll ticks.
+export const CLAUDE_SIGN_IN_CACHE_MS = 30_000;
+const CLAUDE_AUTH_TIMEOUT_MS = 5_000;
+const signInCache = new Map();
+const hasEnv = (env, key) => typeof env?.[key] === "string" && env[key].trim() !== "";
+
 // How Claude Code is signed in, from `claude auth status --json`:
 // - "plan": a Claude subscription plan (`authMethod: "claude.ai"`, a `subscriptionType`, or a
 //   `CLAUDE_CODE_OAUTH_TOKEN` subscription token from `claude setup-token`).
 // - "api": API/Console/third-party billing (`api_key`, `api_key_helper`, `third_party`, or
 //   `oauth_token` without `CLAUDE_CODE_OAUTH_TOKEN` — i.e. Console keyless OAuth profile or
-//   `ANTHROPIC_AUTH_TOKEN`).
+//   `ANTHROPIC_AUTH_TOKEN`). Known API/third-party env credentials return "api" without probing.
 // - "logged-out": not signed in.
-// - "unknown": CLI missing, unreadable, or older status JSON without `authMethod`.
+// - "unknown": CLI missing, failed/timed-out probe, unreadable, or status JSON without `authMethod`.
 // Account fields (email, orgId, orgName, etc.) are never read, returned, or stored.
-export function claudeSignIn(env = process.env) {
+export function claudeSignIn(env = process.env, { timeoutMs = CLAUDE_AUTH_TIMEOUT_MS, ttlMs = CLAUDE_SIGN_IN_CACHE_MS, fresh = false } = {}) {
   const bin = which("claude", env);
   if (!bin) return "unknown";
+  // Known API and third-party env credentials always outrank a claude.ai plan; avoid probing.
+  if (env.CLAUDE_CODE_USE_BEDROCK === "1" || env.CLAUDE_CODE_USE_VERTEX === "1" || env.CLAUDE_CODE_USE_FOUNDRY === "1"
+      || hasEnv(env, "ANTHROPIC_AUTH_TOKEN") || hasEnv(env, "ANTHROPIC_API_KEY")) {
+    return "api";
+  }
+  const cacheKey = createHash("sha256")
+    .update(JSON.stringify([bin, env.HOME || "", env.CLAUDE_CONFIG_DIR || "", env.CLAUDE_CODE_OAUTH_TOKEN || "", env.CLAUDE_CODE_API_KEY_HELPER || ""]))
+    .digest("hex");
+  const now = Date.now();
+  if (!fresh && ttlMs > 0) {
+    const hit = signInCache.get(cacheKey);
+    if (hit && now - hit.at >= 0 && now - hit.at < ttlMs) return hit.value;
+  }
+  const remember = (value) => {
+    if (ttlMs > 0) {
+      if (signInCache.size >= 64) signInCache.delete(signInCache.keys().next().value);
+      signInCache.set(cacheKey, { at: Date.now(), value });
+    }
+    return value;
+  };
   const cleanEnv = { ...env };
   delete cleanEnv.CLAUDECODE;
   const r = spawnSync(bin, ["auth", "status", "--json"], {
     encoding: "utf8",
-    timeout: 15000,
+    timeout: timeoutMs,
     env: cleanEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  // A timed-out, signalled, or errored probe is never trusted as a plan sign-in.
+  if (r.error || r.signal) return remember("unknown");
   let parsed = null;
   try {
     parsed = JSON.parse(String(r.stdout || ""));
   } catch {
     parsed = null;
   }
-  if (!parsed || typeof parsed !== "object") {
-    return r.status !== 0 && /not logged in/i.test(`${r.stdout || ""}${r.stderr || ""}`) ? "logged-out" : "unknown";
+  if (r.status !== 0) {
+    if (parsed && (parsed.loggedIn === false || parsed.authMethod === "none")) return remember("logged-out");
+    return remember(!parsed && /not logged in/i.test(`${r.stdout || ""}${r.stderr || ""}`) ? "logged-out" : "unknown");
   }
-  if (parsed.loggedIn === false || parsed.authMethod === "none") return "logged-out";
-  if (parsed.loggedIn !== true) return "unknown";
+  if (!parsed || typeof parsed !== "object") return remember("unknown");
+  if (parsed.loggedIn === false || parsed.authMethod === "none") return remember("logged-out");
+  if (parsed.loggedIn !== true) return remember("unknown");
   const method = typeof parsed.authMethod === "string" ? parsed.authMethod : null;
   const sub = typeof parsed.subscriptionType === "string" && parsed.subscriptionType.trim() !== "";
   // Explicit API/third-party methods override any cached plan metadata.
-  if (method === "api_key" || method === "api_key_helper" || method === "third_party") return "api";
-  if (method === "claude.ai") return "plan";
+  if (method === "api_key" || method === "api_key_helper" || method === "third_party") return remember("api");
+  if (method === "claude.ai") return remember("plan");
   if (method === "oauth_token") {
-    const hasSetupToken = typeof env.CLAUDE_CODE_OAUTH_TOKEN === "string" && env.CLAUDE_CODE_OAUTH_TOKEN.trim() !== "";
-    const hasAuthToken = typeof env.ANTHROPIC_AUTH_TOKEN === "string" && env.ANTHROPIC_AUTH_TOKEN.trim() !== "";
-    return hasSetupToken && !hasAuthToken ? "plan" : "api";
+    const hasSetupToken = hasEnv(env, "CLAUDE_CODE_OAUTH_TOKEN");
+    const hasAuthToken = hasEnv(env, "ANTHROPIC_AUTH_TOKEN");
+    return remember(hasSetupToken && !hasAuthToken ? "plan" : "api");
   }
-  return sub ? "plan" : "unknown";
+  return remember(sub ? "plan" : "unknown");
 }
 
 // The fallback configuration for `agent` ("codex" or "claude"). Never returns the key, and no error

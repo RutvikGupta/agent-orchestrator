@@ -21,7 +21,7 @@ import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
-import { BILLING_AGENTS, apiBillingFor, billingNote } from "../api-billing.mjs";
+import { BILLING_AGENTS, apiBillingFor, billingNote, untrustedTask } from "../api-billing.mjs";
 import { gitHttpsEnv, inspectGitCheckout, relayHasApiKeyHome, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
@@ -515,9 +515,9 @@ function prepareStart(args, extra = {}) {
   const planEntry = extra.plan || planDoc?.tasks?.find((t) => t.id === id) || null;
   const hasPrev = Boolean(prev.attempt);
   const offline = Boolean(args.offline || (hasPrev && prev.offline));
-  const untrusted = Boolean(args.untrusted || (hasPrev && prev.untrusted));
+  const untrusted = Boolean(args.untrusted || (hasPrev && (prev.untrusted || untrustedTask(prev))));
   const sandbox = Boolean(args.sandbox || untrusted || (hasPrev && prev.sandboxRequested));
-  const strictAllowlist = Boolean(args["strict-allowlist"] || untrusted || (hasPrev && prev.strictAllowlist));
+  const strictAllowlist = Boolean(args["strict-allowlist"] || (untrusted && !offline && (!readOnly || key === "gemini")) || (hasPrev && prev.strictAllowlist));
   const allowDomains = Array.isArray(args["allow-domain"]) && args["allow-domain"].length
     ? [...new Set(args["allow-domain"])]
     : (hasPrev && Array.isArray(prev.allowDomains) ? prev.allowDomains : []);
@@ -853,7 +853,7 @@ function prepareStart(args, extra = {}) {
       noEdit,
       offline,
       sandboxRequested: sandbox,
-      ...(untrusted ? { untrusted: true } : prev.untrusted ? { untrusted: false } : {}),
+      ...(isUntrusted ? { untrusted: true } : prev.untrusted ? { untrusted: false } : {}),
       ...(strictAllowlist ? { strictAllowlist: true } : prev.strictAllowlist ? { strictAllowlist: false } : {}),
       ...(allowDomains.length ? { allowDomains } : prev.allowDomains ? { allowDomains: [] } : {}),
       ...(scrubEnv ? { scrubEnv: true, scrubbedEnvCount: scrubbed?.scrubbed.length ?? 0 } : args["no-scrub-env"] || prev.scrubEnv !== undefined ? { scrubEnv: false, scrubbedEnvCount: 0 } : {}),

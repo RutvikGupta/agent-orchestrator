@@ -519,9 +519,12 @@ export async function cmdWait(args, resumed = null) {
       const questions = needing.filter((item) => item.kind === "question" && !item.run && !asked.some((t) => t.id === item.task)).map((item) => label(item.task));
       // A Codex or Claude plan limit stop that the API-billing fallback continues needs no ping (api-billing.mjs).
       const agentEnv = effectiveAgentEnv();
-      const continues = (t) => limitNext(t, taskDir(run, t.id), { untrusted: untrustedTask(loadTask(run, t.id)), env: agentEnv }) === "continue";
-      const onApi = tasks.filter((t) => t.limitHit && continues(t));
-      const stoppedHard = tasks.filter((t) => t.limitHit && !continues(t));
+      const onApi = [], stoppedHard = [];
+      for (const t of tasks) {
+        if (!t.limitHit) continue;
+        const next = limitNext(t, taskDir(run, t.id), { untrusted: untrustedTask(loadTask(run, t.id)), env: agentEnv });
+        (next === "continue" ? onApi : stoppedHard).push(t);
+      }
       const limited = stoppedHard.map((t) => `${shownName(t)} (${t.agent})`);
       const onApiAgents = [...new Set(onApi.map((t) => agentName(t.agent)))];
       const onApiLabel = onApiAgents.length === 1 ? `${onApiAgents[0]}'s` : "their";

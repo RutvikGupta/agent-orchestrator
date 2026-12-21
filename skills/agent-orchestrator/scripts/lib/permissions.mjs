@@ -839,7 +839,7 @@ export function relaySafetyArgs(options) {
   if (options.key === "gemini") return geminiSafety(options);
   const profile = relaySafetyProfile(options);
   if (options.key === "codex") {
-    const effectiveSandbox = Boolean(options.sandbox || options.offline || options.untrusted);
+    const effectiveSandbox = Boolean(options.readOnly || options.sandbox || options.offline || options.untrusted);
     const credDenyArgs = effectiveSandbox ? credentialFiles(options.env).flatMap((p) => ["--deny-read", p]) : [];
     const scrubArgs = options.scrubEnv ? ["--scrub-env"] : [];
     const protectArgs = codexProtectArgs(options.cd, options.protect);

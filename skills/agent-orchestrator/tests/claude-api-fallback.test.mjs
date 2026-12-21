@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
+import { claudeSignIn } from '../scripts/lib/api-billing.mjs';
 import { claudeLimits } from '../scripts/lib/limits.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -313,11 +314,15 @@ test('sandboxed tasks of every agent are denied the Claude fallback key file, at
   const env = { AGENT_ORCH_CLAUDE_API_HOME: moved };
   const keys = [path.join(f.root, 'home', '.claude-api', 'api-key'), path.join(moved, 'api-key')];
   const run = await f.newRun();
-  // Codex: --untrusted denies reading both via --deny-read.
+  // Codex: --untrusted and --read-only both deny reading both via --deny-read.
   const codex = await f.start(run, 'codex-untrusted', { agent: 'codex', flags: ['--untrusted'], env });
   await f.finished(run, 'codex-untrusted');
   const denied = flagValues(argvOf(codex.outDir), '--deny-read');
   for (const keyFile of keys) assert.ok(denied.includes(keyFile), `${keyFile} not in ${denied.join(' ')}`);
+  const codexRo = await f.start(run, 'codex-readonly', { agent: 'codex', flags: ['--read-only'], env });
+  await f.finished(run, 'codex-readonly');
+  const deniedRo = flagValues(argvOf(codexRo.outDir), '--deny-read');
+  for (const keyFile of keys) assert.ok(deniedRo.includes(keyFile), `codex --read-only missing ${keyFile} in ${deniedRo.join(' ')}`);
   // Claude: sandboxed/offline task gets Read, Edit and Write deny rules for both.
   const claude = await f.start(run, 'claude-sandbox', { agent: 'claude', flags: ['--read-only', '--offline'], env });
   await f.finished(run, 'claude-sandbox');
@@ -508,7 +513,7 @@ test('a Claude continuation without a session reruns the brief its attempt ran, 
 test('when start refuses a Claude continuation, the refusal is recorded and wait falls back to the ordinary stop', async (t) => {
   const f = await fixture(t);
   setClaudeAuth(f, PLAN_AUTH);
-  apiKeySetup(f);
+  const { file } = apiKeySetup(f);
   const run = await f.newRun();
   await f.start(run, 'limited', { agent: 'claude', config: LIMIT });
   await f.finished(run, 'limited');
@@ -527,12 +532,11 @@ test('when start refuses a Claude continuation, the refusal is recorded and wait
   f.release(blocker);
   await f.finished(run, 'blocker');
 
-  // If eligibility disappears between retry.mjs and startTask (e.g. sign-in flips to API), start
-  // refuses instead of launching a plan-billed attempt with an API-billing brief.
+  // If eligibility disappears between retry.mjs and startTask (e.g. key file loses mode 0600),
+  // start refuses instead of launching a plan-billed attempt with an API-billing brief.
   fs.rmSync(path.join(f.state, 'claude-plan-limit.json'), { force: true });
   await f.start(run, 'flipped', { agent: 'claude', config: LIMIT });
   await f.finished(run, 'flipped');
-  const flipCount = path.join(f.root, 'auth-flip-count');
   fs.writeFileSync(
     path.join(f.root, 'probe-bin', 'claude'),
     `#!/usr/bin/env node
@@ -540,10 +544,8 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('2.1.353 (Claude Code)'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') {
-  const n = fs.existsSync(${JSON.stringify(flipCount)}) ? Number(fs.readFileSync(${JSON.stringify(flipCount)}, 'utf8')) : 0;
-  fs.writeFileSync(${JSON.stringify(flipCount)}, String(n + 1));
-  // First call (retry.mjs eligibility check) returns plan; later calls (startTask) return API.
-  console.log(JSON.stringify(n === 0 ? ${JSON.stringify(PLAN_AUTH)} : ${JSON.stringify(CONSOLE_API_AUTH)}));
+  fs.chmodSync(${JSON.stringify(file)}, 0o644);
+  console.log(${JSON.stringify(JSON.stringify(PLAN_AUTH))});
   process.exit(0);
 }
 console.log('{}');
@@ -556,15 +558,47 @@ console.log('{}');
   assert.equal(fs.existsSync(attemptDir(run, 'flipped', 2)), false);
 });
 
-test('Claude Code plan-limit strings match limitHit, while the non-limit server throttle does not', async (t) => {
+test('transient retry keeps relay-only --untrusted and never receives --api-key-home during cooldown', async (t) => {
   const f = await fixture(t);
-  setClaudeAuth(f, CONSOLE_API_AUTH);
+  setClaudeAuth(f, PLAN_AUTH);
+  apiKeySetup(f);
+  const run = await f.newRun();
+  writeJson(path.join(f.state, 'claude-plan-limit.json'), {
+    at: new Date().toISOString(), resetsAt: null, run: run.id, task: 'other', attempt: 1,
+  });
+  await f.start(run, 'guarded-retry', {
+    agent: 'claude',
+    config: { status: 'failed', error: 'API Error: 529 overloaded_error' },
+    flags: ['--read-only', '--', '--untrusted'],
+  });
+  await f.finished(run, 'guarded-retry');
+  const a1Argv = argvOf(attemptDir(run, 'guarded-retry', 1));
+  assert.ok(a1Argv.includes('--untrusted'), a1Argv.join(' '));
+  assert.equal(a1Argv.includes('--api-key-home'), false);
+  const waited = await f.command(['wait', run.id, 'guarded-retry', '--timeout', '20s']);
+  assert.match(waited.stdout, /retried guarded-retry after a transient error/);
+  await f.finished(run, 'guarded-retry');
+  const task = readJson(f.taskFile(run, 'guarded-retry'));
+  assert.equal(task.attempt, 2);
+  assert.equal(task.untrusted, true);
+  const a2Argv = argvOf(attemptDir(run, 'guarded-retry', 2));
+  assert.ok(a2Argv.includes('--untrusted'), `attempt 2 lost --untrusted: ${a2Argv.join(' ')}`);
+  assert.equal(a2Argv.includes('--api-key-home'), false, `attempt 2 got --api-key-home: ${a2Argv.join(' ')}`);
+});
+
+test('Claude Code plan-limit strings match limitHit, while ordinary 429/overload throttles do not and Codex preserves bfb3aaf', async (t) => {
+  const f = await fixture(t);
+  setClaudeAuth(f, PLAN_AUTH);
+  apiKeySetup(f);
   const run = await f.newRun();
   const cases = [
     ['session-lim', "You've hit your session limit · resets 3:45pm", true],
     ['opus-lim', "You've hit your Opus limit · resets 3:45pm", true],
     ['spend-lim', "You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage", true],
     ['throttle', 'API Error: Server is temporarily limiting requests (not your usage limit)', false],
+    ['rate-429', 'API Error: Request rejected (429) · Rate limit reached. Retry in 5 seconds.', false],
+    ['rate-429-err', 'API Error: 429 rate_limit_error: tokens per minute exceeded', false],
+    ['overload', 'API Error: 529 overloaded_error', false],
     ['budget-cap', 'Budget limit reached', false],
   ];
   for (const [id, error, expected] of cases) {
@@ -572,6 +606,114 @@ test('Claude Code plan-limit strings match limitHit, while the non-limit server 
     const row = await f.finished(run, id);
     assert.equal(row.limitHit, expected, `${id}: ${error}`);
   }
+  // An ordinary 429 rate limit must never launch a billed continuation or write the cooldown marker.
+  const waited429 = await f.command(['wait', run.id, 'rate-429', '--timeout', '1s']);
+  assert.doesNotMatch(waited429.stdout, /continued rate-429 on API billing/);
+  assert.equal(readJson(f.taskFile(run, 'rate-429')).attempt, 1);
+  assert.equal(fs.existsSync(path.join(f.state, 'claude-plan-limit.json')), false);
+  // Codex preserves its bfb3aaf classifier and counted failures exactly: "You've hit your session limit"
+  // is not a Codex usage limit and counts as 1 failure.
+  await f.start(run, 'codex-session', { agent: 'codex', config: { status: 'failed', error: "You've hit your session limit · resets 3:45pm" } });
+  const codexRow = await f.finished(run, 'codex-session');
+  assert.equal(codexRow.limitHit, false);
+  assert.equal(codexRow.failureCount, 1);
+});
+
+test('failed or timed-out claude auth status probes never authorize API billing', async (t) => {
+  const f = await fixture(t);
+  apiKeySetup(f);
+  const run = await f.newRun();
+  // Exit code 1 after printing plan JSON must be rejected as unknown, never plan.
+  fs.writeFileSync(
+    path.join(f.root, 'probe-bin', 'claude'),
+    `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('2.1.353 (Claude Code)'); process.exit(0); }
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(${JSON.stringify(JSON.stringify(PLAN_AUTH))});
+  process.exit(1);
+}
+console.log('{}');
+`,
+    { mode: 0o755 },
+  );
+  const agents = await f.json(['agents']);
+  assert.equal(agents.claudeApiFallback.signIn, 'unknown');
+  assert.equal(agents.claudeApiFallback.ready, false);
+  await f.start(run, 'failed-probe', { agent: 'claude', config: LIMIT });
+  await f.finished(run, 'failed-probe');
+  const waited = await f.command(['wait', run.id, 'failed-probe', '--timeout', '1s']);
+  assert.doesNotMatch(waited.stdout, /continued failed-probe on API billing/);
+  assert.equal(readJson(f.taskFile(run, 'failed-probe')).attempt, 1);
+  assert.equal(fs.existsSync(path.join(f.state, 'claude-plan-limit.json')), false);
+
+  // Timed-out probe after flushing plan JSON must also return unknown, never plan.
+  const slowBin = path.join(f.root, 'slow-bin');
+  fs.mkdirSync(slowBin, { recursive: true });
+  fs.writeFileSync(
+    path.join(slowBin, 'claude'),
+    `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'auth' && args[1] === 'status') {
+  process.stdout.write(${JSON.stringify(JSON.stringify(PLAN_AUTH) + '\n')});
+  setTimeout(() => process.exit(0), 5000);
+}
+`,
+    { mode: 0o755 },
+  );
+  const timedOut = claudeSignIn({ ...f.env, PATH: `${slowBin}${path.delimiter}${process.env.PATH}` }, { timeoutMs: 150 });
+  assert.equal(timedOut, 'unknown');
+});
+
+test('at most one claude auth status probe runs per command, and zero when key is absent, off, or API env is set', async (t) => {
+  const f = await fixture(t);
+  const { file } = apiKeySetup(f);
+  const counter = path.join(f.root, 'auth-probes.log');
+  const countProbes = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').trim().split('\n').filter(Boolean).length : 0);
+  const resetProbes = () => fs.rmSync(counter, { force: true });
+  fs.writeFileSync(
+    path.join(f.root, 'probe-bin', 'claude'),
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('2.1.353 (Claude Code)'); process.exit(0); }
+if (args[0] === 'auth' && args[1] === 'status') {
+  fs.appendFileSync(${JSON.stringify(counter)}, '1\\n');
+  const until = Date.now() + 200;
+  while (Date.now() < until) {}
+  console.log(${JSON.stringify(JSON.stringify(CONSOLE_API_AUTH))});
+  process.exit(0);
+}
+console.log('{}');
+`,
+    { mode: 0o755 },
+  );
+  const run = await f.newRun();
+  await f.start(run, 'console-lim', { agent: 'claude', config: LIMIT });
+  await f.finished(run, 'console-lim');
+  resetProbes();
+
+  // Case A: Console-billed usage stop with key present triggers at most 1 auth probe across wait.
+  await f.command(['wait', run.id, 'console-lim', '--timeout', '1s']);
+  assert.equal(countProbes(), 1, 'wait must probe claude auth status at most once');
+
+  // Case B: Known API env vars avoid probing claude auth status altogether.
+  for (const envExtra of [{ ANTHROPIC_API_KEY: 'sk-ant-env-1' }, { ANTHROPIC_AUTH_TOKEN: 'tok-1' }, { CLAUDE_CODE_USE_BEDROCK: '1' }]) {
+    resetProbes();
+    await f.command(['wait', run.id, 'console-lim', '--timeout', '1s'], { env: envExtra });
+    assert.equal(countProbes(), 0, `expected 0 probes with ${Object.keys(envExtra)[0]}`);
+  }
+
+  // Case C: Off switch skips probing altogether.
+  resetProbes();
+  await f.command(['wait', run.id, 'console-lim', '--timeout', '1s'], { env: { AGENT_ORCH_CLAUDE_API_FALLBACK: '0' } });
+  assert.equal(countProbes(), 0, 'expected 0 probes when fallback is off');
+
+  // Case D: Absent key file skips probing altogether.
+  fs.rmSync(file);
+  resetProbes();
+  await f.command(['wait', run.id, 'console-lim', '--timeout', '1s']);
+  assert.equal(countProbes(), 0, 'expected 0 probes when key file is absent');
 });
 
 test('real claude-delegate relay uses apiKeyHelper in profile.json without putting the key in env or argv', (t) => {
