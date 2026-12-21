@@ -49,7 +49,7 @@ const VERDICT_FILE = "verdict-recorded.json";
 const VERDICT_LINE = /^[\t >*_#-]*VERDICT\b[*_]*[ \t]*:?[ \t]*[*_`]*(clean|changes)\b.*$/gim;
 const ORCH_RESULT = /^[\t ]*```orch-result[\t ]*\r?\n([\s\S]*?)^[\t ]*```[\t ]*(?=\r?$)/gm;
 // The notes `start` appends to every brief, after the brief the orchestrator wrote.
-const APPENDED = /\n+---[ \t]*\n+## (?:Delegating further|No-edit mode|Publishing|Decisions|Messages from your orchestrator)\b[\s\S]*$/;
+const APPENDED = /\n+---[ \t]*\n+## (?:Delegating further|No-edit mode|Publishing|How to work|Decisions|The user's note for this repository|Messages from your orchestrator)\b[\s\S]*$/;
 const COORDINATOR_APPENDED = /\n+---[ \t]*\n+## Working as a coordinator\b[\s\S]*$/;
 // The parts of an author's brief that a rework restates.
 const RESTATED = /^(?:scope|gates?|house rules)\b/i;

@@ -116,3 +116,23 @@ test('a plan task gets it once, also in a follow-up attempt', async (t) => {
   assert.equal(task().attempt, 2);
   assert.equal(count(briefOf(task()), HEADING), 1);
 });
+
+test('a sandboxed author\'s note never reaches its reviewer, and its rework gets it once', async (t) => {
+  const f = await withRecipe(t, { codex: '## Gates\n\nOnly for Codex.' });
+  const run = await f.newRun('brief-review');
+  const author = await f.start(run, 'work', { agent: 'codex', flags: ['--sandbox'] });
+  assert.equal(count(briefOf(author), 'Only for Codex.'), 1);
+  await f.finished(run, 'work');
+  fs.writeFileSync(path.join(f.repo, 'parse.mjs'), 'export const parse = (s) => s.split(",");\n');
+  const block = `\`\`\`orch-result\n${JSON.stringify({ outcome: 'done', changed: [], checks: [], decisions: [], unresolved: ['parse("") is wrong'] })}\n\`\`\``;
+  const focus = `<!-- fake-relay ${JSON.stringify({ finalMessage: `parse("") is wrong.\n\nVERDICT: changes\n\n${block}` })} -->`;
+  const review = (await f.json(['review', run.id, 'work', '--agent', 'claude', '--focus', focus])).started;
+  assert.match(briefOf(review), /Fixture task work\./);
+  assert.doesNotMatch(briefOf(review), /Only for Codex\.|Simplicity first/);
+  await f.finished(run, 'review-work');
+  const rework = (await f.json(['rework', run.id, 'work'])).started;
+  assert.equal(rework.attempt, 2);
+  assert.equal(count(briefOf(rework), 'Only for Codex.'), 1);
+  assert.equal(count(briefOf(rework), HEADING), 1);
+  await f.finished(run, 'work');
+});
