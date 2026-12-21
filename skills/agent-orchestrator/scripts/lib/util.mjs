@@ -113,7 +113,9 @@ export const agentLogin = (key, binPath, env = process.env) => agentAccess(key, 
 // on another agent that is ready: codex or gemini". An agent is ready when its CLI and its relay are
 // installed and its CLI is logged in (and for Gemini, can list its policy models), as `agents` reports.
 // `area`: the task is in an area Claude's safeguards flag (safeguards.mjs), so Claude is not named.
-export function handOverText(limited, { area = false } = {}) {
+// `declined`: Claude declined the request, so no agent is.
+export function handOverText(limited, { area = false, declined = false } = {}) {
+  if (declined) return "tell them Claude declined the request";
   const skip = new Set([limited].flat());
   const note = area && !skip.has("claude") ? "; Claude is left out because its safeguards flag this work" : "";
   if (area) skip.add("claude");

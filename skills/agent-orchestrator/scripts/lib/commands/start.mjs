@@ -414,9 +414,11 @@ function prepareStart(args, extra = {}) {
 
   const saved = loadTask(run, id) || { id, createdAt: new Date().toISOString() };
   // The area Claude's safeguards flag (safeguards.mjs) stays with the task: every later attempt and
-  // suggestion reads it from the record.
-  const area = isCoordinator ? null : args.area || validArea(saved.area) || validArea((extra.plan || readPlan(run.dir)?.tasks?.find((t) => t.id === id))?.area);
-  const prev = area ? { ...saved, area } : saved;
+  // suggestion reads it from the record. `launch` reads it again, since the plan can change while a
+  // start waits for the machine.
+  const areaNow = () => (isCoordinator ? null : args.area || validArea(saved.area) || validArea(readPlan(run.dir)?.tasks?.find((t) => t.id === id)?.area));
+  const plannedArea = areaNow();
+  const prev = plannedArea ? { ...saved, area: plannedArea } : saved;
   const previousRow = prev.attempt ? describe(run, prev) : null;
   const previousAttempts = (previousRow?.attempts || []).slice().reverse();
   const sameAgent = Boolean(prev.attempt && prev.agent === key);
@@ -644,7 +646,8 @@ function prepareStart(args, extra = {}) {
     // Another start that began and ended meanwhile: this one was validated against the attempt before.
     if ((current.attempt || 0) !== (prev.attempt || 0)) refuse(`task ${id} was started meanwhile, in attempt ${current.attempt}, so this start started nothing; run \`status\` to see it`);
     // The plan's constraints and the run's limits as they are now, not as validation saw them.
-    const fields = { ...extra, ...planChecks(run, id, effectiveArgs, previous) };
+    const area = areaNow();
+    const fields = { ...extra, ...planChecks(run, id, effectiveArgs, previous), area: area || undefined };
     const running = checkSlots(run, id, args, cd, { writes: !readOnly && !noEdit });
     oneCoordinator();
     if (admissionEnabled()) {

@@ -39,10 +39,11 @@ const nameIn = (value) => (typeof value === "string" && /^[\w.:@/[\]-]{1,80}$/.t
 
 // Fold one of the main session's own events into `s.safeguard`; the latest record wins. Claude Code
 // writes `model_refusal_fallback` after the refused message it replaces, so a switch clears that
-// message's refusal. `scope: "local"` is a subagent's switch: the session keeps its model.
+// message's refusal. `scope: "local"` marks a subagent's record: it says nothing about the session.
 export function noteSafeguard(s, e) {
+  if (e.scope === "local") return;
   if (e.type === "system" && e.subtype === "model_refusal_fallback") {
-    if (e.scope === "local" || e.direction === "revert") return;
+    if (e.direction === "revert") return;
     s.safeguard = { kind: "switched", category: nameIn(e.api_refusal_category), model: nameIn(e.fallback_model) };
   } else if ((e.type === "system" && e.subtype === "model_refusal_no_fallback")
     || (e.type === "assistant" && e.message?.stop_reason === "refusal")
@@ -50,6 +51,11 @@ export function noteSafeguard(s, e) {
     s.safeguard = { kind: "declined" };
   }
 }
+
+// Whether Claude declined the request in the task's latest Claude attempt (`attempts`: a row's, in
+// any order). No text then names another agent for the work: it says this instead.
+export const claudeDeclined = (attempts) => Boolean((attempts || []).filter((a) => a.agent === "claude").sort((a, b) => b.n - a.n)[0]?.declined);
+export const DECLINED_ADVICE = "Claude declined the request: tell the user and ask how to proceed";
 
 // What `result` and `status` say about a finished Claude session's record, or null: { kind, text }
 // with the area, category and model it names. `taskArea` stands in for a category the record lacks.

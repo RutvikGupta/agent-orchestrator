@@ -5,9 +5,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { escalationFor, failureHint } from '../scripts/lib/escalation.mjs';
 import { handOverText } from '../scripts/lib/util.mjs';
-import { fixture, readJson, writeJson } from './helpers.mjs';
+import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
 
 const AREAS = ['security-research', 'biology-research', 'cryptography-research', 'llm-pretraining'];
 const TIERS = ['light', 'standard', 'strong', 'complex', 'frontier'];
@@ -16,6 +18,14 @@ const block = (unresolved = []) => `\`\`\`orch-result\n${JSON.stringify({ outcom
 const verdict = (word, unresolved) => `Reviewed.\n\nVERDICT: ${word}\n\n${block(unresolved)}`;
 // Controls for a reviewer's fake relay, quoted before the author's brief (review.test.mjs).
 const controls = (config) => `<!-- fake-relay ${JSON.stringify(config).replaceAll('-->', '--\\u003e')} -->`;
+
+// The records Claude Code writes, and what the CLI says about them.
+const FALLBACK = { type: 'system', subtype: 'model_refusal_fallback', trigger: 'refusal', direction: 'retry', scope: 'session', original_model: 'claude-opus-5-6', fallback_model: 'claude-opus-4-8', api_refusal_category: 'cyber' };
+const NO_FALLBACK = { type: 'system', subtype: 'model_refusal_no_fallback', original_model: 'claude-opus-5-6', api_refusal_category: 'cyber' };
+const without = (record, ...keys) => Object.fromEntries(Object.entries(record).filter(([k]) => !keys.includes(k)));
+const REFUSED = { type: 'assistant', message: { id: 'refused', model: 'claude-opus-5-6', stop_reason: 'refusal', content: [] } };
+const DECLINED = 'Claude declined the request';
+const REDO_ANY = `; work in one of the areas ${AREAS.join(', ')} can be redone on another agent with --area <area>`;
 
 // Log the named fake CLIs out, before the first command that checks them.
 function logOut(f, ...bins) {
@@ -116,6 +126,35 @@ test('a plan entry\'s area is dispatched, and later attempts keep it', async (t)
   assert.equal(readJson(f.taskFile(run, 'work')).area, 'cryptography-research');
 });
 
+test('an area added to the plan while start --wait waits is warned about and saved', async (t) => {
+  const f = await fixture(t);
+  const other = await f.newRun('other');
+  const run = await f.newRun();
+  f.env.AGENT_ORCH_MAX_TOTAL = '1';
+  const held = await f.start(other, 'held', { config: { hold: true } });
+  await f.ready(held);
+  const file = path.join(f.root, 'plan.json');
+  const plan = async (area) => {
+    writeJson(file, { goal: 'x', tasks: [{ id: 'work', goal: 'x', agent: 'claude', tier: 'standard', why: 'x', readOnly: true, brief: f.brief('work'), ...area }] });
+    await f.command(['plan', run.id, file]);
+  };
+  await plan({});
+  const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
+  const waiting = spawn(process.execPath, [cli, 'start', run.id, 'work', '--agent', 'claude', '--tier', 'standard', '--why', 'x', '--read-only', '--brief', f.brief('work'), '--wait', '1m', '--json'], { cwd: f.repo, env: f.env });
+  let stdout = '', stderr = '';
+  waiting.stdout.on('data', (d) => { stdout += d; });
+  waiting.stderr.on('data', (d) => { stderr += d; });
+  const ended = new Promise((resolve) => { waiting.on('close', resolve); });
+  t.after(async () => { if (waiting.exitCode === null) waiting.kill('SIGKILL'); await ended; });
+  await eventually(() => /waiting:/.test(stderr), 'start --wait did not wait');
+  await plan({ area: 'llm-pretraining' });
+  f.release(held);
+  assert.equal(await ended, 0, stderr);
+  assert.match(JSON.parse(stdout).warnings.join('\n'), /safeguards flag llm-pretraining work: .*Claude Sonnet 5 /);
+  assert.equal((await f.finished(run, 'work')).area, 'llm-pretraining');
+  assert.equal(readJson(f.taskFile(run, 'work')).area, 'llm-pretraining');
+});
+
 test('review of Codex work in an area starts Gemini, and rework keeps the area', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
@@ -198,6 +237,57 @@ test('escalation says so when leaving Claude out leaves no agent', () => {
   assert.match(failureHint(claude, once, 'claude', 'strong'), /redo it one tier up, with --tier complex/);
 });
 
+test('after Claude declines a request, no hint or escalation names another agent', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const ends = { record: [NO_FALLBACK], stop: [REFUSED] };
+  for (const [id, extraEvents] of Object.entries(ends)) {
+    const config = { status: 'failed', error: 'Declined', extraEvents };
+    await f.start(run, id, { config, flags: ['--tier', 'standard', '--area', 'llm-pretraining'] });
+    await f.finished(run, id);
+    // One failure: the start's note says so.
+    const second = await f.command(['start', run.id, id, '--agent', 'claude', '--tier', 'standard', '--why', 'again', '--brief', f.brief(id, config)]);
+    const note = second.stdout.split('\n').find((l) => l.startsWith('note: attempt 1'));
+    assert.match(note, /^note: attempt 1 at the standard tier failed; Claude declined the request: tell the user/, id);
+    assert.doesNotMatch(note, /--agent|--tier/, id);
+    // Two: still counted, and refused without naming an agent to move to.
+    assert.equal((await f.finished(run, id)).failureCount, 2, id);
+    const refused = await f.command(['start', run.id, id, '--agent', 'claude', '--why', 'again', '--brief', f.brief(id)], { code: 2 });
+    assert.match(refused.stderr, /2 counted failures at claude standard; Claude declined the request: tell the user/, id);
+    assert.doesNotMatch(refused.stderr, /--agent (codex|gemini)|another agent/, id);
+  }
+  // A usage limit that ended the session after the refusal hands nothing over either.
+  await f.start(run, 'limited', { config: { status: 'failed', error: "You've hit your usage limit. Try again at 20:00.", extraEvents: [NO_FALLBACK] } });
+  await f.finished(run, 'limited');
+  const texts = [(await f.command(['wait', run.id, '--timeout', '1s'])).stdout, (await f.command(['result', run.id, 'limited'])).stdout];
+  for (const text of texts) {
+    const line = text.split('\n').find((l) => /limited \(claude\) stopped on a usage limit|^USAGE LIMIT/.test(l));
+    assert.match(line, /tell them Claude declined the request/);
+    assert.doesNotMatch(line, /another agent|codex|gemini/);
+  }
+});
+
+test('a declined request changes only the advice, and only until a later Claude attempt', () => {
+  const row = (n, agent, tier, more = {}) => ({ n, agent, tier, failed: true, hintReason: 'failed', ...more });
+  // Without an area, a Claude task still moves up its own ladder as on main; the note says it.
+  const claude = { agent: 'claude', tier: 'strong', attempt: 2 };
+  const plain = [row(1, 'claude', 'strong'), row(2, 'claude', 'strong')];
+  const declined = [plain[0], { ...plain[1], declined: true }];
+  const up = escalationFor(claude, declined);
+  assert.equal(up.tier, escalationFor(claude, plain).tier);
+  assert.match(up.note, /; Claude declined the request: tell the user/);
+  assert.doesNotMatch(escalationFor(claude, plain).note, /declined/);
+  // Work moved to Codex after the refusal is not sent on from there.
+  const codex = { agent: 'codex', tier: 'frontier', attempt: 3 };
+  const moved = escalationFor(codex, [{ ...row(1, 'claude', 'frontier'), declined: true }, row(2, 'codex', 'frontier'), row(3, 'codex', 'frontier')]);
+  assert.match(moved.refusal, /^2 counted failures at codex frontier.*; Claude declined the request: tell the user/);
+  assert.doesNotMatch(moved.refusal, /--agent/);
+  // A later Claude attempt that was not declined brings the usual advice back.
+  const top = { agent: 'claude', tier: 'frontier', attempt: 3 };
+  const later = [{ ...row(1, 'claude', 'frontier'), declined: true }, row(2, 'claude', 'frontier'), row(3, 'claude', 'frontier')];
+  assert.match(escalationFor(top, later).refusal, /--agent codex --tier frontier/);
+});
+
 test('a usage limit on an area task does not suggest Claude', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
@@ -215,12 +305,6 @@ test('a usage limit on an area task does not suggest Claude', async (t) => {
   assert.match(handOverText(['codex', 'gemini'], { area: true }), /^resume it once its usage window resets; Claude is left out/);
 });
 
-const FALLBACK = { type: 'system', subtype: 'model_refusal_fallback', trigger: 'refusal', direction: 'retry', scope: 'session', original_model: 'claude-opus-5-6', fallback_model: 'claude-opus-4-8', api_refusal_category: 'cyber' };
-const without = (record, ...keys) => Object.fromEntries(Object.entries(record).filter(([k]) => !keys.includes(k)));
-const REFUSED = { type: 'assistant', message: { id: 'refused', model: 'claude-opus-5-6', stop_reason: 'refusal', content: [] } };
-const DECLINED = 'Claude declined the request';
-const REDO_ANY = `; work in one of the areas ${AREAS.join(', ')} can be redone on another agent with --area <area>`;
-
 test('result and status show one line about a safeguard record of the main session', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
@@ -231,12 +315,15 @@ test('result and status show one line about a safeguard record of the main sessi
     known: { flags: ['--area', 'biology-research'], events: [without(FALLBACK, 'api_refusal_category')], text: 'a safeguard flagged this task (biology-research) and claude-opus-4-8 continued it; the work can be redone on another agent with --area biology-research' },
     // A category outside the four areas is named, with nothing about another agent.
     harms: { events: [{ ...FALLBACK, api_refusal_category: 'general_harms' }], text: 'a safeguard flagged this task (general_harms) and claude-opus-4-8 continued it' },
-    nomodel: { events: [{ type: 'system', subtype: 'model_refusal_no_fallback', original_model: 'claude-opus-5-6', api_refusal_category: 'cyber' }], text: DECLINED },
+    nomodel: { events: [NO_FALLBACK], text: DECLINED },
     nofields: { events: [{ type: 'system', subtype: 'model_refusal_no_fallback' }], text: DECLINED },
     stopped: { events: [REFUSED], text: DECLINED },
     twice: { events: [FALLBACK, { type: 'result', subtype: 'success', stop_reason: 'refusal' }], text: DECLINED },
     // A subagent's records, and prose about a switch, say nothing about the session.
     local: { events: [{ ...FALLBACK, scope: 'local' }], text: null },
+    localno: { events: [{ ...NO_FALLBACK, scope: 'local' }], text: null },
+    // Nor does a subagent's refusal replace what the session's own record said.
+    kept: { events: [FALLBACK, { ...NO_FALLBACK, scope: 'local' }], text: 'a safeguard flagged this task (security-research) and claude-opus-4-8 continued it; the work can be redone on another agent with --area security-research' },
     child: { events: [{ ...FALLBACK, parent_tool_use_id: 'tool-1' }, { ...REFUSED, parent_tool_use_id: 'tool-1' }], text: null },
     prose: { events: [{ type: 'system', subtype: 'informational', content: 'model_refusal_fallback: switched to claude-opus-4-8' }], text: null },
   };
@@ -255,6 +342,27 @@ test('result and status show one line about a safeguard record of the main sessi
     assert.deepEqual(lines, text ? [`safeguard: ${text}`] : [], id);
     assert.deepEqual(status.filter((l) => l.startsWith(`  ${id}: `) && /safeguard|declined/.test(l)), text ? [`  ${id}: ${text}`] : [], id);
   }
+});
+
+test('a later attempt on the same Claude session keeps the switch line', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const switched = 'a safeguard flagged this task (security-research) and claude-opus-4-8 continued it; the work can be redone on another agent with --area security-research';
+  const attempt = async (id, session, extraEvents = []) => {
+    await f.start(run, id, { config: { extraEvents }, flags: ['--', '--session', session] });
+    await f.finished(run, id);
+    const status = (await f.command(['status', run.id])).stdout.split('\n').filter((l) => l.startsWith(`  ${id}: `) && /safeguard|declined/.test(l));
+    const result = (await f.command(['result', run.id, id])).stdout.split('\n').filter((l) => l.startsWith('safeguard:'));
+    return [status, result];
+  };
+  const shown = (id, text) => (text ? [[`  ${id}: ${text}`], [`safeguard: ${text}`]] : [[], []]);
+  assert.deepEqual(await attempt('work', 'one', [FALLBACK]), shown('work', switched));
+  assert.deepEqual(await attempt('work', 'one'), shown('work', switched));
+  // Its own record comes first, a refusal is not carried on, and another session starts clean.
+  assert.deepEqual(await attempt('work', 'one', [NO_FALLBACK]), shown('work', DECLINED));
+  assert.deepEqual(await attempt('work', 'one'), shown('work', null));
+  assert.deepEqual(await attempt('fresh', 'one', [FALLBACK]), shown('fresh', switched));
+  assert.deepEqual(await attempt('fresh', 'two'), shown('fresh', null));
 });
 
 test('a safeguard record shows only once the session has finished', async (t) => {

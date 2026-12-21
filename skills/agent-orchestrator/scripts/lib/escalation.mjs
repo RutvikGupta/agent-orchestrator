@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { POLICY_PATH } from "./config.mjs";
 import { attemptReasonOf } from "./lifecycle.mjs";
 import { CLAUDE_DEFAULT_TIER, baseModelId, loadPolicy, peerAgent, peerTier, policyAgents, resolveModel, tierOrder } from "./policy.mjs";
-import { leftOutReason } from "./safeguards.mjs";
+import { DECLINED_ADVICE, claudeDeclined, leftOutReason } from "./safeguards.mjs";
 import { cliModelId, readJson } from "./util.mjs";
 
 let policyMemo = null;
@@ -126,7 +126,15 @@ function higherAgentTargets(policy, agent, tier, readiness = null) {
   return preferReady(policy, all.filter((x) => x.rank === minRank), readiness);
 }
 
-export function escalationFor(task, attempts, { readiness = null } = {}) {
+// What a start after repeated failures does: { tier, note } to go one tier up, { refusal }, or null.
+// After Claude declined the request, the text names no other agent (safeguards.mjs).
+export function escalationFor(task, attempts, options = {}) {
+  const found = escalationOf(task, attempts, options);
+  if (!found || !claudeDeclined(attempts)) return found;
+  return found.tier ? { ...found, note: `${found.note}; ${DECLINED_ADVICE}` } : { refusal: `${found.refusal.split(";")[0]}; ${DECLINED_ADVICE}.` };
+}
+
+function escalationOf(task, attempts, { readiness = null } = {}) {
   if (task.coordinator) return null;
   const agent = task.agent;
   const tier = task.tier || (agent === "claude" ? CLAUDE_DEFAULT_TIER : null);
@@ -200,6 +208,8 @@ export function failureHint(task, attempts, key, chosenTier) {
   // At the agent's top tier the author reworks a failed attempt; escalationFor names another agent
   // only after two counted failures.
   if (at < 0 || at === order.length - 1 || order.indexOf(chosenTier) > at) return null;
+  const failed = `attempt ${task.attempt} at the ${previous.tier} tier ${previous.hintReason}`;
+  if (claudeDeclined(attempts)) return `${failed}; ${DECLINED_ADVICE}`;
   const policy = loadPolicy();
   const next = order[at + 1];
   const curScore = generalScore(policy, key, previous.tier);
@@ -207,11 +217,10 @@ export function failureHint(task, attempts, key, chosenTier) {
   const leaveClaude = Boolean(task.area) && key === "claude";
   if (leaveClaude || (curScore !== null && nextScore !== null && nextScore < curScore)) {
     const targets = openTargets(policy, task, attempts, crossAgentTargets(policy, key, next), null);
-    const failed = `attempt ${task.attempt} at the ${previous.tier} tier ${previous.hintReason}`;
     if (!targets.length) return task.area ? `${failed}; ${noneLeft(task, next)}` : null;
     const [first, ...rest] = targets;
     const alt = rest.length ? ` (or ${rest.map((t) => `--agent ${t.agent} --tier ${t.tier}`).join(", ")})` : "";
     return `${failed}; ${leaveClaude ? claudeLeftOut(task) : `${key} ${next} scores below ${key} ${previous.tier} (${nextScore} vs ${curScore})`}, so redo it on another agent at ${next}, with --agent ${first.agent} --tier ${first.tier}${alt} and a new --why`;
   }
-  return `attempt ${task.attempt} at the ${previous.tier} tier ${previous.hintReason}; redo it one tier up, with --tier ${next} and a new --why`;
+  return `${failed}; redo it one tier up, with --tier ${next} and a new --why`;
 }

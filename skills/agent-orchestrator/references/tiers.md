@@ -327,5 +327,6 @@ including fine-tuning.
   session can drop to, then starts.
 - **When a finished Claude task was flagged:** `status` and `result` say so in one line, with the model
   that continued it. Redo the work on another agent with `--area` if the older model's result is not
-  good enough. When the line says Claude declined the request, do not send it to another agent: ask
-  the user.
+  good enough. The line stays while later attempts resume that session.
+- **When Claude declined the request:** the line says so. Do not send the work to another agent: ask
+  the user. Escalation, failure and usage-limit advice for that task then name no other agent.
