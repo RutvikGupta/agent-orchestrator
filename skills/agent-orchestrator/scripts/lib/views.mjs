@@ -3,7 +3,7 @@
 
 import path from "node:path";
 import { refusalSummary } from "./claude.mjs";
-import { billingLine } from "./codex-billing.mjs";
+import { billingLine } from "./api-billing.mjs";
 import { CLI_PATH } from "./config.mjs";
 import { compact, formatElapsed, shortText, table } from "./format.mjs";
 import { listNative, mainRow } from "./native.mjs";

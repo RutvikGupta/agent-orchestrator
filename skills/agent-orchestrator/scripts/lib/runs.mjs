@@ -847,13 +847,13 @@ function attemptResult(dir) {
 // Cache that bounded tail too; running and prepared attempts never enter this path.
 const abortedLimits = new Map();
 function abortedLimit(dir, error) {
-  if (USAGE_LIMIT_RE.test(error || "")) return true;
+  if (limitText(error || "", false)) return true;
   const file = path.join(dir, "relay.log");
   let st;
   try { st = fs.statSync(file); } catch { abortedLimits.delete(file); return false; }
   const hit = abortedLimits.get(file);
   if (hit?.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;
-  const value = USAGE_LIMIT_RE.test(tailText(file, 16384) || "");
+  const value = limitText(tailText(file, 16384) || "", false);
   if (abortedLimits.size >= 2000) abortedLimits.delete(abortedLimits.keys().next().value);
   abortedLimits.set(file, { mtimeMs: st.mtimeMs, size: st.size, value });
   return value;
@@ -917,7 +917,7 @@ function attemptsOf(task, seen, row) {
     return {
       n,
       limitHit: now ? row.limitHit || (state === "aborted" && !result && abortedLimit(dir, summary.error)) : Boolean(r?.limitHit || (r && r.status !== "completed" && limitText(summary.error || "", apiBilled(task, n) || r.billing === "api")) || (!r && state === "aborted" && abortedLimit(dir, summary.error))),
-      // An attempt billed to the API key rather than Codex's plan (codex-billing.mjs).
+      // An attempt billed to the API key rather than the agent's plan (api-billing.mjs).
       ...(apiBilled(task, n) || (now ? result?.billing : r?.billing) === "api" ? { billing: "api" } : {}),
       failedCheck: now ? Boolean(row.report?.checks?.some((c) => c?.result === "fail")) : Boolean(r?.failedCheck),
       reason: attemptReasonOf(task, n),
@@ -1009,7 +1009,7 @@ export function describe(run, task, status = taskStatus(task)) {
   // Cost is what Claude reported for a finished attempt, else an estimate from tokens (cost.mjs).
   const tokens = { input: 0, cached: 0, output: 0 };
   let costUsd = null, costExact = true;
-  let billedUsd = null; // the part of costUsd that attempts on API billing spent (codex-billing.mjs)
+  let billedUsd = null; // the part of costUsd that attempts on API billing spent (api-billing.mjs)
   let exact = true;
   let current = newSummary();
   const attempts = attemptDirs(run, task);
@@ -1222,14 +1222,21 @@ function verificationFacts(run, id) {
   return value;
 }
 
+// Phrases that mention "limit" without meaning a plan usage limit (for example Claude Code's
+// transient throttle "(not your usage limit)", context-window errors, and --max-budget-usd caps).
+const NOT_USAGE_LIMIT_RE = /not your usage limit|server is temporarily limiting requests|context limit reached|budget limit reached/gi;
 // Errors that mean the agent's usage window is used up, as Claude Code and Codex word them.
-const USAGE_LIMIT_RE = /usage limit|limit reached|hit your (?:usage )?limit|hit your spend cap|rate_limit_reached|(?:5-hour|five[_ -]hour|weekly|seven[_ -]day) limit/i;
+const USAGE_LIMIT_RE = /usage limit|limit reached|hit your (?:(?:usage|session|weekly|opus|sonnet|monthly spend|individual spend|org'?s monthly spend|channel'?s monthly spend|individual usage) )?limit|hit your (?:spend cap|team'?s shared budget)|rate_limit_reached|(?:5-hour|five[_ -]hour|weekly|seven[_ -]day) limit/i;
 // Errors that mean an API key's quota or billing stops it (OpenAI's insufficient_quota, which Codex
-// words "Quota exceeded. Check your plan and billing details."): a usage limit for an attempt on
-// API billing.
-const API_QUOTA_RE = /quota exceeded|exceeded your current quota|insufficient_quota|billing_not_active|billing hard limit/i;
-const limitText = (text, api) => USAGE_LIMIT_RE.test(text) || (api && API_QUOTA_RE.test(text));
-// Whether attempt `n` of `task` ran on API billing (start.mjs records it; codex-billing.mjs).
+// words "Quota exceeded. Check your plan and billing details.", and Anthropic's credit balance /
+// billing errors): a usage limit for an attempt on API billing.
+const API_QUOTA_RE = /quota exceeded|exceeded your current quota|insufficient_quota|billing_not_active|billing hard limit|credit balance (?:is )?too low|billing_error|usage is paused for your organization|organization has been disabled|belongs to a disabled organization/i;
+const limitText = (text, api) => {
+  const value = String(text || "");
+  if (api && API_QUOTA_RE.test(value)) return true;
+  return USAGE_LIMIT_RE.test(value.replace(NOT_USAGE_LIMIT_RE, ""));
+};
+// Whether attempt `n` of `task` ran on API billing (start.mjs records it; api-billing.mjs).
 export const apiBilled = (task, n) => task?.attemptBilling?.[n] === "api";
 
 export function listTaskRecords(run) {

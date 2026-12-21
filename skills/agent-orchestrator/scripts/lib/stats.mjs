@@ -238,7 +238,7 @@ function taskItems(runs, policy = null) {
       limitHits: Number(Boolean(row.limitHit)), transientErrors: Number(row.health === "transient-error" || task.retries > 0),
       reviewWaitMs: task.acceptedAt ? interval(results[task.acceptedAttempt]?.finishedAt, task.acceptedAt) : null,
       tokensIn: row.tokensIn, tokensOut: row.tokensOut, costUsd: row.costUsd ?? null, costPartial: Boolean(row.costPartial),
-      // Dollars spent on API billing after Codex's plan allowance ran out: billed, not estimated.
+      // Dollars spent on API billing after the plan allowance ran out: billed, not estimated.
       billedUsd: row.billedUsd || 0 });
   }
   return items;

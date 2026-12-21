@@ -304,34 +304,47 @@ usage limit (`USAGE LIMIT` in `wait` or `result`), not on what `agents` shows ev
 2. Resume the work on another agent if it is ready (a fresh session, a full brief, and a `--why`
    naming the limit). If all are limited, say so in the ping, and retry once one works again.
 
-### Codex: continue on API billing
+### Codex and Claude: continue on API billing
 
-Codex may sign in with a ChatGPT plan. When that plan's allowance runs out, a task can go on billed
-to an API key instead, with no ping and no question. This needs a second Codex login with an API key,
-set up once (`references/agents.md`, "Codex API-billing fallback"). `agents` shows whether it is
-configured. Claude and Gemini stops stay as above.
+Codex may sign in with a ChatGPT plan, and Claude Code may sign in with a `claude.ai` subscription
+plan (Pro, Max, Ultra, Team, or Enterprise). When that plan's allowance runs out, a delegated task
+can go on billed to an API key instead, with no ping and no question. This needs the agent's
+fallback key set up once (`references/agents.md`, "Codex API-billing fallback" and "Claude
+API-billing fallback"). `agents` shows whether each is configured (and for Claude, reports
+`not needed: Claude is on API billing` while Claude is already signed in on API billing rather than
+a plan). Gemini stops and coordinator/main-session stops stay as above.
 
-- **When it continues.** A Codex task stops on a usage limit and the fallback login exists. The next
-  `wait` or `dispatch` poll, or reading the stop with `result`, starts the next attempt on API billing
-  at once. It resumes the same session when the task has one. Otherwise it starts a fresh attempt
-  with the brief that the stopped attempt ran, even if its source file changed since. It keeps the
-  relay's options, such as the timeout, web search and read-only mode. `wait` prints
-  `continued <task> on API billing: Codex's plan allowance ran out`. You need not ask the user.
-  `result` does not close such a stop: the task goes on in the next attempt.
+- **When it continues.** A delegated Codex or Claude task stops on a usage limit and that agent's
+  fallback is ready (for Claude, only when `claude auth status` shows a plan sign-in and the key
+  file is readable only by the user). While Claude is signed in on API billing, nothing changes at
+  all — once Claude moves to a plan, the fallback switches on automatically with no flag or code
+  change. The next `wait` or `dispatch` poll, or reading the stop with `result`, starts the next
+  attempt on API billing at once. It resumes the same session when the task has one (for Claude,
+  passing `--allow-account-switch` on `claude` 2.1.341+ so the API key can continue the plan
+  session). Otherwise it starts a fresh attempt with the brief that the stopped attempt ran, even if
+  its source file changed since. It keeps the relay's options, such as the timeout, web search,
+  read-only mode and sandbox, and keeps the stopped attempt's tier without counting the stop as a
+  failure. `wait` prints `continued <task> on API billing: <Agent>'s plan allowance ran out`. You
+  need not ask the user. `result` does not close such a stop: the task goes on in the next attempt.
 - **How it shows.** `status`, `wait` and `result` show one line:
-  `Codex plan allowance ran out, continued on API billing (attempt N)`. The attempts list marks
+  `<Agent> plan allowance ran out, continued on API billing (attempt N)`. The attempts list marks
   those attempts `(API billing)`. `cost` and `stats` show the part of the dollars that was billed to
   the API key; plan attempts stay API-equivalent estimates.
-- **What stays on API billing.** The task's later attempts, until Codex reports that the plan's
-  window resets, or for 30 minutes when it reports no reset time. A new Codex task in that time
-  also starts on API billing, so a fan-out does not hit the limit once per task. After that, new
-  tasks try the plan first. The latest limit is kept in `<state root>/codex-plan-limit.json`.
-- **When it does not continue.** With `AGENT_ORCH_CODEX_API_FALLBACK=0`, or without the login. For
-  a task whose relay runs untrusted: `start --untrusted`, or `--untrusted` passed to the relay after
-  `--`. When the task has already spent its tier's budget, counted with the tasks it started, as
-  `cost` counts it. When a fresh attempt is needed and the stopped attempt's brief cannot be read.
-  Then the stop is handled as above. The budget also holds during the API attempt, as for any
-  attempt.
+- **What stays on API billing.** The task's later attempts on that agent, until the agent reports
+  that the plan's window resets, or for 30 minutes when it reports no reset time. A new task on the
+  same agent in that time also starts on API billing, so a fan-out does not hit the limit once per
+  task. After that, new tasks try the plan first. Each agent's latest limit is kept in
+  `<state root>/codex-plan-limit.json` or `<state root>/claude-plan-limit.json`.
+- **When it does not continue.** With `AGENT_ORCH_CODEX_API_FALLBACK=0` or
+  `AGENT_ORCH_CLAUDE_API_FALLBACK=0`, without the fallback key (or when Claude's key file is group-
+  or world-readable), or while Claude is already on API billing. For a coordinator. For a task whose
+  relay runs untrusted: `start --untrusted`, or `--untrusted` passed to the relay after `--`. When
+  the task has already spent its tier's budget, counted with the tasks it started, as `cost` counts
+  it. When a fresh attempt is needed and the stopped attempt's brief cannot be read. When `start`
+  refuses the continuation (for example a conflicting writer or missing worktree), the refusal is
+  recorded once and the stop falls back to the ordinary usage-limit stop rather than retrying on
+  every poll. The budget also holds during the API attempt, as for any attempt.
 - **If API billing stops too.** An attempt on API billing that stops for the key's quota or billing
-  is a usage limit as well. `result` says `Codex stopped on API billing too`. Nothing continues it:
-  tell the user, and resume on another agent as above.
+  (such as OpenAI's `insufficient_quota` or Anthropic's `Credit balance is too low` /
+  `billing_error`) is a usage limit as well. `result` says `<Agent> stopped on API billing too`.
+  Nothing continues it: tell the user, and resume on another agent as above.

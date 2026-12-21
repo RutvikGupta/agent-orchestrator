@@ -4,7 +4,7 @@
 // and the tasks it started have cost so far, against its tier's budget, and what to do past it.
 // Without one: what each tier costs here per accepted task, beside its price and first-try
 // acceptance, for choosing a model.
-import { CLI_PATH } from "../config.mjs";
+import { CLI_PATH, agentName } from "../config.mjs";
 import { budgetFor, priceOf, prices, usdText } from "../cost.mjs";
 import { POLICY_AGENTS, loadPolicy, tierModelLabel } from "../policy.mjs";
 import { childrenOf, describe, loadRun, loadTask, taskIdOf } from "../runs.mjs";
@@ -14,12 +14,18 @@ import { die, emit } from "../util.mjs";
 // The cost of a task and, below it, of every task it started, each once.
 export function treeCost(run, task, seen = new Set()) {
   const key = `${run.id}/${task.id}`;
-  if (seen.has(key)) return { usd: 0, billed: 0, exact: true, tasks: 0, priced: false, ownPriced: false };
+  if (seen.has(key)) return { usd: 0, billed: 0, billedAgents: [], exact: true, tasks: 0, priced: false, ownPriced: false };
   seen.add(key);
   const row = describe(run, task);
   const ownPriced = row.costUsd !== null;
   let usd = row.costUsd || 0, exact = row.costExact !== false, tasks = 1, priced = ownPriced;
-  let billed = row.billedUsd || 0; // spent on API billing rather than a plan (codex-billing.mjs)
+  let billed = row.billedUsd || 0; // spent on API billing rather than a plan (api-billing.mjs)
+  const billedAgents = new Set(
+    billed > 0
+      ? (row.attempts || []).filter((a) => a.billing === "api").map((a) => a.agent || row.agent)
+      : [],
+  );
+  if (billed > 0 && !billedAgents.size && row.agent) billedAgents.add(row.agent);
   for (const child of childrenOf(run, task.id)) {
     try {
       const childRun = loadRun(child.run);
@@ -28,6 +34,7 @@ export function treeCost(run, task, seen = new Set()) {
       const sub = treeCost(childRun, childTask, seen);
       usd += sub.usd;
       billed += sub.billed;
+      for (const a of sub.billedAgents) billedAgents.add(a);
       exact &&= sub.exact;
       priced ||= sub.priced;
       tasks += sub.tasks;
@@ -35,7 +42,7 @@ export function treeCost(run, task, seen = new Set()) {
       // A child run that is gone costs nothing more now.
     }
   }
-  return { usd, billed, exact, tasks, own: row.costUsd || 0, priced, ownPriced };
+  return { usd, billed, billedAgents: [...billedAgents], exact, tasks, own: row.costUsd || 0, priced, ownPriced };
 }
 
 function tierTable(args) {
@@ -98,7 +105,7 @@ export function cmdCost(args) {
   const lines = [
     `${task.name || task.id} (${role}, attempt ${task.attempt}): ${ownText} itself${tree.tasks > 1 ? `, ${totalText} with the ${tree.tasks - 1} task${tree.tasks === 2 ? "" : "s"} it started` : ""}`,
     // Plan attempts' dollars are what the tokens would cost on the API; these were billed.
-    tree.billed > 0 ? `billed: ${usdText(tree.billed)} of it ran on API billing after Codex's plan allowance ran out, and is billed to the API key; the rest is an API-equivalent estimate` : null,
+    tree.billed > 0 ? `billed: ${usdText(tree.billed)} of it ran on API billing after ${tree.billedAgents.length === 1 ? `${agentName(tree.billedAgents[0])}'s` : "the"} plan allowance ran out, and is billed to the API key; the rest is an API-equivalent estimate` : null,
     budget ? `budget: ${usdText(budget.usd)}, ${budget.from}; ${Math.round((tree.usd / budget.usd) * 100)}% used`
       : task.coordinator ? "budget: none (coordinator follows the main session's model)" : "budget: none known for this tier",
   ].filter((line) => line !== null);

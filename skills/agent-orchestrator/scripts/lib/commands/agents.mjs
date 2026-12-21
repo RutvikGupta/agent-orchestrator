@@ -8,8 +8,8 @@ import { table } from "../format.mjs";
 import { codexLimits, limitsText, probeClaudeLimits } from "../limits.mjs";
 import { relayHasNetworkPatch } from "../permissions.mjs";
 import { POLICY_AGENTS, loadPolicy } from "../policy.mjs";
-import { agentReadiness } from "../readiness.mjs";
-import { apiFallback, apiFallbackText } from "../codex-billing.mjs";
+import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
+import { apiFallback, apiFallbackText } from "../api-billing.mjs";
 import { evidenceNote, tierEvidence } from "../stats.mjs";
 import { cliVersion, die, emit, findRelay, readJson } from "../util.mjs";
 
@@ -71,16 +71,27 @@ export function cmdAgents(args) {
   const networkReady = relayHasNetworkPatch(claudeRelay);
   const githubNote =
     claudeRelay && !networkReady ? `\n\nnote: Claude tasks run without network until references/claude-delegate-network.patch is re-applied to ${claudeRelay}` : "";
-  // Whether a Codex task stopped by its plan's limit can continue on API billing (present or absent,
-  // never the key; codex-billing.mjs).
-  const fallback = installed.has("codex") ? apiFallback() : null;
-  const fallbackLine = fallback ? `\n${apiFallbackText()}` : "";
+  // Whether a Claude or Codex task stopped by its plan's limit can continue on API billing
+  // (configured, absent, off, or not needed on API billing; never the key; api-billing.mjs).
+  const claudeEnv = effectiveAgentEnv();
+  const claudeFallback = installed.has("claude") ? apiFallback("claude", claudeEnv) : null;
+  const codexFallback = installed.has("codex") ? apiFallback("codex") : null;
+  const fallbackLines = [
+    claudeFallback ? apiFallbackText("claude", claudeEnv, claudeFallback) : null,
+    codexFallback ? apiFallbackText("codex", process.env, codexFallback) : null,
+  ].filter(Boolean);
+  const fallbackLine = fallbackLines.length ? `\n${fallbackLines.join("\n")}` : "";
   const machine = machineStatus();
   // Whether quitting the terminal application ends the agents started from here (detach.mjs).
   const outside = outsideTerminal(process.env, process.platform, [process.cwd()]);
   emit(
     args,
-    { agents: rows, machine, outsideTerminal: outside, policy, policyPath: POLICY_PATH, tierEvidence: evidence, usage, ...(fallback ? { codexApiFallback: { home: fallback.home, configured: fallback.configured, off: fallback.off } } : {}), claudeNetwork: networkReady, skillRoots: SKILL_ROOTS, stateRoot: STATE_ROOT },
+    {
+      agents: rows, machine, outsideTerminal: outside, policy, policyPath: POLICY_PATH, tierEvidence: evidence, usage,
+      ...(claudeFallback ? { claudeApiFallback: { home: claudeFallback.home, configured: claudeFallback.configured, off: claudeFallback.off, signIn: claudeFallback.signIn, ready: claudeFallback.ready, ...(claudeFallback.insecure ? { insecure: true } : {}) } } : {}),
+      ...(codexFallback ? { codexApiFallback: { home: codexFallback.home, configured: codexFallback.configured, off: codexFallback.off } } : {}),
+      claudeNetwork: networkReady, skillRoots: SKILL_ROOTS, stateRoot: STATE_ROOT,
+    },
     `machine: ${machine.running} agent tasks running; limit ${machine.limit || "off"}; available memory ${machine.availableBytes === null ? "unknown" : `${(machine.availableBytes / 1e9).toFixed(2)}GB`}\nagents outside the terminal: ${outside.text}\n\n${table(rows, ["key", "vendor", "version", "auth", "ready"])}${fallbackLine}\n\nmodels (${POLICY_PATH}):\n  ${lines.join("\n  ")}` +
       `\n\nusage limits (share of each rolling window used; for information only: do not weigh them when choosing an agent; even 100% is not a reached limit, only a task stopped by a usage-limit error is):\n  ${usageLines.join("\n  ")}${githubNote}`,
   );

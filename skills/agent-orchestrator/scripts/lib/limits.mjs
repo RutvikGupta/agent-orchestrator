@@ -32,7 +32,12 @@ export function claudeLimits(info) {
   if (!windows.length && typeof info.utilization === "number") {
     windows.push({ name: info.rateLimitType === "seven_day" ? "week" : "5h", usedPct: Math.round(info.utilization * 100), resetsAt: at(info.resetsAt) });
   }
-  return { status: info.status || null, overage: Boolean(info.isUsingOverage), windows };
+  return {
+    status: info.status || null,
+    overage: Boolean(info.isUsingOverage),
+    windows,
+    ...(info.resetsAt && (info.status === "rejected" || !windows.length) ? { resetsAt: at(info.resetsAt) } : {}),
+  };
 }
 
 export function rememberClaudeLimits(limits, observedAt, source) {
