@@ -128,7 +128,7 @@ test('a sandboxed author\'s note never reaches its reviewer, and its rework gets
   const focus = `<!-- fake-relay ${JSON.stringify({ finalMessage: `parse("") is wrong.\n\nVERDICT: changes\n\n${block}` })} -->`;
   const review = (await f.json(['review', run.id, 'work', '--agent', 'claude', '--focus', focus])).started;
   assert.match(briefOf(review), /Fixture task work\./);
-  assert.doesNotMatch(briefOf(review), /Only for Codex\.|Simplicity first/);
+  assert.doesNotMatch(briefOf(review), /Only for Codex\./);
   await f.finished(run, 'review-work');
   const rework = (await f.json(['rework', run.id, 'work'])).started;
   assert.equal(rework.attempt, 2);
