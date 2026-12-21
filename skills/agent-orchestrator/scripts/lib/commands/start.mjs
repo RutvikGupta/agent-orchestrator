@@ -21,7 +21,7 @@ import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
-import { BILLING_AGENTS, apiBillingFor, billingNote, untrustedTask } from "../api-billing.mjs";
+import { BILLING_AGENTS, apiBillingFor, billingNote } from "../api-billing.mjs";
 import { gitHttpsEnv, inspectGitCheckout, relayHasApiKeyHome, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
 import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores } from "../policy.mjs";
@@ -515,9 +515,16 @@ function prepareStart(args, extra = {}) {
   const planEntry = extra.plan || planDoc?.tasks?.find((t) => t.id === id) || null;
   const hasPrev = Boolean(prev.attempt);
   const offline = Boolean(args.offline || (hasPrev && prev.offline));
-  const untrusted = Boolean(args.untrusted || (hasPrev && (prev.untrusted || untrustedTask(prev))));
+  const untrusted = Boolean(args.untrusted || (hasPrev && prev.untrusted));
   const sandbox = Boolean(args.sandbox || untrusted || (hasPrev && prev.sandboxRequested));
-  const strictAllowlist = Boolean(args["strict-allowlist"] || (untrusted && !offline && (!readOnly || key === "gemini")) || (hasPrev && prev.strictAllowlist));
+  const strictAllowlist = Boolean(args["strict-allowlist"] || untrusted || (hasPrev && prev.strictAllowlist));
+  // `--untrusted` passed only to the relay (after `--`) stays out of task-level `untrusted` so
+  // task-level flag inference and refusals match bfb3aaf, while still persisting to follow-up relays.
+  const relayUntrusted = !untrusted && Boolean(
+    passthrough.includes("--untrusted")
+    || (keep && Array.isArray(args.relayFrom) && args.relayFrom.includes("--untrusted"))
+    || (hasPrev && (prev.relayUntrusted || (!prev.untrusted && Array.isArray(prev.argv) && prev.argv.includes("--untrusted")))),
+  );
   const allowDomains = Array.isArray(args["allow-domain"]) && args["allow-domain"].length
     ? [...new Set(args["allow-domain"])]
     : (hasPrev && Array.isArray(prev.allowDomains) ? prev.allowDomains : []);
@@ -726,7 +733,7 @@ function prepareStart(args, extra = {}) {
     }
     if (stopHookCmd) relayArgs.push("--stop-hook", stopHookCmd);
     // Hosted search also works in the read-only shell sandbox, except when strict/untrusted/domain allowlist blocks it.
-    if (key === "codex" && !offline && !strictAllowlist && !untrusted && !(allowDomains.length && !allowDomains.includes("*")) && prefersFirecrawl(policy?.firecrawl) &&
+    if (key === "codex" && !offline && !strictAllowlist && !untrusted && !relayUntrusted && !(allowDomains.length && !allowDomains.includes("*")) && prefersFirecrawl(policy?.firecrawl) &&
         !relayArgs.includes("--web-search") && !passthrough.includes("--web-search")) {
       relayArgs.push("--web-search", "live");
     }
@@ -737,6 +744,7 @@ function prepareStart(args, extra = {}) {
       relayArgs.push("--session", returned.session);
     }
     relayArgs.push(...passthrough);
+    if (relayUntrusted && !relayArgs.includes("--untrusted")) relayArgs.push("--untrusted");
     // Codex does not carry the default workspace sandbox over to a resumed session.
     if (key === "codex" && net.sandboxed && (sessionOf(relayArgs) || relayArgs.includes("--resume-last")) &&
         !relayArgs.some((arg) => arg === "--read-only" || arg === "--sandbox" || arg.startsWith("--sandbox="))) {
@@ -746,7 +754,7 @@ function prepareStart(args, extra = {}) {
     // limit stop, or soon after one (api-billing.mjs). The relay reads the key itself: only its
     // folder is passed, never the key. Never for a coordinator, or for a relay that runs untrusted
     // (whether the task is --untrusted or the relay got --untrusted itself after `--`).
-    const isUntrusted = untrusted || relayArgs.includes("--untrusted");
+    const isUntrusted = untrusted || relayUntrusted || relayArgs.includes("--untrusted");
     const billingReason = !isCoordinator && BILLING_AGENTS.has(key)
       ? apiBillingFor(key, prev, { continues: Boolean(extra.apiBilling), untrusted: isUntrusted, env: combinedEnv })
       : null;
@@ -853,7 +861,8 @@ function prepareStart(args, extra = {}) {
       noEdit,
       offline,
       sandboxRequested: sandbox,
-      ...(isUntrusted ? { untrusted: true } : prev.untrusted ? { untrusted: false } : {}),
+      ...(untrusted ? { untrusted: true } : prev.untrusted ? { untrusted: false } : {}),
+      ...(relayUntrusted ? { relayUntrusted: true } : prev.relayUntrusted ? { relayUntrusted: false } : {}),
       ...(strictAllowlist ? { strictAllowlist: true } : prev.strictAllowlist ? { strictAllowlist: false } : {}),
       ...(allowDomains.length ? { allowDomains } : prev.allowDomains ? { allowDomains: [] } : {}),
       ...(scrubEnv ? { scrubEnv: true, scrubbedEnvCount: scrubbed?.scrubbed.length ?? 0 } : args["no-scrub-env"] || prev.scrubEnv !== undefined ? { scrubEnv: false, scrubbedEnvCount: 0 } : {}),

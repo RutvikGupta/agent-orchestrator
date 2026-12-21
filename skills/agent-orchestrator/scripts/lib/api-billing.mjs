@@ -203,9 +203,11 @@ export function apiFallbackText(agent, env = process.env, fallback = apiFallback
   return "";
 }
 
-// Whether `task`'s relay runs untrusted: the task's own --untrusted, or --untrusted passed to the
-// relay itself (after `--`), which its saved relay arguments keep.
-export const untrustedTask = (task) => Boolean(task?.untrusted || (Array.isArray(task?.argv) && task.argv.includes("--untrusted")));
+// Whether `task`'s relay runs untrusted: the task's own --untrusted, --untrusted passed only to
+// the relay after `--` (`relayUntrusted`), or `--untrusted` in its saved relay arguments.
+export const untrustedTask = (task) => Boolean(
+  task?.untrusted || task?.relayUntrusted || (Array.isArray(task?.argv) && task.argv.includes("--untrusted")),
+);
 
 // When `agent`'s binding plan window resets, as its latest limits record reports at the limit:
 // the latest reset of a full window (or rejected status for Claude), read since the attempt

@@ -558,7 +558,7 @@ console.log('{}');
   assert.equal(fs.existsSync(attemptDir(run, 'flipped', 2)), false);
 });
 
-test('transient retry keeps relay-only --untrusted and never receives --api-key-home during cooldown', async (t) => {
+test('transient retry and rework keep relay-only --untrusted without altering task-level untrusted fields', async (t) => {
   const f = await fixture(t);
   setClaudeAuth(f, PLAN_AUTH);
   apiKeySetup(f);
@@ -572,18 +572,65 @@ test('transient retry keeps relay-only --untrusted and never receives --api-key-
     flags: ['--read-only', '--', '--untrusted'],
   });
   await f.finished(run, 'guarded-retry');
+  const a1Task = readJson(f.taskFile(run, 'guarded-retry'));
+  assert.equal(a1Task.relayUntrusted, true);
+  assert.equal(a1Task.untrusted, undefined);
+  assert.equal(a1Task.sandboxRequested, false);
+  assert.equal(a1Task.strictAllowlist, undefined);
   const a1Argv = argvOf(attemptDir(run, 'guarded-retry', 1));
   assert.ok(a1Argv.includes('--untrusted'), a1Argv.join(' '));
   assert.equal(a1Argv.includes('--api-key-home'), false);
   const waited = await f.command(['wait', run.id, 'guarded-retry', '--timeout', '20s']);
   assert.match(waited.stdout, /retried guarded-retry after a transient error/);
   await f.finished(run, 'guarded-retry');
-  const task = readJson(f.taskFile(run, 'guarded-retry'));
-  assert.equal(task.attempt, 2);
-  assert.equal(task.untrusted, true);
+  const a2Task = readJson(f.taskFile(run, 'guarded-retry'));
+  assert.equal(a2Task.attempt, 2);
+  assert.equal(a2Task.relayUntrusted, true);
+  assert.equal(a2Task.untrusted, undefined);
+  assert.equal(a2Task.sandboxRequested, false);
+  assert.equal(a2Task.strictAllowlist, undefined);
   const a2Argv = argvOf(attemptDir(run, 'guarded-retry', 2));
   assert.ok(a2Argv.includes('--untrusted'), `attempt 2 lost --untrusted: ${a2Argv.join(' ')}`);
   assert.equal(a2Argv.includes('--api-key-home'), false, `attempt 2 got --api-key-home: ${a2Argv.join(' ')}`);
+
+  // A follow-up rework start without repeating `-- --untrusted` also keeps relay-only --untrusted.
+  await f.start(run, 'guarded-retry', { agent: 'claude', flags: ['--read-only'] });
+  await f.finished(run, 'guarded-retry');
+  const a3Task = readJson(f.taskFile(run, 'guarded-retry'));
+  assert.equal(a3Task.attempt, 3);
+  assert.equal(a3Task.relayUntrusted, true);
+  assert.equal(a3Task.untrusted, undefined);
+  assert.equal(a3Task.sandboxRequested, false);
+  assert.equal(a3Task.strictAllowlist, undefined);
+  const a3Argv = argvOf(attemptDir(run, 'guarded-retry', 3));
+  assert.ok(a3Argv.includes('--untrusted'), `attempt 3 lost --untrusted: ${a3Argv.join(' ')}`);
+  assert.equal(a3Argv.includes('--api-key-home'), false, `attempt 3 got --api-key-home: ${a3Argv.join(' ')}`);
+});
+
+test('task-level --untrusted with --read-only or --offline is refused identically to bfb3aaf', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const brief = f.brief('untrusted-refused');
+  const claudeRo = await f.command(
+    ['start', run.id, 'cl-ro', '--agent', 'claude', '--tier', 'standard', '--why', 'Check refusal', '--untrusted', '--read-only', '--brief', brief],
+    { code: 2 },
+  );
+  assert.match(claudeRo.stderr, /--strict-allowlist cannot be combined with --read-only on claude/);
+  const codexRo = await f.command(
+    ['start', run.id, 'cx-ro', '--agent', 'codex', '--tier', 'standard', '--why', 'Check refusal', '--untrusted', '--read-only', '--brief', brief],
+    { code: 2 },
+  );
+  assert.match(codexRo.stderr, /--strict-allowlist cannot be combined with --read-only on codex/);
+  const claudeOff = await f.command(
+    ['start', run.id, 'cl-off', '--agent', 'claude', '--tier', 'standard', '--why', 'Check refusal', '--untrusted', '--offline', '--brief', brief],
+    { code: 2 },
+  );
+  assert.match(claudeOff.stderr, /cannot combine --strict-allowlist and --offline/);
+  const codexOff = await f.command(
+    ['start', run.id, 'cx-off', '--agent', 'codex', '--tier', 'standard', '--why', 'Check refusal', '--untrusted', '--offline', '--brief', brief],
+    { code: 2 },
+  );
+  assert.match(codexOff.stderr, /cannot combine --strict-allowlist and --offline/);
 });
 
 test('Claude Code plan-limit strings match limitHit, while ordinary 429/overload throttles do not and Codex preserves bfb3aaf', async (t) => {
