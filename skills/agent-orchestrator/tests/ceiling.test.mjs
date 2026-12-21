@@ -125,9 +125,17 @@ test('rank comparisons and effort limits are independent', () => {
   assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6', 'complex', policy, 'xhigh'), false);
   assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6', 'complex', policy, 'max'), true);
   assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6', 'frontier', policy, 'max'), false);
-  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2', 'complex', policy, 'high'), true);
-  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2', 'complex', policy, 'medium'), true);
-  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2', 'frontier', policy, 'high'), false);
+  // Fable 5.2 is retired, so it ranks as its replacement, Opus 5.6, at the same effort.
+  for (const model of ['claude-fable-5-2', 'claude-fable-5-2[1m]']) {
+    for (const effort of [null, 'medium', 'high', 'xhigh', 'max']) {
+      for (const tier of ['light', 'standard', 'strong', 'complex', 'frontier']) {
+        assert.equal(modelExceedsCeiling('claude', model, tier, policy, effort), modelExceedsCeiling('claude', 'claude-opus-5-6', tier, policy, effort), `${model} ${effort} ${tier}`);
+      }
+      assert.equal(modelExceedsCeiling('claude', model, 'standard', policy, effort), true);
+    }
+    assert.equal(modelExceedsCeiling('claude', model, 'complex', policy, 'max'), true);
+    assert.equal(modelExceedsCeiling('claude', model, 'frontier', policy, 'max'), false);
+  }
   assert.equal(modelExceedsCeiling('codex', 'gpt-6.3-astra', 'complex', policy, 'high'), false);
   assert.equal(modelExceedsCeiling('codex', 'gpt-6.3-astra', 'complex', policy, 'xhigh'), true);
   assert.equal(modelExceedsCeiling('codex', 'gpt-6.3-astra', 'complex', policy, 'max'), true);
@@ -172,9 +180,31 @@ test('effort and model overrides are emitted only to lower an existing choice', 
   assert.equal(complexLowered.CLAUDE_CODE_EFFORT_LEVEL, 'xhigh');
   assert.equal(complexLowered.CLAUDE_CODE_SUBAGENT_EFFORT, 'xhigh');
   assert.equal(complexLowered.ANTHROPIC_MODEL, policy.claude.tiers.complex.model);
-  assert.equal(ceilingEnv('frontier', { ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2' }).ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-fable-5-2');
   assert.equal(ceilingEnv('light', { ANTHROPIC_MODEL: policy.claude.tiers.complex.model }).ANTHROPIC_MODEL,
     policy.claude.tiers.light.model);
+});
+
+test('an inherited Fable 5.2 model never passes a ceiling, and a main session on Fable passes Opus 5.6 to its commands', async (t) => {
+  const { light, complex } = policy.claude.tiers;
+  const [sonnet, opus] = [light.model, complex.model];
+  assert.deepEqual([sonnet, opus], ['claude-sonnet-5-6', 'claude-opus-5-6']);
+  const VARS = ['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL'];
+  for (const [tier, want] of [['light', sonnet], ['standard', sonnet], ['strong', opus], ['complex', opus], ['frontier', opus]]) {
+    for (const suffix of ['', '[1m]']) {
+      const env = ceilingEnv(tier, Object.fromEntries(VARS.map((key) => [key, `claude-fable-5-2${suffix}`])));
+      // A lowered model is the ceiling's own id; the replacement of an allowed one keeps the suffix.
+      for (const key of VARS) assert.equal(env[key], want === opus ? `${opus}${suffix}` : sonnet, `${key} ${tier} ${suffix}`);
+    }
+    // Unset, the `fable` alias still resolves to a model the ceiling allows.
+    assert.equal(ceilingEnv(tier, {}).ANTHROPIC_DEFAULT_FABLE_MODEL, want, tier);
+  }
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const env = Object.fromEntries(VARS.map((key) => [key, 'claude-fable-5-2']));
+  for (const [id, flags, want] of [['capped', ['--max-tier', 'standard'], sonnet], ['uncapped', [], opus]]) {
+    const { vars } = await command(f, run, id, flags, env);
+    for (const key of VARS) assert.equal(vars[key], want, `${id} ${key}`);
+  }
 });
 
 test('modeled tasks from a command environment cannot exceed its inherited ceiling', async (t) => {
@@ -319,7 +349,6 @@ test('main sessions (Fable 5.2, Opus 5.6, Opus 5.5, Codex Astra) start every tie
     ['cl-complex', 'claude', ['--tier', 'complex'], 'claude-opus-5-6', 'xhigh'],
     ['cl-frontier', 'claude', ['--tier', 'frontier'], 'claude-opus-5-6', 'max'],
     ['cl-frontier-xhigh', 'claude', ['--tier', 'frontier', '--effort', 'xhigh'], 'claude-opus-5-6', 'xhigh'],
-    ['cl-fable', 'claude', ['--tier', 'frontier', '--variant', 'fable-high'], 'claude-fable-5-2', 'high'],
     ['cx-frontier', 'codex', ['--tier', 'frontier'], 'gpt-6.3-astra', 'xhigh'],
   ]) {
     const started = await f.start(mainRun, id, { agent, flags });
@@ -327,13 +356,13 @@ test('main sessions (Fable 5.2, Opus 5.6, Opus 5.5, Codex Astra) start every tie
     await f.finished(mainRun, id);
   }
 
-  // Main Claude sessions on Fable 5.2 (medium/high), Opus 5.6 (high/xhigh/max), or retired Opus 5.5
+  // Main Claude sessions on retired Fable 5.2 (medium/high), Opus 5.6 (high/xhigh/max), or retired Opus 5.5
   // launching a coordinator: each coordinator holds main-session standing and starts frontier cleanly.
   const projDir = path.join(f.claude, 'projects', 'fixture-proj');
   fs.mkdirSync(projDir, { recursive: true });
   for (const [tag, model, effort, expectedCoordModel] of [
-    ['fable-med', 'claude-fable-5-2', 'medium', 'claude-fable-5-2'],
-    ['fable-high', 'claude-fable-5-2', 'high', 'claude-fable-5-2'],
+    ['fable-med', 'claude-fable-5-2', 'medium', 'claude-opus-5-6'],
+    ['fable-high', 'claude-fable-5-2', 'high', 'claude-opus-5-6'],
     ['opus56-high', 'claude-opus-5-6', 'high', 'claude-opus-5-6'],
     ['opus56-max', 'claude-opus-5-6', 'max', 'claude-opus-5-6'],
     ['opus55-xhigh', 'claude-opus-5-5', 'xhigh', 'claude-opus-5-6'],
@@ -362,9 +391,9 @@ test('main sessions (Fable 5.2, Opus 5.6, Opus 5.5, Codex Astra) start every tie
   //    with `frontier`, yet must never start a tier above their own (directly or through a command task).
   const delParent = await f.newRun('delegated-parent');
   for (const [id, agent, tier, refusedTiers, allowedTier, expectedEffort] of [
-    ['cl-strong', 'claude', 'strong', [['claude', ['--tier', 'complex']], ['claude', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier', '--variant', 'fable-high']], ['codex', ['--tier', 'complex']], ['codex', ['--tier', 'frontier']]], ['claude', ['--tier', 'strong']], 'high'],
-    ['cl-complex', 'claude', 'complex', [['claude', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier', '--variant', 'fable-high']], ['codex', ['--tier', 'frontier']]], ['claude', ['--tier', 'complex']], 'xhigh'],
-    ['cx-complex', 'codex', 'complex', [['codex', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier', '--variant', 'fable-high']]], ['codex', ['--tier', 'complex']], 'high'],
+    ['cl-strong', 'claude', 'strong', [['claude', ['--tier', 'complex']], ['claude', ['--tier', 'frontier']], ['codex', ['--tier', 'complex']], ['codex', ['--tier', 'frontier']]], ['claude', ['--tier', 'strong']], 'high'],
+    ['cl-complex', 'claude', 'complex', [['claude', ['--tier', 'frontier']], ['codex', ['--tier', 'frontier']]], ['claude', ['--tier', 'complex']], 'xhigh'],
+    ['cx-complex', 'codex', 'complex', [['codex', ['--tier', 'frontier']], ['claude', ['--tier', 'frontier']]], ['codex', ['--tier', 'complex']], 'high'],
     ['gm-complex', 'gemini', 'complex', [['claude', ['--tier', 'frontier']], ['codex', ['--tier', 'frontier']]], ['gemini', ['--tier', 'complex']], 'xhigh'],
   ]) {
     await f.start(delParent, id, { agent, flags: ['--tier', tier] });
@@ -402,25 +431,21 @@ test('main sessions (Fable 5.2, Opus 5.6, Opus 5.5, Codex Astra) start every tie
 
 test('context-suffixed Claude IDs (e.g. [1m]) obey model ceilings, env limits, and dashboard recognition while keeping suffix on allowed launches', () => {
   // Rank checks strip [1m] suffix.
-  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2[1m]', 'complex', policy, 'high'), true);
-  assert.equal(modelExceedsCeiling('claude', 'claude-fable-5-2[1m]', 'frontier', policy, 'high'), false);
   assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-5[1m]', 'standard', policy, 'high'), true);
   assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6[1m]', 'complex', policy, 'max'), true);
   assert.equal(modelExceedsCeiling('claude', 'claude-opus-5-6[1m]', 'complex', policy, 'xhigh'), false);
 
   // Inherited env ceilings lower suffixed models above the cap and preserve the suffix only when allowed.
-  assert.equal(ceilingEnv('complex', { ANTHROPIC_MODEL: 'claude-fable-5-2[1m]' }).ANTHROPIC_MODEL, 'claude-opus-5-6');
   assert.equal(ceilingEnv('standard', { ANTHROPIC_MODEL: 'claude-opus-5-5[1m]' }).ANTHROPIC_MODEL, 'claude-sonnet-5-6');
   assert.equal(ceilingEnv('complex', { ANTHROPIC_MODEL: 'claude-opus-5-5[1m]' }).ANTHROPIC_MODEL, 'claude-opus-5-6[1m]');
-  assert.equal(ceilingEnv('frontier', { ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2[1m]' }).ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-fable-5-2[1m]');
-  assert.equal(ceilingEnv('complex', { ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2[1m]' }).ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-opus-5-6');
 
   // Dashboard command-agent folding recognizes suffixed models and warns exceeds rather than unrecognized.
   const fold = (maxTier, model, effort = 'high') => foldCommandAgents([
     { run: 'r', id: 'cmd', agent: 'command', maxTier, attempt: 1, state: 'running', now: 'run', steps: 0, tokensIn: 0, tokensCached: 0, tokensOut: 0 },
     { run: 'r', id: 'child', agent: 'claude', taskAgent: true, parent: 'cmd', taskAttempt: 1, state: 'running', model, effort, modelLabel: model, now: 'work', steps: 1, tokensIn: 10, tokensCached: 0, tokensOut: 5 },
   ], () => policy)[0].now;
-  assert.match(fold('complex', 'claude-fable-5-2[1m]'), /exceeds the complex ceiling/);
+  assert.match(fold('complex', 'claude-fable-5-2[1m]', 'max'), /exceeds the complex ceiling/);
+  assert.match(fold('standard', 'claude-fable-5-2[1m]'), /exceeds the standard ceiling/);
   assert.doesNotMatch(fold('complex', 'claude-fable-5-2[1m]'), /unrecognized model/);
   assert.doesNotMatch(fold('frontier', 'claude-fable-5-2[1m]'), /unrecognized model|exceeds/);
   assert.match(fold('standard', 'claude-opus-5-5[1m]'), /exceeds the standard ceiling/);

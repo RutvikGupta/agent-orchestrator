@@ -104,7 +104,7 @@ export async function fixture(t) {
   const f = {
     root, repo, state, skills, claude, codex, env,
     async command(args, { code = 0, env: extra = {} } = {}) {
-      const result = await execute(process.execPath, [cli, ...args], options(extra));
+      const result = await execute(process.execPath, [f.cli ?? cli, ...args], options(extra));
       assert.equal(result.code, code, `node orch.mjs ${args.join(' ')}\n${result.stdout}\n${result.stderr}\nsignal: ${result.signal}`);
       return result;
     },

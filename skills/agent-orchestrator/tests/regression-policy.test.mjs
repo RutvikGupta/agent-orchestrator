@@ -254,7 +254,7 @@ test('top-tier failures and two failures after escalation refuse with the other 
   });
   assert.match(gemFallback.stderr, /fresh brief: --agent codex --tier frontier and a new --why/);
   const gemHint = failureHint({ attempt: 1, agent: 'gemini', tier: 'complex' }, failureHistory({ attempt: 1, agent: 'gemini', tier: 'complex' }, [{ n: 1, agent: 'gemini', state: 'failed' }]).attempts, 'gemini', 'complex');
-  assert.match(gemHint, /redo it at frontier on another agent, with --agent claude --tier frontier \(or --agent codex --tier frontier\)/);
+  assert.equal(gemHint, null);
 
   // Escalation excludes already-exhausted frontier agents and stops to ask the user once none remain (never cycles).
   for (let n = 0; n < 2; n++) {
@@ -515,6 +515,29 @@ test('runtime failure hints name the result status instead of claiming failed re
   }
 });
 
+test('at an agent\'s top tier one failed review gives no hint and stays with the author; two name another agent\'s frontier', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  for (const [agent, tier, refusal] of [
+    ['gemini', 'complex', /2 counted failures at gemini complex, the top tier; escalate to another agent at frontier with a fresh brief: --agent claude --tier frontier \(or --agent codex --tier frontier\)/],
+    ['claude', 'frontier', /2 counted failures at claude frontier, the top tier; start another agent with a fresh brief: --agent codex --tier frontier/],
+    ['codex', 'frontier', /2 counted failures at codex frontier, the top tier; start another agent with a fresh brief: --agent claude --tier frontier/],
+  ]) {
+    await f.start(run, agent, { agent, flags: ['--tier', tier] });
+    await f.finished(run, agent);
+    await f.command(['verdict', run.id, agent, 'changes', '--note', 'missed a caller']);
+    const again = await f.command(['start', run.id, agent, '--agent', agent, '--brief', f.brief(`${agent}-2`)]);
+    assert.doesNotMatch(`${again.stdout}${again.stderr}`, /redo it|failed its review/, agent);
+    const task = readJson(f.taskFile(run, agent));
+    assert.deepEqual([task.attempt, task.agent, task.tier], [2, agent, tier]);
+    await f.finished(run, agent);
+    await f.command(['verdict', run.id, agent, 'changes', '--note', 'still wrong']);
+    const refused = await f.command(['start', run.id, agent, '--agent', agent, '--brief', f.brief(`${agent}-3`)], { code: 2 });
+    assert.match(refused.stderr, refusal);
+    assert.equal(readJson(f.taskFile(run, agent)).attempt, 2);
+  }
+});
+
 test('event-only usage-limit stops stay excluded after later Codex attempts start', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
@@ -616,7 +639,7 @@ test('every shipped tier has its public v5.1 index (and published minutes where 
     codex: [[39, 1.2], [39, 1.2], [54, 2.9], [58, 5.0], [59, 7.4]],
     gemini: [[25, 1.1], [50, 6.5], [51, 7.4], [59, 20.0]],
   })) assert.deepEqual(tiersOf(agent).map(([, tier]) => [tier.capability.general, tier.timePerTask]), expected);
-  assert.deepEqual([policy.claude.tiers.frontier.variants[0].capability.general, policy.claude.tiers.frontier.variants[0].timePerTask], [58, 18.4]);
+  assert.equal(policy.claude.tiers.frontier.variants, undefined);
   assert.deepEqual([policy.gemini.tiers.strong.variants[0].capability.general, policy.gemini.tiers.strong.variants[0].timePerTask], [55, 11.4]);
   const custom = structuredClone(policy);
   delete custom.codex.tiers.light.timePerTask;

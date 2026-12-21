@@ -38,8 +38,9 @@ from that session's transcript. It resolves the model again on every new attempt
 you switch the main session's model with `/model`, the coordinator picks up the new model at its
 next attempt. Each attempt's model is saved in `task.json` (`attemptModels`).
 
-Model IDs outside `policy.json` still run. When a model is not in `prices.json`, its cost shows as
-unknown rather than refusing the start.
+A retired model is replaced: a main session on Fable 5.2 gets a coordinator on Opus 5.6, at that
+session's effort (`retired` in `policy.json`). Other model IDs outside `policy.json` still
+run. When a model is not in `prices.json`, its cost shows as unknown rather than refusing the start.
 
 ## What the coordinator can do
 

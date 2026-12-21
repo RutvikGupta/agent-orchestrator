@@ -16,15 +16,15 @@ const valueOf = (argv, flag) => argv[argv.indexOf(flag) + 1];
 
 // Rewrite a freshly started Codex task's record and attempt-1 artifacts to look like a task
 // started before the retirement of its old model.
-function stampOldModel(f, run, id, { model = OLD_MODEL, effort = null, subagentModel = false } = {}) {
+function stampOldModel(f, run, id, { model = OLD_MODEL, effort = null, subagentModel = false, variant = null } = {}) {
   const file = f.taskFile(run, id);
   const task = readJson(file);
   const argv = (task.argv || []).map((word, i, list) =>
-    word === NEW_MODEL ? model
+    word === task.model ? model
     : effort && list[i - 1] === '--effort' ? effort
     : word);
   if (subagentModel) argv.push('--subagent-model', model);
-  writeJson(file, { ...task, model, ...(effort ? { effort } : {}), argv });
+  writeJson(file, { ...task, model, ...(effort ? { effort } : {}), ...(variant ? { variant, attemptVariants: { 1: variant } } : {}), argv });
   const resFile = path.join(task.outDir, 'result.json');
   if (fs.existsSync(resFile)) {
     const res = readJson(resFile);
@@ -184,6 +184,69 @@ test('moving a running gpt-6.2-astra task with stop then start keeps the same se
   assert.equal(row.cd, wt.path);
   assert.equal(row.model, NEW_MODEL);
   assert.deepEqual(row.attempts.map((a) => [a.n, a.model]), [[2, NEW_MODEL], [1, OLD_MODEL]]);
+});
+
+// Claude frontier offered Fable 5.2 as its `fable-high` variant until 2026-12-22. The last case is a
+// variant policy.json dropped whose model another tier still runs.
+for (const [name, old] of [
+  ['Fable 5.2 with the fable-high variant', { model: 'claude-fable-5-2', effort: 'high', variant: 'fable-high' }],
+  ['Fable 5.2 without a variant', { model: 'claude-fable-5-2', effort: 'high' }],
+  ['a dropped variant on a current model', { model: 'claude-sonnet-5-6', effort: 'high', variant: 'sonnet-high' }],
+]) {
+  test(`a frontier task that ran on ${name} goes on at Opus 5.6 max after resume, rework, retry and interrupt`, async (t) => {
+    const f = await fixture(t);
+    const run = await f.newRun();
+    const flags = ['--tier', 'frontier'];
+    const continued = (id) => {
+      const task = readJson(f.taskFile(run, id));
+      assert.deepEqual([task.attempt, task.tier, task.model, task.effort, task.variant ?? null], [2, 'frontier', 'claude-opus-5-6', 'max', null], id);
+      assert.deepEqual(task.attemptModels, { 1: old.model, 2: 'claude-opus-5-6' }, id);
+      const { argv } = readJson(path.join(attemptDir(run, id, 2), 'invocation.json'));
+      assert.deepEqual([valueOf(argv, '--model'), valueOf(argv, '--effort')], ['claude-opus-5-6', 'max'], id);
+      assert.equal(argv.includes(old.model), false, id);
+    };
+
+    await f.start(run, 'resumed', { flags });
+    await f.finished(run, 'resumed');
+    stampOldModel(f, run, 'resumed', old);
+    await f.json(['start', run.id, 'resumed', '--agent', 'claude', '--brief', f.brief('resumed-2')]);
+    await f.finished(run, 'resumed');
+    continued('resumed');
+
+    const { cd } = await f.start(run, 'reworked', { flags });
+    await f.finished(run, 'reworked');
+    stampOldModel(f, run, 'reworked', old);
+    fs.writeFileSync(path.join(cd, 'change.txt'), 'draft\n');
+    const review = await f.json(['review', run.id, 'reworked', '--agent', 'codex', '--tier', 'standard']);
+    await f.finished(run, review.started.id);
+    const verdict = path.join(review.started.outDir, 'result.json');
+    writeJson(verdict, { ...readJson(verdict), finalMessage: 'VERDICT: changes\n- fix change.txt\n' });
+    await f.json(['rework', run.id, 'reworked', '--note', 'fix change.txt']);
+    await f.finished(run, 'reworked');
+    continued('reworked');
+
+    await f.start(run, 'retried', { flags: [...flags, '--read-only'], config: { status: 'failed', error: 'HTTP 503 provider unavailable' } });
+    await f.finished(run, 'retried');
+    stampOldModel(f, run, 'retried', old);
+    await f.json(['wait', run.id, 'retried', '--timeout', '10s']);
+    continued('retried');
+
+    const steered = await f.start(run, 'steered', { flags, config: { hold: true } });
+    await f.ready(steered);
+    stampOldModel(f, run, 'steered', old);
+    await f.command(['send', run.id, 'steered', 'Go on.', '--steer'], { env: { FAKE_RELAY_CONFIG: JSON.stringify({ hold: true }) } });
+    await eventually(() => fs.existsSync(path.join(attemptDir(run, 'steered', 2), 'ready')), 'steered attempt 2 did not start');
+    continued('steered');
+    f.release({ outDir: attemptDir(run, 'steered', 2) });
+    await f.finished(run, 'steered');
+  });
+}
+
+test('a new start that names the removed fable-high variant is refused', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const r = await f.command(['start', run.id, 'fable', '--agent', 'claude', '--tier', 'frontier', '--variant', 'fable-high', '--why', 'Removed variant', '--brief', f.brief('fable')], { code: 2 });
+  assert.match(r.stderr, /unknown --variant "fable-high" for the claude frontier tier \(it has no variants\)/);
 });
 
 test('explicit retired relay flags are refused and inherited retired ceilings are replaced', async (t) => {

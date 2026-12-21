@@ -184,15 +184,10 @@ export function failureHint(task, attempts, key, chosenTier) {
   if (!previous?.hintReason || previous.agent !== key) return null;
   const order = tierOrder(key);
   const at = order.indexOf(previous.tier);
-  if (at < 0 || order.indexOf(chosenTier) > at) return null;
+  // At the agent's top tier the author reworks a failed attempt; escalationFor names another agent
+  // only after two counted failures.
+  if (at < 0 || at === order.length - 1 || order.indexOf(chosenTier) > at) return null;
   const policy = loadPolicy();
-  if (at === order.length - 1) {
-    const higher = higherAgentTargets(policy, key, previous.tier).filter((t) => !exhausted(attempts, t.agent, t.tier));
-    if (!higher.length) return null;
-    const [first, ...rest] = higher;
-    const alt = rest.length ? ` (or ${rest.map((t) => `--agent ${t.agent} --tier ${t.tier}`).join(", ")})` : "";
-    return `attempt ${task.attempt} at the ${previous.tier} tier ${previous.hintReason}; redo it at ${first.tier} on another agent, with --agent ${first.agent} --tier ${first.tier}${alt} and a new --why`;
-  }
   const next = order[at + 1];
   const curScore = generalScore(policy, key, previous.tier);
   const nextScore = generalScore(policy, key, next);
