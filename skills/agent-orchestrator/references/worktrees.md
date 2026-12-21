@@ -49,6 +49,7 @@ run, and run it in a command task (or a `--no-edit` task) before `accept`.
 | `setup`, `teardown` | Shell commands (up to 10 minutes each). `setup` runs in a new worktree. `teardown` runs in a worktree just before it is removed, by whatever collects it ("Cleanup"). They get `ORCH_WORKTREE`, `ORCH_REPO`, `ORCH_RUN` and `ORCH_TASK` |
 | `port` | `true` gives each worktree its own free port, as `ORCH_PORT` |
 | `notes` | Printed after preparation, for example which gates work in a worktree |
+| `brief` | Your standing note for every agent task in this repository, in any of its worktrees or the main checkout: a string, or an object with keys `claude`, `codex`, `gemini` and `default`. `start` appends it to the brief, up to 2,000 characters. Command tasks, `untrusted` tasks and agents without a shell do not get it |
 | `testing` | Testing-skill pins, `[{"skill": "<name>", "when": ["<path prefix or glob>"], "note": "how to use it here"}]`. `brief` marks a pin's skill required when the task's owned paths match `when`, or always when it has none (`references/briefing.md`) |
 | `denyEnv` | Optional boolean (off by default). `true` denies reading `.env*` and similar secret files for every task started in this repository (`references/agents.md`, "Irreversible command denies and secret files") |
 

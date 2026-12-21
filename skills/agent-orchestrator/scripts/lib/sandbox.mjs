@@ -272,6 +272,16 @@ export function checkoutRoot(cwd) {
   return probe.status === 0 ? probe.stdout.trimEnd() : null;
 }
 
+// The main checkout of the repository that holds `cwd`, also from a linked worktree. A checkout whose
+// git directory is elsewhere (a submodule, a bare repository's worktree) is its own; outside git, `cwd`.
+export function mainCheckout(cwd) {
+  const probe = spawnSync("git", ["-C", cwd, "rev-parse", "--git-common-dir"], { encoding: "utf8", timeout: 5000 });
+  if (probe.status !== 0) return path.resolve(cwd);
+  let common = path.resolve(cwd, probe.stdout.trimEnd());
+  try { common = fs.realpathSync(common); } catch {}
+  return path.basename(common) === ".git" ? path.dirname(common) : checkoutRoot(cwd) || path.resolve(cwd);
+}
+
 // Files changed in commits between `base` and `head` (both sides of renames/copies).
 export function committedDiffFiles(gitDir, base, head) {
   if (!gitDir || !base || !head || !fs.existsSync(gitDir)) return { ok: false, files: [] };
