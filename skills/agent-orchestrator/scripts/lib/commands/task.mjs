@@ -8,13 +8,15 @@ import { compact, formatElapsed, shortText } from "../format.mjs";
 import { isClosedPreparation, verificationsOf } from "../lifecycle.mjs";
 import { computeEvidence, evidenceText, evidenceWarning } from "../report.mjs";
 import { endPark, hasActivePark } from "../park.mjs";
-import { stopResume } from "../steer.mjs";
+import { resumeLock, stopResume } from "../steer.mjs";
 import { guard, ownershipOf, ownsTask, recordChange } from "../ownership.mjs";
 import { endRecordedGroup } from "../command-group.mjs";
 import { COMMAND_AGENT, scoresLabel, tierForScores } from "../policy.mjs";
 import { eventLog } from "../event-log.mjs";
 import { REMOTE_EVENTS_MAX_BYTES, REMOTE_EVENTS_MAX_LINES, readEventsAfter, stripControlChars } from "../remote.mjs";
 import { humanReviewerNotesOf } from "./review.mjs";
+import { billingLine, continuedAttempt, limitLine, limitNext, untrustedTask } from "../codex-billing.mjs";
+import { continueOnApi } from "../retry.mjs";
 import { attemptAgent, describe, earlierNames, interruptHeld, isCoordinatorCaller, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask, waitForExit } from "../runs.mjs";
 import { die, emit, handOverText, readJson, tail, writeJson } from "../util.mjs";
 
@@ -128,6 +130,25 @@ function refusalBlock(row) {
   return lines.join("\n");
 }
 
+// Saves `fields(latest)` over task `task`'s record as it is now (null saves nothing), only while it
+// is still the attempt `task` read, and holding that attempt's resume claim (steer.mjs, resumeLock)
+// meanwhile: a resume that saves the next attempt (a `wait` that continues it on API billing, an
+// interrupt, a start) is never overwritten with this older record. Returns whether it saved.
+function saveCurrent(run, task, fields) {
+  const hold = resumeLock(run, task, "result");
+  if (hold?.refused) return false;
+  try {
+    const latest = loadTask(run, task.id);
+    if (!latest || (latest.attempt || 0) !== (task.attempt || 0)) return false;
+    const update = fields(latest);
+    if (!update) return false;
+    saveTask(run, { ...latest, ...update });
+    return true;
+  } finally {
+    hold?.release?.();
+  }
+}
+
 export function cmdResult(args) {
   computeEvidence();
   const run = loadRun(args._[0]);
@@ -139,6 +160,14 @@ export function cmdResult(args) {
   // marks the decision seen, so `wait` stops waking for it. That is the owner's to do: for anyone
   // else `result` only reads, and the owner's `wait` still wakes for the task.
   const mine = ownsTask(run, task);
+  // A Codex plan limit stop continues on API billing at once when its fallback is set up
+  // (retry.mjs), here or in a `wait` running meanwhile, so reading it must not close it. The task
+  // then runs a new attempt; until one starts, the next `wait` starts it.
+  if (mine && d.limitHit) continueOnApi(run, d);
+  const continuedIn = d.limitHit ? continuedAttempt(taskDir(run, id), d.attempt) : null;
+  const movedOn = Boolean(continuedIn) && (loadTask(run, id)?.attempt || 0) !== (task.attempt || 0);
+  const limitAhead = d.limitHit && !movedOn ? limitNext(d, taskDir(run, id), { untrusted: untrustedTask(task) }) : null;
+  const goesOn = movedOn || limitAhead === "continue";
   if (mine && d.reported && !d.reported.read) {
     markReported(d, "read");
     d.reported.read = true;
@@ -150,13 +179,13 @@ export function cmdResult(args) {
     (task.permissionDenials !== denialFields.permissionDenials ||
       JSON.stringify(task.attemptPermissionDenials || {}) !== JSON.stringify(denialFields.attemptPermissionDenials || {})),
   );
-  if (mine && !["running", "prepared", "needs-decision"].includes(d.state) && !task.closedAt) {
-    saveTask(run, { ...task, ...denialFields, closedAt: new Date().toISOString() });
-    reclaimTask(run, task);
+  // Every save goes through saveCurrent: a resume that saved a newer attempt meanwhile wins.
+  if (mine && !goesOn && !["running", "prepared", "needs-decision"].includes(d.state) && !task.closedAt) {
+    if (saveCurrent(run, task, (latest) => (latest.closedAt ? null : { ...denialFields, closedAt: new Date().toISOString() }))) reclaimTask(run, task);
   } else if (mine && d.state === "needs-decision" && (task.decisionSeenAttempt !== d.attempt || needsDenialSave)) {
-    saveTask(run, { ...task, ...denialFields, decisionSeenAttempt: d.attempt });
+    saveCurrent(run, task, () => ({ ...denialFields, decisionSeenAttempt: d.attempt }));
   } else if (mine && needsDenialSave) {
-    saveTask(run, { ...task, ...denialFields });
+    saveCurrent(run, task, () => denialFields);
   }
   const r = d.result;
   const violation = r?.terminalReason?.endsWith("_violation") && r.error;
@@ -167,7 +196,8 @@ export function cmdResult(args) {
   const lines = [
     `task ${shownName(d)} → ${d.coordinator ? "coordinator" : d.agent} (${d.mode}${d.persistent ? ", persistent" : ""}), attempt ${d.attempt}: ${d.phase === "parked" ? "parked" : d.state}${r?.exitCode != null ? ` (exit ${r.exitCode})` : ""}${d.takenOver ? `; ${d.now}` : ""}`,
     d.name || earlier.length ? `id: ${id}${d.name ? ` · name: ${d.name}` : ""}${earlier.length ? ` · earlier names: ${earlier.join(", ")}` : ""}` : null,
-    `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}`).join(", ") || "none"}`,
+    `${d.failureCount || 0} counted failures; attempts: ${(d.attempts || []).slice().reverse().map((a) => `${a.n} ${a.agent} ${d.coordinator ? `coordinator${a.model ? ` ${a.model}` : ""}` : a.tier || "no tier"}${a.billing === "api" ? " (API billing)" : ""}`).join(", ") || "none"}`,
+    billingLine(d) ? `billing: ${billingLine(d)}` : null,
     d.why ? `why: ${d.why}` : null,
     d.allowMerge ? "merge: allowed (--allow-merge; --admin stays denied)" : null,
     d.denyEnv ? "secret files: denied (.env* and similar files; denyEnv)" : null,
@@ -179,7 +209,10 @@ export function cmdResult(args) {
     d.modeHint ? `hint: ${d.modeHint.line}` : null,
     d.notParked ? `not parked: ${d.notParked}` : null,
     d.compactWindow ? `compact window: ${d.compactWindow.value ? `${d.compactWindow.value} tokens (${d.compactWindow.from === "default" ? "the default of AGENT_ORCH_CLAUDE_COMPACT_WINDOW" : `from ${d.compactWindow.from}`})` : `Claude Code's default (${d.compactWindow.from})`}` : null,
-    d.limitHit ? `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")` : null,
+    !d.limitHit ? null
+      : movedOn ? `USAGE LIMIT: Codex's plan allowance ran out, so the task continues on API billing in attempt ${continuedIn}; wait for it, and you need not ask the user`
+        : limitLine(limitAhead, handOverText(d.agent))
+          || `USAGE LIMIT: ${d.agent} reached a usage limit. Ping the user once, and ${handOverText(d.agent)} (SKILL.md, "Usage limits")`,
     d.decisions ? `NEEDS DECISION: decide what the user's request covers and ${d.legacyGemini ? "start a fresh task" : "resume this session"} with the answer; ask the user only about scope, security posture, or cost${d.decisions.map((q) => `\n  - ${q}`).join("")}` : null,
     task.verifyOnStopSkipped ? `verify-on-stop: ${task.verifyOnStopSkipped}` : null,
     refusalBlock(d),
@@ -193,7 +226,7 @@ export function cmdResult(args) {
     reviewText(run, d, humanNotes),
     r && d.state !== "completed" && r.stderrTail ? `\nstderr tail:\n${r.stderrTail}` : null,
   ].filter((l) => l !== null);
-  emit(args, { ...d, ...(humanNotes.length ? { humanReviewerNotes: humanNotes } : {}) }, lines.join("\n"));
+  emit(args, { ...d, ...(humanNotes.length ? { humanReviewerNotes: humanNotes } : {}), ...(movedOn ? { continuedOnApi: continuedIn } : {}) }, lines.join("\n"));
 }
 
 export function cmdLog(args) {

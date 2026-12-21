@@ -47,6 +47,7 @@ Options:
 | `--session <id>` | Continue one specific thread by id (the `threadId` from a prior `result.json`); send only the delta brief. Mutually exclusive with `--resume-last`; an empty id is rejected. |
 | `--clean-env` | Pass only runtime basics (`PATH`, home, locale, temp, `CODEX_HOME`, and Windows equivalents) to Codex and its version preflight. This changes inherited variables only; it does not protect files or other same-user secrets. |
 | `--keep-env <name>` | Keep one additional variable under `--clean-env`; repeat for each required environment-backed auth, custom-provider credential, proxy, certificate, or MCP variable. The name must be set and use portable environment-variable syntax. |
+| `--api-key-home <dir>` | Bill this run to the API key saved in `<dir>/auth.json`, a second Codex home signed in once with `CODEX_HOME=<dir> codex login --with-api-key`. Works for fresh and resumed runs. Refused with `--untrusted`, and when `<dir>` holds no API-key login. See [API billing](#api-billing). |
 | `--skip-git-repo-check` | Allow running outside a git repo. |
 | `--timeout <dur>` | Relay-side watchdog (e.g. `30m`, `2h`); on expiry the child is killed and `result.json` gets `status: "timeout"`. Off by default. |
 | `--out-dir <dir>` | Where artifacts go (default: a fresh dir under the system temp dir). |
@@ -61,6 +62,18 @@ OS-backed auth and normal configuration still load, but direct environment-backe
 `OPENAI_API_KEY` can still matter as a custom-provider credential; provider, proxy, certificate, or
 MCP settings that reference any stripped variable likewise need it named with `--keep-env`. The same
 filtered environment is used for preflight and dispatch.
+
+### API billing
+
+`--api-key-home <dir>` runs Codex on an API key instead of the login in `CODEX_HOME`, such as a
+ChatGPT plan whose allowance ran out. The relay reads the key from `<dir>/auth.json` and gives it to
+Codex as `CODEX_API_KEY` in Codex's environment only, also under `--clean-env`. The key never goes
+into Codex's arguments, `result.json`, the logs or stdout. The relay also passes
+`-c shell_environment_policy.filters.CODEX_API_KEY="exclude"`, so the shell commands Codex runs do
+not see it. `CODEX_HOME` stays as it is, so `--session` resumes a thread started on the plan, and
+the user's config, hooks and MCP servers still load. A second Codex home could not resume that
+thread. `result.json` records `billing: "api"` and the folder, and the summary prints a `billing:`
+line. With `--untrusted` the relay refuses the flag (exit 2), so an untrusted run never gets the key.
 
 On Windows, sandboxed runs (`read-only` / `workspace-write`) strip `WindowsApps` entries from `PATH`
 so Codex falls back to System32 `powershell.exe` rather than failing on Store-installed `pwsh` ACLs

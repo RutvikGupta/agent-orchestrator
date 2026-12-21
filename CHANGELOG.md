@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Added Codex's API-billing fallback. When a Codex task stops because its ChatGPT plan's allowance
+  ran out, and an API-key login is set up in `~/.codex-api` (or `AGENT_ORCH_CODEX_API_HOME`), the
+  next `wait`, `dispatch` or `result` continues it at once on API billing, in the same session, with
+  no question to the user. The task's later attempts stay on API billing until the plan's window
+  resets (or for 30 minutes), and so do new Codex tasks started in that time. `status`, `wait` and
+  `result` show `Codex plan allowance ran out, continued on API billing`; `cost` and `stats` show the
+  billed dollars apart from plan estimates; `agents` shows whether the login is configured. The
+  continuation keeps the relay's options, and a fresh one reruns the brief the stopped attempt ran.
+  A task whose relay runs untrusted (`--untrusted`, also after `--`), a task past its tier's budget
+  with the tasks it started, and `AGENT_ORCH_CODEX_API_FALLBACK=0` keep the old stop, and an API
+  attempt that stops for quota or billing stops for good. Sandboxed, offline and untrusted tasks are
+  denied reading the login. The codex-delegate relay gained `--api-key-home <dir>`: it gives the key
+  saved there to Codex as `CODEX_API_KEY` in its environment only, keeps it out of Codex's shells,
+  and leaves `CODEX_HOME` alone.
+- `result` no longer overwrites a newer attempt that a resume saved while it was reading the task.
+
 - Scoped review validation warnings to the affected task and run summaries. Pending validation
   blocks a new attempt unless you use `start --force`. Failed checks now give a retry command
   and support `rework --allow-unvalidated`. Write attempts warn about concurrent command tasks

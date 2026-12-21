@@ -11,7 +11,7 @@ import { phaseOf } from "./lifecycle.mjs";
 import { TASK_TYPES } from "./plan.mjs";
 import { COMMAND_AGENT, POLICY_AGENTS, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores, variantOf } from "./policy.mjs";
 import { parseReport, reportFields } from "./report.mjs";
-import { attemptAgent, describe, relayAlive } from "./runs.mjs";
+import { apiBilled, attemptAgent, describe, relayAlive } from "./runs.mjs";
 import { die, readJson, writeJson } from "./util.mjs";
 
 // The policy, read once per process, to name the model each earlier attempt's tier ran (cost.mjs);
@@ -57,7 +57,7 @@ function outcome(run, task, dir, results) {
   if (result?.status !== "completed" || (isAuto && ((Array.isArray(result?.permissionDenials) && result.permissionDenials.length) || task.attemptPermissionDenials?.[task.attempt] > 0))) {
     return describe(run, local);
   }
-  let tokensIn = 0, tokensOut = 0, costUsd = null, costPartial = false;
+  let tokensIn = 0, tokensOut = 0, costUsd = null, costPartial = false, billedUsd = 0;
   for (let n = 1; n <= task.attempt; n++) {
     const agent = attemptAgent(task, n);
     const summary = summarizeEvents(agent, path.join(dir, `attempt-${n}`, "events.jsonl"), task.cd);
@@ -66,9 +66,10 @@ function outcome(run, task, dir, results) {
     const priced = attemptCost(agent, summary, attemptModel(task, n, agent, tierPolicy(), path.join(dir, `attempt-${n}`)));
     if (priced) costUsd = (costUsd || 0) + priced.usd;
     else costPartial = true;
+    if (priced && apiBilled(task, n)) billedUsd += priced.usd;
   }
   const state = decisionsIn(result.finalMessage) ? "needs-decision" : "completed";
-  const row = { state, result, tokensIn, tokensOut, costUsd, costPartial: costUsd !== null && costPartial, limitHit: false, phase: phaseOf(task, state) };
+  const row = { state, result, tokensIn, tokensOut, costUsd, costPartial: costUsd !== null && costPartial, ...(billedUsd ? { billedUsd } : {}), limitHit: false, phase: phaseOf(task, state) };
   return { ...row, ...reportFields(run, local, row) };
 }
 
@@ -79,11 +80,11 @@ function group(items, identity) {
     const key = JSON.stringify(labels);
     if (!groups.has(key)) groups.set(key, { ...labels, tasks: 0, attempts: 0, firstAttemptAccepted: 0,
       accepted: 0, integrated: 0, failed: 0, limitHits: 0, transientErrors: 0,
-      tokensIn: 0, tokensOut: 0, runMs: null, finished: 0, costUsd: 0, hasPriced: false, hasUnpriced: false, elapsed: [], reviewWait: [] });
+      tokensIn: 0, tokensOut: 0, billedUsd: 0, runMs: null, finished: 0, costUsd: 0, hasPriced: false, hasUnpriced: false, elapsed: [], reviewWait: [] });
     const g = groups.get(key);
     g.tasks++;
     g.attempts += item.attempts;
-    for (const field of ["firstAttemptAccepted", "accepted", "integrated", "failed", "limitHits", "transientErrors", "tokensIn", "tokensOut"]) g[field] += item[field] || 0;
+    for (const field of ["firstAttemptAccepted", "accepted", "integrated", "failed", "limitHits", "transientErrors", "tokensIn", "tokensOut", "billedUsd"]) g[field] += item[field] || 0;
     if (item.costUsd !== null && item.costUsd !== undefined) {
       g.costUsd += item.costUsd;
       g.hasPriced = true;
@@ -236,7 +237,9 @@ function taskItems(runs, policy = null) {
       failed,
       limitHits: Number(Boolean(row.limitHit)), transientErrors: Number(row.health === "transient-error" || task.retries > 0),
       reviewWaitMs: task.acceptedAt ? interval(results[task.acceptedAttempt]?.finishedAt, task.acceptedAt) : null,
-      tokensIn: row.tokensIn, tokensOut: row.tokensOut, costUsd: row.costUsd ?? null, costPartial: Boolean(row.costPartial) });
+      tokensIn: row.tokensIn, tokensOut: row.tokensOut, costUsd: row.costUsd ?? null, costPartial: Boolean(row.costPartial),
+      // Dollars spent on API billing after Codex's plan allowance ran out: billed, not estimated.
+      billedUsd: row.billedUsd || 0 });
   }
   return items;
 }

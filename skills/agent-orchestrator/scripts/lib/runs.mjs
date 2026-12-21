@@ -828,7 +828,8 @@ function attemptResult(dir) {
     autoBlocked: Boolean(autoBlocked),
     outcome: report.outcome,
     failedCheck: Boolean(report.failedCheck),
-    limitHit: result.status !== "completed" && USAGE_LIMIT_RE.test([result.error && (typeof result.error === "string" ? result.error : JSON.stringify(result.error)), result.stderrTail, result.finalMessage].filter(Boolean).join("\n")),
+    limitHit: result.status !== "completed" && limitText([result.error && (typeof result.error === "string" ? result.error : JSON.stringify(result.error)), result.stderrTail, result.finalMessage].filter(Boolean).join("\n"), result.billing === "api"),
+    billing: result.billing === "api" ? "api" : null,
     parked: result.status === "completed" && Boolean(parkedSignal(result.finalMessage)),
     startedAt: result.startedAt || null,
     finishedAt: result.finishedAt || null,
@@ -915,7 +916,9 @@ function attemptsOf(task, seen, row) {
     const failed = !["completed", "needs-decision", "running", "prepared", "parked", "interrupted", "stopped"].includes(state);
     return {
       n,
-      limitHit: now ? row.limitHit || (state === "aborted" && !result && abortedLimit(dir, summary.error)) : Boolean(r?.limitHit || (r && r.status !== "completed" && USAGE_LIMIT_RE.test(summary.error || "")) || (!r && state === "aborted" && abortedLimit(dir, summary.error))),
+      limitHit: now ? row.limitHit || (state === "aborted" && !result && abortedLimit(dir, summary.error)) : Boolean(r?.limitHit || (r && r.status !== "completed" && limitText(summary.error || "", apiBilled(task, n) || r.billing === "api")) || (!r && state === "aborted" && abortedLimit(dir, summary.error))),
+      // An attempt billed to the API key rather than Codex's plan (codex-billing.mjs).
+      ...(apiBilled(task, n) || (now ? result?.billing : r?.billing) === "api" ? { billing: "api" } : {}),
       failedCheck: now ? Boolean(row.report?.checks?.some((c) => c?.result === "fail")) : Boolean(r?.failedCheck),
       reason: attemptReasonOf(task, n),
       agent,
@@ -1006,6 +1009,7 @@ export function describe(run, task, status = taskStatus(task)) {
   // Cost is what Claude reported for a finished attempt, else an estimate from tokens (cost.mjs).
   const tokens = { input: 0, cached: 0, output: 0 };
   let costUsd = null, costExact = true;
+  let billedUsd = null; // the part of costUsd that attempts on API billing spent (codex-billing.mjs)
   let exact = true;
   let current = newSummary();
   const attempts = attemptDirs(run, task);
@@ -1064,6 +1068,7 @@ export function describe(run, task, status = taskStatus(task)) {
     if (cost) {
       costUsd = (costUsd || 0) + cost.usd;
       if (!cost.exact) costExact = false;
+      if (apiBilled(task, i + 1)) billedUsd = (billedUsd || 0) + cost.usd;
     } else if (t.input || t.output) costExact = false;
     if (!s.exact && (s.tokens.input || s.tokens.output)) exact = false;
     current = s;
@@ -1080,7 +1085,7 @@ export function describe(run, task, status = taskStatus(task)) {
   // A task that stopped because its agent ran out of usage: the one case where limits matter.
   const finishedText = [current.error, result?.error, result?.finalMessage, result?.stderrTail].filter(Boolean).join("\n");
   // Only the error counts: a full window or a limit status still leaves the team plans' extra usage.
-  const limitHit = !running && !interrupting && !parked && !["prepared", "completed", "needs-decision", "stopped"].includes(state) && USAGE_LIMIT_RE.test(finishedText);
+  const limitHit = !running && !interrupting && !parked && !["prepared", "completed", "needs-decision", "stopped"].includes(state) && limitText(finishedText, apiBilled(task, task.attempt));
   // Where a running agent is in its turn: the foreground shell command it is in, if any, and, for a
   // Claude relay that ended its turn and stays alive on a background command of its own, `idle`
   // ({ since, background, steer }): it reads no message until that command ends.
@@ -1146,6 +1151,8 @@ export function describe(run, task, status = taskStatus(task)) {
     tokensExact: exact,
     costUsd,
     costExact: costUsd === null ? null : costExact,
+    ...(billedUsd !== null ? { billedUsd } : {}),
+    ...(apiBilled(task, task.attempt) ? { billing: "api" } : {}),
     model: task.model || remote?.model || result?.model || current.model || null,
     effort: task.effort || remote?.effort || null,
     tier: task.tier || null,
@@ -1217,6 +1224,13 @@ function verificationFacts(run, id) {
 
 // Errors that mean the agent's usage window is used up, as Claude Code and Codex word them.
 const USAGE_LIMIT_RE = /usage limit|limit reached|hit your (?:usage )?limit|hit your spend cap|rate_limit_reached|(?:5-hour|five[_ -]hour|weekly|seven[_ -]day) limit/i;
+// Errors that mean an API key's quota or billing stops it (OpenAI's insufficient_quota, which Codex
+// words "Quota exceeded. Check your plan and billing details."): a usage limit for an attempt on
+// API billing.
+const API_QUOTA_RE = /quota exceeded|exceeded your current quota|insufficient_quota|billing_not_active|billing hard limit/i;
+const limitText = (text, api) => USAGE_LIMIT_RE.test(text) || (api && API_QUOTA_RE.test(text));
+// Whether attempt `n` of `task` ran on API billing (start.mjs records it; codex-billing.mjs).
+export const apiBilled = (task, n) => task?.attemptBilling?.[n] === "api";
 
 export function listTaskRecords(run) {
   const dir = path.join(run.dir, "tasks");

@@ -23,6 +23,7 @@ import { decisionsIn } from "./briefs.mjs";
 import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, nodeBin } from "./config.mjs";
 import { startDetached } from "./detach.mjs";
 import { firstLine } from "./format.mjs";
+import { limitNext, untrustedTask } from "./codex-billing.mjs";
 import { acceptedNow } from "./lifecycle.mjs";
 import { spawnParkWatcher } from "./park.mjs";
 import { NOTICE_FILE, attemptAgent, coordinatorLive, describe, endedByStop, listTaskRecords, liveHandoverCoordinator, loadTask, parkBasis, parkedSignal, processStarted, relayAlive, resumeFile, retiredParkedNotice, taskDir } from "./runs.mjs";
@@ -249,8 +250,10 @@ export function noticeText(run, row, current = row.attempt) {
     return `${head} was ${how}; it did not fail.\nResume it with \`start\` if its work is still needed, or close it.${later}`;
   }
   const error = firstLine(row.result?.error, 200) || firstLine(row.result?.finalMessage, 200) || (row.result ? "no error given" : "the relay exited without a result");
-  const why = row.limitHit ? "stopped on a usage limit" : `failed (${row.state})`;
-  const retry = row.health === "transient-error" ? " It was a transient error: your next `wait` on its run resumes it once." : "";
+  const next = row.limitHit ? limitNext(row, taskDir(run, row.id), { untrusted: untrustedTask(loadTask(run, row.id)) }) : null;
+  const why = !row.limitHit ? `failed (${row.state})` : next === "api-failed" ? "stopped on API billing too (the API key's quota or billing)" : "stopped on a usage limit";
+  const retry = next === "continue" ? " It was Codex's plan allowance: your next `wait` on its run continues it on API billing, with no need to ask the user."
+    : row.health === "transient-error" ? " It was a transient error: your next `wait` on its run resumes it once." : "";
   return `${head} ${why}: ${error}\nRead it with \`${read}\`.${retry} Then fix and resume it, or close it.${later}`;
 }
 

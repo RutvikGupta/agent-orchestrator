@@ -17,7 +17,8 @@ const config = JSON.parse(/<!-- fake-relay (.*?) -->/.exec(brief)?.[1] || proces
 const vendor = process.argv[1].includes('claude-delegate') ? 'claude' : process.argv[1].includes('antigravity-delegate') ? 'gemini' : 'codex';
 const gemini = vendor === 'gemini';
 const claude = vendor !== 'codex'; // Claude's event shape: Claude, and Gemini through the antigravity relay
-const session = argv.includes('--session') ? value('--session') : `fixture-${vendor}`;
+// `noSession`: the agent stopped before its CLI reported a session (no session event or id).
+const session = argv.includes('--session') ? value('--session') : config.noSession ? null : `fixture-${vendor}`;
 const startedAt = new Date().toISOString();
 const model = value('--model');
 const effort = value('--effort');
@@ -52,7 +53,7 @@ if (gemini) {
 }
 // A larger last model call: `contextTokens` input tokens.
 const usage = { input_tokens: config.contextTokens ? config.contextTokens - 20 : 100, cache_read_input_tokens: 20, output_tokens: 30 };
-event(claude
+if (session) event(claude
   ? { type: 'system', subtype: 'init', session_id: session, model: eventModel }
   : { type: 'thread.started', thread_id: session });
 for (const extra of config.extraEvents || []) event(extra);
@@ -102,6 +103,8 @@ function finish(status = config.status || 'completed', signal = null) {
     ...(argv.includes('--auto') ? { auto: true, permissionMode: 'auto' } : config.permissionMode ? { permissionMode: config.permissionMode } : {}),
     ...(Array.isArray(config.permissionDenials) ? { permissionDenials: config.permissionDenials } : argv.includes('--auto') ? { permissionDenials: [] } : {}),
     ...(config.terminalReason ? { terminalReason: config.terminalReason } : {}),
+    // As the real codex-delegate relay records a run billed to the API key (--api-key-home).
+    ...(argv.includes('--api-key-home') ? { billing: 'api', apiKeyHome: value('--api-key-home') } : {}),
   };
   fs.writeFileSync(path.join(out, 'result.json.tmp'), JSON.stringify(result));
   fs.renameSync(path.join(out, 'result.json.tmp'), path.join(out, 'result.json'));

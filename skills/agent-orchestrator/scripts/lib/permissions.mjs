@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR } from "./config.mjs";
+import { CLI_PATH, DASHBOARD_TOKEN_FILE, HOME, SKILL_DIR, codexApiHome } from "./config.mjs";
 import { expandProtectedPattern, isSecretEnvVar, matchesProtected, validateAllowDomain } from "./sandbox.mjs";
 import { REPO_SECRET_EXTENSIONS, REPO_SECRET_LITERAL_FILES, isSecretFilePath } from "./deny-guard.mjs";
 
@@ -453,16 +453,19 @@ function relaySafetyProfile({ key, relay, readOnly, noEdit = false, offline, san
   };
 }
 
-// The configured paths of the credentials the orchestrator knows: the dashboard token, and Claude's
-// and Codex's own, wherever CLAUDE_CONFIG_DIR and CODEX_HOME put them. That is both where the
-// orchestrator's environment puts them and where the relay's does (`env`: agent-env.json can point
-// the agent at other folders).
+// The configured paths of the credentials the orchestrator knows: the dashboard token, Claude's and
+// Codex's own, wherever CLAUDE_CONFIG_DIR and CODEX_HOME put them, and the API-key login of Codex's
+// API-billing fallback, at its default place and wherever AGENT_ORCH_CODEX_API_HOME puts it. That is
+// both where the orchestrator's environment puts them and where the relay's does (`env`:
+// agent-env.json can point the agent at other folders).
 function configuredCredentials(env = process.env) {
   const envs = [process.env, env];
   const all = [
     DASHBOARD_TOKEN_FILE,
     ...envs.map((e) => path.join(e.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude"), ".credentials*")),
     ...envs.map((e) => path.join(e.CODEX_HOME || path.join(HOME, ".codex"), "auth.json")),
+    path.join(codexApiHome({}), "auth.json"),
+    ...envs.map((e) => path.join(codexApiHome(e), "auth.json")),
   ];
   return [...new Set(all.map((p) => path.resolve(p)))];
 }

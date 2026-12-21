@@ -12,13 +12,14 @@ import { EVIDENCE_MIN_TASKS, tierEvidence, tierTime, timeText } from "../stats.m
 import { die, emit } from "../util.mjs";
 
 // The cost of a task and, below it, of every task it started, each once.
-function treeCost(run, task, seen = new Set()) {
+export function treeCost(run, task, seen = new Set()) {
   const key = `${run.id}/${task.id}`;
-  if (seen.has(key)) return { usd: 0, exact: true, tasks: 0, priced: false, ownPriced: false };
+  if (seen.has(key)) return { usd: 0, billed: 0, exact: true, tasks: 0, priced: false, ownPriced: false };
   seen.add(key);
   const row = describe(run, task);
   const ownPriced = row.costUsd !== null;
   let usd = row.costUsd || 0, exact = row.costExact !== false, tasks = 1, priced = ownPriced;
+  let billed = row.billedUsd || 0; // spent on API billing rather than a plan (codex-billing.mjs)
   for (const child of childrenOf(run, task.id)) {
     try {
       const childRun = loadRun(child.run);
@@ -26,6 +27,7 @@ function treeCost(run, task, seen = new Set()) {
       if (!childTask || (childTask.agent === "command" && !describe(childRun, childTask).remote)) continue;
       const sub = treeCost(childRun, childTask, seen);
       usd += sub.usd;
+      billed += sub.billed;
       exact &&= sub.exact;
       priced ||= sub.priced;
       tasks += sub.tasks;
@@ -33,7 +35,7 @@ function treeCost(run, task, seen = new Set()) {
       // A child run that is gone costs nothing more now.
     }
   }
-  return { usd, exact, tasks, own: row.costUsd || 0, priced, ownPriced };
+  return { usd, billed, exact, tasks, own: row.costUsd || 0, priced, ownPriced };
 }
 
 function tierTable(args) {
@@ -95,16 +97,18 @@ export function cmdCost(args) {
   const totalText = (!task.coordinator && !remote) || tree.priced ? `${est}${usdText(tree.usd)}` : "unknown";
   const lines = [
     `${task.name || task.id} (${role}, attempt ${task.attempt}): ${ownText} itself${tree.tasks > 1 ? `, ${totalText} with the ${tree.tasks - 1} task${tree.tasks === 2 ? "" : "s"} it started` : ""}`,
+    // Plan attempts' dollars are what the tokens would cost on the API; these were billed.
+    tree.billed > 0 ? `billed: ${usdText(tree.billed)} of it ran on API billing after Codex's plan allowance ran out, and is billed to the API key; the rest is an API-equivalent estimate` : null,
     budget ? `budget: ${usdText(budget.usd)}, ${budget.from}; ${Math.round((tree.usd / budget.usd) * 100)}% used`
       : task.coordinator ? "budget: none (coordinator follows the main session's model)" : "budget: none known for this tier",
-  ];
+  ].filter((line) => line !== null);
   if (over) {
     lines.push(`over budget. Stop and judge before you spend more: if the task is harder than its tier, say so (node ${CLI_PATH} ask "<why>" or end with NEEDS DECISION:); if you are going in circles, change the approach; if it is nearly done for a clear reason, finish it and say why in your report.`);
   } else if (budget) {
     lines.push("Re-reading a large context is most of the cost: keep long output out of your session, and start lighter agents (or command tasks) for side work.");
   }
   const json = task.coordinator
-    ? { run: run.id, task: task.id, coordinator: true, model: task.model || null, tier, usd: tree.priced ? tree.usd : null, ownUsd: tree.ownPriced ? tree.own : null, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) }
-    : { run: run.id, task: task.id, ...(remote ? { remote } : {}), tier, ...(task.persistent ? { persistent: true } : {}), usd: remote && !tree.priced ? null : tree.usd, ownUsd: remote && !tree.ownPriced ? null : tree.own, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over) };
+    ? { run: run.id, task: task.id, coordinator: true, model: task.model || null, tier, usd: tree.priced ? tree.usd : null, ownUsd: tree.ownPriced ? tree.own : null, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over), ...(tree.billed > 0 ? { billedUsd: tree.billed } : {}) }
+    : { run: run.id, task: task.id, ...(remote ? { remote } : {}), tier, ...(task.persistent ? { persistent: true } : {}), usd: remote && !tree.priced ? null : tree.usd, ownUsd: remote && !tree.ownPriced ? null : tree.own, exact, tasks: tree.tasks, budget: budget?.usd ?? null, budgetFrom: budget?.from ?? null, over: Boolean(over), ...(tree.billed > 0 ? { billedUsd: tree.billed } : {}) };
   emit(args, json, `${lines.join("\n")}\n(API-equivalent dollars${exact ? "" : "; ~ marks an estimate from token counts"}.)`);
 }
