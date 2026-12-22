@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { AGENTS, CLI_PATH, COORDINATOR, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, agentName, claudeApiHome, codexApiHome, nodeBin, parallelAt, relayFolder } from "../config.mjs";
-import { prefersFirecrawl, webNote, browserNote, coordinatorNote, costNote, decisionNote, nestingNote, noEditNote, publishHoldNote, waitingChildrenNote } from "../briefs.mjs";
+import { prefersFirecrawl, webNote, browserNote, coordinatorNote, costNote, decisionNote, nestingNote, noEditNote, publishHoldNote, repositoryNote, waitingChildrenNote } from "../briefs.mjs";
 import { priceOf } from "../cost.mjs";
 import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
@@ -24,7 +24,7 @@ import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { areaProblem, claudeAreaWarning, validArea } from "../safeguards.mjs";
 import { BILLING_AGENTS, apiBillingFor, billingNote } from "../api-billing.mjs";
 import { gitHttpsEnv, inspectGitCheckout, relayHasApiKeyHome, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
-import { checkoutRoot, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
+import { checkoutRoot, mainCheckout, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores, variantOf } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
@@ -698,6 +698,8 @@ function prepareStart(args, extra = {}) {
     // How much of the attempt's brief is the caller's: its source and data, before the notes below.
     // A fresh continuation reruns that part as the attempt ran it (retry.mjs, continueOnApi).
     let briefBytes = 0;
+    // The task's folder decides the recipe, so a hand-made worktree gets its repository's note too.
+    const repoNote = shell && !untrusted && !relayUntrusted ? repositoryNote(recipeFor(mainCheckout(cd)), key) : { text: "", warning: "" };
     try {
       owner();
       fs.mkdirSync(outDir, { recursive: true });
@@ -730,7 +732,7 @@ function prepareStart(args, extra = {}) {
         protect, untrusted, strictAllowlist, allowDomains, scrubEnv, verifyOnStop, verifyOnStopSkipped,
       });
       // The inbox note stays last: agents and tests find it at the end of the brief.
-      fs.appendFileSync(brief, decisions + network + web + (shell ? browserNote() : "") + protectionText + costText + children + inboxNote(run, id, key, { readOnly, shell, canWriteState }));
+      fs.appendFileSync(brief, decisions + network + web + (shell ? browserNote() : "") + repoNote.text + protectionText + costText + children + inboxNote(run, id, key, { readOnly, shell, canWriteState }));
       // Files the brief points to, such as the messages a parked task's watcher delivers in full.
       for (const [name, text] of Object.entries(args.attemptFiles || {})) fs.writeFileSync(path.join(outDir, path.basename(name)), text);
     } catch (error) {
@@ -991,6 +993,7 @@ function prepareStart(args, extra = {}) {
       noPublish,
     }).map((w) => w.message);
     if (area && key === "claude") warnings.push(claudeAreaWarning(launchModel, area));
+    if (repoNote.warning) warnings.push(repoNote.warning);
     const commands = running.filter((t) => t.agent === COMMAND_AGENT);
     if (!readOnly && !noEdit && commands.length) {
       const checkout = checkoutRoot(cd) || cd;

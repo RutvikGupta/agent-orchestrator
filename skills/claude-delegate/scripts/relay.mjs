@@ -991,14 +991,53 @@ function webServer() {
     process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
     const configPath = join(dir, "server.json");
     writeFileSync(configPath, JSON.stringify({ mcpServers: { [server]: config } }), { mode: 0o600 });
-    return { dirs: [...new Set([dir, realpathSync(dir)])], configPath, allowed: tools.map(t => `mcp__${server}__${t}`) };
+    return { server, dirs: [...new Set([dir, realpathSync(dir)])], configPath, allowed: tools.map(t => `mcp__${server}__${t}`) };
   } catch {
     // The orchestrator policy and user MCP configuration are both optional.
   }
 }
 
+// The server's tools outside the policy, remembered from earlier runs' init events. Hiding them keeps
+// their descriptions out of the context; the PreToolUse hook is what blocks them. Only tool names are
+// stored, and any problem with the file means nothing is hidden.
+const MAX_HIDDEN_TOOLS = 100;
+
+function hiddenToolsFile(server) {
+  const dir = process.env.AGENT_ORCH_HOME
+    || join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "claude-delegate");
+  return join(dir, `claude-mcp-tools-${server}.json`);
+}
+
+function toolNames(server, value) {
+  const name = new RegExp(`^mcp__${server}__[\\w-]+$`);
+  return Array.isArray(value) ? value.filter((t) => typeof t === "string" && t.length <= 128 && name.test(t)) : [];
+}
+
+function rememberedTools(server) {
+  try {
+    return [...new Set(toolNames(server, JSON.parse(readFileSync(hiddenToolsFile(server), "utf8"))))].slice(0, MAX_HIDDEN_TOOLS);
+  } catch {
+    return [];
+  }
+}
+
+// A run that hid tools does not list them in its init event, so add to the file, never replace it.
+function rememberTools({ server, allowed }, tools) {
+  try {
+    const known = rememberedTools(server);
+    const merged = [...new Set([...known, ...toolNames(server, tools).filter((t) => !allowed.includes(t))])].slice(0, MAX_HIDDEN_TOOLS);
+    if (merged.length === known.length) return;
+    const file = hiddenToolsFile(server);
+    mkdirSync(dirname(file), { recursive: true });
+    writeJsonAtomic(file, merged);
+  } catch {
+    // The next run loads the full tool list again.
+  }
+}
+
 function buildArgv(opts, run, version = null) {
   const { mcp } = run;
+  const hidden = mcp ? rememberedTools(mcp.server).filter((t) => !mcp.allowed.includes(t)) : ["mcp__*"];
   const allowed = run.web ? ["WebSearch", "WebFetch", ...(mcp?.allowed || [])] : [];
   const argv = [
     "-p",
@@ -1006,7 +1045,8 @@ function buildArgv(opts, run, version = null) {
     "--verbose",
     "--tools", [toolSurface(opts), ...allowed].join(","),
     "--strict-mcp-config",
-    ...(mcp ? ["--mcp-config", mcp.configPath] : ["--disallowedTools", "mcp__*"]),
+    ...(mcp ? ["--mcp-config", mcp.configPath] : []),
+    ...(hidden.length ? ["--disallowedTools", hidden.join(",")] : []),
     "--disable-slash-commands",
     ...(opts.untrusted ? ["--setting-sources", "user"] : []),
     "--settings", run.settingsPath,
@@ -1137,6 +1177,7 @@ function handleEvent(event, state, run) {
   if (event.type === "system" && event.subtype === "init") {
     const mode = event.permissionMode ?? event.permission_mode;
     if (typeof mode === "string" && mode) state.permissionMode = mode;
+    if (run.mcp) rememberTools(run.mcp, event.tools);
   }
 
   if (event.type === "system" && event.subtype === "permission_denied") {

@@ -24,6 +24,7 @@ These are hard limits of the relays on this machine:
     runs without `--allow-domain *` (`--read-only` is `plan` mode with no shell either, while
     `--offline` and domain-restricted write/`--no-edit` modes keep the shell).
     `--dangerously-skip-permissions` omits Firecrawl MCP.
+    The relay hides the server's other tools once a first run has listed them, to save context.
   - **Codex:** `-- --web-search live` works under **every** sandbox (`--read-only` included) and
     is re-passed on resume. With Firecrawl preferred, `start` defaults to live search unless
     `--offline` applies. An explicit search mode wins. Otherwise, when no mode is passed,

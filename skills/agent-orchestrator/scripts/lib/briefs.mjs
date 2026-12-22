@@ -99,6 +99,30 @@ Use a hidden (headless) browser only. Never connect to or raise a visible browse
 `;
 }
 
+// The `brief` field of the user's recipe for the repository (references/worktrees.md): a string, or
+// one per agent with a `default`. Returns the note to append and a warning, either of them empty.
+const REPOSITORY_NOTE_CHARS = 2000;
+export function repositoryNote(recipe, agent) {
+  const field = recipe?.brief ?? "";
+  const value = typeof field === "object" && !Array.isArray(field) ? field[agent] ?? field.default ?? "" : field;
+  if (typeof value !== "string") {
+    return { text: "", warning: `ignoring invalid "brief" in ${recipe.file}: must be a string, or an object of strings with keys claude, codex, gemini and default` };
+  }
+  const chars = [...value.trim()];
+  if (!chars.length) return { text: "", warning: "" };
+  return {
+    text: `
+
+---
+
+## The user's note for this repository
+
+${chars.slice(0, REPOSITORY_NOTE_CHARS).join("")}
+`,
+    warning: chars.length > REPOSITORY_NOTE_CHARS ? `"brief" in ${recipe.file} has ${chars.length} characters; only the first ${REPOSITORY_NOTE_CHARS} were added to the brief` : "",
+  };
+}
+
 // Appended to every --no-edit task's brief: what the mode allows and denies, and what this agent
 // enforces vs leaves to the brief and post-run git tripwire.
 export function noEditNote({ key, noPublish = false, sandbox = false, offline = false } = {}) {
