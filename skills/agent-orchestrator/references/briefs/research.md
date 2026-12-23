@@ -26,6 +26,8 @@
 - Prefer primary sources: official documentation, specifications, source code, and release notes.
   Note each source's date or version.
 - Keep what a source states apart from what you infer.
+- Keep each tool output small: search narrowly and print only the lines you need. Widen only if the
+  first look misses.
 - <fill in: limits, such as the versions that matter, sources to avoid, or how deep to go>
 
 ## Report contract

@@ -179,7 +179,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   (and effort when recorded) from its transcript, and resolves it
                                   again on every new attempt. Only a main session (depth 0) may
                                   start one. Inside it, start and dispatch run with main-session
-                                  standing (any tier, parallel limit 8, nesting counted from it),
+                                  standing (any tier, parallel limit 10, nesting counted from it),
                                   which never passes down to its children. By default it owns only
                                   the tasks it starts; pass --handover to take over every other task
                                   of this run while it runs. See references/coordinator.md

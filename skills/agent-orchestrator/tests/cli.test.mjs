@@ -66,7 +66,8 @@ for (const agent of ['claude', 'codex', 'gemini']) {
     assert.match(brief, /^Fixture task task\./);
     assert.match(brief, /## Decisions/);
     assert.match(brief, /## How to work[\s\S]*Simplicity first[\s\S]*Surgical edits[\s\S]*Pass checks honestly[\s\S]*## Decisions[\s\S]*verifiable targets.*request clarification/);
-    assert.match(brief, /Check spending for yourself and your agents with `node .*orch\.mjs cost`/);
+    assert.match(brief, /Check spending with `node .*orch\.mjs cost` at each gate run/);
+    assert.doesNotMatch(brief, /before you start agents|Start an agent only/);
     assert.match(brief, /## Delegating further/);
     const row = await f.finished(run, 'task');
     assert.equal(row.state, 'completed');
@@ -101,7 +102,7 @@ for (const agent of ['claude', 'codex', 'gemini']) {
   });
 }
 
-test('a delegated write brief covers splitting, tier choice, inherited constraints and commits before accept', async (t) => {
+test('a worker brief says to do its own task, start only command tasks and ask its lead when the work splits', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   const started = await f.start(run, 'writer');
@@ -109,18 +110,13 @@ test('a delegated write brief covers splitting, tier choice, inherited constrain
   const note = brief.slice(brief.indexOf('## Delegating further'), brief.indexOf('## How to work'));
   const noteLength = delegationNoteLength(note);
   assert.ok(noteLength > 0 && noteLength < 2500, `the note stays short: ${noteLength} characters`);
-  assert.match(note, /agent-orchestrator skill's SKILL\.md first.*Delegate well.*node .*orch\.mjs.*`new`.*`start`.*Never use host sub-agents/);
-  assert.match(note, /Split two or more independent parts, one agent per part.*Delegate reviews, research and second opinions.*Never forward your whole task/);
-  assert.match(note, /lightest equally capable tier per part.*deciding factor in `--why`.*Never use a stronger model.*through a script.*ask and keep working/);
-  assert.match(note, /full suite, build or long gate.*start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>.*park/);
-  assert.match(note, /command tasks for fixed commands and waits, never agents.*Park to judge after a wait.*Finish notices.*do not poll/);
-  assert.match(note, /Pass on every constraint and these delegation rules.*Review each result.*Before `accept`.*committed on the task branch.*Respect publication holds/);
-  assert.doesNotMatch(note, /never commit, push or publish/);
-  assert.match(note, /Integrate results, close agents before finishing and report their work/);
-  assert.match(note, /`NEEDS DECISION:`.*resume the same agent with the answer/);
-  assert.match(note, /Run at most 6 at a time.*1 level below the user's session\. Agents 4 levels down cannot delegate/);
-  // Gone: the old "by default, hand ... anything that would otherwise make you wait" wording.
-  assert.doesNotMatch(note, /Split the change itself across agents only/);
+  assert.match(note, /Do your task yourself.*node .*orch\.mjs.*Never use host sub-agents/);
+  assert.match(note, /Start only command tasks\..*full suite, build, long gate.*start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>.*park.*Finish notices.*do not poll/);
+  assert.match(note, /When the work splits into independent parts, .ask. your lead.*to start the other parts.*The lead also starts the reviews/);
+  // Deeper nesting stays possible, for a brief that asks for it.
+  assert.match(note, /Only when this brief asks you to start agents \(a standing task may start fix workers and reviewers in runs of its own\): read and follow.*SKILL\.md first.*one independent part and every constraint.*Never use a stronger model.*through a script.*Respect publication holds.*Review, integrate and close.*Run at most 6 at a time/);
+  assert.match(note, /1 level below the user's session\. Agents 4 levels down cannot delegate/);
+  assert.doesNotMatch(note, /Split two or more independent parts|Delegate reviews/);
 });
 
 test('start rejects a missing rationale and a missing tier without launching a relay', async (t) => {

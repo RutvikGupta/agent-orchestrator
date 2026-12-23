@@ -20,10 +20,14 @@ the watcher of a parked task. The user's session gets none; its `wait` wakes on 
   gone.
 - **Posting to the user's inbox (sessions and agents).** A launching session (depth 0) can post a
   question or a to-do directly to the dashboard's decision inbox with
-  `$ORCH ask --user --run <run> "<question or step>" [--options "a|b|c"] [--recommend a] [--title TEXT] [--link URL] [--todo]`.
+  `$ORCH ask --user --run <run> "<question or step>" [--options "a|b|c"] [--recommend a] [--title TEXT] [--link URL] [--image FILE] [--todo]`.
   A delegated agent can also pass `--title`, `--link` (must be `http://` or `https://`), and
   `--todo` (which always goes to the user). Passing `--title` without options or `--recommend` posts
   a to-do; otherwise it posts a question.
+  - `--image FILE` (repeatable) shows a picture on the card. Add a screenshot when the question is
+    about something visible.
+  - Among agents, only leads, and workers with visual work, post to the user. Other workers ask
+    their lead.
 - **Answering, marking done, and withdrawing.**
   - Answer an agent's question with `$ORCH send <run> <task-id> "<answer>"`, or from the dashboard's
     inbox card (for user items). A question clears once its own addressee answers.
@@ -60,8 +64,14 @@ or a user reply when a launching session is gone); orchestrator notices never an
 
 ## Notes
 
-`$ORCH tell "<text>"` sends the parent a one-way note, such as "pushed #123". It needs no answer and
-never reaches the user. Agents report status with `tell`, and use `ask` only for decisions.
+`$ORCH tell "<text>"` sends the parent a one-way note, such as "checkpoint reached". It needs no
+answer and never reaches the user. Use `ask` for decisions, and for what the parent must act on (work
+that splits, shared breakage), because a question wakes its `wait` and a note does not.
+
+**Keep quiet.** An agent sends a message only when it is blocked, when its brief asks for one (the
+checkpoint note), or when the message saves another agent work. It sends no acknowledgements and no
+"done" or status notes, because finish notices are automatic and each message interrupts its reader.
+What the next agent needs goes in the `handoff` field of the report (`references/briefing.md`).
 
 - When the parent is a task, the note goes into that task's inbox, marked as needing no answer.
 - In a top-level run, the note goes to the launching session's `wait` on the run. It does not end
