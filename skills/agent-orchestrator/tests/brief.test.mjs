@@ -7,6 +7,18 @@ import { fixture, writeJson } from './helpers.mjs';
 
 import { decisionNote } from '../scripts/lib/briefs.mjs';
 
+test('briefs say to reuse code and fix forward on write tasks only, and to stay quiet when they can message', () => {
+  const rules = /Look for existing code before writing new code, and extend it[\s\S]*small defect in landed work with a small follow-up\. Revert only for data loss, security, wrong money or health results, or a broken base/;
+  const quiet = /Send a message only when you are blocked, your brief asks for it, or it saves another agent work\. Never send acknowledgements or status notes/;
+  for (const agent of ['claude', 'codex', 'gemini']) {
+    assert.match(decisionNote(agent), rules);
+    for (const mode of [{ readOnly: true }, { noEdit: true }]) assert.doesNotMatch(decisionNote(agent, mode), /existing code|landed work/);
+    assert.match(decisionNote(agent), quiet);
+    assert.doesNotMatch(decisionNote(agent, { canWriteState: false }), quiet);
+    assert.match(decisionNote(agent), /- .handoff. \(optional string, at most 5 lines\)/);
+  }
+});
+
 test('Codex gets board, review and partial blocker guidance only in its own brief', () => {
   for (const agent of ['codex', 'claude', 'gemini']) {
     const note = decisionNote(agent);
