@@ -283,6 +283,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   changes: the next attempt is a rework; reject: close the task
                                   as rejected
   review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full|--fast] [--validate|--no-validate] [--whole] [--force-round] [--force] [--no-edit] [--timeout DUR]
+  review RUN TASK --standing [--focus TEXT] [--fast] [--validate] [--whole] [--force-round] [--force]
                                   Start another model (Codex on Claude's or Gemini's work, Claude
                                   on Codex's; --agent names another) as a read-only reviewer (or a
                                   --no-edit reviewer when it must run tests or commands) of a
@@ -296,7 +297,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --force bypasses the parallel task limit (as on start); it does
                                   not imply --force-round.
                                   Defaults to a fast pass (~15m, 20m default --timeout, at most 5
-                                  behavior-breaking defects, at most 5 one-line notes under "For
+                                  behavior-breaking defects, at most 3 one-line notes under "For
                                   the human reviewer", no review method file). --full runs the
                                   thorough brief with no cap, no default timeout, and the user's
                                   review method file when it exists. A Codex reviewer also gets the
@@ -313,6 +314,13 @@ Usage: node orch.mjs <command> [args] [--json]
                                   ends with VERDICT: clean or changes, recorded as a review round of
                                   TASK (as by verdict) when status, wait, result, accept, verdict or
                                   start next runs on the run
+                                  --standing sends the diff to the run's one standing reviewer
+                                  (Codex, strong tier, read-only, fast passes only), whose session
+                                  is reused for every review. While it is busy the review is queued,
+                                  and up to 5 queued diffs go into its next turn, each with its own
+                                  verdict; wait, status or the next review starts that turn. A turn
+                                  over 300k input tokens is its session's last. Codex's own work,
+                                  --full and risky paths (unless --fast) need a separate reviewer
   rework RUN TASK [--from REVIEW_TASK] [--note TEXT] [--tier TIER [--why TEXT]] [--force] [--allow-unvalidated]
                                   Resume TASK's own session with the defects of its latest review
                                   (or REVIEW_TASK's, which may be a reviewer started by hand): its
@@ -563,7 +571,7 @@ const specs = {
   accept: { value: ["commit", "note", "unverified", "allow-scope"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
-  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "validate", "no-validate", "whole", "force-round", "force", "no-edit"] },
+  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "standing", "validate", "no-validate", "whole", "force-round", "force", "no-edit"] },
   rework: { value: ["from", "note", "tier", "why"], bool: ["adopt", "force", "allow-unvalidated"] },
   resolve: { value: ["note"], bool: ["adopt"] },
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },
