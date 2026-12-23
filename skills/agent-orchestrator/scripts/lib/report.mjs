@@ -17,6 +17,7 @@ import { commandText } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
 const QUIET_MS = 15 * 60 * 1000;
+const HANDOFF_CHARS = 1000;
 // A 5xx status counts only as a status: alone on its line, after HTTP/status/error/code, or before
 // its reason phrase. A bare number such as "512 tests" is not one.
 const TRANSIENT_RE = /overloaded_error|\b(?:provider|server|service|api)\b[^\n]{0,40}\boverload(?:ed)?\b|\boverload(?:ed)?\b[^\n]{0,40}\b(?:provider|server|service|api)\b|^\s*5\d\d\s*$|\b(?:HTTP|status|error|code)[:\s]+5\d\d\b|\b5\d\d\s+(?:Internal|Bad Gateway|Service Unavailable|Gateway Timeout)|\b5xx\b|ECONNRESET|ETIMEDOUT|socket hang up|stream disconnected|internal server error/im;
@@ -47,6 +48,8 @@ export function parseReport(message) {
       checks,
       decisions: lists.decisions.filter(asksDecision),
       ...(choices.length ? { choices } : {}),
+      // What the next agent on this work needs and cannot see in the diff; `brief` passes it on.
+      handoff: (typeof value.handoff === "string" && value.handoff.trim().slice(0, HANDOFF_CHARS)) || null,
     };
   } catch (error) {
     return { invalid: true, error: error.message };
@@ -619,6 +622,11 @@ function held(run, task, row, now = Date.now()) {
 
 // Extra fields for one task row from describe(); `row` is the row built so far.
 export function reportFields(run, task, row, report = parseReport(row.result?.finalMessage)) {
+  // A report without a handoff leaves the row as it was: no empty field in any view.
+  if (report?.handoff === null) {
+    const { handoff: _none, ...rest } = report;
+    report = rest;
+  }
   if (report && !report.invalid && Array.isArray(report.checks)) {
     report = {
       ...report,
