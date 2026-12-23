@@ -401,7 +401,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   The agent answers the user's message (default: the latest it read);
                                   the dashboard shows the answer under it and in the agent's log
   ask QUESTION [--options "a|b|c"] [--recommend a] [--user] [--run RUN]
-      [--title TEXT] [--link URL] [--todo]
+      [--title TEXT] [--link URL] [--image FILE]... [--todo]
   ask [--run RUN] (--withdraw ID | --done ID) [--note TEXT]
                                   Post a question or to-do and keep working. Inside a task, asks
                                   the parent (or the launching session, waking wait with exit 5);
@@ -549,7 +549,7 @@ const specs = {
   inbox: { bool: ["ack", "all"] },
   questions: { bool: ["all"] },
   reply: { value: ["to", "file"] },
-  ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"] },
+  ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"], multi: ["image"] },
   tell: { value: ["file"] },
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },

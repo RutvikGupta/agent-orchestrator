@@ -8,11 +8,11 @@
 // `wait` on the run with exit 6. Handled handed-back decisions and usage-limit cards are recorded
 // in `<run>/inbox-handled.jsonl` so they leave the open inbox and appear in the Answered list.
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { asksDecision } from "./briefs.mjs";
-import { SendError, deliverMessage } from "./commands/inbox.mjs";
+import { SendError, deliverMessage, imageKind } from "./commands/inbox.mjs";
 import { TASK_ID } from "./config.mjs";
 import { addresseeOf as currentAddresseeOf } from "./dashboard-state.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
@@ -24,8 +24,131 @@ import { describe, interruptHeld, isParked, loadTask, relayAlive, saveTask, task
 export const SESSION_INBOX_FILE = "session-inbox.jsonl";
 export const SESSION_INBOX_READ_FILE = "session-inbox-read.jsonl";
 export const INBOX_HANDLED_FILE = "inbox-handled.jsonl";
+export const INBOX_IMAGES_DIR = "inbox-images";
+export const MAX_INBOX_IMAGES = 6;
+export const MAX_INBOX_IMAGE_BYTES = 10 * 1024 * 1024;
 
+const IMAGE_CONTENT_TYPES = Object.freeze({
+  png: "image/png",
+  jpg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+});
+const SAFE_IMAGE_FILE = /^[A-Za-z0-9][A-Za-z0-9_-]*\.(png|jpg|gif|webp)$/;
 const MAX_ANSWERED = 50;
+
+function isSafeImageRecord(img) {
+  return Boolean(
+    img && typeof img === "object"
+    && typeof img.kind === "string" && Object.hasOwn(IMAGE_CONTENT_TYPES, img.kind)
+    && typeof img.file === "string" && SAFE_IMAGE_FILE.test(img.file)
+    && img.file.endsWith(`.${img.kind}`),
+  );
+}
+
+// Validate image files for `ask --user --image` by content (not extension) and size before anything
+// is copied or posted. Returns [{ data, kind, name, bytes }].
+export function readInboxImages(filePaths = []) {
+  if (!Array.isArray(filePaths) || !filePaths.length) return [];
+  if (filePaths.length > MAX_INBOX_IMAGES) {
+    throw new SendError(`attach at most ${MAX_INBOX_IMAGES} images`, 400);
+  }
+  const out = [];
+  for (let i = 0; i < filePaths.length; i++) {
+    const rawPath = String(filePaths[i] ?? "");
+    if (!rawPath.trim()) throw new SendError("--image requires a file path", 400);
+    const resolved = path.resolve(rawPath);
+    let fd;
+    try {
+      fd = fs.openSync(resolved, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    } catch (error) {
+      throw new SendError(`cannot read --image "${rawPath}": ${error.message}`, 400);
+    }
+    let data;
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new SendError(`--image "${rawPath}" is not a regular file`, 400);
+      if (st.size === 0) throw new SendError(`--image "${rawPath}" is empty`, 400);
+      if (st.size > MAX_INBOX_IMAGE_BYTES) {
+        throw new SendError(`--image "${rawPath}" exceeds ${MAX_INBOX_IMAGE_BYTES / (1024 * 1024)} MB`, 400);
+      }
+      const buf = Buffer.alloc(st.size + 1);
+      let offset = 0;
+      while (offset < buf.length) {
+        const n = fs.readSync(fd, buf, offset, buf.length - offset, offset);
+        if (n === 0) break;
+        offset += n;
+      }
+      if (offset === 0) throw new SendError(`--image "${rawPath}" is empty`, 400);
+      if (offset > MAX_INBOX_IMAGE_BYTES) {
+        throw new SendError(`--image "${rawPath}" exceeds ${MAX_INBOX_IMAGE_BYTES / (1024 * 1024)} MB`, 400);
+      }
+      data = buf.subarray(0, offset);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const kind = imageKind(data);
+    if (!kind) {
+      throw new SendError(`--image "${rawPath}" must be a PNG, JPEG, WebP or GIF image`, 400);
+    }
+    const name = path.basename(resolved).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 120) || `image-${i + 1}.${kind}`;
+    out.push({ data, kind, name, bytes: data.length });
+  }
+  return out;
+}
+
+// Copy validated inbox images into `<run>/inbox-images/` so they survive worktree removal.
+// Cleans up any files written if a later write fails.
+export function saveInboxImages(runDir, validated) {
+  if (!validated?.length) return [];
+  const folder = path.join(runDir, INBOX_IMAGES_DIR);
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (!fs.lstatSync(folder).isDirectory()) {
+    throw new SendError("inbox image folder is not a directory", 500);
+  }
+  const prefix = `${new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "")}-${randomBytes(4).toString("hex")}`;
+  const saved = [];
+  try {
+    for (let i = 0; i < validated.length; i++) {
+      const img = validated[i];
+      const file = `${prefix}-${i + 1}.${img.kind}`;
+      fs.writeFileSync(path.join(folder, file), img.data, { mode: 0o600, flag: "wx" });
+      saved.push({ file, kind: img.kind, name: img.name, bytes: img.bytes });
+    }
+  } catch (error) {
+    cleanupInboxImages(runDir, saved);
+    throw error;
+  }
+  return saved;
+}
+
+export function cleanupInboxImages(runDir, saved) {
+  if (!saved?.length) return;
+  const folder = path.join(runDir, INBOX_IMAGES_DIR);
+  for (const img of saved) {
+    if (!isSafeImageRecord(img)) continue;
+    try {
+      fs.rmSync(path.join(folder, img.file), { force: true });
+    } catch {}
+  }
+}
+
+function inboxImagesView(cardId, runId, rawImages) {
+  if (!Array.isArray(rawImages) || !rawImages.length) return [];
+  const out = [];
+  for (let i = 0; i < rawImages.length; i++) {
+    const img = rawImages[i];
+    if (!isSafeImageRecord(img)) continue;
+    out.push({
+      index: i,
+      name: typeof img.name === "string" && img.name ? img.name : `image ${i + 1}`,
+      type: IMAGE_CONTENT_TYPES[img.kind],
+      url: `api/inbox/image?run=${encodeURIComponent(runId)}&id=${encodeURIComponent(cardId)}&index=${i}`,
+      ...(Number.isInteger(img.bytes) && img.bytes >= 0 ? { bytes: img.bytes } : {}),
+    });
+  }
+  return out;
+}
 
 function readLines(file) {
   let text;
@@ -184,8 +307,10 @@ export function buildSectionInbox({ sectionId, secRuns, tasks, records, now, tab
     if (fs.existsSync(path.join(run.dir, QUESTIONS_FILE))) {
       for (const q of readQuestions(run.dir)) {
         if (q.withdrawnAt) continue;
+        const cardId = `q:${run.id}:session:${q.id}`;
+        const images = inboxImagesView(cardId, run.id, q.images);
         const base = {
-          id: `q:${run.id}:session:${q.id}`,
+          id: cardId,
           itemId: q.id,
           kind: q.kind === "todo" ? "todo" : "question",
           source: "session",
@@ -201,6 +326,7 @@ export function buildSectionInbox({ sectionId, secRuns, tasks, records, now, tab
           options: Array.isArray(q.options) ? q.options : [],
           recommend: q.recommend || null,
           link: q.link || null,
+          ...(images.length ? { images } : {}),
           sinceMs: Date.parse(q.time) || 0,
           time: q.time,
           passed: [],
@@ -268,8 +394,10 @@ export function buildSectionInbox({ sectionId, secRuns, tasks, records, now, tab
           const isTodo = q.kind === "todo";
           const ans = answerOf(q, messages);
           const msg = ans?.message ? messages.find((m) => m.id === ans.message) : null;
+          const cardId = `q:${t.run}:${t.id}:${q.id}`;
+          const images = inboxImagesView(cardId, t.run, q.images);
           const base = {
-            id: `q:${t.run}:${t.id}:${q.id}`,
+            id: cardId,
             itemId: q.id,
             kind: isTodo ? "todo" : "question",
             source: "task",
@@ -285,6 +413,7 @@ export function buildSectionInbox({ sectionId, secRuns, tasks, records, now, tab
             options: Array.isArray(q.options) ? q.options : [],
             recommend: q.recommend || null,
             link: q.link || null,
+            ...(images.length ? { images } : {}),
             sinceMs: Date.parse(q.time) || 0,
             time: q.time,
           };
