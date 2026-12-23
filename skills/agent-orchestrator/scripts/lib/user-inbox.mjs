@@ -150,6 +150,68 @@ function inboxImagesView(cardId, runId, rawImages) {
   return out;
 }
 
+const IMAGE_INDEX = /^(?:0|[1-9]\d{0,2})$/;
+
+// Read one image recorded on an open or answered inbox item of `run`, looked up strictly by item id
+// and index (never by a path from the request). Verifies realpath, refuses symlinks, caps size, and
+// confirms the file's content bytes match its recorded image type.
+export async function readInboxImage(run, { id, index }) {
+  if (typeof id !== "string" || !id) return { status: 400, error: "bad inbox item id" };
+  if (typeof index !== "string" || !IMAGE_INDEX.test(index)) return { status: 400, error: "bad image index" };
+  const parts = id.split(":");
+  if (parts.length !== 4 || parts[0] !== "q") return { status: 404, error: "no image for that inbox item" };
+  const [, runId, target, itemId] = parts;
+  if (runId !== run.id) return { status: 400, error: "inbox item does not belong to this run" };
+  let dir;
+  if (target === "session") {
+    dir = run.dir;
+  } else {
+    if (!TASK_ID.test(target)) return { status: 400, error: "bad task id" };
+    if (!loadTask(run, target)) return { status: 404, error: `no task ${target} in run ${run.id}` };
+    dir = taskDir(run, target);
+  }
+  const q = readQuestions(dir).find((x) => x.id === itemId);
+  if (!q || q.withdrawnAt) return { status: 404, error: "unknown inbox item" };
+  const i = Number(index);
+  const img = Array.isArray(q.images) ? q.images[i] : null;
+  if (!img) return { status: 404, error: "no image at that index" };
+  if (!isSafeImageRecord(img)) return { status: 403, error: "invalid image record" };
+  const real = (f) => fs.promises.realpath(f).catch(() => null);
+  const root = await real(run.dir);
+  if (!root) return { status: 404, error: "unknown run" };
+  const file = path.join(root, INBOX_IMAGES_DIR, img.file);
+  const resolved = await real(file);
+  if (!resolved) return { status: 404, error: "image file not found" };
+  if (resolved !== file) return { status: 403, error: "not an image of this run" };
+  let handle;
+  try {
+    handle = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch (error) {
+    return error.code === "ELOOP"
+      ? { status: 403, error: "not an image of this run" }
+      : { status: 404, error: "image file not found" };
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) return { status: 404, error: "image file not found" };
+    if (st.size === 0 || st.size > MAX_INBOX_IMAGE_BYTES) return { status: 403, error: "image size out of bounds" };
+    const buf = Buffer.alloc(st.size + 1);
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset === 0 || offset > MAX_INBOX_IMAGE_BYTES) return { status: 403, error: "image size out of bounds" };
+    const data = buf.subarray(0, offset);
+    const sniffed = imageKind(data);
+    if (!sniffed || sniffed !== img.kind) return { status: 403, error: "image content does not match record" };
+    return { status: 200, type: IMAGE_CONTENT_TYPES[sniffed], data };
+  } finally {
+    await handle.close();
+  }
+}
+
 function readLines(file) {
   let text;
   try {

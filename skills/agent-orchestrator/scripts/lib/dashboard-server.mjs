@@ -15,7 +15,7 @@ import { SendError, deliverMessage, steerQueued } from "./commands/inbox.mjs";
 import { DASHBOARD_CALLER } from "./ownership.mjs";
 import { diskLevelText, diskState, diskSummary, freeSpaceCommands } from "./disk.mjs";
 import { loadTask, readProcessesInBackground } from "./runs.mjs";
-import { answerInboxItem } from "./user-inbox.mjs";
+import { answerInboxItem, readInboxImage } from "./user-inbox.mjs";
 import { readVendorStatusInBackground } from "./vendor-status.mjs";
 import { die, parseDuration, readJson, writeJson } from "./util.mjs";
 
@@ -680,6 +680,25 @@ export async function serveDashboard({ host, port, args }) {
         if (!task?.attempt) return send(200, "application/json", '{"events":[]}');
         const attempt = Math.min(Number(asked || task.attempt), task.attempt);
         return send(200, "application/json", JSON.stringify({ events: eventLog(run, task, attempt, 400) }));
+      }
+      if (url.pathname === "/api/inbox/image") {
+        if (req.method !== "GET" && req.method !== "HEAD") return reply(405, { error: "use GET" });
+        const runId = url.searchParams.get("run") || "";
+        const id = url.searchParams.get("id") || "";
+        const index = url.searchParams.get("index") ?? "";
+        if (!/^\w[\w.-]*$/.test(runId)) return send(400, "application/json", '{"error":"bad run"}', { "x-content-type-options": "nosniff" });
+        const dir = path.join(RUNS_DIR, runId);
+        if (!fs.existsSync(path.join(dir, "run.json"))) return send(404, "application/json", '{"error":"unknown run"}', { "x-content-type-options": "nosniff" });
+        readInboxImage({ ...readJson(path.join(dir, "run.json")), dir }, { id, index }).then(
+          (img) => (img.status === 200
+            ? send(200, img.type, req.method === "HEAD" ? "" : img.data, {
+                "x-content-type-options": "nosniff",
+                "content-security-policy": "default-src 'none'",
+              })
+            : send(img.status, "application/json", JSON.stringify({ error: img.error }), { "x-content-type-options": "nosniff" })),
+          (error) => send(500, "text/plain", String(error?.message || error), { "x-content-type-options": "nosniff" }),
+        );
+        return;
       }
       if (url.pathname === "/api/brief") {
         const runId = url.searchParams.get("run") || "";
