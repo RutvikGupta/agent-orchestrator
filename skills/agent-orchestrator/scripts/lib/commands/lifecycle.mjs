@@ -275,7 +275,8 @@ function dispatchWave(args, until = null) {
   // Once one start finds the machine lock busy, the wave's other agent tasks wait for the same
   // reason without trying: each try would wait for the lock again.
   let lockBusy = null;
-  const reserved = rows.filter((r) => r.state === "running" && r.phase !== "parked").map((r) => {
+  // A coordinator manages the run's tasks and holds no owned path, as in `start` (planChecks).
+  const reserved = rows.filter((r) => r.state === "running" && r.phase !== "parked" && !r.coordinator).map((r) => {
     const task = loadTask(run, r.id);
     const current = plan.tasks.find((t) => t.id === r.id);
     const original = task?.plan || current || { id: r.id, owns: task?.readOnly || task?.noEdit ? [] : ["."] };
