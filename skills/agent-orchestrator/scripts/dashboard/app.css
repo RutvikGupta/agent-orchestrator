@@ -211,3 +211,26 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 .digest-list{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:0 12px 8px 26px}
 .digest-link{border:0;background:none;color:var(--review);font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer;padding:1px 0}
 .digest-link:hover{text-decoration:underline}
+/* A run's progress bar. Each part has its own pattern too: done is solid, review striped, running
+   dotted, needs someone cross-hatched, and not started an empty outline. */
+.progress{display:flex;align-items:center;gap:8px;font-size:12px;min-width:0}
+.pbar{flex:1;display:flex;gap:2px;height:10px;min-width:60px}.psay{flex:none;color:var(--muted);font-variant-numeric:tabular-nums}
+.pp{flex:1 1 0;min-width:6px;border:1px solid var(--pc);border-radius:2px;--pc:var(--idle)}
+.p-done{--pc:var(--ok);background:var(--pc)}
+.p-review{--pc:var(--review);background:repeating-linear-gradient(135deg,var(--pc) 0 3px,transparent 3px 6px)}
+.p-running{--pc:var(--run);background:radial-gradient(circle,var(--pc) 1.5px,transparent 1.9px) 0 0/5px 4px}
+.p-needs{--pc:var(--bad);background:repeating-linear-gradient(45deg,var(--pc) 0 1.5px,transparent 1.5px 5px),repeating-linear-gradient(135deg,var(--pc) 0 1.5px,transparent 1.5px 5px)}
+.run-work{display:flex;align-items:center;gap:12px;padding:0 12px 8px;font-size:12px}.run-work .progress{flex:0 0 320px}
+/* The work board: one card per top-level run, in four columns. */
+.work{border:1px solid var(--line);border-radius:8px;background:var(--card);margin-bottom:16px;padding:10px 12px}
+.work h2{font-size:14px;margin:0}.work h2 .muted{font-weight:400;font-size:12.5px}
+.work-fold{border:0;background:none;color:var(--fg);font:inherit;padding:0;cursor:pointer}
+.wcols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:8px}
+.wcol{min-width:0}.wcol h3{margin:0 0 6px;padding-top:6px;border-top:2px solid var(--wc,var(--idle));font-size:12.5px}.wcol h3 .muted{font-weight:400}
+.w-needs{--wc:var(--ask)}.w-working{--wc:var(--run)}.w-review{--wc:var(--review)}.w-done{--wc:var(--ok)}
+.wcard{display:flex;flex-direction:column;gap:6px;margin-bottom:8px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);cursor:pointer}.wcard:hover{background:var(--sel)}
+.wc-goal{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;border:0;background:none;color:var(--fg);font:inherit;font-size:13px;font-weight:600;line-height:1.35;text-align:left;overflow-wrap:anywhere;padding:0;cursor:pointer}
+.wc-foot{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px}.wc-foot a{color:var(--review);text-decoration:none}.wc-foot a:hover{text-decoration:underline}
+.work-fold:focus-visible,.wc-goal:focus-visible,.wc-pr:focus-visible{outline:2px solid var(--review);outline-offset:2px}
+.wmore{margin:0;font-size:12px}
+@media (max-width:900px){.wcols{grid-template-columns:repeat(2,minmax(0,1fr))}}

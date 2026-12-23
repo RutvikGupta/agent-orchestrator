@@ -114,6 +114,20 @@ Items belonging to an agent stay in the attention lane, not in the inbox.
 - **API shape (`/api/state`).** See `scripts/lib/dashboard-state.mjs` for exact JSON fields
   (`inbox`, `inboxAnswered`, `digest`, `remote`, and header attention badge counts).
 
+## Progress and the work board
+
+Both come from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Nobody
+updates them, and nothing is stored.
+
+- **The progress bar**, in a run's header and on its card, has these parts in order: done, in review
+  or rework, running, needs someone (failed, stopped or waiting for an answer), not started. It
+  counts the plan's tasks and those started outside it, also in runs started inside the run. A review
+  task is not counted: while it runs, the task it reviews counts as in review.
+- **The Work section**, under the inbox, has one card per top-level run; a click goes to its table.
+  **Needs you**: an item waits for the user. **Working**: a task runs, is parked, waits for its lead,
+  or has not started. **In review**: no work is left, and a pull request linked in a write task's
+  latest report is not recorded as merged (GitHub is not asked). **Done**: the rest, the newest 4.
+
 ## The attention lane
 
 It lists what needs someone: questions from running agents, decisions, failures, results awaiting

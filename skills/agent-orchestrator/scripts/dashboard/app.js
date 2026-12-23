@@ -149,6 +149,7 @@ async function refresh(){
   const focus=focusedOn(root);
   root.replaceChildren();
   if(!state.length)root.append($("p",{class:"muted empty"},"No runs active recently."));
+  const work=workNode();if(work)root.append(work);
   const dig=digestNode();if(dig)root.append(dig);
   // The attention lane: what needs someone now across every section, in the server's order (most
   // urgent kind first, then the longest waiting); shown only when something does. Items addressed
@@ -184,6 +185,7 @@ function staleNote(r,body){const age=r.headers.get("x-orch-stale"),head=r.header
   if(!why.trim()&&refused){try{why=String(JSON.parse(body)?.error||"")}catch{why=String(body||"")}}
   why=why.split("\n")[0].trim()||(refused?"HTTP "+r.status:"cached board");
   const n=age==null||age===""?NaN:Number(age);return{why,age:Number.isFinite(n)?n:null,failed:refused}}
+const clock=ms=>{const d=new Date(ms),t=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return d.toDateString()===new Date().toDateString()?t:d.toLocaleDateString([],{month:"short",day:"numeric"})+" "+t};
 // One section of the board: its header and its session tree. A task that `rename` named shows its name,
 // with its id in the tooltip; the id stays the row's key. Only orch.mjs tasks have names.
 function sectionView(run){
@@ -213,11 +215,12 @@ function sectionView(run){
       $("td",{},t.session?t.session.slice(0,8):"-")),
       $("tr",{class:"nowrow"},$("td",{...indent(32,true),colspan:"10"},nowText(t))))});
   // The run's goal as its title, with a short status after it. The heading has no tooltip.
-  const clock=ms=>{const d=new Date(ms),t=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return d.toDateString()===new Date().toDateString()?t:d.toLocaleDateString([],{month:"short",day:"numeric"})+" "+t};
   const tt=run.totals,ap=tt.exact?"":"~",started=clock(Date.parse(run.createdAt)),awaiting=(run.attention||[]).filter(a=>a.kind==="awaiting-review").length;
   const summary=[tt.running?tt.running+" running":null,tt.finished?tt.finished+" finished":null,awaiting?awaiting+" awaiting review":null,ap+fmt(tt.tokensIn)+" in / "+ap+fmt(tt.tokensOut)+" out","started "+started,!run.running&&run.activeMs?"last active "+clock(run.activeMs):null].filter(Boolean).join(" · ");
+  const worked=(run.runs||[]).filter(r=>r.work&&workTotal(r.work));
   const toggle=older.size?$("button",{class:"older","data-run":run.id},showOlder?"hide older":"show "+older.size+" older"):null;
   return $("div",{class:"run","data-run":run.id},$("h2",{},sectionTitle(run).length>TITLE_MAX?$("span",{class:"ttl","data-run":run.id,"data-full":sectionTitle(run)},shortTitle(sectionTitle(run))):sectionTitle(run),$("span",{class:"sub"}," · "+summary),toggle),
+    ...worked.map(r=>$("div",{class:"run-work"},progressNode(r.work),worked.length>1?$("span",{class:"muted"},shortTitle(sectionTitle(r))):null)),
     $("table",{},$("thead",{},$("tr",{},$("th",{},"task"),$("th",{},"agent"),$("th",{},"model"),$("th",{},"mode"),$("th",{},"state"),$("th",{class:"num"},"elapsed"),
       $("th",{class:"num"},"steps"),$("th",{class:"num"},"tokens in"),$("th",{class:"num"},"out"),$("th",{},"session"))),...(rows.length?rows:[$("tbody",{},$("tr",{},$("td",{colspan:"10",class:"muted"},older.size?"every row is older; show them from the header":"no tasks yet")))])),
   )}
@@ -225,7 +228,7 @@ function sectionView(run){
 // an attention item, or a section's "older" toggle) is found again and focused without scrolling, so
 // Tab and Enter keep working. Focus outside the board, such as in the message box, is never taken.
 // The details panel passes its own `keys` (PANEL_FOCUS).
-const FOCUS_KEYS=[["tbody.session",["key"]],[".attn",["key"]],[".older",["run"]]];
+const FOCUS_KEYS=[["tbody.session",["key"]],[".attn",["key"]],[".older",["run"]],[".work-fold",[]],[".wc-goal",["run"]],[".wc-pr",["run","pr"]]];
 function focusedOn(root,keys=FOCUS_KEYS){const a=document.activeElement;if(!a||a===root||!root.contains(a))return null;
   const hit=keys.find(([s])=>a.matches(s));
   return hit?hit[0]+hit[1].map(k=>"[data-"+k+'="'+CSS.escape(a.dataset[k]??"")+'"]').join(""):null}
@@ -332,6 +335,33 @@ function renderInbox(force=false){
     ...(answeredOpen&&answered.length?[$("div",{class:"ic-answered-list"},...answered.map(inboxAnsweredRow))]:[])));
   box.hidden=false;
 }
+// A run's progress, from the counts the server made (runWork in dashboard-state.mjs): one bar in parts,
+// each with its own pattern as well as its color, and "7 of 12 done". Assistive tools read the label.
+const WORK_PARTS=[["done","done"],["review","in review or rework"],["running","running"],["needs","needs someone"],["waiting","not started"]];
+const workTotal=w=>WORK_PARTS.reduce((n,[k])=>n+w[k],0);
+function progressNode(w){const total=workTotal(w),said=w.done+" of "+total+" done",rest=WORK_PARTS.slice(1).filter(([k])=>w[k]).map(([k,label])=>w[k]+" "+label);
+  const label=[said,...rest].join(", ");
+  return $("div",{class:"progress",role:"img","aria-label":label,title:label},
+    $("span",{class:"pbar"},...WORK_PARTS.filter(([k])=>w[k]).map(([k])=>$("span",{class:"pp p-"+k,style:"flex-grow:"+w[k]}))),$("span",{class:"psay"},said))}
+// The work board: a card per top-level run, in the column the server chose. Done shows the newest few.
+const WORK_COLUMNS=[["needs","Needs you"],["working","Working"],["review","In review"],["done","Done"]],DONE_CARDS=4;
+const workShut=()=>{try{return localStorage.getItem("orchWorkShut")==="1"}catch{return false}};
+const setWorkShut=v=>{try{v?localStorage.setItem("orchWorkShut","1"):localStorage.removeItem("orchWorkShut")}catch{}};
+function workNode(){
+  const cards=state.flatMap(sec=>(sec.runs||[]).filter(r=>r.work).map(r=>({...r,section:sec.id})));if(!cards.length)return null;
+  const shut=workShut(),columns=WORK_COLUMNS.map(([k,label])=>({k,label,cards:cards.filter(c=>c.work.column===k)}));
+  columns.find(c=>c.k==="done").cards.sort((a,b)=>b.work.activeMs-a.work.activeMs);
+  return $("section",{class:"work","aria-label":"Work"},
+    $("h2",{},$("button",{type:"button",class:"work-fold","aria-expanded":String(!shut),onclick:()=>{setWorkShut(!shut);redrawWork()}},(shut?"▶ ":"▼ ")+"Work"),
+      shut?$("span",{class:"muted"}," · "+columns.filter(c=>c.cards.length).map(c=>c.cards.length+" "+c.label.toLowerCase()).join(" · ")):null),
+    shut?null:$("div",{class:"wcols"},...columns.map(c=>{const shown=c.k==="done"?c.cards.slice(0,DONE_CARDS):c.cards,more=c.cards.length-shown.length;
+      return $("div",{class:"wcol w-"+c.k},$("h3",{},c.label,$("span",{class:"muted"}," "+c.cards.length)),...shown.map(workCard),more?$("p",{class:"muted wmore"},more+" more"):null)})))}
+function workCard(r){const w=r.work,open=()=>[...document.querySelectorAll(".run")].find(e=>e.dataset.run===r.section)?.scrollIntoView({block:"start"});
+  return $("div",{class:"wcard",onclick:e=>{if(!e.target.closest("a")&&getSelection().isCollapsed)open()}},
+    $("button",{type:"button",class:"wc-goal","data-run":r.id,title:sectionTitle(r)},sectionTitle(r)),
+    workTotal(w)?progressNode(w):null,
+    $("div",{class:"wc-foot muted"},...w.prs.map(url=>$("a",{class:"wc-pr","data-run":r.id,"data-pr":url,href:url,target:"_blank",rel:"noopener noreferrer"},"PR #"+url.split("/").pop())),$("span",{},"last active "+clock(w.activeMs))))}
+function redrawWork(){const old=document.querySelector("section.work"),root=document.getElementById("board")||document.getElementById("runs"),focus=focusedOn(root);old?.replaceWith(workNode());refocus(root,focus)}
 function digestNode(){
   const digests=state.flatMap(r=>(r.digest||[]).map(d=>({...d,sectionId:r.id}))).sort((a,b)=>b.latestMs-a.latestMs);
   if(!digests.length)return null;
@@ -350,9 +380,9 @@ function digestNode(){
 }
 function redrawDigest(){
   const root=document.getElementById("board")||document.getElementById("runs");if(!root)return;
-  const keep=[...(root.children||root.childNodes)].filter(c=>!c.matches?.("section.digest"));
+  const keep=[...(root.children||root.childNodes)].filter(c=>!c.matches?.("section.digest")),work=keep.filter(c=>c.matches?.("section.work"));
   const dig=digestNode();
-  root.replaceChildren(...(dig?[dig]:[]),...keep);
+  root.replaceChildren(...work,...(dig?[dig]:[]),...keep.filter(c=>!work.includes(c)));
 }
 async function answerInbox(card,{answer="",done=false}){
   if(!sendKey()){renderInbox(true);return}
