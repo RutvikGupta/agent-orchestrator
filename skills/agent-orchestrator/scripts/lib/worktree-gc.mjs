@@ -239,7 +239,6 @@ async function collectWithin(run, { dryRun = false, tasks = null, actor = null, 
     const entry = { task: id, path: task.worktree.path, branch: task.worktree.branch };
     if (late()) { stop(entry, OUT_OF_TIME); continue; }
     const processes = processSnapshot();
-    const checked = JSON.stringify(task);
     let reason = worktreeSafety(run, dryRun && expired.has(id) ? { ...task, closedAt: new Date().toISOString(), closedExplicitlyAttempt: task.attempt || 0 } : task, { allowReadClosed, insideRun, processes });
     // A check cut by the deadline says nothing of the worktree.
     if (late()) { stop(entry, OUT_OF_TIME); continue; }
@@ -254,20 +253,18 @@ async function collectWithin(run, { dryRun = false, tasks = null, actor = null, 
     const pinned = dryRun ? null : folderIdentity(entry.path);
     let g;
     if (!dryRun) {
-      let worked = false; // whether a daemon or a teardown command took time, or could write, since the check
       g = guard(run, `remove worktrees from run ${run.id}`, { refused: [id], ended });
       if (fs.existsSync(entry.path)) {
-        worked = reclaimTask(run, task, processes);
+        reclaimTask(run, task, processes);
         const teardown = await (deadline === Infinity ? teardownWorktree(run, task) : boundedTeardown(run, task));
-        worked ||= teardown.length > 0;
         entry.teardownFailures = teardown.filter((r) => r.exitCode !== 0);
       }
       if (late()) { stop(entry, STOPPED); continue; }
       // Teardown can modify tracked files, and another command may have reopened the task. Without
-      // either, the check made a moment ago stands.
+      // either, another process may have written to the folder, or a task started in it, while the
+      // checks above ran. So always check again, with a fresh process listing: removal is forced.
       task = loadTask(run, id);
-      if (!task?.worktree) reason = 'task worktree changed';
-      else if (worked || JSON.stringify(task) !== checked) reason = worktreeSafety(run, task, { allowReadClosed, insideRun });
+      reason = task?.worktree ? worktreeSafety(run, task, { allowReadClosed, insideRun }) : 'task worktree changed';
       if (late()) { stop(entry, STOPPED); continue; }
       if (reason || task.worktree.path !== entry.path) {
         const why = reason || 'task worktree changed';

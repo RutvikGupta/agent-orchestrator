@@ -178,14 +178,12 @@ export function managedWorktree(run, task) {
   try { return fs.lstatSync(path.join(dir, ".git")).isFile() ? dir : null; } catch { return null; }
 }
 
-// Returns whether it found a daemon of the task's worktree, stopped or kept.
 export function reclaimTask(run, task, processes) {
-  if (process.env.AGENT_ORCH_RECLAIM === "off") return false;
+  if (process.env.AGENT_ORCH_RECLAIM === "off") return;
   const directory = managedWorktree(run, task);
-  if (!directory) return false;
+  if (!directory) return;
   try {
     const result = reclaim({ directory, processes });
     if (result.daemons.some((d) => ["stopped", "failed"].includes(d.action))) process.stderr.write(`${reclaimText(result)}\n`);
-    return result.daemons.length > 0;
-  } catch (error) { process.stderr.write(`orch: reclaim skipped: ${error.message}\n`); return false; }
+  } catch (error) { process.stderr.write(`orch: reclaim skipped: ${error.message}\n`); }
 }

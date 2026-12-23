@@ -743,6 +743,35 @@ test('a worktree whose folder is moved away and replaced by a link while it is m
   assert.ok(readJson(f.taskFile(run, 'old')).worktree, 'the task lost its worktree record');
 });
 
+test('close keeps a worktree that is edited, or that another task starts in, while its safety is being checked', async (t) => {
+  const f = await fixture(t);
+  const git = process.env.PATH.split(':').map((dir) => path.join(dir, 'git')).find((file) => fs.existsSync(file));
+  for (const [change, reason] of [['edit', 'uncommitted changes'], ['start', 'worktree is used by a running or parked task']]) {
+    const run = await f.newRun(change), wt = await worktree(f, run, 'done');
+    finished(f, run, 'done', 3);
+    // Another run's task, prepared here and recorded as running only at the moment under test.
+    const other = await f.newRun(`other-${change}`), next = path.join(f.root, `${change}.json`);
+    writeJson(next, { id: 'late', agent: 'claude', attempt: 1, pid: process.pid, startedAt: new Date().toISOString(), cd: wt.path });
+    fs.mkdirSync(path.dirname(f.taskFile(other, 'late')), { recursive: true });
+    // A git that answers the first status truthfully (clean), then makes the change.
+    const bin = path.join(f.root, `bin-${change}`), made = path.join(f.root, `${change}-made`);
+    fs.mkdirSync(bin);
+    const act = change === 'edit' ? `echo 'Precious edit.' > '${wt.path}/README.md'` : `cp '${next}' '${f.taskFile(other, 'late')}'`;
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+'${git}' "$@"; code=$?
+case " $* " in *" status --porcelain=v1 "*) [ -e '${made}' ] || { : > '${made}'; ${act}; } ;; esac
+exit $code
+`, { mode: 0o755 });
+    const { cleanup } = await f.json(['close', run.id, 'done'], { env: { PATH: `${bin}:${f.env.PATH}` } });
+    assert.ok(fs.existsSync(made), 'the change was made during the first check');
+    assert.deepEqual(cleanup.removed, [], change);
+    assert.equal(cleanup.kept[0].reason, reason);
+    assert.equal(fs.existsSync(wt.path), true);
+    if (change === 'edit') assert.equal(fs.readFileSync(path.join(wt.path, 'README.md'), 'utf8'), 'Precious edit.\n');
+    fs.rmSync(f.taskFile(other, 'late'), { force: true }); // its PID is this test's own: cleanup must not see it
+  }
+});
+
 test('gc --auto records its change in a run with no launcher record, and the user\'s status shows it', async (t) => {
   const f = await fixture(t), run = await f.newRun('legacy');
   const wt = await worktree(f, run, 'old', { closedAt: daysAgo(3) });
