@@ -30,8 +30,8 @@ test('dashboard HTTP API and native transcript states', async (t) => {
     assert.ok(a && b);
     assert.deepEqual(a.runs.map((r) => r.id).sort(), [first.id, second.id].sort());
     assert.deepEqual(b.runs.map((r) => r.id), [other.id]);
-    // The plan graph view is gone: a run entry has its goal, start and parent task, and no graph.
-    for (const run of [...a.runs, ...b.runs]) assert.deepEqual(Object.keys(run).sort(), ['createdAt', 'goal', 'id', 'parent']);
+    // The plan graph view is gone: a run entry has its goal, start and parent task, `work` once it has tasks (work-board.test.mjs), and no graph.
+    for (const run of [...a.runs, ...b.runs]) assert.deepEqual(Object.keys(run).filter((k) => k !== 'work').sort(), ['createdAt', 'goal', 'id', 'parent']);
     assert.equal(a.tasks.filter((row) => row.main).length, 1);
     assert.equal(a.tasks.filter((row) => row.native).length, 4);
     for (const agent of ['claude', 'codex', 'gemini']) {
