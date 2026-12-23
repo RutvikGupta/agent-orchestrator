@@ -5,7 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { CLI_PATH, SKILL_DIR } from "../config.mjs";
+import { CLI_PATH, SKILL_DIR, TASK_ID } from "../config.mjs";
 import { guard, recordChange } from "../ownership.mjs";
 import { describe, loadRun, loadTask, validTask } from "../runs.mjs";
 import { die, emit, git } from "../util.mjs";
@@ -179,10 +179,12 @@ function checkpointSection(entry, readOnly) {
 // The note task `id`'s latest attempt left for the next agent (`handoff` in its report), as a
 // context line, or none while it still runs.
 function handoffLines(run, id, from) {
-  const task = loadTask(run, id);
+  // The plan is hand-edited: only a task id names a folder of this run.
+  const task = typeof id === "string" && TASK_ID.test(id) ? loadTask(run, id) : null;
   const row = task && describe(run, task);
   const note = row && (row.state !== "running" || row.reported) && row.report?.handoff;
-  return note ? [`- Handoff note from ${from}:\n${note.replace(/^/gm, "  ")}`] : [];
+  // A quoted marker gets a zero-width space, so `start` does not read it as one left to fill in.
+  return note ? [`- Handoff note from ${from}:\n${note.replaceAll(MARKER, "<\u200bfill in:").replace(/^/gm, "  ")}`] : [];
 }
 
 function contextSection(run, plan, entry, id) {

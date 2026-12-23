@@ -12,6 +12,32 @@ test('parseReport trims and cuts the handoff, and reads none from anything but a
   assert.equal(handoff('  Port is taken.\nRun setup first.\n '), 'Port is taken.\nRun setup first.');
   assert.equal(handoff(` ${'x'.repeat(1500)}`), 'x'.repeat(1000));
   for (const value of [undefined, null, '', '  \n ', 7, true, ['note'], { note: 'x' }]) assert.equal(handoff(value), null, JSON.stringify(value));
+  // No terminal control sequence gets through, no character is halved, and 5 lines is the most.
+  assert.equal(handoff('Before\u001b[2JAfter\r\nBell\u0007'), 'BeforeAfter\nBell');
+  assert.equal(handoff(`${'x'.repeat(999)}🚀tail`), `${'x'.repeat(999)}🚀`);
+  assert.equal(handoff('1\n2\n3\n4\n5\n6'), '1\n2\n3\n4\n5');
+});
+
+test('brief reads a handoff only by a task id, and a quoted marker leaves nothing to fill in', async (t) => {
+  const f = await fixture(t);
+  const other = await f.newRun('other');
+  await f.start(other, 'hidden', { config: { finalMessage: block({ outcome: 'done', handoff: 'Another run.' }) } });
+  await f.finished(other, 'hidden');
+  const run = await f.newRun('ids');
+  // A hand-edited plan can name a path into another run, or no string at all.
+  writeJson(path.join(run.dir, 'plan.json'), { tasks: [{ id: 'parser', type: 'implement', dependsOn: [`../../${other.id}/tasks/hidden`, null] }] });
+  const draft = async () => {
+    const out = await f.json(['brief', run.id, 'parser', '--force']);
+    return { markers: out.markers, text: fs.readFileSync(out.path, 'utf8') };
+  };
+  const before = await draft();
+  assert.doesNotMatch(before.text, /Handoff note/);
+
+  await f.start(run, 'parser', { config: { finalMessage: block({ outcome: 'done', handoff: 'Keep <fill in: token> as it is.' }) }, flags: ['--force'] });
+  await f.finished(run, 'parser');
+  const after = await draft();
+  assert.ok(after.text.includes('  Keep <\u200bfill in: token> as it is.\n'));
+  assert.equal(after.markers, before.markers);
 });
 
 test('result shows a handoff under its own heading, and nothing without one', async (t) => {

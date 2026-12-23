@@ -12,6 +12,7 @@ import { asksDecision, lastReportBlock } from "./briefs.mjs";
 import { modeBlockedHint } from "./mode-warnings.mjs";
 import { readPlan } from "./plan.mjs";
 import { COMMAND_AGENT } from "./policy.mjs";
+import { stripControlChars } from "./remote.mjs";
 import { checkoutRoot, porcelainPaths, protectedViolations } from "./sandbox.mjs";
 import { commandText } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
@@ -41,6 +42,8 @@ export function parseReport(message) {
     });
     // Only a question holds the task open; a choice the agent already made is kept apart.
     const choices = lists.decisions.filter((entry) => !asksDecision(entry));
+    // Another agent's text, bound for a terminal: no control sequences, and at most 5 lines.
+    const note = stripControlChars(value.handoff, { keepNewlines: true }).trim().split("\n", 5).join("\n");
     return {
       // `parked`: a task that ended its turn to wait on a wake condition or child task (park.mjs).
       outcome: ["done", "partial", "blocked", "parked"].includes(value.outcome) ? value.outcome : null,
@@ -49,7 +52,8 @@ export function parseReport(message) {
       decisions: lists.decisions.filter(asksDecision),
       ...(choices.length ? { choices } : {}),
       // What the next agent on this work needs and cannot see in the diff; `brief` passes it on.
-      handoff: (typeof value.handoff === "string" && value.handoff.trim().slice(0, HANDOFF_CHARS)) || null,
+      // Cut by code point, so that no character is halved.
+      handoff: Array.from(note).slice(0, HANDOFF_CHARS).join("").trimEnd() || null,
     };
   } catch (error) {
     return { invalid: true, error: error.message };
