@@ -42,7 +42,7 @@ test('start --coordinator reads model and effort from launcher transcript, appen
   ]);
 
   const started = await f.json([
-    'start', run.id, 'coord', '--coordinator',
+    'start', run.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Multi-task feature build needs a dedicated coordinator',
     '--brief', f.brief('coord'),
   ], { env });
@@ -81,7 +81,7 @@ test('start --coordinator reads model and effort from launcher transcript, appen
   // Retired 5.5 launcher model resolves to 5.6.
   appendJsonl(file, [assistantEntry('claude-opus-5-5', 'high')]);
   const retired = await f.json([
-    'start', run.id, 'coord-retired', '--coordinator',
+    'start', run.id, 'coord-retired', '--coordinator', '--agent', 'claude',
     '--why', 'Retired 5.5 main session resolves to 5.6',
     '--brief', f.brief('coord-retired'),
   ], { env });
@@ -91,7 +91,7 @@ test('start --coordinator reads model and effort from launcher transcript, appen
   // Unknown model IDs outside policy.json still run and are priced as unknown.
   appendJsonl(file, [assistantEntry('claude-custom-preview-9')]);
   const unknown = await f.json([
-    'start', run.id, 'coord-custom', '--coordinator',
+    'start', run.id, 'coord-custom', '--coordinator', '--agent', 'claude',
     '--why', 'Runs on a preview model outside policy.json',
     '--brief', f.brief('coord-custom', { noCost: true }),
   ], { env });
@@ -114,7 +114,7 @@ test('coordinator re-resolves model at every new attempt (resume, steer interrup
 
   // Attempt 1: claude-sonnet-5-6 / medium
   const a1 = await f.json([
-    'start', run.id, 'coord', '--coordinator',
+    'start', run.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Coordinates multi-task work',
     '--brief', f.brief('coord-a1'),
   ], { env });
@@ -196,7 +196,7 @@ test('coordinator has main-session standing (any tier, parallel limit 10, fresh 
 
   // Coordinator runs on Haiku (light model), yet holds main-session standing while running.
   const coord = await f.json([
-    'start', parent.id, 'coord', '--coordinator',
+    'start', parent.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Coordinates several tasks even when main session runs Haiku',
     '--brief', f.brief('coord-standing', { hold: true }),
   ], { env });
@@ -374,11 +374,11 @@ test('coordinator refusals: delegated agent, nested coordinator, --agent/--tier,
   ]);
   const brief = f.brief('refuse-brief');
 
-  // --coordinator with --agent is refused
+  // --coordinator with --agent codex is refused with a reason
   const withAgent = await f.command([
-    'start', run.id, 'bad1', '--coordinator', '--agent', 'claude', '--why', 'bad', '--brief', brief,
+    'start', run.id, 'bad1', '--coordinator', '--agent', 'codex', '--why', 'bad', '--brief', brief,
   ], { code: 2, env });
-  assert.match(withAgent.stderr, /--coordinator cannot be combined with --agent/);
+  assert.match(withAgent.stderr, /--coordinator cannot run on --agent codex/);
 
   // --coordinator with --tier is refused
   const withTier = await f.command([
@@ -407,29 +407,29 @@ test('coordinator refusals: delegated agent, nested coordinator, --agent/--tier,
   ], { code: 2, env: coordEnv });
   assert.match(fromCoord.stderr, /only a main session \(depth 0\) may start a coordinator/);
 
-  // Non-Claude launcher (Codex) is refused
+  // Non-Claude launcher (Codex) is refused for a Claude coordinator
   const codexRun = await f.newRun('codex-host');
   const codexEnv = f.launchingSession(codexRun, 'codex-main-1', 'codex');
   const fromCodex = await f.command([
-    'start', codexRun.id, 'bad6', '--coordinator', '--why', 'bad', '--brief', brief,
+    'start', codexRun.id, 'bad6', '--coordinator', '--agent', 'claude', '--why', 'bad', '--brief', brief,
   ], { code: 2, env: codexEnv });
   assert.match(fromCodex.stderr, /not Claude Code/);
 
-  // Claude launcher with missing transcript is refused
+  // Claude launcher with missing transcript is refused for a Claude coordinator
   const noTranscriptRun = await f.newRun('no-transcript');
   const noTranscriptEnv = f.launchingSession(noTranscriptRun, 'missing-session-id', 'claude');
   const missing = await f.command([
-    'start', noTranscriptRun.id, 'bad7', '--coordinator', '--why', 'bad', '--brief', brief,
+    'start', noTranscriptRun.id, 'bad7', '--coordinator', '--agent', 'claude', '--why', 'bad', '--brief', brief,
   ], { code: 2, env: noTranscriptEnv });
   assert.match(missing.stderr, /transcript for session missing-session-id was not found/);
 
-  // Claude launcher with transcript that has no model entry is refused
+  // Claude launcher with transcript that has no model entry is refused for a Claude coordinator
   const emptyModelRun = await f.newRun('no-model');
   const { env: emptyEnv } = seedClaudeLauncher(f, emptyModelRun, 'claude-empty-1', [
     { type: 'user', message: { role: 'user', content: 'hello' } },
   ]);
   const noModel = await f.command([
-    'start', emptyModelRun.id, 'bad8', '--coordinator', '--why', 'bad', '--brief', brief,
+    'start', emptyModelRun.id, 'bad8', '--coordinator', '--agent', 'claude', '--why', 'bad', '--brief', brief,
   ], { code: 2, env: emptyEnv });
   assert.match(noModel.stderr, /no assistant model entry found/);
 });
@@ -442,7 +442,7 @@ test('status, stats, cost, wait, result, stop/close tree, and dashboard handle c
   ]);
 
   const coord = await f.json([
-    'start', run.id, 'coord', '--coordinator',
+    'start', run.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Coordinates a multi-task run',
     '--brief', f.brief('coord-hold', { hold: true, finalMessage: 'Coordinator hand-back complete.' }),
   ], { env });
@@ -483,7 +483,7 @@ test('status, stats, cost, wait, result, stop/close tree, and dashboard handle c
 
   // Run a second coordinator to completion to verify wait, result, stats, and cost.
   const coord2 = await f.json([
-    'start', run.id, 'coord-done', '--coordinator',
+    'start', run.id, 'coord-done', '--coordinator', '--agent', 'claude',
     '--why', 'Finishes cleanly for wait, result, stats and cost checks',
     '--brief', f.brief('coord-done', { finalMessage: 'PR #1 opened; all gates passed.' }),
   ], { env });
@@ -520,7 +520,7 @@ test('parked coordinator resumed by a message re-resolves model, and coordinator
 
   // Start a coordinator that parks (waiting on a condition that never triggers on its own).
   const coord = await f.json([
-    'start', run.id, 'coord', '--coordinator',
+    'start', run.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Parks while waiting for work, then resumes on message',
     '--brief', f.brief('coord-park', {
       hold: true,
@@ -667,7 +667,7 @@ test('Finding 4: sidechain replies do not supply launcher model or effort', asyn
     },
   ]);
   const c4 = await f.json([
-    'start', r4.id, 'coord', '--coordinator',
+    'start', r4.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Sidechain must not override launcher model', '--brief', f.brief('f4'),
   ], { env: env4 });
   assert.equal(c4.model, 'claude-opus-5-6');
@@ -688,7 +688,7 @@ test('Finding 4: sidechain replies do not supply launcher model or effort', asyn
     },
   ]);
   const refused4b = await f.command([
-    'start', r4b.id, 'coord', '--coordinator',
+    'start', r4b.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Sidechain-only transcript must be refused', '--brief', f.brief('f4b'),
   ], { code: 2, env: env4b });
   assert.match(refused4b.stderr, /no assistant model entry/i);
@@ -777,7 +777,7 @@ test('Finding 7: queued coordinator start resolves model after admission', async
   await f.ready(blocker);
   const queued = spawn(process.execPath, [
     path.join(SKILL, 'scripts/orch.mjs'),
-    'start', r7.id, 'coord', '--coordinator', '--wait', '1m', '--json',
+    'start', r7.id, 'coord', '--coordinator', '--agent', 'claude', '--wait', '1m', '--json',
     '--why', 'Wait for admission and resolve current model',
     '--brief', f.brief('f7-coord'),
   ], {
@@ -812,7 +812,7 @@ test('Finding 8: agent-env CLAUDE_CODE_EFFORT_LEVEL cannot override coordinator 
     CLAUDE_CODE_EFFORT_LEVEL: 'low',
   }));
   const c8 = await f.json([
-    'start', r8.id, 'coord', '--coordinator',
+    'start', r8.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Resolved effort must override agent-env CLAUDE_CODE_EFFORT_LEVEL',
     '--brief', f.brief('f8-coord'),
   ], { env: { ...env8, XDG_CONFIG_HOME: xdgConfig } });
@@ -828,7 +828,7 @@ test('a Claude child runs at its own tier effort even when its coordinator or ca
     assistantEntry('claude-opus-5-6', 'max'),
   ]);
   const coord = await f.json([
-    'start', run.id, 'coord', '--coordinator',
+    'start', run.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Coordinator at max effort',
     '--brief', f.brief('coord-max', { hold: true }),
   ], { env });
@@ -872,7 +872,7 @@ test('Finding 9: /model preserves context-window suffix like [1m]', async (t) =>
     },
   ]);
   const c9 = await f.json([
-    'start', r9.id, 'coord', '--coordinator',
+    'start', r9.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Preserve [1m] suffix from /model', '--brief', f.brief('f9'),
   ], { env: env9 });
   assert.equal(c9.model, 'claude-haiku-5-5[1m]');
@@ -892,7 +892,7 @@ test('Finding 10: transcript lookup prefers recorded hostRoot over caller CLAUDE
   runRec10.orchestrator = { agent: 'claude', sessionId: sid10, hostRoot };
   fs.writeFileSync(runPath10, JSON.stringify(runRec10, null, 2));
   const c10 = await f.json([
-    'start', r10.id, 'coord', '--coordinator',
+    'start', r10.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Prefer recorded hostRoot over caller root', '--brief', f.brief('f10'),
   ], { env: { CLAUDE_CONFIG_DIR: callerRoot } });
   assert.equal(c10.model, 'claude-opus-5-6');
@@ -919,7 +919,7 @@ test('Finding 11: pre-upgrade v6 summary cache ending in <synthetic> is invalida
     summary: { model: '<synthetic>', effort: null, lines: 3, actions: [], pendingTools: {}, streaks: {}, messages: { $map: [] }, seen: { $set: [] }, tokens: { input: 0, cached: 0, output: 0 } },
   }));
   const c11 = await f.json([
-    'start', r11.id, 'coord', '--coordinator',
+    'start', r11.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Stale v6 summary cache must be invalidated', '--brief', f.brief('f11'),
   ], { env: env11 });
   assert.equal(c11.model, 'claude-opus-5-6');
@@ -933,7 +933,7 @@ test('Finding 12: stats preserves unknown cost and marks partial totals for unpr
     assistantEntry('claude-preview-unpriced-99', 'medium'),
   ]);
   await f.json([
-    'start', r12.id, 'coord-unpriced', '--coordinator',
+    'start', r12.id, 'coord-unpriced', '--coordinator', '--agent', 'claude',
     '--why', 'Unpriced preview model coordinator',
     '--brief', f.brief('f12-unpriced', {
       noCost: true,
@@ -955,7 +955,7 @@ test('Finding 12: stats preserves unknown cost and marks partial totals for unpr
     assistantEntry('claude-opus-5-5', 'high'),
   ]);
   await f.json([
-    'start', r12b.id, 'coord-priced', '--coordinator',
+    'start', r12b.id, 'coord-priced', '--coordinator', '--agent', 'claude',
     '--why', 'Priced coordinator in same stats group',
     '--brief', f.brief('f12-priced', {
       result: { outcome: 'done', changed: [], checks: [], decisions: [], unresolved: [] },
@@ -1004,7 +1004,7 @@ test('Finding 14: restricted coordinator briefs (--read-only, --offline, --sandb
   ]);
   for (const [id, flag] of [['c-ro', '--read-only'], ['c-off', '--offline'], ['c-sb', '--sandbox']]) {
     const started = await f.json([
-      'start', r14.id, id, '--coordinator', flag,
+      'start', r14.id, id, '--coordinator', '--agent', 'claude', flag,
       '--why', `Restricted coordinator with ${flag}`,
       '--brief', f.brief(`f14-${id}`),
     ], { env: env14 });
@@ -1076,7 +1076,7 @@ test('Finding 17: unreadable launcher transcript refuses cleanly instead of cras
   fs.chmodSync(file17, 0o000);
   try {
     const refused17 = await f.command([
-      'start', r17.id, 'coord', '--coordinator',
+      'start', r17.id, 'coord', '--coordinator', '--agent', 'claude',
       '--why', 'Unreadable transcript must refuse cleanly', '--brief', f.brief('f17'),
     ], { code: 2, env: env17 });
     assert.match(refused17.stderr, /cannot read the launching Claude Code session's model/i);

@@ -383,13 +383,13 @@ test('a Claude coordinator never starts or continues on API billing', async (t) 
     message: { id: 'msg-coord', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] },
   }]);
   // Explicit --api-key-home passthrough is refused for coordinators.
-  const explicit = await f.command(['start', run.id, 'coord', '--coordinator', '--why', 'Coordinates work', '--brief', f.brief('coord-explicit'), '--', '--api-key-home', home], { code: 2, env });
+  const explicit = await f.command(['start', run.id, 'coord', '--coordinator', '--agent', 'claude', '--why', 'Coordinates work', '--brief', f.brief('coord-explicit'), '--', '--api-key-home', home], { code: 2, env });
   assert.match(explicit.stderr, /a coordinator task cannot use --api-key-home/);
   // Even with an active plan-limit cooldown marker, a coordinator stays off API billing.
   writeJson(path.join(f.state, 'claude-plan-limit.json'), {
     at: new Date().toISOString(), resetsAt: null, run: run.id, task: 'other', attempt: 1,
   });
-  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--why', 'Coordinates work', '--brief', f.brief('coord', LIMIT)], { env });
+  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--agent', 'claude', '--why', 'Coordinates work', '--brief', f.brief('coord', LIMIT)], { env });
   await f.finished(run, 'coord');
   assert.equal(argvOf(coord.outDir).includes('--api-key-home'), false);
   const waited = await f.command(['wait', run.id, 'coord', '--timeout', '1s'], { env });

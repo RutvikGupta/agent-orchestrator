@@ -107,7 +107,7 @@ export function cmdCost(args) {
     // Plan attempts' dollars are what the tokens would cost on the API; these were billed.
     tree.billed > 0 ? `billed: ${usdText(tree.billed)} of it ran on API billing after ${tree.billedAgents.length === 1 ? `${agentName(tree.billedAgents[0])}'s` : "the"} plan allowance ran out, and is billed to the API key; the rest is an API-equivalent estimate` : null,
     budget ? `budget: ${usdText(budget.usd)}, ${budget.from}; ${Math.round((tree.usd / budget.usd) * 100)}% used`
-      : task.coordinator ? "budget: none (coordinator follows the main session's model)" : "budget: none known for this tier",
+      : task.coordinator ? "budget: none (a lead has no fixed tier budget)" : "budget: none known for this tier",
   ].filter((line) => line !== null);
   if (over) {
     lines.push(`over budget. Stop and judge before you spend more: if the task is harder than its tier, say so (node ${CLI_PATH} ask "<why>" or end with NEEDS DECISION:); if you are going in circles, change the approach; if it is nearly done for a clear reason, finish it and say why in your report.`);

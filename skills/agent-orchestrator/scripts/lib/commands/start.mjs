@@ -27,7 +27,7 @@ import { gitHttpsEnv, inspectGitCheckout, relayHasApiKeyHome, relaySafetyArgs, u
 import { checkoutRoot, mainCheckout, normalizeProtectList, protectionBriefNote, scrubSecretEnv, writeVerifyOnStopConfig } from "../sandbox.mjs";
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores, variantOf } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
-import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
+import { READINESS_TTL_MS, agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { cliModelId, die, emit, findRelay, parseDuration, readJson, writeJson } from "../util.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
@@ -36,6 +36,83 @@ import { cliModelId, die, emit, findRelay, parseDuration, readJson, writeJson } 
 const WAITING_WHY = /\b(?:wait(?:s|ing)?\s+(?:for|until|on)|poll(?:s|ing)?\b|keeps?\s+(?:checking|watching|polling)|monitor(?:s|ing)?\b|sleeps?\s+until)/i;
 export const waitingWhy = (why) => WAITING_WHY.test(String(why ?? ""));
 export const waitingNote = (runId, taskId) => `note: this --why describes waiting, which needs no model. A wait then fixed commands is one command task (--agent command --timeout DUR -- sh -c 'until <check>; do sleep 30; done; <commands>'); an agent that must judge after a wait parks (park-until). If that fits, stop this task: node ${CLI_PATH} stop ${runId} ${taskId}`;
+
+const COORDINATOR_AGENTS = new Set(["gemini", "claude"]);
+const GEMINI_RELAY_VALUE_FLAGS = new Set(["--session", "--allow", "--deny", "--timeout"]);
+const GEMINI_RELAY_BOOL_FLAGS = new Set(["--read-only", "--no-edit", "--strict-allowlist", "--untrusted"]);
+
+function geminiLeadSpec(policy) {
+  const spec = policy?.gemini?.tiers?.complex;
+  if (!spec?.model) return null;
+  const model = resolveModel(spec.model, policy);
+  const effort = spec.effort || null;
+  return { model, effort, id: cliModelId(model, effort) };
+}
+
+function geminiLeadReadiness(policy, { refresh = false } = {}) {
+  const spec = geminiLeadSpec(policy);
+  if (!spec) return { ok: false, reason: "policy.json defines no gemini complex tier", fix: null, spec: null };
+  const status = agentReadiness(["gemini"], { refresh, env: effectiveAgentEnv(), models: [spec.id] }).gemini;
+  if (!status?.ok) {
+    return {
+      ok: false,
+      reason: status?.reason || status?.missing || "Gemini is not ready",
+      fix: status?.missing && status.missing !== status.reason ? status.missing : null,
+      spec,
+    };
+  }
+  if (status.missingModels?.includes(spec.id)) {
+    return { ok: false, reason: `${AGENTS.gemini.bin} does not list ${spec.id}`, fix: null, spec };
+  }
+  return { ok: true, reason: null, fix: null, spec };
+}
+
+function nonSessionPassthrough(passthrough) {
+  const extra = [];
+  for (let i = 0; i < passthrough.length; i++) {
+    const arg = passthrough[i];
+    if (arg === "--session" && i + 1 < passthrough.length && !passthrough[i + 1].startsWith("--")) {
+      i++;
+      continue;
+    }
+    extra.push(arg);
+  }
+  return extra;
+}
+
+// Options on a default `--coordinator` start (no --agent) that worked on Claude before Gemini leads
+// existed and must keep choosing Claude.
+function claudeLeadOption(args, passthrough) {
+  const reasons = [];
+  if (args.offline) reasons.push("--offline");
+  if (args.confine) reasons.push("--confine");
+  if (args.auto) reasons.push("--auto");
+  const extra = nonSessionPassthrough(passthrough);
+  if (extra.length) reasons.push(`relay argument ${extra[0]} after --`);
+  if (!reasons.length) return null;
+  return `${reasons.join(", ")} ${reasons.length === 1 ? "requires" : "require"} Claude`;
+}
+
+// Validate relay passthrough arguments for a Gemini lead before anything is recorded, so options
+// outside antigravity-delegate's contract (such as Claude's --max-turns) fail upfront.
+function unsupportedGeminiRelayArg(passthrough) {
+  for (let i = 0; i < passthrough.length; i++) {
+    const arg = passthrough[i];
+    if (GEMINI_RELAY_BOOL_FLAGS.has(arg)) continue;
+    if (GEMINI_RELAY_VALUE_FLAGS.has(arg)) {
+      const value = passthrough[i + 1];
+      if (!value || value.startsWith("--")) return `${arg} (missing value)`;
+      i++;
+      continue;
+    }
+    const eq = arg.indexOf("=");
+    if (eq > 0 && GEMINI_RELAY_VALUE_FLAGS.has(arg.slice(0, eq))) {
+      return `${arg} (use "${arg.slice(0, eq)} <value>", not "=")`;
+    }
+    return arg;
+  }
+  return null;
+}
 
 export class StartRefused extends Error {
   constructor(message, code = 1) {
@@ -332,24 +409,41 @@ function prepareStart(args, extra = {}) {
   const hasModelOverride = args.model !== undefined || args.effort !== undefined
     || passthrough.some((arg) => arg === "--model" || arg.startsWith("--model=") || arg === "--effort" || arg.startsWith("--effort="));
   const hasScoreFlags = SCORE_NAMES.some((k) => args[k] !== undefined && args[k] !== null);
+  const prevCoordAgent = previous?.attempt && previous.coordinator
+    ? (attemptAgent(previous, previous.attempt) || previous.agent || "claude")
+    : null;
   if (args.coordinator) {
     if (args.persistent) refuse(persistentRefusal("coordinator", null, loadPolicy(), "a coordinator"), 2);
-    if (args.agent !== undefined) refuse("--coordinator cannot be combined with --agent (a coordinator always runs Claude on the main session's model)", 2);
-    if (args.tier !== undefined) refuse("--coordinator cannot be combined with --tier (a coordinator runs the main session's model, not a policy tier)", 2);
-    if (args.variant !== undefined) refuse("--coordinator cannot be combined with --variant (a coordinator runs the main session's model, not a policy tier)", 2);
-    if (hasScoreFlags) refuse("--coordinator cannot be combined with score flags (--scope, --knowledge, --ambiguity)", 2);
-    if (hasModelOverride) refuse("--coordinator takes no --model or --effort: it follows the launching main Claude session's model and effort", 2);
     if (previous?.attempt && !previous.coordinator) refuse(`task ${id} was started as a regular task, not a coordinator; start a new task with --coordinator`, 2);
+    if (prevCoordAgent) {
+      if (args.agent !== undefined && args.agent !== prevCoordAgent) {
+        refuse(`task ${id} is a ${prevCoordAgent} coordinator and cannot switch to --agent ${args.agent}`, 2);
+      }
+    } else if (args.agent === "codex") {
+      refuse("--coordinator cannot run on --agent codex: Codex has no per-run inbox hook for managing workers; omit --agent (defaults to Gemini when ready, else Claude) or pass --agent gemini or --agent claude", 2);
+    } else if (args.agent !== undefined && !COORDINATOR_AGENTS.has(args.agent)) {
+      refuse(`--coordinator supports --agent gemini or --agent claude (got --agent ${args.agent})`, 2);
+    }
+    if (args.tier !== undefined) refuse("--coordinator cannot be combined with --tier (a Gemini lead runs policy.json's complex tier and a Claude lead runs the main session's model)", 2);
+    if (args.variant !== undefined) refuse("--coordinator cannot be combined with --variant (a lead does not take a policy variant)", 2);
+    if (hasScoreFlags) refuse("--coordinator cannot be combined with score flags (--scope, --knowledge, --ambiguity)", 2);
+    if (hasModelOverride) refuse("--coordinator takes no --model or --effort (a Gemini lead uses policy.json's complex tier and a Claude lead follows the launching main Claude session's model and effort)", 2);
   } else if (previous?.coordinator) {
     if (DEPTH > 0 || COORDINATOR) refuse("only a main session (depth 0) may start or resume a coordinator", 2);
     if (args.persistent) refuse(persistentRefusal("coordinator", null, loadPolicy(), "a coordinator"), 2);
-    if (args.agent !== undefined && args.agent !== "claude") refuse(`task ${id} is a coordinator and cannot switch to --agent ${args.agent}`, 2);
-    if (args.tier !== undefined || hasModelOverride) refuse(`task ${id} is a coordinator and follows the main session's model; omit --tier, --model and --effort`, 2);
-    if (args.variant !== undefined) refuse(`task ${id} is a coordinator and follows the main session's model; omit --variant`, 2);
-    if (hasScoreFlags) refuse(`task ${id} is a coordinator and follows the main session's model; omit score flags (--scope, --knowledge, --ambiguity)`, 2);
+    const expectedAgent = prevCoordAgent || "claude";
+    if (args.agent !== undefined && args.agent !== expectedAgent) {
+      refuse(`task ${id} is a ${expectedAgent} coordinator and cannot switch to --agent ${args.agent}`, 2);
+    }
+    const coordModelDesc = expectedAgent === "gemini"
+      ? "runs policy.json's gemini complex tier"
+      : "follows the main session's model";
+    if (args.tier !== undefined || hasModelOverride) refuse(`task ${id} is a coordinator and ${coordModelDesc}; omit --tier, --model and --effort`, 2);
+    if (args.variant !== undefined) refuse(`task ${id} is a coordinator and ${coordModelDesc}; omit --variant`, 2);
+    if (hasScoreFlags) refuse(`task ${id} is a coordinator and ${coordModelDesc}; omit score flags (--scope, --knowledge, --ambiguity)`, 2);
   }
   const isCoordinator = Boolean(args.coordinator || previous?.coordinator);
-  if (isCoordinator && args.area !== undefined) refuse("a coordinator takes no --area: it always runs Claude; give --area to the tasks it starts", 2);
+  if (isCoordinator && args.area !== undefined) refuse("a coordinator takes no --area; give --area to the tasks it starts", 2);
   if (args.handover && !isCoordinator) refuse("--handover applies to --coordinator only", 2);
   // A legacy coordinator started before `--handover` existed has no `handover` marker on its task
   // record: while live (park wake, interrupt resume, or automatic retry) it keeps whole-run scope;
@@ -368,10 +462,57 @@ function prepareStart(args, extra = {}) {
     if (other) refuse(`coordinator ${shownName(other)} already runs in run ${run.id}, and one coordinator runs in a run at a time; send it the new work, or take it over (takeover) or wait for it to end before starting another`);
   };
   oneCoordinator();
-  const effectiveArgs = isCoordinator ? { ...args, agent: "claude", coordinator: true } : args;
-  extra = { ...extra, ...planChecks(run, id, effectiveArgs, previous, { note: true }) };
-  const key = isCoordinator ? "claude" : (args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2));
   if (args.auto && args["no-auto"]) refuse("cannot combine --auto and --no-auto", 2);
+  let key = null;
+  let leadLine = null;
+  let geminiFallbackReason = null;
+  let claudeOptionReason = null;
+  let coordPolicy = null;
+  let coordAgentChoice = null;
+  if (isCoordinator) {
+    try {
+      coordPolicy = readPolicy();
+    } catch (error) {
+      if (error instanceof ModelRefused) refuse(error.message, 1);
+      throw error;
+    }
+    if (prevCoordAgent) {
+      key = prevCoordAgent;
+      if (key === "gemini") {
+        const check = geminiLeadReadiness(coordPolicy);
+        if (!check.ok) refuse(`cannot resume Gemini lead ${id}: ${check.reason}${check.fix ? ` (${check.fix})` : ""}`, 2);
+        coordAgentChoice = "resume-gemini";
+      }
+    } else if (args.agent === "gemini") {
+      const check = geminiLeadReadiness(coordPolicy);
+      if (!check.ok) refuse(`cannot start a Gemini lead: ${check.reason}${check.fix ? ` (${check.fix})` : ""}; pass --agent claude to run the lead on Claude instead`, 2);
+      key = "gemini";
+      coordAgentChoice = "explicit-gemini";
+    } else if (args.agent === "claude") {
+      key = "claude";
+    } else {
+      const claudeOption = claudeLeadOption(args, passthrough);
+      if (claudeOption) {
+        key = "claude";
+        claudeOptionReason = claudeOption;
+        leadLine = `claude (${claudeOption})`;
+      } else {
+        const check = geminiLeadReadiness(coordPolicy);
+        if (check.ok) {
+          key = "gemini";
+          leadLine = "gemini (default: Gemini is ready)";
+        } else {
+          key = "claude";
+          geminiFallbackReason = check.reason;
+          leadLine = `claude (fallback: Gemini is not ready — ${check.reason})`;
+        }
+        coordAgentChoice = "default";
+      }
+    }
+  }
+  const effectiveArgs = isCoordinator ? { ...args, agent: key, coordinator: true } : args;
+  extra = { ...extra, ...planChecks(run, id, effectiveArgs, previous, { note: true }) };
+  if (!isCoordinator) key = args.agent || refuse("--agent is required (see: node orch.mjs agents)", 2);
   if (key === COMMAND_AGENT) return () => startCommand(run, id, args, extra);
   if (passthrough.some((arg) => arg === "--out-dir" || arg.startsWith("--out-dir="))) {
     refuse("--out-dir cannot be passed after --: the orchestrator sets each attempt's output folder", 2);
@@ -437,10 +578,25 @@ function prepareStart(args, extra = {}) {
   let persistent = false;
   let droppedVariant = false;
   if (isCoordinator) {
-    const resolved = launcherClaudeModel(run);
-    if (!resolved.ok) refuse(resolved.reason, 2);
-    try { policy = readPolicy(); } catch {}
-    choice = { tier: null, model: resolveModel(resolved.model, policy), effort: resolved.effort };
+    policy = coordPolicy;
+    if (key === "gemini") {
+      const spec = geminiLeadSpec(policy);
+      if (!spec) refuse("cannot start a Gemini lead: policy.json defines no gemini complex tier", 2);
+      choice = { tier: null, model: spec.model, effort: spec.effort };
+    } else {
+      const resolved = launcherClaudeModel(run);
+      if (!resolved.ok) {
+        refuse(
+          geminiFallbackReason
+            ? `Gemini is not ready (${geminiFallbackReason}), so the lead fell back to Claude: ${resolved.reason}`
+            : claudeOptionReason
+              ? `${claudeOptionReason}: ${resolved.reason}`
+              : resolved.reason,
+          2,
+        );
+      }
+      choice = { tier: null, model: resolveModel(resolved.model, policy), effort: resolved.effort };
+    }
   } else {
     try {
       policy = loadPolicy();
@@ -501,7 +657,7 @@ function prepareStart(args, extra = {}) {
   const effort = keep && !isCoordinator && !replaced ? (prev.effort ?? null) : choice.effort;
   if (!isCoordinator && !escalation && extra.attemptReason !== "retry") escalation = failureHint(prev, previousAttempts, key, tier);
   if (!isCoordinator) refuseStronger(key, tier, choice.variant || null);
-  if (!isCoordinator) refuseUnlisted(key, model, effort);
+  if (!isCoordinator || key === "gemini") refuseUnlisted(key, model, effort);
   const callerHasSession = passthrough.some((arg) => arg === "--session" || arg.startsWith("--session=") || arg === "--resume-last");
   const candidate = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
   const freshGemini = key === "gemini" && candidate && candidate.attempt < (prev.firstAntigravityAttempt ?? Infinity);
@@ -592,6 +748,10 @@ function prepareStart(args, extra = {}) {
     cd, relay, passthrough,
   });
   if (unsupported) refuse(unsupported, 2);
+  if (isCoordinator && key === "gemini") {
+    const badArg = unsupportedGeminiRelayArg(passthrough);
+    if (badArg) refuse(`antigravity-delegate does not support relay argument ${badArg} after --; omit it or pass --agent claude`, 2);
+  }
   const gitCheckout = inspectGitCheckout(cd);
   if (noEdit && !gitCheckout.ok) refuse(gitCheckout.error, 2);
   const notGit = gitCheckout.ok && !gitCheckout.inRepo;
@@ -637,8 +797,11 @@ function prepareStart(args, extra = {}) {
   // interrupt bring their claim on its attempt or retry it. They skip the count, and only they may run
   // without the machine lock when it stays busy.
   const replacement = Boolean(prev.attempt && prev.agent !== COMMAND_AGENT && (args.parkClaim || extra.attemptReason === "retry"));
+  const preparedAt = Date.now();
+  let launchCalls = 0;
   // Validate before acquiring the machine lock.
   const launch = (owner = () => {}, locked = false) => {
+    const waitedInQueue = ++launchCalls > 1 || (Date.now() - preparedAt >= READINESS_TTL_MS);
     // Other starts may have changed the run while this one waited for the machine lock.
     const current = loadTask(run, id) || prev;
     if (current.takenOver) refuse(`task ${id} was taken over at ${current.takenOver.at}, so it never runs again; start a new task instead`, 2);
@@ -659,13 +822,47 @@ function prepareStart(args, extra = {}) {
     // Every check has passed: a check run starts nothing.
     if (args.check) return { task: null, text: `${id} can start`, warnings: [] };
 
-    // Resolve a coordinator's model and effort fresh after admission, right before recording and
-    // launching, so a queued `--wait` start picks up any `/model` or `/effort` switch made meanwhile.
+    if (isCoordinator && waitedInQueue && coordAgentChoice) {
+      let freshPolicy;
+      try {
+        freshPolicy = readPolicy();
+      } catch (error) {
+        if (error instanceof ModelRefused) refuse(error.message, 1);
+        throw error;
+      }
+      const fresh = geminiLeadReadiness(freshPolicy, { refresh: true });
+      owner();
+      if (coordAgentChoice === "default") {
+        const freshKey = fresh.ok ? "gemini" : "claude";
+        if (freshKey !== key) {
+          refuse(
+            freshKey === "claude"
+              ? `Gemini became unavailable while waiting (${fresh.reason}), so ${id} would now run on Claude instead of Gemini; start ${id} again`
+              : `Gemini became ready while waiting, so ${id} would now run on Gemini instead of Claude; start ${id} again`,
+            2,
+          );
+        }
+      } else if (!fresh.ok) {
+        refuse(`Gemini became unavailable while waiting (${fresh.reason}); start ${id} again`, 2);
+      }
+    }
+
+    // Resolve a Claude coordinator's model and effort fresh after admission, right before recording
+    // and launching, so a queued `--wait` start picks up any `/model` or `/effort` switch made meanwhile.
     let launchModel = model;
     let launchEffort = effort;
-    if (isCoordinator) {
+    if (isCoordinator && key === "claude") {
       const fresh = launcherClaudeModel(run);
-      if (!fresh.ok) refuse(fresh.reason, 2);
+      if (!fresh.ok) {
+        refuse(
+          geminiFallbackReason
+            ? `Gemini is not ready (${geminiFallbackReason}), so the lead fell back to Claude: ${fresh.reason}`
+            : claudeOptionReason
+              ? `${claudeOptionReason}: ${fresh.reason}`
+              : fresh.reason,
+          2,
+        );
+      }
       launchModel = resolveModel(fresh.model, policy);
       launchEffort = fresh.effort;
     }
@@ -1017,6 +1214,7 @@ function prepareStart(args, extra = {}) {
     const sandboxLabel = task.readOnly ? "" : net.sandboxed ? (net.network === "on" ? `, sandboxed${netLabel || ", network on"}` : key === "gemini" ? `, sandboxed${netLabel || ", no terminal network"}` : `, sandboxed${netLabel || ", offline"}`) : ", no sandbox";
     const modeLine = (task.readOnly ? `\n  mode: ${readOnlyDescription(key, { sandboxed: net.sandboxed })}` : "")
       + (task.denyEnv ? "\n  secrets: .env* and secret files denied (denyEnv)" : "")
+      + (leadLine ? `\n  lead: ${leadLine}` : "")
       + (isCoordinator
         ? handover
           ? "\n  owns: whole run (--handover): every other task of this run reports to it while it runs"

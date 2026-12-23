@@ -47,7 +47,7 @@ test('plain send to an idle coordinator resumes its session at once with no unre
   const { env } = seedClaudeLauncher(f, run, 'claude-coord-idle-1');
 
   const coord = await f.json([
-    'start', run.id, 'coord', '--coordinator',
+    'start', run.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Coordinates multi-task work',
     '--brief', f.brief('coord', { hold: true, extraEvents: idleEvents() }),
   ], { env });
@@ -80,7 +80,7 @@ test('a child task question and finish notice both resume an idle coordinator wi
   const { env } = seedClaudeLauncher(f, parent, 'claude-coord-idle-2');
 
   const coord = await f.json([
-    'start', parent.id, 'coord', '--coordinator',
+    'start', parent.id, 'coord', '--coordinator', '--agent', 'claude',
     '--why', 'Coordinates child tasks',
     '--brief', f.brief('coord', { hold: true, extraEvents: idleEvents() }),
   ], { env });

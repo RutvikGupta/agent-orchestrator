@@ -9,7 +9,7 @@ import { summarizeEvents } from "./events.mjs";
 import { resumeSandbox } from "./park.mjs";
 import { loadPolicy } from "./policy.mjs";
 import { effectiveAgentEnv } from "./readiness.mjs";
-import { loadTask, taskDir } from "./runs.mjs";
+import { attemptAgent, loadTask, taskDir } from "./runs.mjs";
 import { EVIDENCE_MIN_TASKS, tierEvidence } from "./stats.mjs";
 import { readJson } from "./util.mjs";
 import { treeCost } from "./commands/cost.mjs";
@@ -60,7 +60,7 @@ export function retryTask(run, row, limit = retryLimit()) {
   }
   try {
     startTask({
-      _: [run.dir, row.id], ...(task.coordinator ? { coordinator: true } : { agent: row.agent, tier: row.tier }), why: row.why, brief,
+      _: [run.dir, row.id], ...(task.coordinator ? { coordinator: true, agent: attemptAgent(task, task.attempt) || task.agent || row.agent || "claude" } : { agent: row.agent, tier: row.tier }), why: row.why, brief,
       "read-only": Boolean(task.readOnly),
       "no-edit": Boolean(task.noEdit),
       passthrough: ["--session", row.session],
