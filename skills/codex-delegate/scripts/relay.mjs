@@ -784,29 +784,38 @@ function gitHeadTree(root) {
   return null;
 }
 
+// Sidecars that tools rewrite just by reading code. Skipped only when gitignored.
+const IGNORED_CACHE_PATH =
+  /(^|\/)(?:(?:__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|node_modules\/\.cache)(?:\/|$)|\.DS_Store$|\.spannercg\/[^/]+\.(?:db|sqlite3?)-(?:wal|shm)$)/;
+
 function snapshotNoEdit(root, excludes) {
   if (!root) return null;
   const headTree = gitHeadTree(root);
   const fields = gitTripwireFields(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional", "--", ...excludes]);
   if (fields === null) return null;
+  const entries = [];
   const paths = new Set();
   for (let i = 0; i < fields.length; i += 1) {
     const field = fields[i];
     if (field.length < 4 || field[2] !== " ") return null;
-    paths.add(field.slice(3));
-    if (/[RC]/.test(field.slice(0, 2))) {
+    const status = field.slice(0, 2), file = field.slice(3);
+    if (status === "!!" && IGNORED_CACHE_PATH.test(file)) continue;
+    entries.push(field);
+    paths.add(file);
+    if (/[RC]/.test(status)) {
       const origin = fields[++i];
       if (!origin) return null;
+      entries.push(origin);
       paths.add(origin);
     }
   }
   const index = new Map();
   if (paths.size > 0) {
     const staged = gitTripwireFields(root, ["ls-files", "--stage", "-z"]);
-    if (staged === null) return { headTree, entries: fields, index: null, files: new Map() };
+    if (staged === null) return { headTree, entries, index: null, files: new Map() };
     for (const field of staged) {
       const sepIdx = field.indexOf("\t");
-      if (sepIdx < 0) return { headTree, entries: fields, index: null, files: new Map() };
+      if (sepIdx < 0) return { headTree, entries, index: null, files: new Map() };
       const file = field.slice(sepIdx + 1);
       if (!paths.has(file)) continue;
       index.set(file, (index.get(file) || "") + field.slice(0, sepIdx) + "\n");
@@ -814,7 +823,7 @@ function snapshotNoEdit(root, excludes) {
   }
   const budget = { deadline: Date.now() + MAX_TRIPWIRE_HASH_MS, bytes: MAX_TRIPWIRE_HASH_BYTES, buffer: Buffer.allocUnsafe(64 * 1024) };
   const files = new Map([...paths].map((file) => [file, fingerprintFile(join(root, file), budget)]));
-  return { headTree, entries: fields, index, files };
+  return { headTree, entries, index, files };
 }
 
 function readOnlyVerdict(before, after, originalStatus, currentStatus) {

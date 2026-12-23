@@ -155,7 +155,9 @@ sandbox's write limits, so reach for it before `--sandbox danger-full-access`, w
 - `touchedFiles` — `git status --porcelain` lines in `--cd` (`[]` = clean tree, `null` = git
   unavailable or `--skip-git-repo-check` outside a repo).
 - `readOnlyViolation` — present on `--no-edit`: `true` if git tripwire proved a checkout change,
-  `false` when coverage was complete with none, `null` when coverage was incomplete.
+  `false` when coverage was complete with none, `null` when coverage was incomplete. The tripwire
+  skips gitignored tool caches (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`,
+  `node_modules/.cache`, `.DS_Store` and `.spannercg/*.db-wal`/`.db-shm`).
 - `briefPath`, `eventsPath`, `finalPath`, `stderrPath` — paths to the saved brief, raw JSONL event
   stream, final-message file (`null` if missing), and complete stderr log.
 - Run metadata: `lane`, `laneSource`, `workdir`, `sandbox` (`"no-edit"`, applied mode, or
