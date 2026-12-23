@@ -52,7 +52,7 @@ function shownCommand(words) {
 // What a command is, for grouping and display: normalizeCommand's words, with paths, ids and numbers
 // replaced. A chain is named by its steps that do more than read or change directory, each once;
 // the log has the whole command. Null for a command that only waits on purpose.
-const WAIT = /^(?:sleep\b|caffeinate(?: -\w+| \d+)*(?: sleep\b.*)?$|(?:\S*node )?(?:\S*\borch(?:\.mjs)?|\$\S+) (?:nap|wait)\b)/;
+const WAIT = /^(?:(?:\S*\/)?(?:sleep|caffeinate)(?= |$)|(?:\S*node )?(?:\S*\borch(?:\.mjs)?|\$\S+) (?:nap|wait)\b)/;
 export function commandGroup(cmd, cwd) {
   let tokens;
   try {
@@ -147,7 +147,7 @@ export function slowEntries(runs, { since = 0, now = Date.now() } = {}) {
   };
 
   // What came after an attempt ended: a park until its resume, or a result until someone took it up.
-  // An unread result costs time only while the run was active: while another of its tasks ran (`others`).
+  // A result read late costs time only while the run was active: while another of its tasks ran (`others`).
   const addWait = (run, task, a, next, where, others) => {
     const { result, ended } = a;
     if (!result || ended === null) return;
@@ -168,18 +168,15 @@ export function slowEntries(runs, { since = 0, now = Date.now() } = {}) {
     const read = after(next?.started ?? null, readAt,
       ...["closedAt", "acceptedAt", "rejectedAt", "stoppedAt", "decisionResolvedAt"].map((key) => time(task[key])),
       ...reviewRoundsOf(run, task.id).map((r) => time(r.at)));
-    // Taken up with no recorded read, or read before the attempt ended: how long it waited is not known.
-    if (readAt === null ? Number.isFinite(read) : readAt < ended) return;
-    // One still unread that finished before the period is work nobody waits for any more.
-    const unread = !Number.isFinite(read);
-    if (unread && ended < since) return;
+    // With no recorded read, how long it waited is not known; one read before the attempt ended did not.
+    if (readAt === null || readAt < ended) return;
     let from = Math.max(ended, since), ms = 0;
     for (const o of others) {
       const to = Math.min(o.ended, read, now);
       const start = Math.max(o.started, from);
       if (to > start) { ms += to - start; from = to; }
     }
-    if (ms) add("waiting", unread ? "finished result, still unread" : "finished result, until it was read", ms, where);
+    if (ms) add("waiting", "finished result, until it was read", ms, where);
   };
 
   for (const run of runs) {

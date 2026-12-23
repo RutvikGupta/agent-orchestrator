@@ -39,9 +39,8 @@ test('commands are grouped by what they are, without paths, ids, numbers, text o
   }
   assert.doesNotMatch(commandGroup('python3 fetch.py -u alice:samplepass'), /alice|samplepass/);
   assert.equal(commandGroup('git push -u origin topic'), 'git push -u origin topic');
-  for (const wait of ['sleep 60', 'caffeinate -dimsu', 'caffeinate -t 3600', 'caffeinate -dimsu sleep 43200', 'node /x/orch.mjs nap 5m; tail -3 /tmp/log', 'node $O wait run-1 --any']) assert.equal(commandGroup(wait), null, wait);
+  for (const wait of ['sleep 60', 'caffeinate -dimsu', 'caffeinate -t 3600', 'caffeinate -dimsu sleep 43200', '/usr/bin/caffeinate -dimsu -t 43200', 'caffeinate -i npm test', 'node /x/orch.mjs nap 5m; tail -3 /tmp/log', 'node $O wait run-1 --any']) assert.equal(commandGroup(wait), null, wait);
   assert.equal(commandGroup('sleep 5; npm test'), 'npm test');
-  assert.equal(commandGroup('caffeinate -i npm test'), 'caffeinate -i npm test');
   assert.equal(commandGroup('bash tools/test.sh tests/a.mjs'), 'bash test.sh <path>');
   assert.equal(commandGroup('node /opt/x/orch.mjs log run-12'), 'node orch.mjs log run-N');
   assert.equal(commandGroup('git commit -m "a private message"'), 'git commit -m <text>');
@@ -94,14 +93,6 @@ test('the period clips spans and drops what ended before it', async (t) => {
   assert.equal(test1.what, 'npm test');
   about(test1.ms, 30);
   assert.deepEqual(rest, []);
-  // A result nobody read counts only in the period it finished in.
-  const unread = async () => (await f.json(['slow', '--since', '1h'])).entries.some((e) => /unread/.test(e.what));
-  await finished(f, run, 'other', []);
-  shift(f, run, 'other', 1, { from: 95, to: 20, task: { closedAt: at(19) } });
-  shift(f, run, 'one', 1, { from: 95, to: 30 });
-  assert.equal(await unread(), true);
-  shift(f, run, 'one', 1, { from: 95, to: 90 });
-  assert.equal(await unread(), false);
   assert.equal((await ranked(run.id)).length, 2);
   assert.equal((await f.command(['slow', 'x', 'y'], { code: 2 })).stdout, '');
   await f.command(['slow', '--limit', '0'], { code: 2 });
@@ -168,8 +159,8 @@ test('waiting, rework and failed attempts are ranked with their time', async (t)
   check('parked on a condition', 40, 'parker');
   check('finished result, until it was read', 15, 'parker');
   assert.equal(by('finished result, until it was read').count, 1);
-  // Read or not, a result waits only while another task of the run runs: not after the run went quiet.
-  check('finished result, still unread', 35, 'reworked');
+  // Nobody waited for a result that was never read (reworked's).
+  assert.equal(entries.some((e) => /unread/.test(e.what)), false);
   assert.equal(by('sleep'), undefined);
   check('rework', 15, 'reworked');
   check('attempt ended failed', 25, 'broken');
