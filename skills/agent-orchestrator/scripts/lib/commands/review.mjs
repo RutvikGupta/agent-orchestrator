@@ -754,14 +754,14 @@ const FAST_CHECKS = `## What to check
 - Edits to existing tests that weaken or drop what they checked before.
 - Whether the checks the author reported cover the change.`;
 const CODEX_CONFIRM = "## How to confirm a finding\n\nYou run in a read-only sandbox. Run the tests, or any command that writes no file, to reproduce a finding. A command that must write may fail there: then show the defect from the code, and say that you could not run it.";
-const FAST_REPORT = `Report at most 5 defects, only ones that break behavior (a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed) and that you reproduced or can show from the code. Leave out style, naming, structure, formatting and test-organisation findings, and anything you only suspect. For each defect, most severe first, give:
+const FAST_REPORT = `A clean verdict is a normal result. Report a defect only if it breaks behavior in ordinary use, or if it can lose data, open a security hole for someone who does not already control the machine, give wrong money or health results, or break the base branch; and only if you reproduced it or can show it from the code. Report at most 5: that is a limit, not a target. Do not be pedantic. Leave out style, naming, structure, formatting and test-organisation findings, and anything you only suspect. For each defect, most severe first, give:
 
 - the file and line;
 - its severity: high (wrong results, lost data, a crash or a security hole) or medium (a requirement not met, or an existing caller or command broken);
-- a failing input: the command, input or sequence that shows it, and what happens instead of what should;
+- how it happens, in one line: the failing input (a command, input or sequence), and what happens instead of what should;
 - the fix you would make.
 
-Say plainly when you found none. Put everything else worth flagging in one list of at most 5 one-line notes under a \`## For the human reviewer\` heading, and do not expand on them. Then list the commands you ran, and what you could not check.
+Say plainly when you found none. Put anything else worth a human's time in at most 3 short lines under a \`## For the human reviewer\` heading, and do not expand on them. Then list the commands you ran, and what you could not check.
 
 List each defect (not the notes for the human reviewer) in one line under \`unresolved\` in the \`orch-result\` block, and leave \`changed\` empty. Just before that block, put your verdict on a line of its own: \`VERDICT: changes\` when you report at least one defect, or \`VERDICT: clean\` when you report none.`;
 
@@ -777,7 +777,7 @@ function reviewBrief({ run, author, row, agent, change, focus, root, full, noEdi
     ? `# Review of ${id}\n\nThe work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}).`
     : full
     ? `## Goal\n\nReview the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code.`
-    : `## Goal\n\nThis is a fast pass before a human reviews. Spend about 15 minutes reviewing the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it. Report at most 5 defects, and only ones that break behavior: a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed.`);
+    : `## Goal\n\nThis is a fast pass before a human reviews. Spend about 15 minutes reviewing the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it.`);
   if (change.delta) s.push(`Review only the changes since the last reviewed commit ${code(change.base)} through ${code(change.head)}, including any uncommitted work. Leave unchanged code out of your findings.`);
   if (risks.length) s.push(q.text(risks.map(riskLine).join("\n")));
   if (rules && !standing) s.push(rules);
@@ -1033,7 +1033,7 @@ function standingBrief(run, rows, fresh) {
     CODEX_CONFIRM,
     `## Report
 
-Your final message holds one report per diff, each under a heading of its own, exactly \`# Review of <task>\`, as the diffs are headed below. Each report ends with its own verdict line and its own \`orch-result\` block, for that diff alone; add no block for the whole message. A length limit given further down is per report. Do not be pedantic: a point that breaks no behavior is not a defect, and a note must be worth a human's time.
+Your final message holds one report per diff, each under a heading of its own, exactly \`# Review of <task>\`, as the diffs are headed below. Each report ends with its own verdict line and its own \`orch-result\` block, for that diff alone; add no block for the whole message. A length limit given further down is per report.
 
 In each report:
 

@@ -296,7 +296,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --force bypasses the parallel task limit (as on start); it does
                                   not imply --force-round.
                                   Defaults to a fast pass (~15m, 20m default --timeout, at most 5
-                                  behavior-breaking defects, at most 5 one-line notes under "For
+                                  behavior-breaking defects, at most 3 one-line notes under "For
                                   the human reviewer", no review method file). --full runs the
                                   thorough brief with no cap, no default timeout, and the user's
                                   review method file when it exists. A Codex reviewer also gets the

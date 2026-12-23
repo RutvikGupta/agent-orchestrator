@@ -190,8 +190,8 @@ test('a turn asks for at most 5 behavior-breaking defects per diff; a resumed tu
     await turn('three'),
   ];
   for (const { brief } of [one, two, three]) {
-    assert.match(brief, /Report at most 5 defects, only ones that break behavior/);
-    assert.match(brief, /Do not be pedantic/);
+    assert.match(brief, /Report a defect only if it breaks behavior in ordinary use/);
+    assert.match(brief, /Report at most 5: that is a limit, not a target\. Do not be pedantic/);
   }
   assert.deepEqual([one.session, two.session, three.session], [null, 'fixture-codex', null]);
   assert.match(two.brief, /two content/);
