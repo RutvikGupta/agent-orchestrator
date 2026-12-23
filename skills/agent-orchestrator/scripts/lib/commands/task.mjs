@@ -229,6 +229,7 @@ export function cmdResult(args) {
     "",
     d.reported?.message ?? (r ? r.finalMessage || "(empty final message: treat as failed)" : `no result.json yet; log tail:\n${tail(path.join(d.outDir || "", "relay.log"), 30)}`),
     reportText(d),
+    d.report?.handoff ? `\nHandoff:\n${d.report.handoff.replace(/^/gm, "  ")}` : null,
     reviewText(run, d, humanNotes),
     r && d.state !== "completed" && r.stderrTail ? `\nstderr tail:\n${r.stderrTail}` : null,
   ].filter((l) => l !== null);
