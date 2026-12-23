@@ -211,6 +211,22 @@ test('a coordinator starts beside running tasks of the plan without --force; a s
   }
 });
 
+test('dispatch starts planned write tasks beside the coordinator that runs it', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('handover-dispatch');
+  const env = launcher(f, run, 'claude-handover-dispatch');
+  const planFile = path.join(f.root, 'plan-input.json');
+  writeJson(planFile, { goal: 'Build two parts', tasks: ['first', 'second'].map((id) => ({ id, goal: `Build ${id}`, type: 'implement', owns: [`src/${id}`],
+    dependsOn: [], agent: 'claude', tier: 'complex', why: 'Fixture plan', checkpoint: 'Fixture checkpoint', brief: f.brief(id) })) });
+  await f.command(['plan', run.id, planFile], { env });
+  const coord = await f.json(['start', run.id, 'coord', '--coordinator', '--handover', '--unplanned', '--why', 'Runs the planned job',
+    '--brief', f.brief('handover-dispatch-coord', { hold: true })], { env });
+  await f.ready(coord);
+  const wave = await f.json(['dispatch', run.id], { env: coordinatorEnv(run, coord) });
+  assert.deepEqual([wave.started.map((x) => x.id), wave.waitingForConflict], [['first', 'second'], []]);
+  for (const id of ['first', 'second']) await f.finished(run, id);
+});
+
 // The hand-over covers the coordinator's own run. In another run, a task reports to whoever started
 // it, as before a coordinator could take a run over.
 test('in another run, a task the coordinator started reports to it, and to nobody else once it has ended', async (t) => {
