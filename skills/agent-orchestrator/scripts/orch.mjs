@@ -30,6 +30,7 @@ import { cmdStatus, cmdWait, cmdWatch } from "./lib/commands/monitor.mjs";
 import { cmdQuestions } from "./lib/commands/questions.mjs";
 import { cmdCleanup, cmdNew, cmdRuns, cmdWorktree } from "./lib/commands/run.mjs";
 import { cmdSkill } from "./lib/commands/skill.mjs";
+import { cmdSlow } from "./lib/commands/slow.mjs";
 import { cmdStats } from "./lib/commands/stats.mjs";
 import { cmdPick } from "./lib/commands/pick.mjs";
 import { cmdCost } from "./lib/commands/cost.mjs";
@@ -170,18 +171,21 @@ Usage: node orch.mjs <command> [args] [--json]
                                   does not name needs --unplanned, which --force does not imply.
                                   Later attempts skip plan checks; parked tasks and command tasks
                                   hold no plan reservation.
-  start RUN TASK --coordinator [--handover] --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
+  start RUN TASK --coordinator [--agent gemini|claude] [--handover] --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
         [-- RELAY_ARGS...]
-                                  Launch a main-level coordinator task on Claude, with no --agent or
-                                  --tier. Reads the launching main Claude session's current model
-                                  (and effort when recorded) from its transcript, and resolves it
-                                  again on every new attempt. Only a main session (depth 0) may
-                                  start one. Inside it, start and dispatch run with main-session
-                                  standing (any tier, parallel limit 8, nesting counted from it),
-                                  which never passes down to its children. By default it owns only
-                                  the tasks it starts; pass --handover to take over every other task
-                                  of this run while it runs. See references/coordinator.md
+                                  Launch a main-level lead (coordinator task), with no --tier.
+                                  Defaults to Gemini complex (Neon xhigh) when Gemini is ready,
+                                  else Claude on the launching main Claude session's model (and
+                                  effort when recorded), re-resolved on every new attempt.
+                                  --agent gemini requires Gemini to be ready; --agent claude
+                                  forces Claude; --agent codex is refused. Only a main session
+                                  (depth 0) may start one. Inside it, start and dispatch run with
+                                  main-session standing (any tier, parallel limit 10, nesting
+                                  counted from it), which never passes down to its children. By
+                                  default it owns only the tasks it starts; pass --handover to
+                                  take over every other task of this run while it runs. See
+                                  references/coordinator.md
   start RUN TASK --agent command --why TEXT [--max-tier TIER] [--done MARKER] [--timeout DUR] [--cd DIR] [--title TEXT]
         [--max-parallel N] [--force] [--unplanned] -- COMMAND [ARG...]
                                   --max-tier uses a Claude policy tier; defaults to the delegated
@@ -282,6 +286,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   changes: the next attempt is a rework; reject: close the task
                                   as rejected
   review RUN TASK [--agent AGENT] [--tier TIER] [--focus TEXT] [--full|--fast] [--validate|--no-validate] [--whole] [--force-round] [--force] [--no-edit] [--timeout DUR]
+  review RUN TASK --standing [--focus TEXT] [--fast] [--validate] [--whole] [--force-round] [--force]
                                   Start another model (Codex on Claude's or Gemini's work, Claude
                                   on Codex's; --agent names another) as a read-only reviewer (or a
                                   --no-edit reviewer when it must run tests or commands) of a
@@ -295,7 +300,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   --force bypasses the parallel task limit (as on start); it does
                                   not imply --force-round.
                                   Defaults to a fast pass (~15m, 20m default --timeout, at most 5
-                                  behavior-breaking defects, at most 5 one-line notes under "For
+                                  behavior-breaking defects, at most 3 one-line notes under "For
                                   the human reviewer", no review method file). --full runs the
                                   thorough brief with no cap, no default timeout, and the user's
                                   review method file when it exists. A Codex reviewer also gets the
@@ -312,6 +317,13 @@ Usage: node orch.mjs <command> [args] [--json]
                                   ends with VERDICT: clean or changes, recorded as a review round of
                                   TASK (as by verdict) when status, wait, result, accept, verdict or
                                   start next runs on the run
+                                  --standing sends the diff to the run's one standing reviewer
+                                  (Codex, strong tier, read-only, fast passes only), whose session
+                                  is reused for every review. While it is busy the review is queued,
+                                  and up to 5 queued diffs go into its next turn, each with its own
+                                  verdict; wait, status or the next review starts that turn. A turn
+                                  over 300k input tokens is its session's last. Codex's own work,
+                                  --full and risky paths (unless --fast) need a separate reviewer
   rework RUN TASK [--from REVIEW_TASK] [--note TEXT] [--tier TIER [--why TEXT]] [--force] [--allow-unvalidated]
                                   Resume TASK's own session with the defects of its latest review
                                   (or REVIEW_TASK's, which may be a reviewer started by hand): its
@@ -401,7 +413,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   The agent answers the user's message (default: the latest it read);
                                   the dashboard shows the answer under it and in the agent's log
   ask QUESTION [--options "a|b|c"] [--recommend a] [--user] [--run RUN]
-      [--title TEXT] [--link URL] [--todo]
+      [--title TEXT] [--link URL] [--image FILE]... [--todo]
   ask [--run RUN] (--withdraw ID | --done ID) [--note TEXT]
                                   Post a question or to-do and keep working. Inside a task, asks
                                   the parent (or the launching session, waking wait with exit 5);
@@ -471,6 +483,10 @@ Usage: node orch.mjs <command> [args] [--json]
   stats [RUN] [--since DUR]        Task outcomes by agent/model, type and agent/tier/type (default: last 30d),
                                   with input tokens, dollars and run time per accepted task.
                                   Below 5 finished tasks, tiers show public index time
+  slow [RUN] [--since DUR] [--limit N]
+                                  What cost agents the most time, worst first, each with the run
+                                  and task of its worst case (default: all runs, last 24h, 10
+                                  lines; a named RUN is read whole unless --since is given)
   pick --type TYPE [--tier TIER] [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--needs web|offline] [--since DUR]
         [--prefer capability|cost] [--area security-research|biology-research|cryptography-research|llm-pretraining]
                                   Choose by capability and record (default 30d). With --scope,
@@ -535,6 +551,7 @@ const specs = {
   cleanup: { bool: ["force", "delete-branches", "adopt"] },
   runs: {},
   stats: { value: ["since"] },
+  slow: { value: ["since", "limit"] },
   pick: { value: ["type", "tier", "scope", "knowledge", "ambiguity", "area", "since", "prefer"], multi: ["needs"] },
   cost: {},
   skill: { bool: ["loaded"] },
@@ -549,7 +566,7 @@ const specs = {
   inbox: { bool: ["ack", "all"] },
   questions: { bool: ["all"] },
   reply: { value: ["to", "file"] },
-  ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"] },
+  ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"], multi: ["image"] },
   tell: { value: ["file"] },
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },
@@ -557,7 +574,7 @@ const specs = {
   accept: { value: ["commit", "note", "unverified", "allow-scope"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
   verdict: { value: ["note", "reviewer"], bool: ["adopt"] },
-  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "validate", "no-validate", "whole", "force-round", "force", "no-edit"] },
+  review: { value: ["agent", "tier", "focus", "timeout"], bool: ["adopt", "full", "fast", "standing", "validate", "no-validate", "whole", "force-round", "force", "no-edit"] },
   rework: { value: ["from", "note", "tier", "why"], bool: ["adopt", "force", "allow-unvalidated"] },
   resolve: { value: ["note"], bool: ["adopt"] },
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },
@@ -583,6 +600,7 @@ const handlers = {
   gc: cmdGc,
   runs: cmdRuns,
   stats: cmdStats,
+  slow: cmdSlow,
   pick: cmdPick,
   cost: cmdCost,
   skill: cmdSkill,

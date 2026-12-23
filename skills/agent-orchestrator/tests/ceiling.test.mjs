@@ -374,7 +374,7 @@ test('main sessions (Fable 5.2, Opus 5.6, Opus 5.5, Codex Astra) start every tie
       type: 'assistant', sessionId, cwd: f.repo, perTurnEffort: effort,
       message: { id: `m-${tag}`, role: 'assistant', model, content: [{ type: 'text', text: 'ready' }] },
     })}\n`);
-    const coord = await f.json(['start', r.id, 'coord', '--coordinator', '--why', `coord from ${tag}`, '--brief', f.brief(`c-${tag}`, { hold: true })], { env: launchEnv });
+    const coord = await f.json(['start', r.id, 'coord', '--coordinator', '--agent', 'claude', '--why', `coord from ${tag}`, '--brief', f.brief(`c-${tag}`, { hold: true })], { env: launchEnv });
     assert.deepEqual([coord.model, coord.effort], [expectedCoordModel, effort], tag);
     await f.ready(coord);
     const coordEnv = {

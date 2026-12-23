@@ -465,7 +465,7 @@ test('unscored pick usage error and coordinator resume error preserve exact orig
   // Existing coordinator resumed with --tier (no score flags) preserves exact original stderr.
   const run = await f.newRun('coord-resume-stderr');
   const env = claudeLauncher(f, run, 'coord-session-stderr');
-  await f.json(['start', run.id, 'coord', '--coordinator', '--why', 'Coordinates', '--brief', f.brief('coord')], { env });
+  await f.json(['start', run.id, 'coord', '--coordinator', '--agent', 'claude', '--why', 'Coordinates', '--brief', f.brief('coord')], { env });
   await f.finished(run, 'coord');
 
   const tierResume = await f.command([

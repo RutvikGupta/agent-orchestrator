@@ -386,10 +386,12 @@ test('review defaults to a fast-pass brief with a 20m timeout, and --full restor
   const fastBrief = briefOf(fast.started);
   for (const text of [
     'This is a fast pass before a human reviews. Spend about 15 minutes',
-    'Report at most 5 defects, and only ones that break behavior',
-    'a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed',
-    'Leave out style, naming, structure, formatting and test-organisation findings',
-    'one list of at most 5 one-line notes under a `## For the human reviewer` heading, and do not expand on them',
+    'A clean verdict is a normal result.',
+    'Report a defect only if it breaks behavior in ordinary use, or if it can lose data, open a security hole for someone who does not already control the machine, give wrong money or health results, or break the base branch',
+    'Report at most 5: that is a limit, not a target.',
+    'how it happens, in one line',
+    'Do not be pedantic. Leave out style, naming, structure, formatting and test-organisation findings',
+    'in at most 3 short lines under a `## For the human reviewer` heading, and do not expand on them',
     'Behavior-breaking defects against the brief\'s goal and done criteria',
     'Edits to existing tests that weaken or drop what they checked before.',
     'Whether the checks the author reported cover the change.',
@@ -406,6 +408,7 @@ test('review defaults to a fast-pass brief with a 20m timeout, and --full restor
   const fullArgv = readJson(path.join(full.started.outDir, 'invocation.json')).argv;
   assert.equal(fullArgv.includes('--timeout'), false, '--full sets no default timeout');
   const fullBrief = briefOf(full.started);
+  assert.doesNotMatch(fullBrief, /A clean verdict is a normal result|Do not be pedantic/, '--full keeps its own report rules');
   assert.ok(fullBrief.includes("against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code."));
   assert.ok(fullBrief.includes(`## What to check
 

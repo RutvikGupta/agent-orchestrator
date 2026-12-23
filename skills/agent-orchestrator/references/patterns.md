@@ -55,3 +55,31 @@ conditions below say when it usually does.
   (`references/review.md`, "A reviewer started by hand"): one `brief --type review` per focus, the
   focus first in each brief. Merge their findings, check each against the brief and report, drop
   duplicates, and record one verdict (`verdict --reviewer` with the reviewer whose findings decided it).
+
+## Standing teams
+
+Use this for a job with several leads that runs for hours, not for a job one lead can finish.
+Besides the feature leads, start two:
+
+- **CI/CD lead:** keeps builds and tests green and fast.
+- **System lead:** finds what breaks across the teams, cleans up, and fixes it.
+
+These two own shared breakage: a feature lead that meets some uses `ask` to reach the main session, which
+passes it to them, and carries on. They do not watch individual pull requests. Give each lead its own files and
+its own run, because a run has one lead at a time.
+
+Two skills keep this going, once the user asks for them:
+
+- `looper` keeps finding and removing what slows agents down.
+- `daily-sweep` runs a daily clean-up and compares its metrics with the day before.
+
+## Standing reviewer
+
+`$ORCH review <run> <task> --standing` sends a diff to the run's one standing reviewer (Codex Astra).
+Every review reuses its session, so it already knows the code. A new one starts when none exists.
+
+- Use it when many workers finish at once, up to about 25. For a few tasks, or a risky diff that needs
+  `--full`, use an ordinary `review`.
+- It is told to skip pedantic points and report only defects that break behavior.
+- It cannot review Codex's work, because a reviewer must differ from the author. Use an ordinary
+  `review` there.

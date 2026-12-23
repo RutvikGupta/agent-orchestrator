@@ -329,6 +329,7 @@ test('orch-skill-session prints the load-skill reminder in injectSteps shape for
   assert.deepEqual(Object.keys(out.injectSteps[0].systemMessage), ['systemMessage']);
   assert.match(out.injectSteps[0].systemMessage.systemMessage, /agent-orchestrator/);
   assert.match(out.injectSteps[0].systemMessage.systemMessage, /SKILL\.md/);
+  assert.match(out.injectSteps[0].systemMessage.systemMessage, /up to 10 agents/);
 
   // Delegated session (AGENT_ORCH_DEPTH or AGENT_ORCH_TASK): prints nothing.
   const byDepth = await runHook(sessionHook, { payload: agySessionStartPayload('conv-start-2'), env: { ...f.env, AGENT_ORCH_DEPTH: '1' } });

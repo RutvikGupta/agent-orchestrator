@@ -109,9 +109,10 @@ export const fromAgent = (message) => typeof message?.from === "string" && messa
 
 // How the agent sees who sent a message.
 export function senderLabel(message) {
-  if (message.from === "user") return "Message from the user, sent from the orchestrator dashboard";
-  if (fromAgent(message)) return `Message from ${message.from}, an agent you started`;
-  return "Message from your orchestrator";
+  const about = typeof message?.forQuestion === "string" && message.forQuestion ? ` (for question ${message.forQuestion})` : "";
+  if (message.from === "user") return `Message from the user, sent from the orchestrator dashboard${about}`;
+  if (fromAgent(message)) return `Message from ${message.from}, an agent you started${about}`;
+  return `Message from your orchestrator${about}`;
 }
 
 // What the agent is told about a message from an agent it started: that agent is waiting on it.

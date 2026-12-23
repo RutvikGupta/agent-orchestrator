@@ -1135,7 +1135,7 @@ export function describe(run, task, status = taskStatus(task)) {
     ? (result.status === "completed" || !result.error ? remoteActivity : shortText(`${result.error} · ${remoteActivity}`, 300))
     : commandOutcome(result) || "(no output)";
   else if (result) now = (state !== "completed" && permissionDenials.length && typeof result.error === "string" && result.error ? firstLine(result.error) : null) || firstLine(result.finalMessage) || current.error || "(empty final message)";
-  else now = state === "closed" ? "closed before it started" : state === "prepared" ? "worktree ready" : "relay exited without a result; see log";
+  else now = state === "closed" ? "closed before it started" : state === "prepared" ? (task.standing ? "waits for the standing reviewer's verdict" : "worktree ready") : "relay exited without a result; see log";
   // A coordinator whose launcher took its job back (`takeover`) has ended for good.
   if (task.takenOver) now = `taken over by ${stopperText(task.takenOver.by) || "its launcher"} at ${task.takenOver.at}`;
 

@@ -84,7 +84,7 @@ write task's peer-review note on `accept`. `review` records its own reviewer's r
 ## Review with the other model
 
 ```bash
-$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--whole] [--force-round] [--force] [--no-edit] [--timeout <dur>]
+$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full | --standing] [--whole] [--force-round] [--force] [--no-edit] [--timeout <dur>]
 ```
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
@@ -125,11 +125,13 @@ before you act on them.
 - **Name.** `review-<task-id>`, then `review-<task-id>-2`, `-3` and on for later rounds. It works in
   the author's checkout, or in the run's repository once that checkout is gone.
 - **Fast pass by default.** Without `--full`, `review` runs a fast pass before a human reviews:
-  about 15 minutes, a 20-minute default `--timeout`, at most 5 behavior-breaking defects (a wrong
-  result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an
-  existing caller or command whose output or exit code changed), and at most 5 one-line notes under
-  `## For the human reviewer` for everything else. Style, naming, structure and test-organisation
-  findings are excluded, and the user's review method file is not included.
+  about 15 minutes, a 20-minute default `--timeout`, and at most 5 defects (a limit, not a target).
+  A defect breaks behavior in ordinary use, or can lose data, open a security hole for someone who
+  does not already control the machine, give wrong money or health results, or break the base
+  branch, and the reviewer reproduced it or can show it from the code. A rare input, an odd name, a
+  damaged file, or a cosmetic or focus problem goes under `## For the human reviewer`, which takes
+  at most 3 short lines. Style, naming, structure, formatting and test-organisation findings, and
+  mere suspicions, are left out, and the user's review method file is not included.
 - **`--full`** keeps the thorough brief (no defect cap, no default timeout, full checklist, and the
   user's review method file when it exists), for a risky change or when the user asks. `--timeout`
   overrides the time limit in either mode.
@@ -146,7 +148,10 @@ before you act on them.
   uncommitted changes and new files), then the author's final report, which the reviewer must check
   and not trust. It also gets the repository's testing skills and lessons, and the report to
   write: only defects it reproduced or can show from the code, each with its file and line,
-  severity, a failing input and a fix.
+  severity, a failing input and a fix. It reports duplicated logic only when an existing helper
+  already does the same job, and names that helper.
+- **`--standing`** sends the diff to the run's one standing reviewer instead of a new one ("One
+  standing reviewer: --standing", below).
 - **Tier.** The diff sets it. `standard` is for at most 150 changed lines (added plus removed) in at
   most 3 files, none of them a module that other files import. A diff that touches a shared module
   is `complex` in either mode. Over the 150-line / 3-file limit with no shared module, a fast pass
@@ -185,6 +190,28 @@ brief of your own, write the brief with `brief --type review` (`references/brief
 the reviewer read-only through `start`. Ask it to end as above, with the `VERDICT:` line and the
 `unresolved` list. Then pass its task to `rework --from`, or record its verdict yourself with
 `verdict --reviewer`. `review` never records a hand-started reviewer's verdict.
+
+### One standing reviewer: --standing
+
+```bash
+$ORCH review <run> <task-id> --standing [--fast] [--focus "<what to look at hardest>"]
+```
+
+One `strong` Codex session per run reviews many tasks' diffs, in fast passes only. Use it when many
+workers finish small diffs at once (`references/patterns.md`, "Standing reviewer"). Each diff still
+gets its own `review-<task-id>` row and verdict, for `result`, `rework` and `accept` as above.
+
+- **Queue.** A diff sent while the reviewer is busy is queued, and up to 5 queued diffs share its
+  next turn. The queue moves only when a command runs (`wait`, `status`, the next
+  `review --standing`) or while a `wait` is open. `recover` shows it and starts nothing.
+- **Refusals.** `--full`, Codex-written work, and risky paths without `--fast`: use a plain `review`.
+  It sets the agent, tier, time limit and read-only mode itself, so it takes no `--agent`, `--tier`,
+  `--timeout` or `--no-edit`.
+- **Sessions.** After a failed turn, or one over 300k input tokens, the next turn starts a new
+  session. A diff left without a verdict, also by a usage-limit stop, goes back to the queue once;
+  then its review has failed. A usage-limit stop is not continued on API billing.
+- **Stopped.** After `stop <run> standing-reviewer` the queue waits for the next `review --standing`.
+  A `wait` on a queued review then holds until its timeout, and says why at the start.
 
 ## Rework
 
