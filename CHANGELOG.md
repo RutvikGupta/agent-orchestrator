@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added a faster way of working with many agents:
+  - Teams are flat, and a main session or lead runs up to 10 tasks at once by default (was 8).
+  - Leads run on Gemini Neon when it is ready, work hands-on and report every hour.
+  - `orch-result` takes a `handoff` note, which `result` shows and `brief` passes to the next agent.
+  - Inbox cards show images (`ask --user --image`), and Approve / Reject when there are no options.
+  - `slow` ranks what cost agents the most time.
+  - `review --standing` shares one reviewer across tasks, and a fast pass counts fewer defects.
+  - The dashboard has a Work board and a progress bar per run.
+  - New `looper` and `daily-sweep` skills; rerun `install.sh` to link them.
 - Added `--area security-research|biology-research|cryptography-research|llm-pretraining` for research that Claude's safeguards move to an older Claude model, so it goes to Codex or Gemini from the start:
   - `pick --area` leaves out every Claude tier and scales the other agents' shares to 100%. `start --area` saves the area on the task, and a plan entry takes `"area"`. `start --agent claude` with an area warns which older model the session can drop to, and goes ahead.
   - Every later attempt, `rework` included, keeps the area. Escalation, usage-limit advice, `review` and its validation leave Claude out for such a task, and say so when no other agent is ready.
