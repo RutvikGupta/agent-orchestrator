@@ -40,7 +40,8 @@ workers, within the machine-wide agent limit (`references/plan.md`, "Parallel li
   step becomes a task.
 - **Lead: manages one job, hands-on.** It also does small pieces that no worker holds, between dispatches, and
   reports every hour (`references/coordinator.md`, "The lead's loop"). Use one for a multi-task job so the main
-  session stays quiet, not for one task. `$ORCH takeover <run> <task>` keeps its tasks running.
+  session stays quiet, not for one task. For a big goal of many items, use the `looper` skill's milestone mode.
+  `$ORCH takeover <run> <task>` keeps its tasks running.
 - **Worker: does its own task itself.** It starts only command tasks. When its work splits, it `ask`s its lead,
   who starts the parts. It starts agents only when its brief asks for that: a standing task such as `looper` may
   start command tasks, fix workers and reviewers in runs of its own.

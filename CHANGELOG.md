@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added a milestone mode to the `looper` skill (0.2.0), for a bigger goal of many items:
+  - One lead works through the items in passes until a measurable finish line is met or the budget is spent (`references/milestone.md`).
+  - Every looper now has an end: the time or budget in its brief, or 4 hours, and then `LOOPER DONE`.
+  - A step longer than 5 minutes is measured once when it agrees with the records.
 - Added a faster way of working with many agents:
   - Teams are flat, and a main session or lead runs up to 10 tasks at once by default (was 8).
   - Leads run on Gemini Neon when it is ready, work hands-on and report every hour.
