@@ -5,9 +5,9 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { CLI_PATH, SKILL_DIR } from "../config.mjs";
+import { CLI_PATH, SKILL_DIR, TASK_ID } from "../config.mjs";
 import { guard, recordChange } from "../ownership.mjs";
-import { loadRun, loadTask, validTask } from "../runs.mjs";
+import { describe, loadRun, loadTask, validTask } from "../runs.mjs";
 import { die, emit, git } from "../util.mjs";
 import { recipeFor, readLessons } from "../lessons.mjs";
 import { memoryCount, memoryDir, readMemory } from "../user-memory.mjs";
@@ -71,7 +71,7 @@ export function cmdBrief(args) {
     check: typeof entry?.check === "string" ? entry.check.trim() : "",
     goal: entry?.goal || fill("one sentence with a verifiable outcome"),
     checkpoint: checkpointSection(entry, nonEditing),
-    context: contextSection(run, plan, entry),
+    context: contextSection(run, plan, entry, id),
     scope: scopeSection(plan, entry, readOnly, noEdit),
     houseRules: houseRulesSection(root, rules),
     testingSkills: testingSection(type, testing.skills),
@@ -176,7 +176,18 @@ function checkpointSection(entry, readOnly) {
   return `## First checkpoint\n\n${cp}\n\nCommit your work on this branch as soon as you reach this checkpoint, and send a short note with \`node ${CLI_PATH} tell "checkpoint reached"\` so the orchestrator can check it early and clear the long-hold timer.`;
 }
 
-function contextSection(run, plan, entry) {
+// The note task `id`'s latest attempt left for the next agent (`handoff` in its report), as a
+// context line, or none while it still runs.
+function handoffLines(run, id, from) {
+  // The plan is hand-edited: only a task id names a folder of this run.
+  const task = typeof id === "string" && TASK_ID.test(id) ? loadTask(run, id) : null;
+  const row = task && describe(run, task);
+  const note = row && (row.state !== "running" || row.reported) && row.report?.handoff;
+  // A quoted marker gets a zero-width space, so `start` does not read it as one left to fill in.
+  return note ? [`- Handoff note from ${from}:\n${note.replaceAll(MARKER, "<\u200bfill in:").replace(/^/gm, "  ")}`] : [];
+}
+
+function contextSection(run, plan, entry, id) {
   const lines = [];
   const goal = plan?.goal || run.goal;
   if (goal) lines.push(`- This task is part of: ${goal}`);
@@ -200,6 +211,8 @@ function contextSection(run, plan, entry) {
   } else {
     lines.push(`- ${fill("the interfaces this task relies on, and the ones it must provide to other tasks")}`);
   }
+  for (const dep of entry?.dependsOn || []) lines.push(...handoffLines(run, dep, code(dep)));
+  lines.push(...handoffLines(run, id, "the last attempt at this task"));
   lines.push(`- ${fill("facts the agent cannot discover quickly: relevant files, decisions already made, and constraints found by earlier tasks")}`);
   return lines.join("\n");
 }

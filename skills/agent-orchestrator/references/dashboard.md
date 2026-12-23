@@ -84,13 +84,25 @@ for each open item that needs the user:
 
 Open cards sort oldest first so a decision never sits below routine updates. Each card shows who
 asks (run, task or session, agent), the whole question without truncation, an optional title and
-link, each option as a button with the recommendation marked, a **Done** button on to-dos, its age,
-one context link to jump to the asking task's row (or main session row), and a free-text reply box.
+link, optional attached image thumbnails (`--image FILE`, repeatable up to 6 PNG, JPEG, WebP or GIF
+files of at most 10 MB each, checked by content and copied into `<run>/inbox-images/` when posted),
+each option as a button with the recommendation marked, **Approve** and **Reject** on questions
+posted with no `--options`, a **Done** button on to-dos, its age, one context link to jump to the
+asking task's row (or main session row), and a free-text reply box. Clicking a thumbnail opens the
+image full size in a keyboard- and screen-reader-accessible preview overlay (`Escape` closes,
+`ArrowLeft`/`ArrowRight` steps between images, focus returns to the thumbnail). Answered cards keep
+their images, and items without images show as before.
 Items belonging to an agent stay in the attention lane, not in the inbox.
 
-- **Answering in place.** Clicking an option, clicking **Done**, or submitting the reply box posts
-  to `POST /api/inbox/answer` (using the same send key, `Origin`, loopback `Host` and JSON checks as
-  `/api/send`). An answer to a delegated agent reaches its inbox exactly as `send` delivers it; an
+- **Serving inbox images.** `GET /api/inbox/image?run=<run>&id=<item-id>&index=<n>` serves only
+  images recorded on an open or answered inbox item, looked up by item id and index (never by a
+  path from the request), checking realpath, refusing symlinks and content mismatches, with the
+  matched `Content-Type`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src
+  'none'`, and the same host and loopback checks as the other endpoints.
+- **Answering in place.** Clicking an option, **Approve**, **Reject**, **Done**, or submitting the
+  reply box posts to `POST /api/inbox/answer` (using the same send key, `Origin`, loopback `Host`
+  and JSON checks as `/api/send`). **Approve** sends `Approve` and **Reject** sends `Reject`
+  through that same path. An answer to a delegated agent reaches its inbox exactly as `send` delivers it; an
   answer to a session item, handed-back decision, or session-owned usage limit writes a message that
   wakes `wait` on the run (exit 6) in full with the item's id. The card then moves into the
   collapsed **Answered** list with its answer and time.
@@ -101,6 +113,20 @@ Items belonging to an agent stay in the attention lane, not in the inbox.
   collapsed digest line per run (`N finished since you looked`) that expands to task links.
 - **API shape (`/api/state`).** See `scripts/lib/dashboard-state.mjs` for exact JSON fields
   (`inbox`, `inboxAnswered`, `digest`, `remote`, and header attention badge counts).
+
+## Progress and the work board
+
+Both come from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Nobody
+updates them, and nothing is stored.
+
+- **The progress bar**, in a run's header and on its card, has these parts in order: done, in review
+  or rework, running, needs someone (failed, stopped or waiting for an answer), not started. It
+  counts the plan's tasks and those started outside it, also in runs started inside the run. A review
+  task is not counted: while it runs, the task it reviews counts as in review.
+- **The Work section**, under the inbox, has one card per top-level run; a click goes to its table.
+  **Needs you**: an item waits for the user. **Working**: a task runs, is parked, waits for its lead,
+  or has not started. **In review**: no work is left, and a pull request linked in a write task's
+  latest report is not recorded as merged (GitHub is not asked). **Done**: the rest, the newest 4.
 
 ## The attention lane
 

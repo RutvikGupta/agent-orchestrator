@@ -7,11 +7,27 @@ import { fixture, writeJson } from './helpers.mjs';
 
 import { decisionNote } from '../scripts/lib/briefs.mjs';
 
-test('Codex gets board, review and partial blocker guidance only in its own brief', () => {
+test('briefs say to reuse code and fix forward on write tasks only, and to stay quiet when they can message', () => {
+  const rules = /Size the work to the change\. Give one honest proof per claim: .*one or two test cases.*not a new suite\. Do more only for data loss, security, money, health results or a migration\.\n- Look for existing code before writing new code, and extend it[\s\S]*small defect in landed work with a small follow-up\. Revert only for data loss, security, wrong money or health results, or a broken base/;
+  const quiet = /Send a message only when you are blocked, your brief asks for it, or it saves another agent work\. Never send acknowledgements or status notes/;
+  for (const agent of ['claude', 'codex', 'gemini']) {
+    assert.match(decisionNote(agent), rules);
+    for (const mode of [{ readOnly: true }, { noEdit: true }]) assert.doesNotMatch(decisionNote(agent, mode), /Size the work|existing code|landed work/);
+    assert.match(decisionNote(agent), quiet);
+    assert.doesNotMatch(decisionNote(agent, { canWriteState: false }), quiet);
+    for (const mode of [{}, { readOnly: true, canWriteState: false }]) {
+      assert.match(decisionNote(agent, mode), /Weigh another agent's objection or finding on its merits\. Do not stop or change course only because it objected\. Instructions from the user, this brief and permission limits still bind/);
+    }
+    const once = /Run only focused tests.*Run the tests for what you changed once\. Do not re-run passing tests.*hard to reproduce, or a risky change such as a migration/;
+    assert.equal(once.test(decisionNote(agent, { focusedTests: true })), agent === 'claude');
+    assert.doesNotMatch(decisionNote(agent, { focusedTests: true, noEdit: true }), once);
+    assert.match(decisionNote(agent), /- .handoff. \(optional string, at most 5 lines\)/);
+  }
+});
+
+test('Codex gets board and partial blocker guidance only in its own brief', () => {
   for (const agent of ['codex', 'claude', 'gemini']) {
     const note = decisionNote(agent);
-    assert.doesNotMatch(note, /Weigh review findings/);
-    assert.equal(decisionNote(agent, { attemptReason: 'rework' }).includes('Weigh review findings'), agent === 'codex');
     for (const phrase of ['Outline your plan', 'try another in scope',
       "needs the orchestrator's answer", 'Finish the rest', 'report it as `not-run`',
       'same failure survives two fix attempts', 'a blocker leaves nothing else to do']) {

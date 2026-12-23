@@ -13,7 +13,7 @@ try {
     const skillFile = fileURLToPath(new URL("../../SKILL.md", import.meta.url));
     if (fs.existsSync(skillFile)) {
       const systemMessage =
-        `This session uses the agent-orchestrator skill by default. Before your first reply, if its instructions are not already in your context, read ${skillFile} and work as it says: delegate by default, plan as data, keep up to 8 agents busy, and review, accept and integrate their results. For a quick question or a few-minute edit, answer directly without starting a run.`;
+        `This session uses the agent-orchestrator skill by default. Before your first reply, if its instructions are not already in your context, read ${skillFile} and work as it says: delegate by default, plan as data, keep up to 10 agents busy, and review, accept and integrate their results. For a quick question or a few-minute edit, answer directly without starting a run.`;
       process.stdout.write(`${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage } }] })}\n`);
     }
   }

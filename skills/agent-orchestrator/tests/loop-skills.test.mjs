@@ -1,0 +1,135 @@
+// The looper and daily-sweep skills are text that agents follow literally: these checks keep them
+// short and installed, and run the commands they print against fake relays.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fixture, jsonl, readJson } from './helpers.mjs';
+
+const REPO = fileURLToPath(new URL('../../../', import.meta.url));
+const LIMITS = { looper: 120, 'daily-sweep': 100 };
+const read = (skill) => fs.readFileSync(path.join(REPO, 'skills', skill, 'SKILL.md'), 'utf8');
+
+// The arguments of the skill's first command that starts with `$ORCH <command>`, in a code block or
+// inline in the text, with `values` filled in.
+function commandOf(skill, command, values = {}) {
+  const text = read(skill);
+  const blocks = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].flatMap((m) => m[1].replace(/\\\n\s*/g, '').split('\n'));
+  const inline = [...text.replace(/```bash\n[\s\S]*?```/g, '').matchAll(/`(\$ORCH [^`]+)`/g)].map((m) => m[1].replace(/\s+/g, ' '));
+  let line = [...blocks, ...inline].find((l) => l.startsWith(`$ORCH ${command} `)) ?? assert.fail(`${skill} has no ${command} command`);
+  for (const [name, value] of Object.entries(values)) line = line.replaceAll(`<${name}>`, value);
+  const out = spawnSync('sh', ['-c', `set -- ${line.slice('$ORCH '.length)}\nfor a in "$@"; do printf '%s\\0' "$a"; done`], { encoding: 'utf8' });
+  assert.equal(out.status, 0, out.stderr);
+  return out.stdout.split('\0').slice(0, -1);
+}
+
+// Gives the fixture's repository an `origin` whose main is one commit ahead of the local checkout,
+// fetched as the skills say. Returns that commit.
+async function newerOrigin(f) {
+  const origin = path.join(f.root, 'origin.git');
+  await f.git(['init', '-q', '--bare', origin]);
+  await f.git(['remote', 'add', 'origin', origin]);
+  const commit = await f.git(['commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Landed later']);
+  await f.git(['push', '-q', 'origin', `${commit}:refs/heads/main`]);
+  await f.git(['fetch', '-q', 'origin']);
+  return commit;
+}
+
+test('looper and daily-sweep have front matter that says when to use them, and stay short', () => {
+  for (const [skill, limit] of Object.entries(LIMITS)) {
+    const text = read(skill);
+    const front = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? assert.fail(`${skill} has no front matter`);
+    assert.match(front, new RegExp(`^name: ${skill}$`, 'm'));
+    assert.match(front, /^description: >-\n(?: {2}.*\n)*? {2}.*\bUse\s+only when the user asks/m);
+    assert.ok(text.trimEnd().split('\n').length <= limit, `${skill} is over ${limit} lines`);
+  }
+});
+
+test('install.sh links looper and daily-sweep', (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orch-install-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const out = spawnSync('bash', [path.join(REPO, 'install.sh')], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  assert.equal(out.status, 0, out.stderr);
+  for (const skill of Object.keys(LIMITS)) {
+    for (const host of ['.agents', '.claude']) {
+      assert.equal(fs.realpathSync(path.join(home, host, 'skills', skill)), fs.realpathSync(path.join(REPO, 'skills', skill)));
+    }
+  }
+});
+
+test('the looper commands start it in its own worktree, park it for 20 minutes, and post a card that survives', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('looper');
+  f.launchingSession(run, 'looper-main-1', 'claude');
+  const newest = await newerOrigin(f);
+  const values = { run: run.id, default: 'main', area: 'tests', 'brief-file': f.brief('looper', { hold: true }) };
+  const session = { CLAUDE_CODE_SESSION_ID: 'looper-main-1' };
+  const { path: worktree } = await f.json(commandOf('looper', 'worktree <run>', values), { env: session });
+  const task = await f.json(commandOf('looper', 'start', values), { env: session });
+  await f.ready(task);
+  assert.equal(task.agent, 'gemini');
+  assert.equal(readJson(f.taskFile(run, 'looper')).cd, worktree);
+
+  const env = { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'looper', AGENT_ORCH_DEPTH: '1' };
+  const park = await f.json(commandOf('looper', 'park-until'), { env });
+  assert.deepEqual([park.command, park.for], [['false'], 20 * 60_000]);
+  const card = await f.json(commandOf('looper', 'ask'), { env });
+  assert.deepEqual([card.kind, card.to, card.options], ['todo', 'user', ['do it', 'leave it']]);
+  const restart = await f.json(commandOf('looper', 'ask "My session'), { env });
+  assert.deepEqual([restart.to, restart.options], ['orchestrator', ['yes', 'no']]);
+
+  // A fix made long after the looper's run began starts from what has landed since.
+  const own = await f.newRun('fixes', env);
+  assert.notEqual(own.baseCommit, newest);
+  const fix = await f.json(commandOf('looper', 'worktree <own-run>', { 'own-run': own.id, fix: 'fix-1', default: 'main' }), { env });
+  assert.equal(fix.from, newest);
+  f.release(task);
+  await f.finished(run, 'looper');
+});
+
+test('the daily-sweep commands start a lead that measures the newest code, cleans up its day, asks in one card, and parks until tomorrow', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('sweep');
+  const session = f.launchingSession(run, 'sweep-main-1', 'claude');
+  jsonl(path.join(f.claude, 'projects', 'fixture-proj', 'sweep-main-1.jsonl'), [{
+    type: 'assistant', timestamp: new Date().toISOString(), message: { id: 'msg-1', model: 'claude-opus-5-6', content: [{ type: 'text', text: 'working' }] },
+  }]);
+  const lead = await f.json(commandOf('daily-sweep', 'start', { run: run.id, 'brief-file': f.brief('sweep', { hold: true }) }), { env: session });
+  await f.ready(lead);
+  assert.equal(lead.coordinator, true);
+
+  const env = { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'sweep', AGENT_ORCH_DEPTH: '1', AGENT_ORCH_COORDINATOR: '1', AGENT_ORCH_COORDINATOR_ATTEMPT: '1' };
+  const newest = await newerOrigin(f);
+  const day = await f.newRun('day', env);
+  const gates = await f.json(commandOf('daily-sweep', 'worktree', { 'day-run': day.id, task: 'gates', default: 'main' }), { env });
+  assert.equal(gates.from, newest);
+  await f.command(['close', day.id, '--all'], { env });
+  assert.equal(fs.existsSync(gates.path), false, 'closing the day collects its worktrees');
+  assert.equal(await f.git(['rev-parse', gates.branch]), newest);
+  const restart = await f.json(commandOf('daily-sweep', 'ask "My session'), { env });
+  assert.deepEqual([restart.to, restart.options], ['orchestrator', ['yes', 'no']]);
+  const card = await f.json(commandOf('daily-sweep', 'ask'), { env });
+  assert.deepEqual([card.kind, card.to, card.recommend], ['todo', 'user', 'do all']);
+  const park = await f.json(commandOf('daily-sweep', 'park-until', { YYYYMMDDHH: '2000010107' }), { env });
+  assert.equal(park.for, 24 * 3600_000);
+  // The condition holds once the hour has come, and not before.
+  const holds = (hour) => spawnSync(park.command[0], [...park.command.slice(1, -1), park.command.at(-1).replace('2000010107', hour)]).status;
+  assert.deepEqual([holds('2000010107'), holds('2999010107')], [0, 1]);
+  f.release(lead);
+  await f.finished(run, 'sweep');
+});
+
+test('the skills count every pull request, remove nothing by a blanket cleanup, and stop for a yes or a repeated failure', () => {
+  const sweep = read('daily-sweep').replace(/\s+/g, ' ');
+  const [, fields] = /gh pr list --limit 1000 --json ([\w,]+)/.exec(sweep) ?? assert.fail('gh pr list lists only 30 by default');
+  for (const field of ['createdAt', 'reviewDecision', 'mergeable', 'statusCheckRollup']) assert.ok(fields.split(',').includes(field), field);
+  assert.doesNotMatch(sweep, /\$ORCH (?:cleanup|gc)\b/);
+  for (const skill of Object.keys(LIMITS)) {
+    const text = read(skill).replace(/\s+/g, ' ');
+    assert.match(text, /Only after a `yes`,[^.]* end with `FRESH SESSION`/);
+    assert.match(text, /second failure in a row,[^.]* post one card/);
+  }
+});

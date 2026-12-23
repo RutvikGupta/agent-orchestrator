@@ -6,6 +6,9 @@
 // size of the diff picks the reviewer's tier. `rework RUN TASK` resumes the author's own session
 // with the reviewer's findings.
 //
+// `review RUN TASK --standing` gives the diff to the run's one standing reviewer instead ("The standing
+// reviewer", below), whose session is resumed for every review.
+//
 // A reviewer ends with a verdict line, `VERDICT: clean` or `VERDICT: changes`. It is recorded as a
 // review round of the author in its reviews.jsonl, the record `verdict` writes, so that `status`,
 // `accept` and the reason of the author's next attempt see it: orch.mjs records it before the
@@ -17,22 +20,28 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CACHE_PATH, CLI_PATH, TASK_ID } from "../config.mjs";
+import { startedByCaller } from "../finish-notice.mjs";
 import { attemptReasonOf, reviewRoundsOf, reviewsPath, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { recipeFor } from "../lessons.mjs";
 import { callerIdentity, guard, mayAct, ownershipOf, recordChange, runNamed } from "../ownership.mjs";
+import { readPlan } from "../plan.mjs";
 import { COMMAND_AGENT, POLICY_AGENTS, readPolicy, peerAgent, tierOrder } from "../policy.mjs";
-import { describe, listRuns, loadRun, loadTask, relayAlive, taskDir, validTask } from "../runs.mjs";
+import { describe, listRuns, listTaskRecords, listTasks, loadRun, loadTask, relayAlive, saveTask, taskDir, validTask } from "../runs.mjs";
 import { agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
 import { leftOutReason } from "../safeguards.mjs";
 import { sinceDuration, taskStats } from "../stats.mjs";
 import { chooseAgent, effortCeiling, tierRuns } from "./pick.mjs";
-import { die, emit, readJson } from "../util.mjs";
+import { die, emit, readJson, writeJson } from "../util.mjs";
 import { lessonsSection, reviewTestingSection } from "./brief.mjs";
 import { StartRefused, startTask } from "./start.mjs";
 
 const CLI = `node ${CLI_PATH}`;
 // Default time limit for a fast-pass review; `--full` has none unless `--timeout` is passed.
 const FAST_TIMEOUT = "20m";
+// The standing reviewer (`--standing`): its agent and tier, how many diffs one turn takes, how often a
+// diff is sent when turns end without a verdict on it, and the input tokens of a turn above which the
+// next one gets a fresh session: a resumed Codex thread re-reads its whole history.
+const STANDING = { agent: "codex", tier: "strong", batch: 5, tries: 2, maxInput: 300_000 };
 // The standard tier reviews a diff of at most this many changed lines (added plus removed) in at
 // most this many files, none of them a module that other files import; anything more is complex
 // (or strong for a fast pass with no shared module).
@@ -71,15 +80,21 @@ export function cmdReview(args) {
   const focus = args.focus === undefined ? null : String(args.focus).trim() || die("--focus needs text: what the reviewer should look at hardest", 2);
   if (args.fast && args.full) die("choose either --fast or --full", 2);
   if (args.validate && args["no-validate"]) die("choose either --validate or --no-validate", 2);
+  const standing = Boolean(args.standing);
+  const separate = `${CLI} review ${run.id} ${id}`;
+  if (standing && args.full) die(`choose either --full or --standing: the standing reviewer does fast passes only. For a full review: ${separate} --full`, 2);
+  const fixed = standing ? ["agent", "tier", "timeout", "no-edit"].filter((name) => args[name] !== undefined && args[name] !== false) : [];
+  if (fixed.length) die(`--standing sets the agent, tier, time limit and read-only mode itself; drop ${fixed.map((name) => `--${name}`).join(", ")}`, 2);
   const notReviewable = authorProblem(author);
   if (notReviewable) die(notReviewable, 2);
+  if (standing && author.agent === STANDING.agent) die(`${id} is ${author.agent}'s work, and the standing reviewer runs ${STANDING.agent}, which never reviews its own agent's work. Start a separate reviewer: ${separate}`, 2);
   const row = describe(run, author);
   if (row.state === "running" || row.state === "prepared") die(`task ${id} is ${row.state}; review it once it finishes (${CLI} wait ${run.id} ${id})`);
-  const previous = reviewTasks(run, id);
-  const live = previous.find((t) => relayAlive(t.pid, t.startedAt, t.outDir));
-  if (live) die(`${live.id} is still reviewing ${id}; wait for it (${CLI} wait ${run.id} ${live.id}), or stop it first`);
+  // The verdicts of the standing reviewer's last turn count below; its next turn starts with this diff.
+  advanceStanding(run, g, { start: false });
+  const previous = endedReviews(run, id);
 
-  const agent = reviewerOf(author, args.agent);
+  const agent = standing ? STANDING.agent : reviewerOf(author, args.agent);
   if (!args["force-round"] && previous.filter(reviewerVerdict).length >= 2) {
     die(`review limit reached for ${id} (two rounds). Run accept, escalate with --full, or ask the user. Another round requires --force-round.`);
   }
@@ -94,15 +109,18 @@ export function cmdReview(args) {
   const { rules, owners } = repositoryReview(change.cwd || run.repo, q, change.ref || author.worktree?.branch);
   const risks = riskyPaths(change.files, owners, recipeFor(run.repo)?.riskyPaths);
   const upgrade = risks.length > 0 && !args.fast;
+  if (standing && upgrade) die(`${id} changes risky paths (${risks.map((r) => r.path).join(", ")}), which get a full review, and the standing reviewer does fast passes only. Start a separate reviewer: ${separate}. For a fast pass anyway, add --fast`, 2);
   const full = upgrade || Boolean(args.full);
   const validate = !args["no-validate"] && (full || args.validate);
   const noEdit = Boolean(args["no-edit"]);
   const timeout = args.timeout !== undefined
     ? String(args.timeout).trim() || die("--timeout needs a duration such as 20m", 2)
     : full ? undefined : FAST_TIMEOUT;
-  const size = sizeOf(change, { full, agent, upgrade });
+  const size = sizeOf(change, { full, agent, upgrade, standing });
   const tier = upgrade ? "complex" : args.tier || size.tier;
-  const { round, name } = nextReview(run, id, previous);
+  // Two calls for one task must not both queue it: this one holds the queue from here until its row is saved.
+  const release = standing && (lockStanding(run) || die(`another command still holds the standing review queue of run ${run.id}; run this one again`));
+  const { round, name } = nextReview(run, id, standing ? endedReviews(run, id) : previous);
   const chosen = args.agent === undefined ? (author.area ? `Claude left out: ${leftOutReason(author.area)}` : "the other model") : "chosen with --agent";
   const why = `${agent} reviews ${id}'s ${author.agent} work, ${chosen}; ${size.text}${tier !== size.tier ? `; --tier ${args.tier} given` : ""}`;
   // When the author's checkout is gone and the reviewer needs --no-edit (to run tests or commands
@@ -126,13 +144,24 @@ export function cmdReview(args) {
 
   const file = path.join(run.dir, "reviews", `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change: reviewChange, focus, root: reviewChange.cwd || run.repo, full, noEdit, rules, risks, q, validate }));
+  fs.writeFileSync(file, reviewBrief({ run, author, row, agent, change: reviewChange, focus, root: reviewChange.cwd || run.repo, full, noEdit, rules, risks, q, validate, standing }));
 
   // Keep the same delta for the validator even if the checkout moves.
   if (validate) fs.writeFileSync(path.join(run.dir, "reviews", `${name}.diff`), change.text);
 
   // Ordinary reviewers share a checkout whose HEAD can move before the verdict arrives.
   if (!reviewWorktree) fs.writeFileSync(path.join(run.dir, "reviews", `${name}.commit`), change.head + "\n");
+
+  if (standing) {
+    // What every diff of the run shares goes into the first turn of each session (standingBrief).
+    fs.writeFileSync(standingContext(run), [rules, lessonsSection(run.repo)].filter(Boolean).join("\n\n"));
+    return queueStanding(run, g, args, size, release, {
+      id: name, createdAt: new Date().toISOString(), agent, tier, why, title: `review of ${id}${round > 1 ? ` (round ${round})` : ""}`,
+      readOnly: true, unplanned: true, cd: change.dir || run.repo, briefSource: file, startedBy: startedByCaller(run, name),
+      reviews: { task: id, attempt: row.attempt, round }, standing: { tries: 0 },
+      ...(risks.length ? { riskyPaths: risks } : {}), ...(validate ? { validateFindings: true } : {}),
+    });
+  }
 
   let started;
   try {
@@ -221,11 +250,22 @@ function reviewTasks(run, id) {
     .sort((a, b) => (a.reviews.round || 0) - (b.reviews.round || 0) || String(a.startedAt).localeCompare(String(b.startedAt)));
 }
 
+// The same, for a new review: refused while one of them still waits or runs.
+function endedReviews(run, id) {
+  const reviews = reviewTasks(run, id);
+  const live = reviews.find((t) => waiting(t) || relayAlive(t.pid, t.startedAt, t.outDir));
+  if (live) die(`${live.id} is still reviewing ${id}; wait for it (${CLI} wait ${run.id} ${live.id}), or ${waiting(live) ? "close" : "stop"} it first`);
+  return reviews;
+}
+
 function reviewedCommit(run, reviewer) {
   if (reviewer.worktree?.reviewedCommit) return reviewer.worktree.reviewedCommit;
   const file = path.join(run.dir, "reviews", `${reviewer.id}.commit`);
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : null;
 }
+
+// Whether a task of the run has this id, or its plan keeps it for one that has not started.
+const idTaken = (run, id) => Boolean(loadTask(run, id) || readPlan(run.dir)?.tasks.some((t) => t.id === id));
 
 // The next round's number and reviewer name: `review-TASK`, then `review-TASK-2` and on. A name
 // another task already has is skipped.
@@ -234,7 +274,7 @@ function nextReview(run, id, previous) {
   for (;; round++) {
     const name = round === 1 ? `review-${id}` : `review-${id}-${round}`;
     if (!TASK_ID.test(name)) die(`task id ${id} is too long to name its reviewer (${name} does not match ${TASK_ID}); write a review brief and start it by hand`, 2);
-    if (!loadTask(run, name)) return { round, name };
+    if (!idTaken(run, name)) return { round, name };
   }
 }
 
@@ -350,11 +390,12 @@ function changeOf(run, task, since) {
 // when it touches a shared module (a changed file that another file imports: a change to it reaches
 // code the diff does not show). For a fast pass with no shared module, a diff over the standard
 // limit steps down one tier to strong when the reviewing agent has a strong tier.
-function sizeOf(change, { full = false, agent = null, upgrade = false } = {}) {
+function sizeOf(change, { full = false, agent = null, upgrade = false, standing = false } = {}) {
   const lines = change.files.reduce((n, f) => n + f.added + f.deleted, 0);
   const files = change.files.length;
   const what = `${plural(lines, "changed line")} in ${plural(files, "file")}`;
   if (upgrade) return { lines, files, shared: null, tier: "complex", text: `${what}, risky paths: complex tier` };
+  if (standing) return { lines, files, shared: null, tier: STANDING.tier, text: `${what}, standing reviewer: ${STANDING.tier} tier` };
   const overLimit = lines > STANDARD_MAX_LINES || files > STANDARD_MAX_FILES;
   if (full && overLimit) {
     return { lines, files, shared: null, tier: "complex", text: `${what}, more than the standard tier's ${STANDARD_MAX_LINES} lines in ${STANDARD_MAX_FILES} files: complex tier` };
@@ -571,15 +612,15 @@ function fileDiffs(text) {
   });
 }
 
-// The diff for the brief, at most INLINE_MAX_CHARS long, and the files it does not show in full:
+// The diff for the brief, at most `limit` characters long, and the files it does not show in full:
 // { text, missing: [{ path, chars, bytes, shown }] }. It never cuts silently: it takes whole files,
 // in git's order, while they fit, and leaves out each one that does not; only when no file fits
 // whole is the first cut short, at the end of a line. `chars` is a file's diff size, `bytes` the
 // size of a new file left undiffed, `shown` how much of it the brief holds.
-function inlineDiff(change) {
+function inlineDiff(change, limit) {
   const shown = [];
   const missing = [];
-  let room = INLINE_MAX_CHARS;
+  let room = limit;
   for (const part of fileDiffs(change.text)) {
     if (part.text.length <= room) {
       shown.push(part.text);
@@ -590,8 +631,8 @@ function inlineDiff(change) {
   }
   if (!shown.length && missing.length) {
     const first = missing[0];
-    const end = first.text.lastIndexOf("\n", INLINE_MAX_CHARS - 1);
-    const kept = first.text.slice(0, end > 0 ? end + 1 : INLINE_MAX_CHARS);
+    const end = first.text.lastIndexOf("\n", limit - 1);
+    const kept = first.text.slice(0, end > 0 ? end + 1 : limit);
     shown.push(kept);
     first.shown = kept.length;
   }
@@ -603,7 +644,7 @@ const kb = (n) => `${Math.max(1, Math.round(n / 1024))} KB`;
 
 // The section at the top of a review brief that names each file the diff leaves out or cuts short,
 // with its size, and tells the reviewer how to read it.
-function missingSection(missing, change, agent, noEdit = false) {
+function missingSection(missing, change, agent, limit, noEdit = false) {
   const items = missing.map((m) => {
     const f = change.files.find((x) => x.path === m.path);
     const lines = f ? (f.binary ? "binary" : f.isNew && !f.deleted ? `new, ${plural(f.added, "line")}` : `+${f.added} −${f.deleted}`) : null;
@@ -626,7 +667,7 @@ function missingSection(missing, change, agent, noEdit = false) {
       : "Your directory does not hold the author's version of these files, and you have no shell to see their diff: review what is shown, and list in your report each file you could not see.";
   return `## Files not shown in full
 
-To keep this brief under about ${kb(INLINE_MAX_CHARS)}, the diff under "The change" leaves out or cuts short ${missing.length === 1 ? "this file" : `these ${missing.length} files`}:
+To keep this brief under about ${kb(limit)}, the diff under "The change" leaves out or cuts short ${missing.length === 1 ? "this file" : `these ${missing.length} files`}:
 
 ${items.join("\n")}
 
@@ -718,18 +759,42 @@ function riskyPaths(files, owners = "", patterns) {
 
 const riskLine = (risk) => `Risky path ${code(risk.path)} (${risk.owners.join(", ") || "recipe"})`;
 
-function reviewBrief({ run, author, row, agent, change, focus, root, full, noEdit, rules, risks, q, validate }) {
+// What a fast pass checks and reports, also for the standing reviewer (standingBrief).
+const FAST_CHECKS = `## What to check
+
+- Behavior-breaking defects against the brief's goal and done criteria: wrong results, crashes, lost or corrupted data, security holes, or broken existing callers or commands.
+- Edits to existing tests that weaken or drop what they checked before.
+- Whether the checks the author reported cover the change.`;
+const CODEX_CONFIRM = "## How to confirm a finding\n\nYou run in a read-only sandbox. Run the tests, or any command that writes no file, to reproduce a finding. A command that must write may fail there: then show the defect from the code, and say that you could not run it.";
+const FAST_REPORT = `A clean verdict is a normal result. Report a defect only if it breaks behavior in ordinary use, or if it can lose data, open a security hole for someone who does not already control the machine, give wrong money or health results, or break the base branch; and only if you reproduced it or can show it from the code. A rare input, an odd name, a damaged file, or a cosmetic or focus problem goes in the notes for the human reviewer, even when you reproduced it. Report at most 5: that is a limit, not a target. Do not be pedantic. Leave out style, naming, structure, formatting and test-organisation findings, and anything you only suspect. For each defect, most severe first, give:
+
+- the file and line;
+- its severity: high (wrong results, lost data, a crash or a security hole) or medium (a requirement not met, or an existing caller or command broken);
+- how it happens, in one line: the failing input (a command, input or sequence), and what happens instead of what should;
+- the fix you would make.
+
+Say plainly when you found none. Put anything else worth a human's time in at most 3 short lines under a \`## For the human reviewer\` heading, and do not expand on them. Then list the commands you ran, and what you could not check.
+
+List each defect (not the notes for the human reviewer) in one line under \`unresolved\` in the \`orch-result\` block, and leave \`changed\` empty. Just before that block, put your verdict on a line of its own: \`VERDICT: changes\` when you report at least one defect, or \`VERDICT: clean\` when you report none.`;
+
+// A reviewer's brief for one diff. For the standing reviewer it is that diff's section of a turn's
+// brief: what to check and how to report come once per turn (standingBrief).
+function reviewBrief({ run, author, row, agent, change, focus, root, full, noEdit, rules, risks, q, validate, standing }) {
   const id = author.id;
+  // The diffs of a standing reviewer's turn share the room that one diff's brief has.
+  const limit = standing ? INLINE_MAX_CHARS / STANDING.batch : INLINE_MAX_CHARS;
   const s = [];
-  s.push("You are a delegated reviewer working in this directory. Do not modify any file, commit, push, open pull requests, or start other agents. Report your findings in your final message.");
-  s.push(full
+  if (!standing) s.push("You are a delegated reviewer working in this directory. Do not modify any file, commit, push, open pull requests, or start other agents. Report your findings in your final message.");
+  s.push(standing
+    ? `# Review of ${id}\n\nThe work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}).`
+    : full
     ? `## Goal\n\nReview the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it, and report its defects: behavior that is wrong, missing, or inconsistent with the brief or with the surrounding code.`
-    : `## Goal\n\nThis is a fast pass before a human reviews. Spend about 15 minutes reviewing the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it. Report at most 5 defects, and only ones that break behavior: a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed.`);
+    : `## Goal\n\nThis is a fast pass before a human reviews. Spend about 15 minutes reviewing the work of task ${code(id)} (attempt ${row.attempt}, by ${author.agent}${row.model ? ` on ${row.model}` : ""}) against its brief and the code around it.`);
   if (change.delta) s.push(`Review only the changes since the last reviewed commit ${code(change.base)} through ${code(change.head)}, including any uncommitted work. Leave unchanged code out of your findings.`);
   if (risks.length) s.push(q.text(risks.map(riskLine).join("\n")));
-  if (rules) s.push(rules);
-  const { text: diff, missing } = inlineDiff(change);
-  if (missing.length) s.push(missingSection(missing, change, agent, noEdit));
+  if (rules && !standing) s.push(rules);
+  const { text: diff, missing } = inlineDiff(change, limit);
+  if (missing.length) s.push(missingSection(missing, change, agent, limit, noEdit));
   if (focus) s.push(`## Focus\n\nYour orchestrator asks you to look hardest at:\n\n${q.text(focus)}`);
 
   const briefs = authorBriefs(run, author);
@@ -762,6 +827,10 @@ function reviewBrief({ run, author, row, agent, change, focus, root, full, noEdi
 
   const testing = reviewTestingSection(root, run.repo, author.plan || null);
   if (testing) s.push(testing);
+  const notes = [];
+  if (validate) notes.push("Use a separate ## Finding N heading for each defect in unresolved order. Include the file, line and suggested fix in each unresolved entry so it can be acted on independently.");
+  if (q.changed) notes.push("(In the quoted text above, a zero-width space follows the `<` of each `<fill in:`, so that it is not read as a part of this brief left to fill in.)");
+  if (standing) return `${[...s, ...notes].join("\n\n")}\n`;
   const lessons = lessonsSection(run.repo);
   if (lessons) s.push(lessons);
   if (full) {
@@ -777,16 +846,12 @@ function reviewBrief({ run, author, row, agent, change, focus, root, full, noEdi
 - Error paths and edge cases: empty, missing and malformed input, failures of what the code calls, and concurrent use.
 - Files changed outside the brief's scope.
 - The checks the author reported: whether they cover the change, and whether their results support it.`
-    : `## What to check
-
-- Behavior-breaking defects against the brief's goal and done criteria: wrong results, crashes, lost or corrupted data, security holes, or broken existing callers or commands.
-- Edits to existing tests that weaken or drop what they checked before.
-- Whether the checks the author reported cover the change.`);
+    : FAST_CHECKS);
 
   s.push(noEdit
     ? "## How to confirm a finding\n\nYou run in `--no-edit` mode: you have a shell and network access, and may write temp files outside the checkout, but must not edit files in the repository checkout. Run the tests or commands to reproduce a finding; show from the code anything you cannot run."
     : agent === "codex"
-      ? "## How to confirm a finding\n\nYou run in a read-only sandbox. Run the tests, or any command that writes no file, to reproduce a finding. A command that must write may fail there: then show the defect from the code, and say that you could not run it."
+      ? CODEX_CONFIRM
       : agent === "gemini"
         ? "## How to confirm a finding\n\nYou run read-only. Show each defect from the code: the input that makes it fail, and the path the code takes on it. Run a command only if it writes no file; when one is refused, rely on the code."
       : "## How to confirm a finding\n\nYou have no shell. Show each defect from the code: the input that makes it fail, and the path the code takes on it.");
@@ -804,21 +869,218 @@ Report only defects you reproduced, or can show from the code. Leave out style, 
 Say plainly when you found none. Then list the commands you ran, and what you could not check.
 
 List each defect in one line under \`unresolved\` in the \`orch-result\` block, and leave \`changed\` empty. Just before that block, put your verdict on a line of its own: \`VERDICT: changes\` when you report at least one defect, or \`VERDICT: clean\` when you report none.`
-    : `## Report
+    : `## Report\n\n${FAST_REPORT}`);
+  return `${[...s, ...notes].join("\n\n")}\n`;
+}
 
-Report at most 5 defects, only ones that break behavior (a wrong result with a concrete failing input, a crash, lost or corrupted data, a security hole, or an existing caller or command whose output or exit code changed) and that you reproduced or can show from the code. Leave out style, naming, structure, formatting and test-organisation findings, and anything you only suspect. For each defect, most severe first, give:
+// ---------------------------------------------------------------------------------------------
+// The standing reviewer
+//
+// One read-only task of the run, `standing-reviewer`, reviews the diffs that `review --standing` sends:
+// each turn is an attempt that resumes its session. A diff keeps the row a separate reviewer has,
+// `review-TASK`, so that `result`, `rework`, `accept` and the verdict sync read it the same way. Until
+// it is answered the row has no attempt, and those rows, oldest first, are the queue: nothing else
+// records it. The reviewer's `standingBatch` names the rows of its current turn. Any later command
+// (syncReviewVerdicts, `review`, `rework`) and each poll of `wait` move the queue on: they write each
+// answered diff's part of the final message as its row's result, and start the next turn.
 
-- the file and line;
-- its severity: high (wrong results, lost data, a crash or a security hole) or medium (a requirement not met, or an existing caller or command broken);
-- a failing input: the command, input or sequence that shows it, and what happens instead of what should;
-- the fix you would make.
+const waiting = (task) => Boolean(task.standing && !task.attempt && !task.closedAt);
+const waitingRows = (run) => reviewTasks(run).filter(waiting).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+const standingReviewer = (run) => listTaskRecords(run).find((t) => Array.isArray(t.standingBatch)) || null;
+const turnRunning = (run, reviewer) => Boolean(reviewer) && describe(run, reviewer).state === "running";
+const standingContext = (run) => path.join(run.dir, "reviews", "standing-context.md");
 
-Say plainly when you found none. Put everything else worth flagging in one list of at most 5 one-line notes under a \`## For the human reviewer\` heading, and do not expand on them. Then list the commands you ran, and what you could not check.
+// Save a diff's row and hand it to the standing reviewer, or leave it queued while that is busy.
+// `release` gives up the queue, which cmdReview holds.
+function queueStanding(run, g, args, size, release, record) {
+  const { id: name, reviews: { task: id, attempt, round }, agent, tier, briefSource } = record;
+  saveTask(run, record);
+  let turn;
+  try {
+    turn = moveQueue(run, g, { byHand: true, force: args.force });
+  } catch (error) {
+    // As for a separate reviewer, a refused start leaves no review behind. What was queued stays.
+    fs.rmSync(taskDir(run, name), { recursive: true, force: true });
+    if (!(error instanceof StartRefused)) throw error;
+    die(error.message, error.code);
+  }
+  const reviewer = standingReviewer(run);
+  const now = reviewer?.standingBatch || [];
+  const place = waitingRows(run).filter((r) => !now.includes(r.id)).findIndex((r) => r.id === name) + 1;
+  const started = place ? null : turn?.task || reviewer;
+  release();
+  emit(
+    args,
+    {
+      review: name, task: id, round, attempt, agent, tier, brief: briefSource, mode: "standing", reviewer: reviewer?.id || null, queued: place,
+      size: { lines: size.lines, files: size.files, shared: size.shared, tier: size.tier, text: size.text },
+      started, ...(turn?.warnings?.length ? { warnings: turn.warnings } : {}),
+    },
+    [
+      place
+        ? `${name} is queued for ${reviewer?.id || "the standing reviewer"}, place ${place}${now.length ? `: it is reviewing ${now.map((r) => loadTask(run, r)?.reviews.task || r).join(", ")}, and takes up to ${STANDING.batch} queued diffs in its next turn` : ""}`
+        : `${name}: ${reviewer.id} reviews ${id} (attempt ${attempt}), round ${round} (standing, fast pass)`,
+      `  size:  ${size.text}`,
+      `  brief: ${briefSource}`,
+      turn?.text,
+      `then:  ${CLI} wait ${run.id} ${name}; then ${CLI} rework ${run.id} ${id} to resume ${id} with its findings, or ${CLI} accept ${run.id} ${id} if it finds none`,
+    ].filter(Boolean).join("\n"),
+  );
+}
 
-List each defect (not the notes for the human reviewer) in one line under \`unresolved\` in the \`orch-result\` block, and leave \`changed\` empty. Just before that block, put your verdict on a line of its own: \`VERDICT: changes\` when you report at least one defect, or \`VERDICT: clean\` when you report none.`);
-  if (validate) s.push("Use a separate ## Finding N heading for each defect in unresolved order. Include the file, line and suggested fix in each unresolved entry so it can be acted on independently.");
-  if (q.changed) s.push("(In the quoted text above, a zero-width space follows the `<` of each `<fill in:`, so that it is not read as a part of this brief left to fill in.)");
-  return `${s.join("\n\n")}\n`;
+// Hold the queue for this command alone: returns the function that releases it, or null after 10
+// seconds. Several `wait`s see a turn end at the same moment, so each waits for the one that got it.
+// A command that exits while it holds the queue releases it.
+function lockStanding(run) {
+  const lock = path.join(run.dir, "reviews", "standing.lock");
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  for (const until = Date.now() + 10_000; !takeLock(lock);) {
+    if (Date.now() >= until) return null;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  const release = () => {
+    process.off("exit", release);
+    fs.rmSync(lock, { force: true });
+  };
+  process.once("exit", release);
+  return release;
+}
+
+// Move the queue on, if there is anything to move and the reviewer is not busy (moveQueue).
+function advanceStanding(run, g, options) {
+  const reviewer = standingReviewer(run);
+  if ((!reviewer?.standingBatch.length && !waitingRows(run).length) || turnRunning(run, reviewer)) return;
+  const release = lockStanding(run);
+  if (!release) return;
+  try {
+    moveQueue(run, g, options);
+  } finally {
+    release();
+  }
+}
+
+// For the holder of the queue, unless the reviewer is busy: give the diffs of its last turn their
+// results, then (`start`) start a turn with the next ones. Returns what startTask returned, or null.
+// Only `byHand`, a `review --standing`, starts a reviewer that was stopped.
+function moveQueue(run, g, { start = true, byHand = false, force = false } = {}) {
+  let reviewer = standingReviewer(run);
+  let last = reviewer && describe(run, reviewer);
+  if (last?.state === "running") return null;
+  // A relay can write its result and exit between describe()'s two reads: read an ended turn again.
+  if (last && !last.result) last = describe(run, reviewer);
+  if (reviewer?.standingBatch.length) reviewer = collectTurn(run, reviewer, last);
+  const rows = waitingRows(run).slice(0, STANDING.batch);
+  if (!start || !rows.length) return null;
+  if (reviewer?.stoppedAt && !byHand) throw new StartRefused(`${reviewer.id} was stopped; the next review --standing starts it again`);
+  let id = reviewer?.id || "standing-reviewer";
+  for (let n = 2; !reviewer && idTaken(run, id); n++) id = `standing-reviewer-${n}`;
+  const session = last?.result?.status === "completed" && last.attempts[0].tokensIn <= STANDING.maxInput ? last.session : null;
+  const file = path.join(run.dir, "reviews", `${id}-${(reviewer?.attempt || 0) + 1}.md`);
+  fs.writeFileSync(file, standingBrief(run, rows, !session));
+  const tasks = rows.map((r) => r.reviews.task).join(", ");
+  const started = startTask(
+    {
+      _: [run.dir, id], agent: STANDING.agent, tier: STANDING.tier, why: `the run's standing reviewer: one session reviews many tasks' diffs, now ${tasks}`,
+      brief: file, cd: run.repo, "read-only": true, unplanned: true, timeout: `${parseInt(FAST_TIMEOUT, 10) * rows.length}m`,
+      ...(force ? { force: true } : {}), title: `standing reviewer: ${tasks}`, passthrough: session ? ["--session", session] : [],
+    },
+    { standingBatch: rows.map((r) => r.id) },
+  );
+  recordChange(run, g, { task: id, attempt: started.task.attempt, action: `review of ${tasks} started` });
+  return started;
+}
+
+// advanceStanding for a command that has other work to do: a refused start leaves the queue as it is.
+function continueStanding(run, g, { start = true, quiet = false } = {}) {
+  try {
+    advanceStanding(run, g, { start });
+  } catch (error) {
+    if (!(error instanceof StartRefused)) throw error;
+    if (!quiet) process.stderr.write(`orch: ${plural(waitingRows(run).length, "review")} still queued for the standing reviewer: ${error.message}\n`);
+  }
+}
+
+// The run's rows for a poll of its owner's `wait`, once the queue has moved on. A turn that ends while
+// they are read is collected first, so that it never looks like the end of the reviews behind it.
+export function listWithStanding(run) {
+  for (;;) {
+    continueStanding(run, null, { quiet: true });
+    const rows = listTasks(run);
+    const reviewer = standingReviewer(run);
+    if (!reviewer?.standingBatch.length || rows.find((t) => t.id === reviewer.id)?.state === "running") return rows;
+  }
+}
+
+// The standing reviewer's id while `rows`, as `wait` read them, have a review that `mine` picks and that
+// waits for it, or null: `wait` watches such a review through its reviewer, whoever started that.
+export function standingFor(run, rows, mine) {
+  const queued = rows.filter((t) => t.state === "prepared").map((t) => loadTask(run, t.id)).filter((t) => t?.standing);
+  return (queued.some(mine) && standingReviewer(run)?.id) || null;
+}
+
+// Give each diff of the reviewer's ended turn its own result. One the turn left without a verdict
+// goes back to the queue once, then its review has failed; a stopped turn does not count. Collecting
+// a turn closes the reviewer's row, as reading a result does. Returns the reviewer's record.
+function collectTurn(run, reviewer, turn) {
+  const { result } = turn;
+  // The message is split by every diff that was sent: a review closed since still has its part in it.
+  const sent = reviewer.standingBatch.map((id) => loadTask(run, id)).filter(Boolean);
+  const answers = result?.status === "completed" ? answersIn(result.finalMessage, sent.map((row) => row.reviews.task)) : new Map();
+  for (const row of sent.filter(waiting)) {
+    const message = answers.get(row.reviews.task);
+    // `turn`, the last turn that counted, keeps an interrupted collection from counting it again.
+    const tries = row.standing.tries + (turn.state === "stopped" || row.standing.turn === reviewer.attempt ? 0 : 1);
+    const standing = { tries, turn: reviewer.attempt };
+    if (!message && tries < STANDING.tries) {
+      saveTask(run, { ...row, standing });
+      continue;
+    }
+    const problem = message ? null : `${reviewer.id} ended ${tries} turns without a verdict on ${row.reviews.task}${result?.error ? `: ${result.error}` : ""}`;
+    const outDir = path.join(taskDir(run, row.id), "attempt-1");
+    fs.mkdirSync(outDir, { recursive: true });
+    writeJson(path.join(outDir, "result.json"), {
+      status: message ? "completed" : "failed", finalMessage: message || problem, error: problem,
+      model: result?.model || null, touchedFiles: [], startedAt: reviewer.startedAt, finishedAt: result?.finishedAt || new Date().toISOString(),
+    });
+    saveTask(run, { ...row, standing, attempt: 1, outDir, pid: reviewer.pid, startedAt: reviewer.startedAt, model: reviewer.model, effort: reviewer.effort });
+  }
+  const latest = loadTask(run, reviewer.id);
+  const collected = { ...latest, standingBatch: [], closedAt: latest.closedAt || new Date().toISOString() };
+  saveTask(run, collected);
+  return collected;
+}
+
+// The part of a turn's final message about each task, by its "Review of TASK" heading, when that part
+// holds a verdict; a turn with one diff may leave the heading out. Among several diffs, a part with two
+// verdicts holds another diff's report, whose heading is missing, so it answers neither.
+const ANSWER_HEADING = /^#{1,6}[ \t]+Review of[ \t]+[`*]*([a-z0-9][a-z0-9._-]*)[`*]*[ \t]*$/gim;
+function answersIn(message, tasks) {
+  const text = String(message || "");
+  const heads = [...text.matchAll(ANSWER_HEADING)].filter((m) => tasks.includes(m[1]));
+  const parts = heads.map((m, i) => [m[1], text.slice(m.index + m[0].length, heads[i + 1]?.index).trim()]);
+  if (!heads.length && tasks.length === 1) parts.push([tasks[0], text]);
+  return new Map(parts.filter(([, part]) => (tasks.length > 1 ? [...part.matchAll(VERDICT_LINE)].length === 1 : verdictIn(part))));
+}
+
+// A turn's brief: how to review and report, then each diff's section. A fresh session also gets the
+// repository's review rules and known traps; a resumed one has them.
+function standingBrief(run, rows, fresh) {
+  const context = fresh ? fs.readFileSync(standingContext(run), "utf8").trim() : "";
+  return `${[
+    `You are this run's standing reviewer: one session that reviews the work of many tasks, each in its own checkout. Do not modify any file, commit, push, open pull requests, or start other agents.${fresh ? "" : " Use what you learned of the code in your earlier reviews, but read a file again before you rely on it: it may have changed since."}`,
+    `## Goal\n\nThis is a fast pass before a human reviews. Review the ${plural(rows.length, "diff")} below (${rows.map((r) => code(r.reviews.task)).join(", ")}), each on its own, against its author's brief and the code around it. Spend about 15 minutes on each.`,
+    FAST_CHECKS,
+    CODEX_CONFIRM,
+    `## Report
+
+Your final message holds one report per diff, each under a heading of its own, exactly \`# Review of <task>\`, as the diffs are headed below. Each report ends with its own verdict line and its own \`orch-result\` block, for that diff alone; add no block for the whole message. A length limit given further down is per report.
+
+In each report:
+
+${FAST_REPORT}`,
+    context,
+    ...rows.map((r) => fs.readFileSync(r.briefSource, "utf8").trim()),
+  ].filter(Boolean).join("\n\n")}\n`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -931,6 +1193,20 @@ function validatorFor(author, reviewer) {
   return choice.result;
 }
 
+// Create `lock` for this command alone; false while another command holds it. A command may exit
+// without running finally, so a lock older than a minute whose work is `abandoned` is taken over.
+function takeLock(lock, abandoned = () => true) {
+  const prior = fs.statSync(lock, { throwIfNoEntry: false });
+  if (prior && Date.now() - prior.mtimeMs > 60_000 && abandoned()) fs.rmSync(lock, { force: true });
+  try {
+    fs.writeFileSync(lock, "", { flag: "wx" });
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+}
+
 function startValidation(run, reviewer, id, findings, message, { force = false } = {}) {
   const author = loadTask(run, reviewer.reviews.task);
   if (author.attempt !== reviewer.reviews.attempt) throw new Error("the author has moved to another attempt");
@@ -939,17 +1215,7 @@ function startValidation(run, reviewer, id, findings, message, { force = false }
   const file = path.join(folder, `${id}.md`);
   // Two commands can discover the same verdict before either start has saved task.json.
   const lock = file + ".lock";
-  // A command may exit without running finally. Only reclaim an abandoned launch.
-  const prior = fs.statSync(lock, { throwIfNoEntry: false });
-  if (prior && Date.now() - prior.mtimeMs > 60_000 && !loadTask(run, id)) {
-    fs.rmSync(lock, { force: true });
-  }
-  try {
-    fs.writeFileSync(lock, "", { flag: "wx" });
-  } catch (error) {
-    if (error.code === "EEXIST") return;
-    throw error;
-  }
+  if (!takeLock(lock, () => !loadTask(run, id))) return;
   try {
     if (loadTask(run, id)) return;
     const snapshot = path.join(folder, `${reviewer.id}.diff`);
@@ -1065,15 +1331,20 @@ export function syncReviewVerdicts(ref, command, args) {
   if (!run) return [];
   const recorded = [];
   let g;
+  // An explicit caller keeps this decision out of guard()'s memo, which the command's own guard
+  // (with its --adopt) fills.
+  const mayChange = (what) => (mayAct(ownershipOf(run)) ? guard(run, `${what} in run ${run.id}`, { caller: callerIdentity() }) : null);
+  if (waitingRows(run).length) {
+    g = mayChange("continue the standing reviews");
+    if (g) continueStanding(run, g, { start: command !== "recover" });
+  }
   for (const reviewer of reviewTasks(run)) {
     if (!reviewer.attempt || !reviewer.outDir) continue;
     if (fs.existsSync(path.join(taskDir(run, reviewer.id), `attempt-${reviewer.attempt}`, VERDICT_FILE))) continue;
     const { verdict, message } = reviewerVerdict(reviewer) || {};
     const author = loadTask(run, reviewer.reviews.task);
     if (!verdict || !author) continue;
-    // An explicit caller keeps this decision out of guard()'s memo, which the command's own guard
-    // (with its --adopt) fills.
-    if (g === undefined) g = mayAct(ownershipOf(run)) ? guard(run, `record ${reviewer.id}'s verdict in run ${run.id}`, { caller: callerIdentity() }) : null;
+    if (g === undefined) g = mayChange(`record ${reviewer.id}'s verdict`);
     if (!g) break;
     let checked;
     try {
@@ -1115,11 +1386,13 @@ export function cmdRework(args) {
   const row = describe(run, author);
   if (row.state === "running" || row.state === "prepared") die(`task ${id} is ${row.state}; rework it once it finishes (${CLI} wait ${run.id} ${id})`);
 
+  continueStanding(run, g);
   const reviewer = args.from
     ? loadTask(run, validTask(args.from)) || die(`no task ${args.from} in run ${run.id}`)
     : reviewTasks(run, id).at(-1) || die(`no review of ${id} in run ${run.id}; start one with: ${CLI} review ${run.id} ${id}`);
   if (reviewer.id === id) die("--from names the task itself; name its reviewer", 2);
   if (reviewer.reviews && reviewer.reviews.task !== id) die(`${reviewer.id} reviewed ${reviewer.reviews.task}, not ${id}`, 2);
+  if (reviewer.standingBatch) die(`${reviewer.id} reviews many tasks; use --from review-${id}, or leave --from out`, 2);
   if (reviewer.validates) die(`${reviewer.id} validates findings; use --from ${reviewer.validates.reviewer}`, 2);
   const rrow = describe(run, reviewer);
   if (rrow.state === "running" || rrow.state === "prepared") die(`${reviewer.id} is still reviewing ${id}; wait for it (${CLI} wait ${run.id} ${reviewer.id})`);

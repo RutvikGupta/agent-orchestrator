@@ -84,7 +84,7 @@ write task's peer-review note on `accept`. `review` records its own reviewer's r
 ## Review with the other model
 
 ```bash
-$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full] [--whole] [--force-round] [--force] [--no-edit] [--timeout <dur>]
+$ORCH review <run> <task-id> [--agent <agent>] [--tier <tier>] [--focus "<what to look at hardest>"] [--full | --standing] [--whole] [--force-round] [--force] [--no-edit] [--timeout <dur>]
 ```
 
 `review` starts another agent (Codex on Claude's or Gemini's work, Claude on Codex's) as a read-only reviewer
@@ -146,7 +146,10 @@ before you act on them.
   uncommitted changes and new files), then the author's final report, which the reviewer must check
   and not trust. It also gets the repository's testing skills and lessons, and the report to
   write: only defects it reproduced or can show from the code, each with its file and line,
-  severity, a failing input and a fix.
+  severity, a failing input and a fix. It reports duplicated logic only when an existing helper
+  already does the same job, and names that helper.
+- **`--standing`** sends the diff to the run's one standing reviewer instead of a new one
+  (`references/patterns.md`, "Standing reviewer").
 - **Tier.** The diff sets it. `standard` is for at most 150 changed lines (added plus removed) in at
   most 3 files, none of them a module that other files import. A diff that touches a shared module
   is `complex` in either mode. Over the 150-line / 3-file limit with no shared module, a fast pass

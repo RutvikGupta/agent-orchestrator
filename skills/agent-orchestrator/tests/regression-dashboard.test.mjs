@@ -16,7 +16,7 @@ test('dashboard close and Escape clear selection and return the table to full wi
   let refreshes = 0;
   const events = {}, classes = new Set();
   const context = vm.createContext({
-    sel: 'section/task', lastDetail: 'old', lastState: 'old', refresh: () => refreshes++,
+    sel: 'section/task', lastDetail: 'old', lastState: 'old', lightbox: null, refresh: () => refreshes++,
     document: { querySelector: () => ({ classList: { add: (value) => classes.add(value) } }),
       addEventListener: (event, callback) => { events[event] = callback; } },
   });
@@ -87,7 +87,7 @@ test('a new dashboard server reloads the browser and SSE change calls the refres
   const listeners = {};
   const context = vm.createContext({
     server: 'old-server', fetch: async () => ({ headers: { get: () => 'new-server' } }),
-    location: { reload: () => reloaded++ }, keepState: () => kept++,
+    location: { reload: () => reloaded++ }, keepState: () => kept++, document: { getElementById: () => null },
   });
   vm.runInContext(snippet('async function refresh()', '// The agent\'s structured report'), context);
   await context.refresh();

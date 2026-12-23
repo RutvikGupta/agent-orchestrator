@@ -69,6 +69,11 @@ test('start --coordinator reads model and effort from launcher transcript, appen
   assert.match(brief, /Decisions for the user:/);
   assert.match(brief, /Main-session steps:/);
   assert.match(brief, /close every agent you started before you finish/i);
+  assert.match(brief, /You are a lead.*SKILL\.md first, then its .references\/coordinator\.md/);
+  assert.match(brief, /Run up to 10 workers at a time, within the machine-wide agent limit/);
+  assert.match(brief, /Stay active\. Keep the team full.*small pieces that no worker holds\. Never edit a worker's files or review your own work/);
+  assert.ok(brief.includes(`${path.dirname(run.dir)}/$AGENT_ORCH_RUN/reports.md`), 'the report path is under this state root');
+  assert.match(brief, /Each hour, .*\/\$AGENT_ORCH_RUN\/reports\.md.*slow <run>.*Every second report also answers.*under an hour, write one report at the end/);
   assert.match(brief, /You run `claude-opus-5-6` \(coordinator\)/);
   assert.doesNotMatch(brief, /Never forward your whole task/i);
   assert.doesNotMatch(brief, /Never pass its work to a stronger model/i);
@@ -182,7 +187,7 @@ test('coordinator re-resolves model at every new attempt (resume, steer interrup
   });
 });
 
-test('coordinator has main-session standing (any tier, parallel limit 8, fresh nesting) and cannot pass it down', async (t) => {
+test('coordinator has main-session standing (any tier, parallel limit 10, fresh nesting) and cannot pass it down', async (t) => {
   const f = await fixture(t);
   const parent = await f.newRun('coord-standing');
   const { env } = seedClaudeLauncher(f, parent, 'claude-main-3', [
