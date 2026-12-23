@@ -126,7 +126,7 @@ updates them, and nothing is stored.
 - **The Work section**, under the inbox, has one card per top-level run; a click goes to its table.
   **Needs you**: an item waits for the user. **Working**: a task runs, is parked, waits for its lead,
   or has not started. **In review**: no work is left, and a pull request linked in a write task's
-  report is not recorded as merged (GitHub is not asked). **Done**: the rest, the newest 8.
+  latest report is not recorded as merged (GitHub is not asked). **Done**: the rest, the newest 4.
 
 ## The attention lane
 

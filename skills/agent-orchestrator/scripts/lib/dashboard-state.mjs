@@ -13,7 +13,6 @@ import { CLAUDE_PROJECTS, HOME, RUNS_DIR } from "./config.mjs";
 import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
-import { taskPullRequest } from "./github.mjs";
 import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
 import { claudeNativeAgents, listNative, mainRow, mainTranscript } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
@@ -633,26 +632,25 @@ const WORK_PARTS = ["done", "review", "running", "needs", "waiting"];
 
 // Which part a task counts in: `done`, `review` (in review or rework),
 // `running`, `needs` (failed, stopped, or waiting for an answer) or `waiting` (not started).
-// Null for a task closed before it started, which counts nowhere. `reviewed` holds the tasks that a
-// running review task reviews.
+// Null for a task closed before it started, which counts nowhere, and for a prepared one, which counts
+// only through the plan. `reviewed` holds the task attempts that a running review task reviews.
 function workPart(t, record, reviewed) {
   const writes = !record?.readOnly && !record?.noEdit && t.agent !== "command";
   if (["accepted", "integrated"].includes(t.phase) || (t.phase === "awaiting-review" && !writes)) return "done";
   if (t.phase === "closed") return record?.pid ? "done" : null;
-  if (t.phase === "prepared") return "waiting";
+  if (t.phase === "prepared") return null;
   const live = t.phase === "running" || t.phase === "parked";
   if (live && t.question?.text) return "needs";
-  if (t.phase === "awaiting-review" || reviewed.has(`${t.run}/${t.id}`) || (live && t.attemptReason === "rework")) return "review";
+  if (t.phase === "awaiting-review" || reviewed.has(`${t.run}/${t.id}/${t.attempt}`) || (live && t.attemptReason === "rework")) return "review";
   return live ? "running" : "needs";
 }
 
-// The pull request a task's record or report names as its own, as a link, or null. A task that
-// changes nothing opened none: it only mentions one.
-function pullRequestLink(t, record) {
-  if (!record || record.reviews || record.readOnly || record.noEdit || t.agent === "command") return null;
-  const text = `${record.pr?.url ?? record.pr ?? ""} ${t.finalMessage || ""}`;
-  const number = text.includes("/pull/") ? taskPullRequest(record, t.finalMessage) : null;
-  return number ? text.match(new RegExp(`https://[\\w.-]+/[\\w.-]+/[\\w.-]+/pull/${number}(?![\\w-])`, "i"))?.[0] ?? null : null;
+// The pull request links in a task's latest report, written one way so that repeats match. A task
+// that changes nothing opened none: it only mentions them.
+function pullRequestLinks(t, record) {
+  if (!record || record.readOnly || record.noEdit || t.agent === "command") return [];
+  const links = String(t.finalMessage || "").match(/https?:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*(?![\w-])/gi) || [];
+  return links.map((link) => link.toLowerCase().replace(/^http:/, "https:"));
 }
 
 // A top-level run's progress and its place on the work board, over `runs`: the run and every run
@@ -669,7 +667,7 @@ function runWork(runs, tasks, records, inbox) {
   const recordOf = (t) => records.get(`${t.run}/${t.id}`);
   const own = rows.filter((t) => !t.native && !t.external && !t.taskAgent);
   const reviews = own.filter((t) => recordOf(t)?.reviews?.task);
-  const reviewed = new Set(reviews.filter((t) => t.state === "running").map((t) => `${t.run}/${recordOf(t).reviews.task}`));
+  const reviewed = new Set(reviews.filter((t) => t.state === "running").map((t) => `${t.run}/${recordOf(t).reviews.task}/${recordOf(t).reviews.attempt}`));
   const counts = Object.fromEntries(WORK_PARTS.map((part) => [part, 0]));
   const counted = own.filter((t) => !reviews.includes(t));
   for (const t of counted) {
@@ -681,14 +679,15 @@ function runWork(runs, tasks, records, inbox) {
     const plan = fs.existsSync(planPath(run.dir)) ? readPlan(run.dir) : null;
     if (!plan) continue;
     const phases = new Map(own.filter((t) => t.run === run.id).map((t) => [t.id, t.phase]));
-    const { ready, blocked } = planProgress(plan, phases);
-    counts.waiting += [...ready, ...blocked.map((b) => b.task)].filter((t) => !phases.has(t.id)).length;
-    for (const t of plan.tasks) planned.add(`${run.id}/${t.id}`);
+    try {
+      const { ready, blocked } = planProgress(plan, phases);
+      counts.waiting += ready.length + blocked.length;
+      for (const t of plan.tasks) planned.add(`${run.id}/${t.id}`);
+    } catch {} // a malformed plan: the run's recorded tasks still count
   }
   const prs = new Map(); // link -> whether it may still be open
   for (const t of counted) {
-    const link = pullRequestLink(t, recordOf(t));
-    if (link) prs.set(link, prs.get(link) !== false && t.phase !== "integrated");
+    for (const link of pullRequestLinks(t, recordOf(t))) prs.set(link, prs.get(link) !== false && t.phase !== "integrated");
   }
   // The inbox shows these kinds as cards, and drops one once it is answered.
   const inInbox = (a) => a.kind === "question" || a.kind === "needs-decision" || a.label === "usage limit";
@@ -734,8 +733,8 @@ export function buildDashboardState() {
     return r;
   };
   const sectionOf = (run) => {
-    const o = rootOf(run).orchestrator;
-    const id = o?.sessionId ? `${o.agent}-${o.sessionId}` : run.id;
+    const root = rootOf(run), o = root.orchestrator;
+    const id = o?.sessionId ? `${o.agent}-${o.sessionId}` : root.id;
     if (!sections.has(id)) sections.set(id, { id, runs: [], main: null, rows: [], records: new Map() });
     return sections.get(id);
   };

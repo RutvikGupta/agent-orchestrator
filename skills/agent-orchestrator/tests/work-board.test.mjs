@@ -35,6 +35,8 @@ test("a run's counts cover its plan and the tasks outside it, and a review task 
   for (const id of ['reader', 'broken', 'writer']) await f.finished(run, id);
   const runner = await f.start(run, 'runner', { config: { hold: true }, flags: ['--read-only', '--unplanned'], env });
   await f.ready(runner);
+  // A worktree prepared outside the plan is no work yet.
+  await f.command(['worktree', run.id, 'spare', '--no-prep'], { env });
 
   const dash = await f.dashboard();
   const counts = ({ done, review, running, needs, waiting }) => ({ done, review, running, needs, waiting });
@@ -48,15 +50,21 @@ test("a run's counts cover its plan and the tasks outside it, and a review task 
   assert.deepEqual(counts(rejected[run.id]), { done: 1, review: 0, running: 1, needs: 2, waiting: 2 });
   const reviewer = await f.start(run, 'review-writer', { config: { hold: true }, flags: ['--read-only', '--unplanned'], env });
   await f.ready(reviewer);
+  await boardWork(dash, (w) => w[run.id]?.running === 2); // it counts as a task until it names what it reviews
   const file = f.taskFile(run, 'review-writer');
-  writeJson(file, { ...readJson(file), reviews: { task: 'writer', attempt: writer.attempt, round: 1 } });
+  const review = (attempt) => writeJson(file, { ...readJson(file), reviews: { task: 'writer', attempt, round: 1 } });
+  // A review of another attempt than the current one leaves the task where it is.
+  review(writer.attempt + 1);
+  const other = await boardWork(dash, (w) => w[run.id]?.running === 1);
+  assert.deepEqual(counts(other[run.id]), counts(rejected[run.id]));
+  review(writer.attempt);
   const reviewing = await boardWork(dash, (w) => w[run.id]?.review === 1);
   assert.deepEqual(counts(reviewing[run.id]), counts(before[run.id]));
 });
 
 test('each run lands in one column, and a run started inside another belongs to it', async (t) => {
   const f = await fixture(t);
-  const link = 'https://example.org/example-org/example-repo/pull/7';
+  const link = 'https://example.org/example-org/example-repo/pull/7', second = link.replace('7', '8');
   const [asks, works, waits, opened, finished] = await Promise.all(['asks', 'works', 'waits', 'opened', 'finished'].map((name) => sessionRun(f, name)));
 
   // Needs you: a question for the user, asked in a run that this run's own task started.
@@ -67,7 +75,7 @@ test('each run lands in one column, and a run started inside another belongs to 
   await f.ready(await f.start(works.run, 'busy', { config: { hold: true }, flags: ['--read-only'], env: works.env }));
   await f.start(waits.run, 'reported', { flags: ['--read-only'], env: waits.env });
   // In review: the result was read, and its pull request is not recorded as merged.
-  await f.start(opened.run, 'writer', { config: { finalMessage: `Opened ${link}` }, env: opened.env });
+  await f.start(opened.run, 'writer', { config: { finalMessage: `Opened ${link} and ${second}. See ${link}` }, env: opened.env });
   // Done: the same link in the report of a task that changes nothing is not a pull request it opened.
   await f.start(finished.run, 'reader', { config: { finalMessage: `Read ${link}` }, flags: ['--read-only'], env: finished.env });
   for (const [{ run, env }, id] of [[opened, 'writer'], [finished, 'reader']]) {
@@ -75,13 +83,28 @@ test('each run lands in one column, and a run started inside another belongs to 
     await f.command(['result', run.id, id], { env });
   }
   await f.finished(waits.run, 'reported');
+  // A run started from a terminal has no session, and the run inside it still shares its card.
+  const terminal = await f.newRun('terminal');
+  f.launchingSession(terminal, null, 'terminal');
+  const child = await f.newRun('child', asTask(terminal, 'outer'));
+  for (const [run, id] of [[terminal, 'outer'], [child, 'nested']]) {
+    await f.start(run, id, { flags: ['--read-only'] });
+    await f.finished(run, id);
+    await f.command(['result', run.id, id]);
+  }
+  await f.json(['ask', '--user', '--run', child.id, 'Which region?']);
+  // A malformed plan leaves its run with the recorded tasks, and the rest of the board as it is.
+  const badPlan = path.join(finished.run.dir, 'plan.json');
+  writeJson(badPlan, { tasks: [{ id: 'client', dependsOn: 'api' }] });
 
   const dash = await f.dashboard();
-  const work = await boardWork(dash, (w) => [asks, works, waits, opened, finished].every(({ run }) => w[run.id]));
+  const work = await boardWork(dash, (w) => [asks, works, waits, opened, finished].every(({ run }) => w[run.id]) && w[terminal.id])
+    .finally(() => fs.rmSync(badPlan));
   const columns = Object.fromEntries(Object.entries({ asks, works, waits, opened, finished }).map(([name, { run }]) => [name, work[run.id].column]));
   assert.deepEqual(columns, { asks: 'needs', works: 'working', waits: 'working', opened: 'review', finished: 'done' });
   assert.equal(work[inner.id], undefined);
-  assert.deepEqual(work[opened.run.id].prs, [link]);
+  assert.deepEqual([work[terminal.id].column, work[terminal.id].done, work[child.id]], ['needs', 2, undefined]);
+  assert.deepEqual(work[opened.run.id].prs, [link, second]);
   assert.deepEqual(work[finished.run.id].prs, []);
 });
 
@@ -104,9 +127,9 @@ test('the page draws the bar in parts with the same counts for a screen reader, 
   const board = vm.runInContext('workNode()', context);
 
   const [needs, working, review, done] = find(board, 'wcol');
-  assert.deepEqual([needs, working, review, done].map((c) => find(c, 'wcard').length), [0, 1, 0, 8]);
-  assert.deepEqual(find(done, 'wc-goal').map(text), [9, 8, 7, 6, 5, 4, 3, 2].map((i) => `Old ${i}`));
-  assert.equal(text(find(done, 'wmore')[0]), '2 more');
+  assert.deepEqual([needs, working, review, done].map((c) => find(c, 'wcard').length), [0, 1, 0, 4]);
+  assert.deepEqual(find(done, 'wc-goal').map(text), [9, 8, 7, 6].map((i) => `Old ${i}`));
+  assert.equal(text(find(done, 'wmore')[0]), '6 more');
   const [bar] = find(working, 'progress');
   assert.deepEqual(find(bar, 'pp').map((p) => p.attrs.class), ['pp p-done', 'pp p-review', 'pp p-running', 'pp p-needs', 'pp p-waiting']);
   assert.equal(text(bar), '7 of 12 done');

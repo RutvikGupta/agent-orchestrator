@@ -344,7 +344,7 @@ function progressNode(w){const total=workTotal(w),said=w.done+" of "+total+" don
   return $("div",{class:"progress",role:"img","aria-label":label,title:label},
     $("span",{class:"pbar"},...WORK_PARTS.filter(([k])=>w[k]).map(([k])=>$("span",{class:"pp p-"+k,style:"flex-grow:"+w[k]}))),$("span",{class:"psay"},said))}
 // The work board: a card per top-level run, in the column the server chose. Done shows the newest few.
-const WORK_COLUMNS=[["needs","Needs you"],["working","Working"],["review","In review"],["done","Done"]],DONE_CARDS=8;
+const WORK_COLUMNS=[["needs","Needs you"],["working","Working"],["review","In review"],["done","Done"]],DONE_CARDS=4;
 const workShut=()=>{try{return localStorage.getItem("orchWorkShut")==="1"}catch{return false}};
 const setWorkShut=v=>{try{v?localStorage.setItem("orchWorkShut","1"):localStorage.removeItem("orchWorkShut")}catch{}};
 function workNode(){
