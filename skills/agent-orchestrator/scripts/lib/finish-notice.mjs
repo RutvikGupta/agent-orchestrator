@@ -20,7 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { decisionsIn } from "./briefs.mjs";
-import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, agentName, nodeBin } from "./config.mjs";
+import { CLI_PATH, NODE_FALLBACK, NOTICE_POLL_MS, RUNS_DIR, agentName, nodeBin } from "./config.mjs";
 import { startDetached } from "./detach.mjs";
 import { firstLine } from "./format.mjs";
 import { limitNext, untrustedTask } from "./api-billing.mjs";
@@ -39,7 +39,6 @@ export const FINISH_WATCHER_FILE = "finish-watcher.json";
 const RECOVERY_FILE = "parent-notice-recovery.json";
 const SCRIPT = fileURLToPath(import.meta.url);
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a run or task id, never a path
-const POLL_MS = 1000;
 
 // The orch task whose environment runs this process, { run, task }, or null in a session that
 // `start` did not launch (the user's own).
@@ -177,7 +176,7 @@ export function startedByCaller(run, id) {
 // its PID; the rest is the command to run, which gets the start time as its last argument. A PID
 // that has gone, or that now belongs to a process started at another time (checked at once and
 // every 10 seconds), means the relay ended. An unreadable start time proves nothing either way.
-export const WAIT_SCRIPT = `id=$2; [ -n "$id" ] || id=$(ps -o lstart= -p "$1" 2>/dev/null); n=0; while kill -0 "$1" 2>/dev/null; do if [ $((n % 10)) -eq 0 ]; then now=$(ps -o lstart= -p "$1" 2>/dev/null); [ -n "$id" ] || id=$now; if [ -n "$now" ] && [ "$now" != "$id" ]; then break; fi; fi; sleep 1; n=$((n+1)); done; shift 2; ${NODE_FALLBACK} exec "$@" "$id"`;
+export const WAIT_SCRIPT = `id=$2; [ -n "$id" ] || id=$(ps -o lstart= -p "$1" 2>/dev/null); n=0; while kill -0 "$1" 2>/dev/null; do if [ $((n % 10)) -eq 0 ]; then now=$(ps -o lstart= -p "$1" 2>/dev/null); [ -n "$id" ] || id=$now; if [ -n "$now" ] && [ "$now" != "$id" ]; then break; fi; fi; sleep ${NOTICE_POLL_MS / 1000}; n=$((n+1)); done; shift 2; ${NODE_FALLBACK} exec "$@" "$id"`;
 
 // Start the watcher for a task's new attempt, detached (on macOS through launchd, outside the
 // terminal application; detach.mjs); called by `start` once the task record is saved. The relay
@@ -398,12 +397,12 @@ async function main([runDir, id, attempt, pid, started]) {
       identity ||= now;
       if (now && now !== identity) break; // the PID now belongs to another process
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    await new Promise((resolve) => setTimeout(resolve, NOTICE_POLL_MS));
   }
   // An interrupt's helper that took the notice either resumes the session, and the notice stays
   // taken, or ends without doing so, and the notice goes out (stranded). Wait for it to end.
   const claim = path.join(runDir, "tasks", id, `attempt-${n}`, NOTICE_FILE);
-  while (helperAlive(readJson(claim)?.interrupt)) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  while (helperAlive(readJson(claim)?.interrupt)) await new Promise((resolve) => setTimeout(resolve, NOTICE_POLL_MS));
   // The claim file records what happened; its final write is the watcher's last.
   sendFinishNotice(runDir, id, n, { pid: relay, started: identity });
 }

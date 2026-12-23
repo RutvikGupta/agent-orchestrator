@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { backoff } from '../scripts/lib/backoff.mjs';
 import { eventually, fixture, needsClose, readJson, writeJson } from './helpers.mjs';
 
 test('fixtures copy the initial repository without sharing writable Git state', async (t) => {
@@ -189,6 +190,29 @@ test('wait polling defaults to three seconds and accepts a shorter configured in
   }
 });
 
+test('a finish watcher looks every second by default and accepts a shorter configured interval', async (t) => {
+  const f = await fixture(t);
+  const notice = new URL('../scripts/lib/finish-notice.mjs', import.meta.url).href;
+  for (const [value, seconds] of [[undefined, '1'], ['200', '0.2'], ['0', '1'], ['1; exit', '1']]) {
+    const env = { ...f.env };
+    delete env.AGENT_ORCH_NOTICE_POLL_MS;
+    if (value !== undefined) env.AGENT_ORCH_NOTICE_POLL_MS = value;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { WAIT_SCRIPT } from ${JSON.stringify(notice)}; console.log(/sleep ([^;]*);/.exec(WAIT_SCRIPT)[1]);`],
+      { env, encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), seconds, `configured interval: ${value}`);
+  }
+});
+
+test('a blocking wait starts short and grows to its maximum', (t) => {
+  const waits = [];
+  t.mock.method(Atomics, 'wait', (cell, index, value, ms) => { waits.push(ms); return 'timed-out'; });
+  const pause = backoff(100);
+  for (let i = 0; i < 6; i++) pause();
+  assert.deepEqual(waits, [20, 30, 45, 67.5, 100, 100]);
+});
+
 test('test entry point bounds file workers and permits an explicit override', async (t) => {
   const f = await fixture(t);
   const bin = path.join(f.root, 'node-bin');
@@ -250,6 +274,59 @@ test('${name}', () => { fs.appendFileSync(${JSON.stringify(log)}, '${name} '); $
   const failed = run(write('d', "throw new Error('broken');"), files[1]);
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stdout, /^ℹ fail 1$/m);
+});
+
+test('a test run has a compile cache of its own, which goes when the run ends or is stopped', async (t) => {
+  const f = await fixture(t);
+  const seen = path.join(f.root, 'seen.json');
+  const write = (name, body) => {
+    const file = path.join(f.root, `${name}.test.mjs`);
+    fs.writeFileSync(file, `import fs from 'node:fs'; import test from 'node:test';
+test('${name}', async () => {
+  const cache = process.env.NODE_COMPILE_CACHE ?? null;
+  fs.writeFileSync(${JSON.stringify(`${seen}.tmp`)}, JSON.stringify({ pid: process.pid, cache, exists: Boolean(cache) && fs.existsSync(cache) }));
+  fs.renameSync(${JSON.stringify(`${seen}.tmp`)}, ${JSON.stringify(seen)});
+  ${body}
+});\n`);
+    return file;
+  };
+  const env = { ...f.env };
+  delete env.NODE_COMPILE_CACHE;
+  const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
+  const quick = write('quick', '');
+  const run = (extra) => {
+    fs.rmSync(seen, { force: true });
+    const result = spawnSync('bash', [script, quick], { encoding: 'utf8', timeout: 10_000, env: { ...env, ...extra } });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return readJson(seen);
+  };
+  const left = () => fs.readdirSync(env.TMPDIR).filter((name) => /compile-cache|orch-test-cache/.test(name));
+
+  const own = run({});
+  assert.equal(own.exists, true, 'the cache is there while the tests run');
+  assert.equal(path.dirname(own.cache), env.TMPDIR);
+  assert.deepEqual(left(), [], 'and gone afterwards');
+
+  const given = path.join(f.root, 'given-cache');
+  fs.mkdirSync(given);
+  assert.equal(run({ NODE_COMPILE_CACHE: given }).cache, given);
+  assert.equal(fs.existsSync(given), true, 'a cache folder the caller set is kept');
+  assert.equal(run({ NODE_DISABLE_COMPILE_CACHE: '1' }).cache, null);
+  assert.deepEqual(left(), []);
+
+  fs.rmSync(seen);
+  const held = spawn('bash', [script, write('held', 'await new Promise((resolve) => setTimeout(resolve, 20_000));')], { env, stdio: 'ignore' });
+  const ended = new Promise((resolve) => held.once('close', resolve));
+  try {
+    const during = await eventually(() => fs.existsSync(seen) && readJson(seen), 'the held test did not start');
+    assert.equal(during.exists, true);
+    held.kill('SIGTERM'); // test.sh execs the runner, so this is the runner's PID
+    assert.equal(await ended, 143);
+    assert.deepEqual(left(), [], 'a stopped run removes its cache too');
+    await eventually(() => { try { process.kill(during.pid, 0); return false; } catch { return true; } }, 'the test file outlived its run');
+  } finally {
+    held.kill('SIGKILL');
+  }
 });
 
 for (const [name, config, health, limited] of [

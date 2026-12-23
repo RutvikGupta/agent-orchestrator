@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLI_PATH, SKILL_ROOTS, nodeBin } from "./config.mjs";
+import { backoff } from "./backoff.mjs";
 import { startDetached } from "./detach.mjs";
 import { claudeTurnEnded, subagentEvent } from "./claude.mjs";
 import { commandRuns, eventShape, openToolNow, summarizeEvents } from "./events.mjs";
@@ -496,7 +497,7 @@ export function stopResume(run, task, mark) {
     stopRelay(task.pid);
     stopped.push(task.pid);
   }
-  const until = Date.now() + EXIT_MS;
+  const until = Date.now() + EXIT_MS, pause = backoff(100);
   for (;;) {
     const claim = resumeClaim(task.outDir);
     const relay = claim.record?.relay;
@@ -511,7 +512,7 @@ export function stopResume(run, task, mark) {
       const what = kind === "interrupt" ? "an interrupt was resuming its session" : kind === "adopt" ? "another command was taking over its relay" : `\`${kind || "start"}\` was resuming it`;
       return { text: `stopped ${shownName(task)} while ${what}${stopped.length ? ` (pid ${stopped.join(", ")})` : ""}; it starts no new attempt${claim.state === "live" ? ", though that resume has not ended yet" : ""}` };
     }
-    spawnSync("sleep", ["0.1"]);
+    pause();
   }
 }
 
@@ -548,12 +549,12 @@ export function launchInterrupt(run, task, claim) {
 // Wait up to `ms` for the resume claimed at `generation` in attempt folder `dir` to end: the claim
 // record once the resumed attempt is saved or the claim was released, else null.
 export function awaitInterrupt(dir, generation, ms = 45000) {
-  const until = Date.now() + ms;
+  const until = Date.now() + ms, pause = backoff(100);
   for (;;) {
     const record = readJson(resumeFile(dir, generation));
     if (record?.attempt || record?.released) return record;
     if (resumeClaim(dir).state === "abandoned" || Date.now() >= until) return null;
-    spawnSync("sleep", ["0.1"]);
+    pause();
   }
 }
 

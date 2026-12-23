@@ -14,8 +14,10 @@ clears `AGENT_ORCH_DEPTH`, `AGENT_ORCH_RUN`, `AGENT_ORCH_TASK`,
 command task it runs half as many workers as there are processors, from four to six. In a
 delegated model agent's session it runs two. Set `AGENT_ORCH_TEST_CONCURRENCY` to override
 the count. The full suite starts its largest files first, through `tools/run-tests.mjs`, because
-`node --test` sorts its files by name. The script also sets `NODE_COMPILE_CACHE`, unless it
-is set, so that the many short CLI processes start faster.
+`node --test` sorts its files by name. That runner also gives each run its own temporary
+`NODE_COMPILE_CACHE` folder, so that the many short CLI processes start faster, and removes it
+when the run ends or is stopped. A `NODE_COMPILE_CACHE` you set is used and kept instead, and
+`NODE_DISABLE_COMPILE_CACHE=1` turns the cache off.
 There are no npm dependencies; tests use Node's standard library and the same local
 `git`/process tools the CLI uses.
 
@@ -65,7 +67,8 @@ finishes. An unreleased relay fails after 30 seconds. For changes that must happ
 after `wait` has observed its initial state, use `f.waitAfterPoll(args, change,
 opts)`. Its child-only preload signals the first polling interval and holds the
 next callback until `change` completes. Fixtures poll every 100 ms; production
-polling remains at 3000 ms.
+polling remains at 3000 ms. A task's finish watcher looks every 200 ms in fixtures
+(`AGENT_ORCH_NOTICE_POLL_MS`) and every second in production.
 This avoids guessing CLI startup or retry timing with sleeps. Tests asserting
 timeout behavior keep explicit deadlines; other handshake waits use timeout zero
 and remain bounded by the command helper's watchdog.

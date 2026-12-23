@@ -60,8 +60,6 @@ fi
 
 unset AGENT_ORCH_DEPTH AGENT_ORCH_RUN AGENT_ORCH_TASK AGENT_ORCH_ATTEMPT_DIR \
   CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID ANTIGRAVITY_CONVERSATION_ID
-# The tests start the CLI thousands of times: let Node reuse its compiled modules.
-export NODE_COMPILE_CACHE=${NODE_COMPILE_CACHE:-${TMPDIR:-/tmp}/agent-orchestrator-node-compile-cache}
 # Resolve version-manager shims under their own name before changing argv[0].
 node_bin=$(node -p 'process.execPath')
 # Match the helpers' fake host even when ps cannot see a worker's process.title.

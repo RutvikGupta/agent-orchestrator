@@ -36,7 +36,7 @@ export async function eventually(check, message = 'condition did not become true
   while (Date.now() < deadline) {
     const value = await check();
     if (value) return value;
-    await delay(30);
+    await delay(10);
   }
   assert.fail(message);
 }
@@ -119,14 +119,14 @@ export async function fixture(t) {
     PATH: probeBin + path.delimiter + process.env.PATH, HOME: home, TMPDIR: path.join(root, 'tmp'),
     LANG: 'C', LC_ALL: 'C', TZ: 'UTC',
     AGENT_ORCH_HOME: state, AGENT_ORCH_SKILLS_DIR: skills, AGENT_ORCH_LAUNCHD: 'off',
-    AGENT_ORCH_WAIT_POLL_MS: '100', AGENT_ORCH_MAX_TOTAL: '0',
+    AGENT_ORCH_WAIT_POLL_MS: '100', AGENT_ORCH_NOTICE_POLL_MS: '200', AGENT_ORCH_MAX_TOTAL: '0',
     AGENT_ORCH_HEAVY_FREE_BYTES: '9999999999', AGENT_ORCH_HEAVY_PRESSURE_LEVEL: '0',
     CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
     GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
     GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
     GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
-    // tools/test.sh sets it, so that the CLI's many short processes start faster.
+    // tools/run-tests.mjs sets it, so that the CLI's many short processes start faster.
     ...(process.env.NODE_COMPILE_CACHE ? { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE } : {}),
   };
   const runs = [];
