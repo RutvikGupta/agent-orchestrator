@@ -83,7 +83,7 @@ function reveal(key){const[runId,taskKey]=key.split("/"),run=state.find(r=>r.id=
   refresh().then(()=>{document.querySelector("tbody.session"+at)?.scrollIntoView({block:"nearest",inline:"nearest"});return detail()})}
 // Close the details panel: the table takes the full width until a session is chosen again.
 function closeDetail(){sel=null;lastDetail="";lastState="";document.querySelector("main").classList.add("no-detail");refresh()}
-document.addEventListener("keydown",e=>{if(e.key==="Escape"&&sel&&!e.target?.closest?.("#compose"))closeDetail()});
+document.addEventListener("keydown",e=>{if(lightbox){if(e.key==="Escape"){e.preventDefault();e.stopPropagation();closeLightbox();return}if(lightbox.images.length>1&&(e.key==="ArrowLeft"||e.key==="ArrowRight")){e.preventDefault();stepLightbox(e.key==="ArrowRight"?1:-1);return}if(e.key==="Tab"){trapLightboxFocus(e);return}}if(e.key==="Escape"&&sel&&!e.target?.closest?.("#compose"))closeDetail()});
 // Clicking anywhere on a row with sub-agents opens it; clicking it again while it is chosen closes it.
 function toggleRow(row){const k=row?.dataset.key;if(!k||!row.querySelector(".caret[data-key]"))return;
   const open=sel===k?!isOpen(k):true;if(open!==isOpen(k))manual.set(k,{open,auto:!!live.get(k)})}
@@ -243,6 +243,35 @@ function redrawSection(id){const root=document.getElementById("board")||document
 const inboxDrafts=new Map(),inboxSending=new Set(),inboxError=new Map(),digestOpen=new Set();
 let answeredOpen=false,lastInbox="";
 const INBOX_KIND_LABEL={question:"question",todo:"to-do","needs-decision":"decision","usage-limit":"usage limit"};
+let lightbox=null;
+const safeInboxImgUrl=u=>typeof u==="string"&&u.startsWith("api/inbox/image?");
+function lightboxFocusable(){const box=document.getElementById("lightbox");return box?[...box.querySelectorAll("button")].filter(b=>!b.disabled):[]}
+function trapLightboxFocus(e){const list=lightboxFocusable();if(!list.length)return;const first=list[0],last=list[list.length-1],cur=document.activeElement;
+  if(e.shiftKey){if(cur===first||!list.includes(cur)){e.preventDefault();last.focus()}}else if(cur===last||!list.includes(cur)){e.preventDefault();first.focus()}}
+function renderLightbox(){const box=document.getElementById("lightbox");if(!box)return null;if(!lightbox){box.replaceChildren();box.hidden=true;return null}
+  const{images,index}=lightbox,img=images[index],many=images.length>1,name=img.name||("Image "+(index+1));
+  box.setAttribute("aria-label","Image preview: "+name+(many?" ("+(index+1)+" of "+images.length+")":""));
+  const closeBtn=$("button",{type:"button",class:"lb-btn lb-close","aria-label":"Close image preview",onclick:closeLightbox},"×");
+  const prevBtn=many?$("button",{type:"button",class:"lb-btn lb-nav lb-prev","aria-label":"Previous image",onclick:()=>stepLightbox(-1)},"‹"):null;
+  const nextBtn=many?$("button",{type:"button",class:"lb-btn lb-nav lb-next","aria-label":"Next image",onclick:()=>stepLightbox(1)},"›"):null;
+  box.replaceChildren(
+    $("div",{class:"lb-bar"},$("span",{class:"lb-name"},name+(many?" · "+(index+1)+" / "+images.length:"")),closeBtn),
+    $("div",{class:"lb-stage"},prevBtn,$("img",{class:"lb-img",src:img.url,alt:name}),nextBtn));
+  box.hidden=false;return closeBtn}
+function openLightbox(images,index=0,opener=null){const valid=(images||[]).filter(i=>safeInboxImgUrl(i?.url));if(!valid.length)return;
+  lightbox={images:valid,index:Math.max(0,Math.min(index,valid.length-1)),opener:opener||document.activeElement};
+  renderLightbox()?.focus?.()}
+function stepLightbox(delta){if(!lightbox||lightbox.images.length<2)return;
+  const cur=document.activeElement,keep=cur?.classList?.contains("lb-prev")?".lb-prev":cur?.classList?.contains("lb-next")?".lb-next":".lb-close";
+  const n=lightbox.images.length;lightbox.index=(lightbox.index+delta+n)%n;renderLightbox();
+  const box=document.getElementById("lightbox");(box?.querySelector(keep)||box?.querySelector(".lb-close"))?.focus?.()}
+function closeLightbox(){if(!lightbox)return;const opener=lightbox.opener;lightbox=null;renderLightbox();
+  if(opener&&typeof opener.focus==="function"&&(!("isConnected" in opener)||opener.isConnected))opener.focus()}
+document.getElementById("lightbox")?.addEventListener("click",e=>{if(e.target===e.currentTarget||e.target?.classList?.contains("lb-stage"))closeLightbox()});
+function inboxImagesView(card){const imgs=(card.images||[]).filter(i=>safeInboxImgUrl(i?.url));if(!imgs.length)return null;
+  return $("div",{class:"ic-images",role:"group","aria-label":"Attached images"},...imgs.map((img,i)=>{const name=img.name||("Image "+(i+1));
+    return $("button",{type:"button",class:"ic-thumb","aria-label":"View full size: "+name,onclick:e=>openLightbox(imgs,i,e?.currentTarget||null)},
+      $("img",{src:img.url,alt:name,loading:"lazy"}))}))}
 function inboxRunLabel(item){return item.runGoal||(item.runId?item.runId.replace(/^\d{8}-\d{6}-/,""):"")}
 function inboxCardView(card,hasKey){
   const busy=inboxSending.has(card.id),err=inboxError.get(card.id);
@@ -250,7 +279,12 @@ function inboxCardView(card,hasKey){
   const opts=(card.options||[]).map(opt=>{const rec=card.recommend&&opt===card.recommend;
     return $("button",{type:"button",class:"ic-opt"+(rec?" rec":""),"data-option":opt,disabled:busy||!hasKey,onclick:()=>answerInbox(card,{answer:opt})},
       opt,rec?$("span",{class:"rec-badge"},"recommended"):null)});
+  const approveReject=card.kind==="question"&&!opts.length?[
+    $("button",{type:"button",class:"ic-approve","data-answer":"Approve",disabled:busy||!hasKey,onclick:()=>answerInbox(card,{answer:"Approve"})},"Approve"),
+    $("button",{type:"button",class:"ic-reject","data-answer":"Reject",disabled:busy||!hasKey,onclick:()=>answerInbox(card,{answer:"Reject"})},"Reject"),
+  ]:[];
   const doneBtn=card.kind==="todo"?$("button",{type:"button",class:"ic-done","data-done":card.id,disabled:busy||!hasKey,onclick:()=>answerInbox(card,{done:true})},"Done"):null;
+  const images=inboxImagesView(card);
   const form=$("form",{class:"ic-reply",onsubmit:e=>{e.preventDefault();const v=(inboxDrafts.get(card.id)||"").trim();if(v)answerInbox(card,{answer:v})}},
     $("input",{type:"text",name:"reply",class:"ic-input","data-inbox-input":card.id,placeholder:card.kind==="todo"?"Optional note or reply…":"Write a reply…",value:inboxDrafts.get(card.id)||"",disabled:busy,oninput:e=>{inboxDrafts.set(card.id,e.target.value)}}),
     $("button",{type:"submit",class:"ic-send",disabled:busy||!hasKey},busy?"Sending…":"Send"));
@@ -264,8 +298,9 @@ function inboxCardView(card,hasKey){
     card.title?$("div",{class:"ic-title"},card.title):null,
     $("pre",{class:"ic-q"},card.question),
     card.link?$("div",{class:"ic-ext"},$("a",{href:card.link,target:"_blank",rel:"noopener noreferrer"},card.link)):null,
+    images,
     card.agentGone?$("div",{class:"ic-note bad"},card.agentGone):card.passed?.length?$("div",{class:"ic-note muted"},"passed on: "+card.passed.join("; ")):null,
-    opts.length||doneBtn?$("div",{class:"ic-actions"},...opts,doneBtn):null,
+    opts.length||doneBtn||approveReject.length?$("div",{class:"ic-actions"},...opts,...approveReject,doneBtn):null,
     form,
     err?$("p",{class:"ic-status bad"},err):null);
 }
@@ -276,7 +311,8 @@ function inboxAnsweredRow(item){
     $("b",{},who),
     $("span",{class:"muted"},item.title||item.question),
     $("span",{class:"ic-ans-val"},item.answer||"Done"),
-    item.answeredAt?$("span",{class:"muted ic-ans-time"},timeText(item.answeredAt)):null);
+    item.answeredAt?$("span",{class:"muted ic-ans-time"},timeText(item.answeredAt)):null,
+    inboxImagesView(item));
 }
 function renderInbox(force=false){
   const box=document.getElementById("inbox");if(!box)return;
