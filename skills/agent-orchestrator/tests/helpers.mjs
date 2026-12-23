@@ -41,6 +41,36 @@ export async function eventually(check, message = 'condition did not become true
   assert.fail(message);
 }
 
+const processExists = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+};
+
+const names = (dir) => { try { return fs.readdirSync(dir); } catch { return []; } };
+const record = (file) => { try { return readJson(file); } catch { return null; } };
+// The task folders of a run that hold a task record; `close --all` refuses a run without any.
+const taskFolders = (runDir) => names(path.join(runDir, 'tasks')).map((id) => path.join(runDir, 'tasks', id))
+  .filter((dir) => record(path.join(dir, 'task.json')));
+
+// Whether anything under a fixture's state root may still run, so that its runs need an orderly
+// `close` before the folder is deleted: a launchd job, a relay that is alive or left no result, a
+// park, a resume that neither saved its attempt nor was released, or a command's process group that its
+// relay did not end.
+export function needsClose(state) {
+  if (names(path.join(state, 'launchd')).length) return true;
+  return names(path.join(state, 'runs')).flatMap((run) => taskFolders(path.join(state, 'runs', run))).some((dir) => {
+    const task = record(path.join(dir, 'task.json'));
+    if (task.pid && (processExists(task.pid) || !fs.existsSync(path.join(task.outDir ?? dir, 'result.json')))) return true;
+    return names(dir).filter((name) => /^attempt-\d+$/.test(name)).some((attempt) => names(path.join(dir, attempt)).some((name) => {
+      const read = () => record(path.join(dir, attempt, name));
+      if (/^park-(until|check|watcher-\d+|claim-\d+)\.json$/.test(name)) return true;
+      if (name === 'command-group.json') return !read()?.cleared;
+      if (!/^resume-\d+\.json$/.test(name)) return false;
+      const claim = read();
+      return !claim?.attempt && !claim?.released;
+    }));
+  });
+}
+
 function execute(bin, args, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -96,6 +126,8 @@ export async function fixture(t) {
     GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
     GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
     GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+    // tools/test.sh sets it, so that the CLI's many short processes start faster.
+    ...(process.env.NODE_COMPILE_CACHE ? { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE } : {}),
   };
   const runs = [];
   const dashboards = [];
@@ -145,6 +177,16 @@ export async function fixture(t) {
     taskFile(run, id) { return path.join(run.dir, 'tasks', id, 'task.json'); },
     async finished(run, id) {
       return eventually(async () => {
+        // A live relay without a result, or one that wrote it in the last second and is exiting, has
+        // not finished: wait for it here, not with one CLI process per poll. A test that replaces
+        // f.json watches those status calls, so it gets them all.
+        if (f.json === json) {
+          const task = record(f.taskFile(run, id));
+          if (task?.pid && task.outDir && processExists(task.pid)) {
+            const written = fs.statSync(path.join(task.outDir, 'result.json'), { throwIfNoEntry: false })?.mtimeMs;
+            if (!written || Date.now() - written < 1000) return null;
+          }
+        }
         const row = (await f.json(['status', run.id])).tasks.find((task) => task.id === id);
         // describe() reads the result before checking the PID. The relay can publish
         // and exit between those reads, yielding one aborted snapshot with no result.
@@ -225,10 +267,13 @@ export async function fixture(t) {
       };
     },
   };
+  const { json } = f;
   t.after(async () => {
     try {
-      for (const run of runs) {
-        if ((await f.json(['status', run.id])).tasks.length) await f.command(['close', run.id, '--all']);
+      if (needsClose(state)) {
+        for (const run of runs) {
+          if (taskFolders(run.dir).length) await f.command(['close', run.id, '--all']);
+        }
       }
     } finally {
       try {

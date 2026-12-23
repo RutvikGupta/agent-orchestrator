@@ -10,8 +10,12 @@ bash tools/test.sh <file>...       # selected files
 
 From the skill root, use `../../tools/test.sh` with the same arguments. The script
 clears `AGENT_ORCH_DEPTH`, `AGENT_ORCH_RUN`, `AGENT_ORCH_TASK`,
-`CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`. It defaults to four workers normally
-or two when delegated; set `AGENT_ORCH_TEST_CONCURRENCY` to override the count.
+`AGENT_ORCH_ATTEMPT_DIR`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`. On the host and in a
+command task it runs half as many workers as there are processors, from four to six. In a
+delegated model agent's session it runs two. Set `AGENT_ORCH_TEST_CONCURRENCY` to override
+the count. The full suite starts its largest files first, through `tools/run-tests.mjs`, because
+`node --test` sorts its files by name. The script also sets `NODE_COMPILE_CACHE`, unless it
+is set, so that the many short CLI processes start faster.
 There are no npm dependencies; tests use Node's standard library and the same local
 `git`/process tools the CLI uses.
 
@@ -48,8 +52,9 @@ on a flag outside the relay's contract, after recording its invocation. `f.json`
 before a `--`, so the words after it reach the relay unchanged.
 
 `f.ready(task)` waits for initial events and the SIGTERM handler to be installed.
-`f.finished(run, id)` waits for both a terminal state and a parsed result. The CLI
-can observe no result, then an exited PID, in a single status snapshot; that
+`f.finished(run, id)` waits for both a terminal state and a parsed result. While the relay
+lives and has no `result.json`, or has just written it, this checks files only and
+starts no CLI process. The CLI can observe no result, then an exited PID, in a single status snapshot; that
 temporary `aborted` row is not completion. Tests for genuinely missing results
 wait for completion first and then remove the result, or explicitly poll for death.
 `helpers.test.mjs` forces the read-result/exit interleaving for both provider and
@@ -65,8 +70,9 @@ This avoids guessing CLI startup or retry timing with sleeps. Tests asserting
 timeout behavior keep explicit deadlines; other handshake waits use timeout zero
 and remain bounded by the command helper's watchdog.
 
-Cleanup hooks close all fixture tasks, stop the exact dashboard child, wait for
-its exit, verify its port can be rebound, and remove the temporary directory,
+Cleanup hooks close the fixture's tasks when anything of theirs may still run (`needsClose`:
+a live relay, a missing result, a park, an unsettled resume, a command's process group or a
+launchd job), stop the exact dashboard child, wait for its exit, verify its port can be rebound, and remove the temporary directory,
 including when an assertion fails. Native transcript fixtures represent state;
 they do not launch processes. There are currently no TODO tests.
 

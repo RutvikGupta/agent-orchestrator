@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { eventually, fixture, readJson } from './helpers.mjs';
+import { eventually, fixture, needsClose, readJson, writeJson } from './helpers.mjs';
 
 test('fixtures copy the initial repository without sharing writable Git state', async (t) => {
   // Guard against sharing writable state between fixtures. Pinned commit dates
@@ -73,6 +73,36 @@ fs.writeFileSync(${JSON.stringify(ready)}, '');\n`);
   assert.equal(fs.existsSync(f.root), false);
 });
 
+test('fixture cleanup closes runs only while something of theirs may still run', async (t) => {
+  const f = await fixture(t);
+  assert.equal(needsClose(f.state), false, 'no run');
+  const run = await f.newRun();
+  const task = await f.start(run, 'held', { config: { hold: true }, flags: ['--read-only'] });
+  assert.equal(needsClose(f.state), true, 'a live relay');
+  await f.ready(task);
+  f.release(task);
+  await f.finished(run, 'held');
+  await eventually(() => !needsClose(f.state), 'a finished task needs no close');
+  for (const [name, value] of [['park-until.json', {}], ['park-check.json', {}], ['park-watcher-1.json', {}],
+    ['park-claim-1.json', {}], ['resume-1.json', {}], ['command-group.json', { pgid: 1 }]]) {
+    const file = path.join(task.outDir, name);
+    writeJson(file, value);
+    assert.equal(needsClose(f.state), true, name);
+    fs.rmSync(file);
+  }
+  writeJson(path.join(task.outDir, 'command-group.json'), { pgid: 1, cleared: true });
+  writeJson(path.join(task.outDir, 'resume-1.json'), { released: true });
+  writeJson(path.join(task.outDir, 'resume-2.json'), { attempt: 2 });
+  assert.equal(needsClose(f.state), false, 'a process group its relay ended, and settled resumes');
+  const result = path.join(task.outDir, 'result.json');
+  fs.renameSync(result, `${result}.away`);
+  assert.equal(needsClose(f.state), true, 'a started task without a result');
+  fs.renameSync(`${result}.away`, result);
+  fs.mkdirSync(path.join(f.state, 'launchd', 'job'), { recursive: true });
+  assert.equal(needsClose(f.state), true, 'a launchd job');
+  fs.rmSync(path.join(f.state, 'launchd'), { recursive: true });
+});
+
 test('fixture launchers stop at the test worker instead of the user session', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
@@ -88,11 +118,11 @@ test('test entry point clears session variables and accepts a named file', async
   fs.writeFileSync(file, `import assert from 'node:assert/strict';
 import test from 'node:test';
 test('clean session', () => {
-  for (const key of ['AGENT_ORCH_DEPTH', 'AGENT_ORCH_RUN', 'AGENT_ORCH_TASK', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID']) assert.equal(process.env[key], undefined, key);
+  for (const key of ['AGENT_ORCH_DEPTH', 'AGENT_ORCH_RUN', 'AGENT_ORCH_TASK', 'AGENT_ORCH_ATTEMPT_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID']) assert.equal(process.env[key], undefined, key);
 });\n`);
   const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
   const result = spawnSync('bash', [script, file], { encoding: 'utf8', timeout: 10_000, env: {
-    ...f.env, AGENT_ORCH_DEPTH: '3', AGENT_ORCH_RUN: 'parent', AGENT_ORCH_TASK: 'child',
+    ...f.env, AGENT_ORCH_DEPTH: '3', AGENT_ORCH_RUN: 'parent', AGENT_ORCH_TASK: 'child', AGENT_ORCH_ATTEMPT_DIR: 'attempt',
     CLAUDE_CODE_SESSION_ID: 'session', CODEX_THREAD_ID: 'thread', CODEX_SESSION_ID: 'codex-session',
     ANTIGRAVITY_CONVERSATION_ID: 'agy-conv',
   } });
@@ -170,12 +200,17 @@ echo "$0-real"
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'node-real'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
   const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
-  for (const [extra, workers] of [[{}, 4], [{ AGENT_ORCH_TASK: 'child' }, 2],
-    [{ AGENT_ORCH_TASK: 'child', AGENT_ORCH_TEST_CONCURRENCY: '1' }, 1]]) {
+  // A run on the host, or a command task, gets half the processors, from four to six; a delegated
+  // model agent gets two.
+  const command = { AGENT_ORCH_TASK: 'child', AGENT_ORCH_ATTEMPT_DIR: 'attempt' };
+  for (const [processors, extra, workers] of [[12, {}, 6], [12, command, 6], [10, {}, 5], [8, command, 4], [2, {}, 4], [64, {}, 6],
+    [12, { AGENT_ORCH_TASK: 'child' }, 2], [12, { ...command, AGENT_ORCH_TEST_CONCURRENCY: '1' }, 1],
+    [12, { AGENT_ORCH_TASK: 'child', AGENT_ORCH_TEST_CONCURRENCY: '3' }, 3]]) {
+    fs.writeFileSync(path.join(bin, 'getconf'), `#!/bin/sh\necho ${processors}\n`, { mode: 0o755 });
     const result = spawnSync('bash', [script, '--quick'], { encoding: 'utf8', timeout: 5000,
       env: { ...f.env, PATH: `${bin}${path.delimiter}${f.env.PATH}`, ...extra } });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, new RegExp(`^--test-concurrency=${workers}$`, 'm'));
+    assert.match(result.stdout, new RegExp(`^--test-concurrency=${workers}$`, 'm'), `${processors} processors, ${JSON.stringify(extra)}`);
   }
   const invalid = spawnSync('bash', [script, '--quick'], { encoding: 'utf8', timeout: 5000,
     env: { ...f.env, AGENT_ORCH_TEST_CONCURRENCY: '0' } });
@@ -189,9 +224,32 @@ echo "$0-real"
   const expected = fs.readdirSync(new URL('./', import.meta.url))
     .filter((name) => name.endsWith('.test.mjs') && !imported.includes(name)).map((name) => `tests/${name}`);
   assert.deepEqual([...files].sort(), expected.sort(), 'every test group is scheduled exactly once');
+  const sizes = files.map((file) => fs.statSync(new URL(`../${file}`, import.meta.url)).size);
+  assert.deepEqual(sizes, [...sizes].sort((a, b) => b - a), 'the largest files start first');
   const memory = fs.readFileSync(new URL('./memory.test.mjs', import.meta.url), 'utf8');
   for (const name of imported) assert.ok(memory.includes(`import './${name}'`), `${name} must run through the memory group`);
   assert.ok(files.includes('tests/memory.test.mjs'), 'the memory aggregate is scheduled');
+});
+
+test('the test runner keeps the order of its files and fails when a test fails', async (t) => {
+  const f = await fixture(t);
+  const log = path.join(f.root, 'order');
+  const write = (name, body) => {
+    const file = path.join(f.root, `${name}.test.mjs`);
+    fs.writeFileSync(file, `import fs from 'node:fs'; import test from 'node:test';
+test('${name}', () => { fs.appendFileSync(${JSON.stringify(log)}, '${name} '); ${body} });\n`);
+    return file;
+  };
+  const script = fileURLToPath(new URL('../../../tools/test.sh', import.meta.url));
+  const files = [write('c', ''), write('a', ''), write('b', '')];
+  const run = (...args) => spawnSync('bash', [script, ...args], { encoding: 'utf8', timeout: 10_000, env: { ...f.env, AGENT_ORCH_TEST_CONCURRENCY: '1' } });
+  const passed = run(...files);
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.match(passed.stdout, /^ℹ pass 3$/m);
+  assert.equal(fs.readFileSync(log, 'utf8'), 'c a b ');
+  const failed = run(write('d', "throw new Error('broken');"), files[1]);
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /^ℹ fail 1$/m);
 });
 
 for (const [name, config, health, limited] of [
