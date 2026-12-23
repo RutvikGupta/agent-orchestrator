@@ -77,7 +77,8 @@ What the next agent needs goes in the `handoff` field of the report (`references
   that `wait`: `wait` holds it and prints every held note, oldest first, with its next exit of any
   kind, the timeout included. A note sent while no `wait` ran prints with the next one's exit.
   Each note prints once.
-- `wait --notes` ends at the first new note instead, with exit 6.
+- `wait --notes` ends at the first new note instead, with exit 6. A main session waits this way, so
+  that a note about a split or shared breakage wakes it.
 
 ## Steering a running agent
 

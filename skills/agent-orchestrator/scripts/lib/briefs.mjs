@@ -161,6 +161,7 @@ export function decisionNote(agent, { readOnly = false, noEdit = false, canWrite
   const coding = editing ? `- Simplicity first. Write the minimum code that meets the goal. Avoid unnecessary abstractions, options and fallbacks.
 - Surgical edits. Change only what this task requires. Other tasks may own neighboring files. Report unrelated problems instead of fixing them.
 - Pass checks honestly. Never weaken, skip or delete a test or assertion to pass, or special-case code for the checker. Explain a wrong test in your report before changing it.
+- Size the work to the change. Give one honest proof per claim: a change of a few lines needs one or two test cases for the behavior it changes, not a new suite. Do more only for data loss, security, money, health results or a migration.
 - Look for existing code before writing new code, and extend it instead of copying it.
 - Fix a small defect in landed work with a small follow-up. Revert only for data loss, security, wrong money or health results, or a broken base with no fix in sight within minutes.
 ` : "";

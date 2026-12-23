@@ -6,7 +6,10 @@
 {{goal}}
 
 Report concrete defects only: behavior that is wrong, missing, or inconsistent with the
-requirements or the surrounding code. Leave out style preferences, and say when you are unsure.
+requirements or the surrounding code. Report what happens in ordinary use, or what loses data, opens a
+security hole, gives wrong money or health results, or breaks the base. A clean verdict is a normal
+result, and a limit on findings is not a target. Leave out style preferences, and say when you are
+unsure.
 
 ## Requirements
 
@@ -35,6 +38,7 @@ requirements or the surrounding code. Leave out style preferences, and say when 
 ## What to check
 
 - Each requirement: implemented, connected to its callers, and covered by a test.
+- Duplicated logic, only where an existing helper already does the same job: name the helper.
 - Edits to existing tests: each must still check what it checked before.
 - Testing skills: whether the implementer ran the repository's testing skill that applies to the
   change (listed under "Testing skills" when there are any) and reported its result as a check, or

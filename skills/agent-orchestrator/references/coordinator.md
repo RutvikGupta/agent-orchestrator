@@ -21,7 +21,7 @@ that directly with `start --agent ... --tier ...`. A job for several leads is in
 $ORCH start <run> <task-id> --coordinator [--agent gemini|claude] --why "<why this multi-task job uses a lead>" --brief <brief-file>
 ```
 
-3. Keep one background `$ORCH wait <run> --timeout 0` running in Claude Code.
+3. Keep one background `$ORCH wait <run> --notes --timeout 0` running in Claude Code.
 4. Stay quiet while it works. Relay the user's steering or answers to it with
    `$ORCH send <run> <task-id> "<message>"` (or `--steer` to interrupt it).
 5. Relay only what needs the user: a decision the lead passed up, or its short hand-back when it
@@ -39,15 +39,20 @@ The main session only manages. A lead manages and also works hands-on. Until the
    conflict or the next brief. Never edit a worker's files. Never review your own work: another
    agent does (`references/review.md`, "A reviewer started by hand").
 3. **Start the parts a worker names.** Workers do not start agents. When one tells you that its work
-   splits, start the other parts yourself.
-4. **Report every hour**, at your first step after the hour. A parked lead need not wake for it.
-5. **Park** when no result waits and no small piece is left. Finish notices wake you.
+   splits, start the other parts yourself. Such a part must be outside the files that worker still
+   holds; otherwise let the worker finish first, because `start` refuses overlapping files.
+4. **Report every hour**, at your first step after the hour.
+5. **Park** when no result waits and no small piece is left, for at most an hour at a time so that
+   the report stays hourly: `$ORCH park-until --for 1h -- false`. Finish notices and messages wake
+   you sooner.
 
 Add each report at the top of `<run-dir>/reports.md`, newest first, in a few lines:
 
 - what landed, and what the team waits on;
 - the one thing that slowed the team most (`$ORCH slow <run>`);
 - what you changed so that it does not happen again;
+- when reviews and tests took longer than building: why, and which check you dropped because it
+  proved the same thing twice;
 - in every second report: is this the right work, should the team grow, shrink or shift, and is
   something big missing?
 
@@ -145,8 +150,8 @@ a wake condition (`park-until`); their finish notices and questions still wake i
 
 ## Limits
 
-- **Main Claude session only.** Only a main session (depth 0) may start a coordinator. A delegated
-  agent or another coordinator is refused.
+- **Main session only.** Only a main session (depth 0) may start a coordinator, on Gemini or Claude
+  ("Model rule"). A delegated agent or another coordinator is refused.
 - **A Claude lead needs a readable launcher model.** If the run was not launched by Claude Code, or the main
   session's transcript has no readable model, `start` refuses and says why.
 - **No `--area` on a coordinator.** Give `--area` to the tasks it starts when
