@@ -668,20 +668,41 @@ export function summarizeRollout(file) {
 // command the agent's permissions denied never ran, so it is left out.
 const commandCache = new Map(); // events path -> { offset, rest, state }
 const COMMAND_LINE = /"tool_use"|"tool_result"|permission_denied|task_notification|command_execution/;
-export function commandRuns(agent, file) {
-  let entry = commandCache.get(file);
-  if (!entry) {
-    entry = { offset: 0, rest: "", state: { runs: [], byId: new Map() } };
-    commandCache.set(file, entry);
-  }
+const newCommands = () => ({ offset: 0, rest: "", state: { runs: [], byId: new Map() } });
+function readCommands(agent, file, entry, onEvent = () => {}) {
   const apply = eventShape(agent) === "codex" ? codexCommandEvent : claudeCommandEvent;
   readNewLines(entry, file, (line) => {
     if (!COMMAND_LINE.test(line)) return;
     try {
-      apply(entry.state, JSON.parse(line));
+      const event = JSON.parse(line);
+      apply(entry.state, event);
+      onEvent(event, entry.state);
     } catch {
       // Ignore a malformed line.
     }
   });
   return entry.state.runs.filter((run) => !run.denied);
+}
+export function commandRuns(agent, file) {
+  let entry = commandCache.get(file);
+  if (!entry) commandCache.set(file, entry = newCommands());
+  return readCommands(agent, file, entry);
+}
+
+// The same commands with `endMs`, when each returned (null while unknown), for `slow`. A background
+// command ends with its task notification. Nothing is cached: a caller goes through many logs.
+export function commandTimes(agent, file) {
+  return readCommands(agent, file, newCommands(), (e, { byId }) => {
+    const ms = Date.parse(e.timestamp || "") || null;
+    const ids = e.type === "item.completed" ? [e.item?.id]
+      : e.type === "system" && e.subtype === "task_notification" ? [e.tool_use_id]
+        : e.type === "user" && Array.isArray(e.message?.content) ? e.message.content.map((b) => b.tool_use_id) : [];
+    for (const run of ids.map((id) => byId.get(id))) if (run && !(run.background && e.type === "user")) run.endMs = ms;
+  }).map((run) => ({ ...run, endMs: run.endMs ?? null }));
+}
+
+// Whether a run of `cmd` that exited with `exitCode` failed, by stuck detection's rules (outcomeOf).
+export function commandFailed(cmd, exitCode) {
+  const shape = commandShape(cmd);
+  return Boolean(shape) && outcomeOf(shape, { exitCode }) === "fail";
 }

@@ -30,6 +30,7 @@ import { cmdStatus, cmdWait, cmdWatch } from "./lib/commands/monitor.mjs";
 import { cmdQuestions } from "./lib/commands/questions.mjs";
 import { cmdCleanup, cmdNew, cmdRuns, cmdWorktree } from "./lib/commands/run.mjs";
 import { cmdSkill } from "./lib/commands/skill.mjs";
+import { cmdSlow } from "./lib/commands/slow.mjs";
 import { cmdStats } from "./lib/commands/stats.mjs";
 import { cmdPick } from "./lib/commands/pick.mjs";
 import { cmdCost } from "./lib/commands/cost.mjs";
@@ -471,6 +472,10 @@ Usage: node orch.mjs <command> [args] [--json]
   stats [RUN] [--since DUR]        Task outcomes by agent/model, type and agent/tier/type (default: last 30d),
                                   with input tokens, dollars and run time per accepted task.
                                   Below 5 finished tasks, tiers show public index time
+  slow [RUN] [--since DUR] [--limit N]
+                                  What cost agents the most time, worst first, each with the run
+                                  and task of its worst case (default: all runs, last 24h, 10
+                                  lines; a named RUN is read whole unless --since is given)
   pick --type TYPE [--tier TIER] [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--needs web|offline] [--since DUR]
         [--prefer capability|cost] [--area security-research|biology-research|cryptography-research|llm-pretraining]
                                   Choose by capability and record (default 30d). With --scope,
@@ -535,6 +540,7 @@ const specs = {
   cleanup: { bool: ["force", "delete-branches", "adopt"] },
   runs: {},
   stats: { value: ["since"] },
+  slow: { value: ["since", "limit"] },
   pick: { value: ["type", "tier", "scope", "knowledge", "ambiguity", "area", "since", "prefer"], multi: ["needs"] },
   cost: {},
   skill: { bool: ["loaded"] },
@@ -583,6 +589,7 @@ const handlers = {
   gc: cmdGc,
   runs: cmdRuns,
   stats: cmdStats,
+  slow: cmdSlow,
   pick: cmdPick,
   cost: cmdCost,
   skill: cmdSkill,
