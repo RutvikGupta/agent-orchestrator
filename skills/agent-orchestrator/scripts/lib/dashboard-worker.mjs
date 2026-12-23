@@ -4,15 +4,20 @@ import { buildDashboardState } from "./dashboard-state.mjs";
 import { heavyStatus } from "./heavy.mjs";
 import { watchExternalAgents } from "./external.mjs";
 import { readProcessesInBackground } from "./runs.mjs";
+import { readUsualTimesInBackground } from "./usual-times.mjs";
 import { readVendorStatusInBackground } from "./vendor-status.mjs";
 
 readProcessesInBackground();
 readVendorStatusInBackground();
+// The first board waits for the usual times, so that no bar starts from the fixed ones and then moves back.
+const FIRST_SCAN_MS = 3000;
+const scanned = Promise.race([readUsualTimesInBackground(), new Promise((resolve) => setTimeout(resolve, FIRST_SCAN_MS).unref())]);
 watchExternalAgents();
 // The HTTP server owns this process; never outlive its IPC connection.
 process.on("disconnect", () => process.exit(0));
 let heavy = null, heavyAt = 0;
-process.on("message", () => {
+process.on("message", async () => {
+  await scanned;
   try {
     const state = buildDashboardState();
     const ids = new Set();
