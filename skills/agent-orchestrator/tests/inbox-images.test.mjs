@@ -524,3 +524,47 @@ test('dashboard UI shows Approve/Reject on optionless questions, keeps Done on t
   assert.ok(ansRow);
   assert.equal(ansRow.querySelectorAll('.ic-thumb').length, 2);
 });
+
+test('answering two open questions out of order identifies each question in the agent inbox text while keeping answer text bare', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('two-questions');
+  f.launchingSession(run, null, 'terminal');
+
+  const worker = await f.start(run, 'worker', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(worker);
+  const qA = await f.json(['ask', 'Publish A?', '--user'], { env: asTask(run, 'worker') });
+  const qB = await f.json(['ask', 'Publish B?', '--user'], { env: asTask(run, 'worker') });
+
+  const dash = await f.dashboard();
+  const token = tokenOf(f);
+  const headers = { 'content-type': 'application/json', origin: new URL(dash.url).origin, 'x-orch-token': token };
+
+  // Approve B first, then reject A.
+  const resB = await fetch(new URL('/api/inbox/answer', dash.url), {
+    method: 'POST', headers, body: JSON.stringify({ run: run.id, id: `q:${run.id}:worker:${qB.id}`, answer: 'Approve' }),
+  });
+  assert.equal(resB.status, 200);
+  const resA = await fetch(new URL('/api/inbox/answer', dash.url), {
+    method: 'POST', headers, body: JSON.stringify({ run: run.id, id: `q:${run.id}:worker:${qA.id}`, answer: 'Reject' }),
+  });
+  assert.equal(resA.status, 200);
+
+  // Answer text itself remains unchanged on the stored message records.
+  const inboxJson = await f.json(['inbox', run.id, 'worker', '--all']);
+  assert.equal(inboxJson.messages.length, 2);
+  assert.equal(inboxJson.messages[0].forQuestion, qB.id);
+  assert.equal(inboxJson.messages[0].text, 'Approve');
+  assert.equal(inboxJson.messages[1].forQuestion, qA.id);
+  assert.equal(inboxJson.messages[1].text, 'Reject');
+
+  // Plain-text inbox output names the answered question id on each sender line in delivery order.
+  const inboxText = (await f.command(['inbox', run.id, 'worker', '--all'])).stdout.trimEnd();
+  const blocks = inboxText.split('\n\n').slice(1);
+  assert.equal(blocks.length, 2);
+  const [header0, body0] = blocks[0].split('\n');
+  const [header1, body1] = blocks[1].split('\n');
+  assert.ok(header0.includes(`(for question ${qB.id})`), header0);
+  assert.equal(body0, 'Approve');
+  assert.ok(header1.includes(`(for question ${qA.id})`), header1);
+  assert.equal(body1, 'Reject');
+});
