@@ -2,7 +2,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { CACHE_PATH } from './config.mjs';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -88,6 +87,7 @@ function recipeFor(repo, errors) {
 }
 
 export async function worktreePort(run, task) {
+  const { default: net } = await import('node:net'); // loaded only when a recipe wants a port
   const offset = createHash('sha256').update(`${run}:${task}`).digest().readUInt32BE(0) % 8000;
   for (let step = 0; step < 8000; step++) {
     const port = 41000 + (offset + step) % 8000;

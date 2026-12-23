@@ -4,7 +4,6 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import http from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { nodeBin } from "./config.mjs";
@@ -145,6 +144,8 @@ export function codexThreads() {
 // Each refresh disconnects: metadata reads do not subscribe, so retaining a socket
 // would add lifecycle work without improving the five-second snapshot cache.
 async function readCodex(socketPath) {
+  // Loaded here: importing it costs every command that reads a session's state about 14 ms.
+  const { default: http } = await import("node:http");
   const pending = new Map();
   let serial = 0, buffer = Buffer.alloc(0), bytes = 0, failed = false;
   let socket, upgradeReject, fragments = null;

@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CLI_PATH, COORDINATOR, DEPTH, QUIET_AFTER_MS, RUNS_DIR, STATE_ROOT, TASK_ID } from "./config.mjs";
+import { backoff } from "./backoff.mjs";
 import { asksDecision, decisionsIn, lastReportBlock } from "./briefs.mjs";
 import { failureHistory } from "./escalation.mjs";
 import { inboxFields, readInbox } from "./inbox.mjs";
@@ -39,6 +40,10 @@ export function loadRun(ref) {
   return { ...readJson(path.join(dir, "run.json")), dir };
 }
 
+// The order of two ISO times. localeCompare gives the same order, but loads the locale's rules
+// first, which costs every command 3 ms.
+const byTime = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 export function listRuns() {
   if (!fs.existsSync(RUNS_DIR)) return [];
   return fs
@@ -46,7 +51,7 @@ export function listRuns() {
     .map((id) => path.join(RUNS_DIR, id))
     .filter((dir) => fs.existsSync(path.join(dir, "run.json")))
     .map((dir) => ({ ...readJson(path.join(dir, "run.json")), dir }))
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    .sort((a, b) => byTime(String(b.createdAt), String(a.createdAt)));
 }
 
 export function validTask(id) {
@@ -199,8 +204,8 @@ export function relayAlive(pid, startedAt = null, outDir = null) {
 
 // Wait until a stopped relay has exited, so a following `start` of the same task does not race it.
 export function waitForExit(pid, ms = 15000, outDir = null) {
-  const until = Date.now() + ms;
-  while (relayAlive(pid, null, outDir) && Date.now() < until) spawnSync("sleep", ["0.2"]);
+  const until = Date.now() + ms, pause = backoff(200);
+  while (relayAlive(pid, null, outDir) && Date.now() < until) pause();
   return !relayAlive(pid, null, outDir);
 }
 
@@ -1265,7 +1270,7 @@ export function listTaskRecords(run) {
     .readdirSync(dir)
     .map((id) => loadTask(run, id))
     .filter(Boolean)
-    .sort((a, b) => String(a.startedAt || a.createdAt).localeCompare(String(b.startedAt || b.createdAt)));
+    .sort((a, b) => byTime(String(a.startedAt || a.createdAt), String(b.startedAt || b.createdAt)));
 }
 
 export function listTasks(run) {

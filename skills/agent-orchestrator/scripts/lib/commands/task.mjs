@@ -1,7 +1,7 @@
 import { collectWorktrees, collectionText, dropWorktreeSkips, skipsPath, worktreeSkipKey } from "../worktree-gc.mjs";
 // `result`, `log`, `stop`, and `close`: read, stop, and close one run's tasks.
 
-import { reclaimTask } from "../reclaim.mjs";
+import { processSnapshot, reclaimTask } from "../reclaim.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { compact, formatElapsed, shortText } from "../format.mjs";
@@ -465,6 +465,8 @@ export async function cmdClose(args) {
   const lines = [];
   const stoppedBelow = [];
   const errors = []; // tasks below that could not be stopped, reported after the rest
+  // Tasks that had already ended share one look for the daemons they left.
+  const processes = processSnapshot();
   for (const task of tasks) {
     // Reading a result or restoring its folder needs a fresh explicit close.
     const explicitlyClosed = task.closedAt && task.closedExplicitlyAttempt === (task.attempt || 0) &&
@@ -472,7 +474,7 @@ export async function cmdClose(args) {
     // Closing a task that still runs (its relay, a park, or an interrupt's resume) stops it, and so
     // stops the tasks below it too, after it; it closes only the tasks it was asked to close.
     const ran = Boolean(task.pid) && (relayAlive(task.pid, task.startedAt, task.outDir) || isParked(run, task) || Boolean(interruptHeld(task)));
-    lines.push(`${shownName(task)}: ${closeTask(run, task, explicitlyClosed ? {} : { closedBy: g.actor })}`);
+    lines.push(`${shownName(task)}: ${closeTask(run, task, explicitlyClosed ? {} : { closedBy: g.actor }, ran ? undefined : processes)}`);
     // The owner hears of a task that was open; one it had closed already changed nothing.
     if (!explicitlyClosed) recordChange(run, g, { task: task.id, attempt: task.attempt || null, action: "closed" });
     if (!ran && !task.coordinator) continue;
@@ -523,8 +525,9 @@ export async function cmdClose(args) {
 }
 
 // Close one task: stop it if it still runs, and record closedAt, plus `extra` fields (closedBy, the
-// actor; a `reject` verdict adds its own). Returns what happened, in words.
-export function closeTask(run, task, extra = {}) {
+// actor; a `reject` verdict adds its own). `processes` is the processSnapshot to look for its build
+// daemons in. Returns what happened, in words.
+export function closeTask(run, task, extra = {}, processes = undefined) {
   extra = { ...extra, closedExplicitlyAttempt: task.attempt || 0 };
   let note = "closed";
   const now = new Date().toISOString();
@@ -567,7 +570,7 @@ export function closeTask(run, task, extra = {}) {
     ? { decisionResolvedAt: now, decisionResolvedAttempt: row.attempt, decisionNote: "closed by the orchestrator without resuming the task" }
     : {};
   saveTask(run, { ...latest, ...denialFields, ...decision, ...extra, closedAt: now });
-  reclaimTask(run, task);
+  reclaimTask(run, task, processes);
   return `${note}${row.state === "needs-decision" ? "; its decision is marked resolved" : ""}`;
 }
 

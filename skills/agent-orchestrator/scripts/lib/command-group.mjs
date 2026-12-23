@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { backoff } from "./backoff.mjs";
 import { shortText, slug } from "./format.mjs";
 
 const words = (command) => String(command || "").trim().split(/\s+/);
@@ -141,10 +142,10 @@ export function endGroup(pgid, graceMs = GRACE_MS) {
   const found = groupMembers(pgid) || [];
   if (!found.length) return { found: 0, killed: 0 };
   signalChecked(found, "SIGTERM");
-  const until = Date.now() + graceMs;
+  const until = Date.now() + graceMs, pause = backoff(200);
   let left = found;
   while (left.length && Date.now() < until) {
-    spawnSync("sleep", ["0.2"]);
+    pause();
     left = groupMembers(pgid) || [];
   }
   return { found: found.length, killed: left.length ? signalChecked(left, "SIGKILL") : 0 };

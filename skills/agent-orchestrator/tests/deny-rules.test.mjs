@@ -2,7 +2,7 @@
 // PreToolUse hook) and D3 (opt-in per-repository denyEnv in recipe or plan).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,14 +31,41 @@ function claudeBashDenied(rules, command) {
   });
 }
 
+// Run a hook without blocking, so that a test can run several at a time.
+function runHook(bin, args, { input, ...options }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, options);
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (s) => { stdout += s; });
+    child.stderr.setEncoding("utf8").on("data", (s) => { stderr += s; });
+    child.stdin.on("error", () => {}); // a hook may exit without reading its input
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+    child.stdin.end(input);
+  });
+}
+
+// Run every check, at most `limit` at a time. The first failure stops the ones not yet started.
+async function inParallel(checks, limit = 6) {
+  const queue = [...checks];
+  await Promise.all(Array.from({ length: limit }, async () => {
+    try {
+      while (queue.length) await queue.shift()();
+    } catch (error) {
+      queue.length = 0;
+      throw error;
+    }
+  }));
+}
+
 // Exercise the actual delegated profile, including its Bash hook for
 // commands where a Claude glob would span more than one argument.
-function claudeProfileDenied(profile, command, allowMerge = false) {
+async function claudeProfileDenied(profile, command, allowMerge = false) {
   if (claudeBashDenied(profile.permissions.deny, command)) return true;
   const guard = profile.hooks.PreToolUse.find((entry) => new RegExp(entry.matcher).test("Bash"));
   assert.ok(guard, "delegated Claude profile registers the Bash guard");
-  const res = spawnSync(guard.hooks[0].command, {
-    shell: true, input: JSON.stringify(preToolBash(command)), encoding: "utf8",
+  const res = await runHook(guard.hooks[0].command, [], {
+    shell: true, input: JSON.stringify(preToolBash(command)),
     env: { ...process.env, AGENT_ORCH_TASK: "impl", AGENT_ORCH_ALLOW_MERGE: allowMerge ? "1" : "0" },
   });
   assert.ok([0, 2].includes(res.status), res.stderr);
@@ -64,9 +91,8 @@ function runShellHook(payload, env = {}) {
   delete hookEnv.AGENT_ORCH_ALLOW_MERGE;
   delete hookEnv.AGENT_ORCH_DENY_ENV;
   Object.assign(hookEnv, env);
-  return spawnSync("bash", [HOOK_SH], {
+  return runHook("bash", [HOOK_SH], {
     input: typeof payload === "string" ? payload : JSON.stringify(payload),
-    encoding: "utf8",
     env: hookEnv,
   });
 }
@@ -183,7 +209,7 @@ const D2_CASES = [
   },
 ];
 
-test("D2 generated rules/profile deny every irreversible rule and lift only non-admin merge with --allow-merge across Claude, Gemini, and Codex", (t) => {
+test("D2 generated rules/profile deny every irreversible rule and lift only non-admin merge with --allow-merge across Claude, Gemini, and Codex", async (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "deny-per-agent-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, "repo");
@@ -211,29 +237,31 @@ test("D2 generated rules/profile deny every irreversible rule and lift only non-
     assert.ok(claudeBashDenied(claudeDefault.permissions.deny, cmd), `Claude static deny: ${cmd}`);
   }
   assert.ok(claudeBashDenied(claudeMerge.permissions.deny, "gh pr merge --admin=true"));
+  const checks = [];
   for (const group of D2_CASES) {
-    for (const cmd of group.deny) {
-      assert.equal(claudeProfileDenied(claudeDefault, cmd), true, `Claude default should deny [${group.name}]: ${cmd}`);
+    for (const cmd of group.deny) checks.push(async () => {
+      assert.equal(await claudeProfileDenied(claudeDefault, cmd), true, `Claude default should deny [${group.name}]: ${cmd}`);
       assert.equal(agyCommandDenied(agyDefault.permissions.deny, cmd), true, `Gemini default should deny [${group.name}]: ${cmd}`);
-      const codexDefault = runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl" });
+      const codexDefault = await runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl" });
       assert.equal(codexDefault.status, 2, `Codex hook default should deny [${group.name}]: ${cmd}`);
       assert.match(codexDefault.stderr, /manager|--allow-merge/, `Codex refusal should name flag or manager [${group.name}]: ${codexDefault.stderr}`);
 
       const expectDeniedWithAllowMerge = !group.isMerge;
-      assert.equal(claudeProfileDenied(claudeMerge, cmd, true), expectDeniedWithAllowMerge, `Claude allowMerge [${group.name}]: ${cmd}`);
+      assert.equal(await claudeProfileDenied(claudeMerge, cmd, true), expectDeniedWithAllowMerge, `Claude allowMerge [${group.name}]: ${cmd}`);
       assert.equal(agyCommandDenied(agyMerge.permissions.deny, cmd), expectDeniedWithAllowMerge, `Gemini allowMerge [${group.name}]: ${cmd}`);
-      const codexMerge = runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl", AGENT_ORCH_ALLOW_MERGE: "1" });
+      const codexMerge = await runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl", AGENT_ORCH_ALLOW_MERGE: "1" });
       assert.equal(codexMerge.status, expectDeniedWithAllowMerge ? 2 : 0, `Codex hook allowMerge [${group.name}]: ${cmd}`);
-    }
-    for (const cmd of group.allow) {
-      assert.equal(claudeProfileDenied(claudeDefault, cmd), false, `Claude default should allow [${group.name}]: ${cmd}`);
+    });
+    for (const cmd of group.allow) checks.push(async () => {
+      assert.equal(await claudeProfileDenied(claudeDefault, cmd), false, `Claude default should allow [${group.name}]: ${cmd}`);
       assert.equal(agyCommandDenied(agyDefault.permissions.deny, cmd), false, `Gemini default should allow [${group.name}]: ${cmd}`);
-      assert.equal(claudeProfileDenied(claudeMerge, cmd, true), false, `Claude allowMerge should allow: ${cmd}`);
+      assert.equal(await claudeProfileDenied(claudeMerge, cmd, true), false, `Claude allowMerge should allow: ${cmd}`);
       assert.equal(agyCommandDenied(agyMerge.permissions.deny, cmd), false, `Gemini allowMerge should allow: ${cmd}`);
-      const codexAllowed = runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl" });
+      const codexAllowed = await runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl" });
       assert.equal(codexAllowed.status, 0, `Codex hook default should allow [${group.name}]: ${cmd} (${codexAllowed.stderr})`);
-    }
+    });
   }
+  await inParallel(checks);
 });
 
 test("hook decision function handles quoting, &&/||/; chains, subshells, wrappers, comments, heredocs, and argv arrays", () => {
@@ -501,8 +529,8 @@ test("untrusted tasks keep the deny hook, secret-file rules and protected paths 
   assert.ok(profile.permissions.deny.includes("Read(.env*)"));
   assert.ok(profile.permissions.deny.includes("Bash(gh pr merge)"));
   assert.ok(profile.hooks.PostToolUse);
-  assert.ok(claudeProfileDenied(profile, "npm --workspace pkg publish"));
-  assert.equal(claudeProfileDenied(profile, "npm --workspace pkg test"), false);
+  assert.ok(await claudeProfileDenied(profile, "npm --workspace pkg publish"));
+  assert.equal(await claudeProfileDenied(profile, "npm --workspace pkg test"), false);
 });
 
 test("D3 denyEnv is off by default and denies .env* and similar secret files when enabled in recipe or plan across Claude, Gemini, and Codex", async (t) => {
@@ -581,16 +609,16 @@ test("D3 denyEnv is off by default and denies .env* and similar secret files whe
     `node -e "console.log(require('fs').readFileSync('.env', 'utf8'))"`,
     "ls && tail .envrc",
   ]) {
-    const blocked = runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "cx-on", AGENT_ORCH_DENY_ENV: "1" });
+    const blocked = await runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "cx-on", AGENT_ORCH_DENY_ENV: "1" });
     assert.equal(blocked.status, 2, `denyEnv hook should block: ${cmd}`);
     assert.match(blocked.stderr, /denyEnv/);
     assert.match(blocked.stderr, /manager/);
     // Without AGENT_ORCH_DENY_ENV, off by default.
-    const unblocked = runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "cx-off" });
+    const unblocked = await runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "cx-off" });
     assert.equal(unblocked.status, 0, `off by default should allow: ${cmd}`);
   }
   for (const safeCmd of ['rg ".env" src/', "sed 's/.env/x/' README.md", "cat README.md", "git status"]) {
-    const ok = runShellHook(preToolBash(safeCmd), { AGENT_ORCH_TASK: "cx-on", AGENT_ORCH_DENY_ENV: "1" });
+    const ok = await runShellHook(preToolBash(safeCmd), { AGENT_ORCH_TASK: "cx-on", AGENT_ORCH_DENY_ENV: "1" });
     assert.equal(ok.status, 0, `denyEnv hook should allow: ${safeCmd} (${ok.stderr})`);
   }
   assert.equal(checkFileRead("/repo/.env.local", { denyEnv: true }).decision, "deny");
@@ -627,7 +655,7 @@ test("D3 denyEnv is off by default and denies .env* and similar secret files whe
   assert.ok(denyFlags(t1Inv.argv).includes("Read(.env*)"));
 });
 
-test("hook registration, main-session bypass, Antigravity payload shape, and fail-open behavior", (t) => {
+test("hook registration, main-session bypass, Antigravity payload shape, and fail-open behavior", async (t) => {
   // Both Claude and Codex example hook configs register block-destructive.sh matching Bash.
   for (const rel of ["integrations/claude/settings.example.json", "integrations/codex/hooks.example.json"]) {
     const cfg = readJson(path.join(REPO_ROOT, rel));
@@ -638,7 +666,7 @@ test("hook registration, main-session bypass, Antigravity payload shape, and fai
   assert.ok(fs.readFileSync(path.join(REPO_ROOT, "install.sh"), "utf8").includes("integrations/claude/hooks/*.sh"));
 
   // Main sessions (no AGENT_ORCH_TASK) are never blocked.
-  const mainRes = runShellHook(preToolBash("git reset --hard && gh pr merge 1 && npm publish"));
+  const mainRes = await runShellHook(preToolBash("git reset --hard && gh pr merge 1 && npm publish"));
   assert.equal(mainRes.status, 0);
   assert.equal(mainRes.stdout, "");
   assert.equal(mainRes.stderr, "");
@@ -670,7 +698,7 @@ test("hook registration, main-session bypass, Antigravity payload shape, and fai
 
   // Malformed payloads fail open.
   for (const bad of ["", "{bad", "null", "[]", { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: 123 } }]) {
-    const r = runShellHook(bad, { AGENT_ORCH_TASK: "impl" });
+    const r = await runShellHook(bad, { AGENT_ORCH_TASK: "impl" });
     assert.equal(r.status, 0);
     assert.equal(r.stderr, "");
   }
@@ -691,7 +719,7 @@ test("hook registration, main-session bypass, Antigravity payload shape, and fai
   t.after(() => fs.rmSync(crashDir, { recursive: true, force: true }));
   const crashFile = path.join(crashDir, "crash.cjs");
   fs.writeFileSync(crashFile, 'console.log("refuse partial"); throw new Error("boom");');
-  const crashed = runShellHook(preToolBash("git reset --hard"), {
+  const crashed = await runShellHook(preToolBash("git reset --hard"), {
     AGENT_ORCH_TASK: "impl",
     NODE_OPTIONS: `--require=${JSON.stringify(crashFile)}`,
   });

@@ -51,9 +51,11 @@ export const SKILL_ROOTS = process.env.AGENT_ORCH_SKILLS_DIR
 export const DEFAULT_MAX_PARALLEL = Number(process.env.AGENT_ORCH_MAX_PARALLEL || 10);
 export const DEPTH = Number(process.env.AGENT_ORCH_DEPTH || 0);
 export const COORDINATOR = process.env.AGENT_ORCH_COORDINATOR === "1";
-// Tests can poll promptly without changing the normal three-second wait cadence.
-const configuredWaitPollMs = Number(process.env.AGENT_ORCH_WAIT_POLL_MS);
-export const WAIT_POLL_MS = Number.isFinite(configuredWaitPollMs) && configuredWaitPollMs > 0 ? configuredWaitPollMs : 3000;
+// Tests can poll promptly without changing the normal cadence: three seconds for `wait`, and one
+// second for a finish watcher (finish-notice.mjs).
+const pollMs = (value, normal) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : normal);
+export const WAIT_POLL_MS = pollMs(process.env.AGENT_ORCH_WAIT_POLL_MS, 3000);
+export const NOTICE_POLL_MS = pollMs(process.env.AGENT_ORCH_NOTICE_POLL_MS, 1000);
 // A delegated agent may delegate in turn, down to this many levels of agents below the user's
 // session. Deeper levels run fewer tasks at once, since every level multiplies the agents:
 // the user's session or a lead 10 (AGENT_ORCH_MAX_PARALLEL), an agent it started 6, then 4, then 2.
