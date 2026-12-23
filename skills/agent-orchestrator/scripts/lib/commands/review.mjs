@@ -1416,7 +1416,10 @@ export function cmdRework(args) {
     die(`${reviewer.id} found nothing to fix (${validation ? "no confirmed findings" : verdict ? "VERDICT: clean" : "no verdict line, and no finding under unresolved"}), so there is nothing to rework. Accept ${id} instead: ${CLI} accept ${run.id} ${id} --note "<why>"`);
   }
   if (!row.session) die(`${id} has no session id recorded, so its session cannot be resumed; start it again with a brief of the findings`);
-  if (author.coordinator && args.tier) die(`task ${id} is a coordinator and follows the main session's model, not a tier; omit --tier`, 2);
+  if (author.coordinator && args.tier) {
+    const how = author.agent === "gemini" ? "runs policy.json's gemini complex tier" : "follows the main session's model";
+    die(`task ${id} is a coordinator and ${how}, not a tier; omit --tier`, 2);
+  }
 
   // The round is recorded before the resume: `start` counts the attempt after a `changes` round as a rework.
   const r = recordRound(run, g, reviewer, id, reviewed, "changes", roundNote("changes", unresolved) || (verdict ? null : "no verdict line; acted on its findings"), validation);

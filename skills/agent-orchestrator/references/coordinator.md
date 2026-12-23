@@ -62,15 +62,27 @@ On a job shorter than an hour, write one report at the end.
 
 - **Default:** Gemini `complex` (Neon at `xhigh`) when Gemini is ready, because Neon stays active
   between dispatches, where Claude Opus tends to delegate everything and stop. When Gemini is not
-  ready, the lead runs Claude on the launching session's model.
+  ready, the lead runs Claude on the launching session's model. With no `--agent`, `start` prints
+  one `lead:` line saying which agent it chose and why.
+- **Claude-only options with no `--agent`:** passing `--offline`, `--confine`, `--auto`, or any
+  relay argument after `--` other than `--session`, chooses Claude (and the `lead:` line says which
+  option decided it). With an explicit `--agent gemini`, those options and relay arguments outside
+  `antigravity-delegate`'s contract are refused before anything is recorded.
 - **`--agent claude`** forces Claude. **`--agent gemini`** refuses when Gemini is not ready.
-- Do not pass `--tier`, `--model` or `--effort` with `--coordinator`; `start` refuses them.
+  **`--agent codex`** is refused (Codex has no per-run inbox hook for managing workers).
+- Do not pass `--tier`, `--model`, `--effort`, `--variant` or score flags (`--scope`, `--knowledge`,
+  `--ambiguity`) with `--coordinator`; `start` refuses them.
+- **Agent stays fixed across attempts:** resume, `rework`, automatic retry, park wake, and steering
+  interrupts keep the lead's agent (switching agents on an existing lead is refused; leads started
+  before Gemini leads existed still resume on Claude). If a queued `--wait` start waits in admission
+  and Gemini readiness changes before launch, `start` refuses and tells you to start again.
 
-For a Claude lead, `start` reads the launching main Claude Code session's current model (and effort,
-when recorded) from that session's transcript, again on every new attempt: `start`, resume,
-`rework`, automatic retry, park wake, and a message that interrupts and resumes it. If you switch
-the main session's model with `/model`, the lead picks up the new model at its next attempt. Each
-attempt's model is saved in `task.json` (`attemptModels`).
+A Gemini lead can be launched by any depth-0 main session (Claude Code, Codex, Antigravity or a
+terminal) and needs no Claude transcript. For a Claude lead, `start` reads the launching main Claude
+Code session's current model (and effort, when recorded) from that session's transcript, again on
+every new attempt: `start`, resume, `rework`, automatic retry, park wake, and a message that
+interrupts and resumes it. If you switch the main session's model with `/model`, the lead picks up
+the new model at its next attempt. Each attempt's model is saved in `task.json` (`attemptModels`).
 
 A retired model is replaced: a main session on Fable 5.2 gets a lead on Opus 5.6, at that
 session's effort (`retired` in `policy.json`). Other model IDs outside `policy.json` still
@@ -92,8 +104,8 @@ Inside the coordinator, `start` and `dispatch` work as in a main session:
 - By default, while its attempt runs, a coordinator owns only the tasks it starts (`startedBy`,
   in its containing run or in runs it creates) and the runs below those tasks. `start --coordinator`
   prints one line naming its ownership scope. There, `close --all` closes only its own tasks, its
-  `wait` and Stop hook track only its own tasks, and the launching session's `wait` and Stop hook
-  still track the launcher's own tasks alongside the coordinator.
+  `wait` (and, on a Claude lead, its Stop hook) tracks only its own tasks, and the launching
+  session's `wait` and Stop hook still track the launcher's own tasks alongside the coordinator.
 - Pass `--handover` (`start <run> <task> --coordinator --handover`) to hand the whole containing run
   and its descendants over to the coordinator while it runs: it can rework, start, accept, integrate
   and close that run's other tasks, including ones the launcher started before it (`close --all`
@@ -128,8 +140,10 @@ beside it, and the tasks it starts.
   finished when it started, with its result unread, gets its finish notice sent to it once, then.
 - Its `wait <run>` wakes for their unread results, and for their open questions to it or to you,
   every time until it answers them with `send`, however long ago they were asked.
-- Its own Stop hook blocks its turn once for the same items, as yours does: an unread result, an
-  open question, a decision it read and has not resolved.
+- On a Claude lead, its own Stop hook blocks its turn once for the same items, as yours does: an
+  unread result, an open question, a decision it read and has not resolved. A headless Gemini lead
+  has no Stop hook: it reads messages through its `PreInvocation` hook and waits on workers by
+  parking.
 - Your Stop hook and your `wait <run>` count only the coordinator: its result, its questions to you,
   and attention on it. `wait <run> <task>` still watches a task you name.
 - The notes the tasks sent you before it started stay yours: your next `wait` prints them.

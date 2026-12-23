@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
 import { parallelAt } from '../scripts/lib/config.mjs';
+
+const SKILL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLI = path.join(SKILL, 'scripts', 'orch.mjs');
 
 const SLOW = 20_000;
 const PARKED = (what) => [
@@ -645,4 +650,212 @@ test('takeover, close, stop, status, and cost work for a Gemini lead', async (t)
 
   f.release(toChild);
   await f.finished(toNested, 'worker');
+});
+
+test('queued --coordinator --wait refuses cleanly when Gemini readiness changes before launch', async (t) => {
+  const f = await fixture(t);
+  const flagFile = path.join(f.root, 'agy-is-ready');
+  const toggleScript = [
+    'case "$1" in',
+    '  --version) echo 1.5.30-fixture ;;',
+    `  login) [ -f ${JSON.stringify(flagFile)} ] && exit 0 || exit 1 ;;`,
+    '  models) printf "gemini-helium-low\\tGemini Helium (Low)\\ngemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\n" ;;',
+    '  *) exit 1 ;;',
+    'esac',
+  ].join('\n');
+  const togglePath = fakeAgyPath(f, 'toggle-ready', toggleScript);
+
+  const spawnQueued = (args, env) => {
+    const proc = spawn(process.execPath, [CLI, ...args], {
+      cwd: f.repo,
+      env: { ...f.env, AGENT_ORCH_MAX_TOTAL: '1', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    proc.stdout.on('data', (d) => { stdout += d; });
+    proc.stderr.on('data', (d) => { stderr += d; });
+    const done = new Promise((resolve, reject) => {
+      proc.on('error', reject);
+      proc.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+    t.after(async () => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); await done; });
+    return { done, stderr: () => stderr };
+  };
+
+  // 1. Default lead prepared while Gemini is ready; Gemini becomes unavailable before admission.
+  fs.writeFileSync(flagFile, '1');
+  const run1 = await f.newRun('queue-gem-to-claude');
+  const env1 = { ...seedClaudeLauncher(f, run1, 'claude-queue-1'), PATH: togglePath };
+  const blocker1 = await f.start(run1, 'blocker', { agent: 'claude', flags: ['--tier', 'light', '--read-only'], config: { hold: true }, env: env1 });
+  await f.ready(blocker1);
+  const q1 = spawnQueued(['start', run1.id, 'lead', '--coordinator', '--wait', '1m', '--why', 'Queued lead', '--brief', f.brief('q1')], env1);
+  await eventually(() => (q1.stderr().includes('waiting:') ? true : null), 'queued lead did not wait', SLOW);
+  fs.rmSync(flagFile);
+  f.release(blocker1);
+  const res1 = await q1.done;
+  await f.finished(run1, 'blocker');
+  assert.equal(res1.code, 2, res1.stderr);
+  assert.match(res1.stderr, /Gemini became unavailable while waiting \(logged out\), so lead would now run on Claude instead of Gemini; start lead again/);
+  assert.equal(fs.existsSync(f.taskFile(run1, 'lead')), false);
+
+  // 2. Default lead prepared while Gemini is unavailable (fallback to Claude); Gemini becomes ready before admission.
+  const run2 = await f.newRun('queue-claude-to-gem');
+  const env2 = { ...seedClaudeLauncher(f, run2, 'claude-queue-2'), PATH: togglePath };
+  const blocker2 = await f.start(run2, 'blocker', { agent: 'claude', flags: ['--tier', 'light', '--read-only'], config: { hold: true }, env: env2 });
+  await f.ready(blocker2);
+  const q2 = spawnQueued(['start', run2.id, 'lead', '--coordinator', '--wait', '1m', '--why', 'Queued fallback lead', '--brief', f.brief('q2')], env2);
+  await eventually(() => (q2.stderr().includes('waiting:') ? true : null), 'queued fallback lead did not wait', SLOW);
+  fs.writeFileSync(flagFile, '1');
+  f.release(blocker2);
+  const res2 = await q2.done;
+  await f.finished(run2, 'blocker');
+  assert.equal(res2.code, 2, res2.stderr);
+  assert.match(res2.stderr, /Gemini became ready while waiting, so lead would now run on Gemini instead of Claude; start lead again/);
+  assert.equal(fs.existsSync(f.taskFile(run2, 'lead')), false);
+
+  // 3. Explicit --agent gemini prepared while ready; Gemini becomes unavailable before admission.
+  const run3 = await f.newRun('queue-explicit-gem');
+  const env3 = { ...seedClaudeLauncher(f, run3, 'claude-queue-3'), PATH: togglePath };
+  const blocker3 = await f.start(run3, 'blocker', { agent: 'claude', flags: ['--tier', 'light', '--read-only'], config: { hold: true }, env: env3 });
+  await f.ready(blocker3);
+  const q3 = spawnQueued(['start', run3.id, 'lead', '--coordinator', '--agent', 'gemini', '--wait', '1m', '--why', 'Queued Gemini lead', '--brief', f.brief('q3')], env3);
+  await eventually(() => (q3.stderr().includes('waiting:') ? true : null), 'queued explicit Gemini lead did not wait', SLOW);
+  fs.rmSync(flagFile);
+  f.release(blocker3);
+  const res3 = await q3.done;
+  await f.finished(run3, 'blocker');
+  assert.equal(res3.code, 2, res3.stderr);
+  assert.match(res3.stderr, /Gemini became unavailable while waiting \(logged out\); start lead again/);
+  assert.equal(fs.existsSync(f.taskFile(run3, 'lead')), false);
+});
+
+test('default --coordinator chooses Claude for --offline, --confine, --auto, and non-session relay args; explicit --agent gemini refuses them upfront', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('claude-only-lead-options');
+  const env = seedClaudeLauncher(f, run, 'claude-compat-lead', 'claude-opus-5-6', 'high');
+
+  for (const [id, extraFlags, expectedLeadLine, checkArgv] of [
+    ['lead-offline', ['--offline'], /lead: claude \(--offline requires Claude\)/, () => {}],
+    ['lead-confine', ['--confine'], /lead: claude \(--confine requires Claude\)/, () => {}],
+    ['lead-auto', ['--auto'], /lead: claude \(--auto requires Claude\)/, (argv) => assert.ok(argv.includes('--auto'))],
+    ['lead-turns', ['--', '--max-turns', '3'], /lead: claude \(relay argument --max-turns after -- requires Claude\)/, (argv) => assert.equal(argv[argv.indexOf('--max-turns') + 1], '3')],
+  ]) {
+    const out = await f.command([
+      'start', run.id, id, '--coordinator', '--why', `Claude option ${id}`, '--brief', f.brief(id), ...extraFlags,
+    ], { env });
+    assert.match(out.stdout, expectedLeadLine, out.stdout);
+    const task = readJson(f.taskFile(run, id));
+    assert.equal(task.agent, 'claude');
+    assert.match(task.relay, /claude-delegate[\\/]scripts[\\/]relay\.mjs$/);
+    await f.finished(run, id);
+    checkArgv(readJson(path.join(task.outDir, 'invocation.json')).argv);
+  }
+
+  // Passing only `-- --session <id>` still selects Gemini when Gemini is ready.
+  const withSession = await f.command([
+    'start', run.id, 'lead-session', '--coordinator', '--why', 'Session passthrough stays Gemini',
+    '--brief', f.brief('lead-session'), '--', '--session', 'fixture-gemini',
+  ], { env });
+  assert.match(withSession.stdout, /lead: gemini \(default: Gemini is ready\)/, withSession.stdout);
+  assert.equal(readJson(f.taskFile(run, 'lead-session')).agent, 'gemini');
+  await f.finished(run, 'lead-session');
+
+  // With explicit --agent gemini, those options and unsupported relay args refuse exit 2 before recording anything.
+  for (const [id, extraFlags, pattern] of [
+    ['gem-offline', ['--offline'], /--offline is not supported for gemini/],
+    ['gem-confine', ['--confine'], /--confine applies to Claude tasks only/],
+    ['gem-auto', ['--auto'], /--auto applies to Claude tasks only/],
+    ['gem-turns', ['--', '--max-turns', '3'], /antigravity-delegate does not support relay argument --max-turns after --/],
+  ]) {
+    const refused = await f.command([
+      'start', run.id, id, '--coordinator', '--agent', 'gemini', '--why', `Refused ${id}`, '--brief', f.brief(id), ...extraFlags,
+    ], { code: 2, env });
+    assert.match(refused.stderr, pattern, refused.stderr);
+    assert.equal(fs.existsSync(f.taskFile(run, id)), false, `${id} should not be recorded`);
+  }
+});
+
+test('ordinary start without --agent on a planned run still checks the plan first and exits 1', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('plan-order-ordinary');
+  const planFile = path.join(f.root, 'plan.json');
+  writeJson(planFile, {
+    goal: 'Planned run validation order',
+    tasks: [{
+      id: 'planned-task',
+      goal: 'Do planned work',
+      type: 'research',
+      agent: 'claude',
+      tier: 'light',
+      why: 'Planned work',
+      readOnly: true,
+      owns: [],
+      brief: f.brief('planned-task'),
+    }],
+  });
+  await f.command(['plan', run.id, planFile]);
+  const res = await f.command(['start', run.id, 'missing', '--brief', f.brief('missing'), '--why', 'work'], { code: 1 });
+  assert.match(res.stderr, /task missing is not in the plan/);
+  assert.doesNotMatch(res.stderr, /--agent is required/);
+});
+
+test('invalid policy.json reports the policy validation error on --coordinator instead of claiming gemini complex tier is missing', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('invalid-policy-lead');
+  const env = seedClaudeLauncher(f, run, 'claude-bad-policy');
+
+  const copy = path.join(f.root, 'skill-copy');
+  fs.cpSync(path.join(SKILL, 'scripts'), path.join(copy, 'scripts'), { recursive: true });
+  const badPolicy = readJson(path.join(SKILL, 'policy.json'));
+  badPolicy.claude.tiers.light.model = '';
+  writeJson(path.join(copy, 'policy.json'), badPolicy);
+  const copyCli = path.join(copy, 'scripts', 'orch.mjs');
+
+  for (const extraFlags of [[], ['--agent', 'gemini']]) {
+    const res = spawnSync(
+      process.execPath,
+      [copyCli, 'start', run.id, 'lead', '--coordinator', ...extraFlags, '--why', 'Bad policy test', '--brief', f.brief('bad-pol')],
+      { cwd: f.repo, env: { ...f.env, ...env }, encoding: 'utf8' },
+    );
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /claude\.tiers\.light\.model must be a model name/);
+    assert.doesNotMatch(res.stderr, /defines no gemini complex tier/);
+  }
+  assert.equal(fs.existsSync(f.taskFile(run, 'lead')), false);
+});
+
+test('lead brief, cost, and rework --tier strings are accurate for both Gemini and Claude leads', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('lead-strings');
+  const env = seedClaudeLauncher(f, run, 'claude-strings');
+
+  const gem = await f.json(['start', run.id, 'gem-lead', '--coordinator', '--agent', 'gemini', '--why', 'Gemini strings', '--brief', f.brief('gem-str')], { env });
+  await f.finished(run, 'gem-lead');
+  const cl = await f.json(['start', run.id, 'cl-lead', '--coordinator', '--agent', 'claude', '--why', 'Claude strings', '--brief', f.brief('cl-str')], { env });
+  await f.finished(run, 'cl-lead');
+
+  for (const [id, task] of [['gem-lead', gem], ['cl-lead', cl]]) {
+    const brief = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
+    assert.match(brief, /A lead has no fixed tier budget\./, id);
+    assert.doesNotMatch(brief, /follows the main session's model/, id);
+    const costOut = (await f.command(['cost', run.id, id], { env })).stdout;
+    assert.match(costOut, /budget: none \(a lead has no fixed tier budget\)/, id);
+    assert.doesNotMatch(costOut, /coordinator follows the main session's model/, id);
+  }
+
+  await f.start(run, 'rev', {
+    agent: 'codex',
+    flags: ['--read-only'],
+    config: { finalMessage: 'VERDICT: changes\n\n```orch-result\n{"outcome":"done","changed":[],"checks":[],"decisions":[],"unresolved":["fix"]}\n```' },
+    env,
+  });
+  await f.finished(run, 'rev');
+
+  const gemRework = await f.command(['rework', run.id, 'gem-lead', '--from', 'rev', '--tier', 'complex'], { code: 2, env });
+  assert.match(gemRework.stderr, /runs policy\.json's gemini complex tier/);
+  assert.doesNotMatch(gemRework.stderr, /follows the main session's model/);
+
+  const clRework = await f.command(['rework', run.id, 'cl-lead', '--from', 'rev', '--tier', 'complex'], { code: 2, env });
+  assert.match(clRework.stderr, /follows the main session's model/);
 });
