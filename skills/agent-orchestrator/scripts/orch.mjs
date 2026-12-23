@@ -14,34 +14,7 @@ import { STATE_ROOT } from "./lib/config.mjs";
 import { gateCommand } from "./lib/ownership.mjs";
 import { checkSkill } from "./lib/skill-version.mjs";
 import { die, parseArgs } from "./lib/util.mjs";
-import { cmdGc } from "./lib/commands/gc.mjs";
-import { cmdHeavy } from "./lib/commands/heavy.mjs";
-import { cmdReclaim } from "./lib/commands/reclaim.mjs";
-import { cmdAgents } from "./lib/commands/agents.mjs";
-import { cmdAsk } from "./lib/commands/ask.mjs";
-import { cmdBrief } from "./lib/commands/brief.mjs";
-import { cmdInbox, cmdNap, cmdReply, cmdSend, cmdSteer } from "./lib/commands/inbox.mjs";
-import { cmdParkUntil } from "./lib/commands/park-until.mjs";
-import { cmdRemoteFollow } from "./lib/commands/remote-follow.mjs";
-import { cmdLesson } from "./lib/commands/lessons.mjs";
-import { cmdDashboard } from "./lib/commands/dashboard.mjs";
-import { cmdAccept, cmdDispatch, cmdIntegrate, cmdPlan, cmdRecover, cmdResolve } from "./lib/commands/lifecycle.mjs";
-import { cmdStatus, cmdWait, cmdWatch } from "./lib/commands/monitor.mjs";
-import { cmdQuestions } from "./lib/commands/questions.mjs";
-import { cmdCleanup, cmdNew, cmdRuns, cmdWorktree } from "./lib/commands/run.mjs";
-import { cmdSkill } from "./lib/commands/skill.mjs";
-import { cmdSlow } from "./lib/commands/slow.mjs";
-import { cmdStats } from "./lib/commands/stats.mjs";
-import { cmdPick } from "./lib/commands/pick.mjs";
-import { cmdCost } from "./lib/commands/cost.mjs";
-import { cmdModel } from "./lib/commands/model.mjs";
-import { cmdRename, resolveTaskNames } from "./lib/commands/rename.mjs";
-import { cmdStart } from "./lib/commands/start.mjs";
-import { cmdTell } from "./lib/commands/tell.mjs";
-import { cmdClose, cmdLog, cmdResult, cmdStop } from "./lib/commands/task.mjs";
-import { cmdTakeover } from "./lib/commands/takeover.mjs";
-import { cmdVerdict, cmdVerify } from "./lib/commands/verify.mjs";
-import { cmdReview, cmdRework, syncReviewVerdicts } from "./lib/commands/review.mjs";
+import { resolveTaskNames } from "./lib/commands/rename.mjs";
 import { sweepJobs } from "./lib/detach.mjs";
 
 // The commands before which a finished reviewer's verdict line is recorded as a review round of the
@@ -580,55 +553,58 @@ const specs = {
   integrate: { value: ["into", "pr"], bool: ["dry-run", "already-merged", "adopt"] },
   recover: { bool: ["all"] },
 };
+// Each command's module in lib/commands/ and its function there. Only the module of the command that
+// runs is loaded: loading them all took longer than most commands do.
 const handlers = {
-  model: cmdModel,
-  agents: cmdAgents,
-  new: cmdNew,
-  worktree: cmdWorktree,
-  start: cmdStart,
-  status: cmdStatus,
-  watch: cmdWatch,
-  dashboard: cmdDashboard,
-  wait: cmdWait,
-  result: cmdResult,
-  log: cmdLog,
-  stop: cmdStop,
-  close: cmdClose,
-  takeover: cmdTakeover,
-  rename: cmdRename,
-  cleanup: cmdCleanup,
-  gc: cmdGc,
-  runs: cmdRuns,
-  stats: cmdStats,
-  slow: cmdSlow,
-  pick: cmdPick,
-  cost: cmdCost,
-  skill: cmdSkill,
-  brief: cmdBrief,
-  send: cmdSend,
-  inbox: cmdInbox,
-  questions: cmdQuestions,
-  reply: cmdReply,
-  ask: cmdAsk,
-  tell: cmdTell,
-  nap: cmdNap,
-  "park-until": cmdParkUntil,
-  "remote-follow": cmdRemoteFollow,
-  heavy: cmdHeavy,
-  reclaim: cmdReclaim,
-  steer: cmdSteer,
-  lesson: cmdLesson,
-  plan: cmdPlan,
-  dispatch: cmdDispatch,
-  accept: cmdAccept,
-  verify: cmdVerify,
-  verdict: cmdVerdict,
-  review: cmdReview,
-  rework: cmdRework,
-  resolve: cmdResolve,
-  integrate: cmdIntegrate,
-  recover: cmdRecover,
+  model: ["model", "cmdModel"],
+  agents: ["agents", "cmdAgents"],
+  new: ["run", "cmdNew"],
+  worktree: ["run", "cmdWorktree"],
+  start: ["start", "cmdStart"],
+  status: ["monitor", "cmdStatus"],
+  watch: ["monitor", "cmdWatch"],
+  dashboard: ["dashboard", "cmdDashboard"],
+  wait: ["monitor", "cmdWait"],
+  result: ["task", "cmdResult"],
+  log: ["task", "cmdLog"],
+  stop: ["task", "cmdStop"],
+  close: ["task", "cmdClose"],
+  takeover: ["takeover", "cmdTakeover"],
+  rename: ["rename", "cmdRename"],
+  cleanup: ["run", "cmdCleanup"],
+  gc: ["gc", "cmdGc"],
+  runs: ["run", "cmdRuns"],
+  stats: ["stats", "cmdStats"],
+  slow: ["slow", "cmdSlow"],
+  pick: ["pick", "cmdPick"],
+  cost: ["cost", "cmdCost"],
+  skill: ["skill", "cmdSkill"],
+  brief: ["brief", "cmdBrief"],
+  send: ["inbox", "cmdSend"],
+  inbox: ["inbox", "cmdInbox"],
+  questions: ["questions", "cmdQuestions"],
+  reply: ["inbox", "cmdReply"],
+  ask: ["ask", "cmdAsk"],
+  tell: ["tell", "cmdTell"],
+  nap: ["inbox", "cmdNap"],
+  "park-until": ["park-until", "cmdParkUntil"],
+  "remote-follow": ["remote-follow", "cmdRemoteFollow"],
+  heavy: ["heavy", "cmdHeavy"],
+  reclaim: ["reclaim", "cmdReclaim"],
+  steer: ["inbox", "cmdSteer"],
+  lesson: ["lessons", "cmdLesson"],
+  plan: ["lifecycle", "cmdPlan"],
+  dispatch: ["lifecycle", "cmdDispatch"],
+  accept: ["lifecycle", "cmdAccept"],
+  verify: ["verify", "cmdVerify"],
+  verdict: ["verify", "cmdVerdict"],
+  review: ["review", "cmdReview"],
+  rework: ["review", "cmdRework"],
+  resolve: ["lifecycle", "cmdResolve"],
+  integrate: ["lifecycle", "cmdIntegrate"],
+  recover: ["lifecycle", "cmdRecover"],
 };
+const load = (name) => import(`./lib/commands/${name}.mjs`);
 
 // A changed skill is reported on stderr before anything else is printed, the help text included, and
 // a caller's first command records its fingerprint whatever that command is (lib/skill-version.mjs).
@@ -654,11 +630,13 @@ if (command === "wait" && rest.includes("--help")) {
   // Every command but the open ones runs only for the run's owner (lib/ownership.mjs).
   gateCommand(command, args);
   if (VERDICT_SYNC.has(command)) {
+    const { syncReviewVerdicts } = await load("review");
     try {
       syncReviewVerdicts(args._[0], command, args);
     } catch (error) {
       process.stderr.write(`orch: could not record a reviewer's verdict: ${error.message}\n`);
     }
   }
-  await handlers[command](args);
+  const [file, name] = handlers[command];
+  await (await load(file))[name](args);
 }

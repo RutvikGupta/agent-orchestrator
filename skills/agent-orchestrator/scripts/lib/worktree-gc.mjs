@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { CACHE_PATH, CLI_PATH } from './config.mjs';
 import { diskRefusal, diskSize, diskState } from './disk.mjs';
-import { reclaimTask, runningDirectories } from './reclaim.mjs';
+import { processSnapshot, reclaimTask, runningDirectories } from './reclaim.mjs';
 import { acceptedNow, isClosedPreparation } from './lifecycle.mjs';
 import { AUTO_COLLECTOR, guard, ownerText, ownershipOf, recordChange, resetHostView, sessionsEnded, sinceLastUse } from './ownership.mjs';
 import { isParked, listRuns, loadTask, relayAlive, saveTask } from './runs.mjs';
@@ -128,15 +128,16 @@ function folderIdentity(wt) {
 }
 const sameFolder = (a, b) => Boolean(a && b && a.real === b.real && a.dev === b.dev && a.ino === b.ino);
 
-// `insideRun`: also keep a worktree whose real path is outside the run's folder (gc).
-export function worktreeSafety(run, task, { allowReadClosed = false, insideRun = false } = {}) {
+// `insideRun`: also keep a worktree whose real path is outside the run's folder (gc). `processes`: a
+// processSnapshot that the step right after this check shares.
+export function worktreeSafety(run, task, { allowReadClosed = false, insideRun = false, processes = processSnapshot() } = {}) {
   const wt = task.worktree?.path;
   if (!wt) return 'worktree path missing';
   if (isParked(run, task) || relayAlive(task.pid, task.startedAt, task.outDir)) return 'task still running';
   if (insideRun && !insideRunFolder(run, wt)) return 'worktree is outside the run folder';
   try {
     const root = fs.existsSync(wt) ? fs.realpathSync(wt) : path.resolve(wt);
-    if (runningDirectories().some((dir) => dir === root || dir.startsWith(root + path.sep))) return 'worktree is used by a running or parked task';
+    if (runningDirectories(processes()).some((dir) => dir === root || dir.startsWith(root + path.sep))) return 'worktree is used by a running or parked task';
   } catch { return 'cannot check running task directories'; }
   if (samePath(wt, run.repo) || path.resolve(wt) === path.resolve(run.repo)) return 'worktree is the repository checkout';
   const registered = registration(run, wt);
@@ -237,7 +238,9 @@ async function collectWithin(run, { dryRun = false, tasks = null, actor = null, 
     if (!task?.worktree) continue;
     const entry = { task: id, path: task.worktree.path, branch: task.worktree.branch };
     if (late()) { stop(entry, OUT_OF_TIME); continue; }
-    let reason = worktreeSafety(run, dryRun && expired.has(id) ? { ...task, closedAt: new Date().toISOString(), closedExplicitlyAttempt: task.attempt || 0 } : task, { allowReadClosed, insideRun });
+    const processes = processSnapshot();
+    const checked = JSON.stringify(task);
+    let reason = worktreeSafety(run, dryRun && expired.has(id) ? { ...task, closedAt: new Date().toISOString(), closedExplicitlyAttempt: task.attempt || 0 } : task, { allowReadClosed, insideRun, processes });
     // A check cut by the deadline says nothing of the worktree.
     if (late()) { stop(entry, OUT_OF_TIME); continue; }
     if (reason) {
@@ -251,16 +254,20 @@ async function collectWithin(run, { dryRun = false, tasks = null, actor = null, 
     const pinned = dryRun ? null : folderIdentity(entry.path);
     let g;
     if (!dryRun) {
+      let worked = false; // whether a daemon or a teardown command took time, or could write, since the check
       g = guard(run, `remove worktrees from run ${run.id}`, { refused: [id], ended });
       if (fs.existsSync(entry.path)) {
-        reclaimTask(run, task);
+        worked = reclaimTask(run, task, processes);
         const teardown = await (deadline === Infinity ? teardownWorktree(run, task) : boundedTeardown(run, task));
+        worked ||= teardown.length > 0;
         entry.teardownFailures = teardown.filter((r) => r.exitCode !== 0);
       }
       if (late()) { stop(entry, STOPPED); continue; }
-      // Teardown can modify tracked files, and another command may have reopened the task.
+      // Teardown can modify tracked files, and another command may have reopened the task. Without
+      // either, the check made a moment ago stands.
       task = loadTask(run, id);
-      reason = task?.worktree ? worktreeSafety(run, task, { allowReadClosed, insideRun }) : 'task worktree changed';
+      if (!task?.worktree) reason = 'task worktree changed';
+      else if (worked || JSON.stringify(task) !== checked) reason = worktreeSafety(run, task, { allowReadClosed, insideRun });
       if (late()) { stop(entry, STOPPED); continue; }
       if (reason || task.worktree.path !== entry.path) {
         const why = reason || 'task worktree changed';

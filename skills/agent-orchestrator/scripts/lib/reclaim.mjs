@@ -23,6 +23,13 @@ function ps(pid) {
   });
 }
 
+// One reading of the process table, taken when it is first asked for, for steps that follow each
+// other closely.
+export function processSnapshot() {
+  let rows = null;
+  return () => (rows ||= ps());
+}
+
 export function daemonDirectory(command) {
   const pants = /^pantsd \[(\/[^\n\0]+)\]$/.exec(command);
   return pants ? { kind: "pantsd", directory: real(pants[1]) } : null;
@@ -129,10 +136,11 @@ function stop(row, graceMs) {
   }
 }
 
-export function reclaim({ directory = null, dryRun = false, graceMs = 2000 } = {}) {
+// `processes`: where to look for candidates (a processSnapshot). Each stop still takes a fresh survey.
+export function reclaim({ directory = null, dryRun = false, graceMs = 2000, processes = ps } = {}) {
   if (process.env.AGENT_ORCH_RECLAIM === "off") return { disabled: true, dryRun, daemons: [], bytes: 0 };
   const uid = process.getuid?.(), target = directory && real(directory);
-  const rows = ps();
+  const rows = processes();
   const candidates = rows.flatMap((row) => {
     if (row.uid !== uid) return [];
     const match = daemonDirectory(row.command);
@@ -170,12 +178,14 @@ export function managedWorktree(run, task) {
   try { return fs.lstatSync(path.join(dir, ".git")).isFile() ? dir : null; } catch { return null; }
 }
 
-export function reclaimTask(run, task) {
-  if (process.env.AGENT_ORCH_RECLAIM === "off") return;
+// Returns whether it found a daemon of the task's worktree, stopped or kept.
+export function reclaimTask(run, task, processes) {
+  if (process.env.AGENT_ORCH_RECLAIM === "off") return false;
   const directory = managedWorktree(run, task);
-  if (!directory) return;
+  if (!directory) return false;
   try {
-    const result = reclaim({ directory });
+    const result = reclaim({ directory, processes });
     if (result.daemons.some((d) => ["stopped", "failed"].includes(d.action))) process.stderr.write(`${reclaimText(result)}\n`);
-  } catch (error) { process.stderr.write(`orch: reclaim skipped: ${error.message}\n`); }
+    return result.daemons.length > 0;
+  } catch (error) { process.stderr.write(`orch: reclaim skipped: ${error.message}\n`); return false; }
 }
