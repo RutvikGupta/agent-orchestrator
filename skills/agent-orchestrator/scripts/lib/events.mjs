@@ -689,20 +689,30 @@ export function commandRuns(agent, file) {
   return readCommands(agent, file, entry);
 }
 
-// The same commands with `endMs`, when each returned (null while unknown), for `slow`. A background
-// command ends with its task notification. Nothing is cached: a caller goes through many logs.
+// The same commands with `endMs`, when each returned (null while unknown), and `failed`, by stuck
+// detection's rules (outcomeOf), for `slow`. A background command ends with its task notification.
+// Nothing is cached: a caller goes through many logs.
 export function commandTimes(agent, file) {
-  return readCommands(agent, file, newCommands(), (e, { byId }) => {
+  const entry = newCommands();
+  const act = eventShape(agent) === "codex" ? codexActionEvent : claudeActionEvent;
+  const t = actionTracker(newSummary());
+  let last = null; // the call whose result is being read
+  const tracker = { ...t, finish: (id) => t.finish(last = id), act: (raw) => {
+    const run = raw.edit ? null : entry.state.byId.get(last);
+    if (run) run.failed = commandFailed(raw.command, raw);
+  } };
+  return readCommands(agent, file, entry, (e, { byId }) => {
     const ms = Date.parse(e.timestamp || "") || null;
     const ids = e.type === "item.completed" ? [e.item?.id]
       : e.type === "system" && e.subtype === "task_notification" ? [e.tool_use_id]
         : e.type === "user" && Array.isArray(e.message?.content) ? e.message.content.map((b) => b.tool_use_id) : [];
     for (const run of ids.map((id) => byId.get(id))) if (run && !(run.background && e.type === "user")) run.endMs = ms;
-  }).map((run) => ({ ...run, endMs: run.endMs ?? null }));
+    act(e, tracker);
+  }).map((run) => ({ ...run, endMs: run.endMs ?? null, failed: run.failed || commandFailed(run.cmd, run) }));
 }
 
-// Whether a run of `cmd` that exited with `exitCode` failed, by stuck detection's rules (outcomeOf).
-export function commandFailed(cmd, exitCode) {
+// Whether a run of `cmd` failed: `end` is how it ended, as outcomeOf takes it.
+export function commandFailed(cmd, end) {
   const shape = commandShape(cmd);
-  return Boolean(shape) && outcomeOf(shape, { exitCode }) === "fail";
+  return Boolean(shape) && outcomeOf(shape, end) === "fail";
 }

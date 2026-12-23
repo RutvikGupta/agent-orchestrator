@@ -34,8 +34,16 @@ test('commands are grouped by what they are, without paths, ids, numbers, text o
   same("cat > /tmp/x <<'EOF'\nsecret body\nEOF\ncd sub; grep -n x y; npm test && git status", 'npm test');
   same('for i in 1 2 3; do bash tools/test.sh a/b; done', 'bash tools/test.sh a/b');
   same('cat a/b | wc -l', 'cat c/d | wc -l');
+  for (const login of ['-u alice:samplepass', '-su alice:samplepass', '-ualice:samplepass', '--user alice:samplepass', '--user=alice:samplepass', '-u samplepass']) {
+    assert.doesNotMatch(commandGroup(`curl ${login} https://example.org`), /alice|samplepass/, login);
+  }
+  assert.doesNotMatch(commandGroup('python3 fetch.py -u alice:samplepass'), /alice|samplepass/);
+  assert.equal(commandGroup('git push -u origin topic'), 'git push -u origin topic');
+  for (const wait of ['sleep 60', 'caffeinate -dimsu', 'caffeinate -t 3600', 'node /x/orch.mjs nap 5m; tail -3 /tmp/log', 'node $O wait run-1 --any']) assert.equal(commandGroup(wait), null, wait);
+  assert.equal(commandGroup('sleep 5; npm test'), 'npm test');
+  assert.equal(commandGroup('caffeinate -i npm test'), 'caffeinate -i npm test');
   assert.equal(commandGroup('bash tools/test.sh tests/a.mjs'), 'bash test.sh <path>');
-  assert.equal(commandGroup('node /opt/x/orch.mjs wait run-12'), 'node orch.mjs wait run-N');
+  assert.equal(commandGroup('node /opt/x/orch.mjs log run-12'), 'node orch.mjs log run-N');
   assert.equal(commandGroup('git commit -m "a private message"'), 'git commit -m <text>');
   for (const secret of ['curl -H "Authorization: Bearer abcdefghijklmnop" https://example.org/x', 'deploy --token hunter2hunter', 'deploy --api-key=hunter2hunter', `gh auth ghp_${'a1'.repeat(15)}`, 'API_TOKEN=hunter2hunter deploy', 'deploy "unclosed hunter2hunter']) {
     assert.doesNotMatch(commandGroup(secret), /hunter|abcdef|ghp_|example/, secret);
@@ -88,6 +96,8 @@ test('the period clips spans and drops what ended before it', async (t) => {
   assert.deepEqual(rest, []);
   // A result nobody read counts only in the period it finished in.
   const unread = async () => (await f.json(['slow', '--since', '1h'])).entries.some((e) => /unread/.test(e.what));
+  await finished(f, run, 'other', []);
+  shift(f, run, 'other', 1, { from: 95, to: 20, task: { closedAt: at(19) } });
   shift(f, run, 'one', 1, { from: 95, to: 30 });
   assert.equal(await unread(), true);
   shift(f, run, 'one', 1, { from: 95, to: 90 });
@@ -107,6 +117,20 @@ test('one agent repeating a failing command is its own entry', async (t) => {
   about(repeats[0].ms, 6);
 });
 
+for (const agent of ['claude', 'codex', 'gemini']) test(`${agent} failures that only the output shows count`, async (t) => {
+  const f = await fixture(t), run = await f.newRun();
+  const command = 'npm test | tail -10';
+  const events = [1, 2, 3].flatMap((i) => {
+    if (agent === 'codex') return [{ type: 'item.completed', item: { type: 'command_execution', id: `x${i}`, command, exit_code: 0, status: 'completed', aggregated_output: 'FAIL suite' } }];
+    const pair = claudeCommand(command, 40 - i * 5, 2, { timed: agent === 'claude' });
+    pair[1].message.content[0].content = 'FAIL suite';
+    return pair;
+  });
+  await finished(f, run, 'masked', events, agent);
+  const { entries } = await f.json(['slow', run.id]);
+  assert.deepEqual(entries.filter((e) => e.failed).map((e) => [e.kind, e.what, e.failed]).sort(), [['command', 'npm test', 3], ['repeat', 'npm test', 3]]);
+});
+
 // Set an attempt's recorded times, in minutes ago, and fields of its task.
 function shift(f, run, id, n, { from, to, result = {}, task = {} }) {
   const file = f.taskFile(run, id);
@@ -122,7 +146,11 @@ test('waiting, rework and failed attempts are ranked with their time', async (t)
   await finished(f, run, 'parker', []);
   shift(f, run, 'parker', 1, { from: 110, to: 100 });
   writeJson(path.join(run.dir, 'tasks', 'parker', 'attempt-1', 'park-until.json'), { command: ['true'] });
-  shift(f, run, 'parker', 2, { from: 60, to: 50, task: { closedAt: at(30) } });
+  shift(f, run, 'parker', 2, { from: 60, to: 50, task: { closedAt: at(25) } });
+  writeJson(path.join(run.dir, 'tasks', 'parker', 'attempt-2', 'evidence.json'), { readAt: at(30) });
+  // Closed with no recorded read: how long its result waited is not known, so it adds nothing.
+  await finished(f, run, 'closed', []);
+  shift(f, run, 'closed', 1, { from: 44.5, to: 44, task: { closedAt: at(22) } });
   await finished(f, run, 'reworked', []);
   await finished(f, run, 'reworked', []);
   shift(f, run, 'reworked', 1, { from: 90, to: 80 });
@@ -134,8 +162,10 @@ test('waiting, rework and failed attempts are ranked with their time', async (t)
   const by = (what) => entries.find((e) => e.what.startsWith(what));
   const check = (what, minutes, task) => { about(by(what).ms, minutes); assert.equal(by(what).worst.task, task); };
   check('parked on a condition', 40, 'parker');
-  check('finished result, until it was read', 22, 'parker');
-  check('finished result, still unread', 64, 'reworked');
+  check('finished result, until it was read', 15, 'parker');
+  assert.equal(by('finished result, until it was read').count, 1);
+  // Read or not, a result waits only while another task of the run runs: not after the run went quiet.
+  check('finished result, still unread', 35, 'reworked');
   check('rework', 15, 'reworked');
   check('attempt ended failed', 25, 'broken');
   check('held at admission (start --wait)', 8, 'starter');

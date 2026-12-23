@@ -32,10 +32,16 @@ function shownWord(word) {
 // The words of a simple command as shown: its program, and the script an interpreter runs, keep
 // their file name. Several paths in a row show as one.
 const INTERPRETER = /^(?:node|bun|deno|(?:ba|z)?sh|python[\d.]*|ruby|perl)$/;
+// A login (curl -u NAME:PASSWORD, -su, --user): the flag, whose next word is hidden, or both in one
+// word. git's -u, and an interpreter's own (python3 -u SCRIPT), take no login.
+const LOGIN_FLAG = /^(?:-[A-Za-z]*u|--user)$/;
+const LOGIN = /^(?:--user=|-[A-Za-z]*u[^=]*:)/;
 function shownCommand(words) {
   let named = true; // this word is a program, or the script of the interpreter before it
   return words.map((word, i) => {
     if (i && /^--?[A-Za-z][\w-]*$/.test(words[i - 1]) && secretFlag(words[i - 1])) return "[redacted]";
+    if (LOGIN.test(word)) return "[redacted]";
+    if (i && LOGIN_FLAG.test(words[i - 1]) && !(i === 2 && INTERPRETER.test(path.basename(words[0]))) && words[0] !== "git") return "[redacted]";
     const shown = shownWord(named && !/\s/.test(word) ? path.basename(word) : word);
     named = named && INTERPRETER.test(path.basename(word));
     return shown;
@@ -44,7 +50,8 @@ function shownCommand(words) {
 
 // What a command is, for grouping and display: normalizeCommand's words, with paths, ids and numbers
 // replaced. A chain is named by its steps that do more than read or change directory, each once;
-// the log has the whole command.
+// the log has the whole command. Null for a command that only waits on purpose.
+const WAIT = /^(?:sleep\b|caffeinate(?: -\w+| \d+)*$|(?:\S*node )?(?:\S*\borch(?:\.mjs)?|\$\S+) (?:nap|wait)\b)/;
 export function commandGroup(cmd, cwd) {
   let tokens;
   try {
@@ -60,7 +67,9 @@ export function commandGroup(cmd, cwd) {
     else steps.push([]);
   }
   const commands = steps.map((lead) => ({ lead, words: commandWords(lead) })).filter((c) => c.words.length);
-  const work = commands.filter((c) => !readOnlyCommand(c));
+  const waits = (c) => WAIT.test(c.words.join(" "));
+  const work = commands.filter((c) => !readOnlyCommand(c) && !waits(c));
+  if (!work.length && commands.some(waits)) return null;
   return redactSecrets([...new Set((work.length ? work : commands).map((c) => shownCommand(c.words)))].join(" ; ")) || "<no command>";
 }
 
@@ -120,11 +129,12 @@ export function slowEntries(runs, { since = 0, now = Date.now() } = {}) {
       log.commands += 1;
       if (ms === null) log.untimed += 1;
       const what = commandGroup(c.cmd, task.cd);
+      if (what === null) continue;
       if (ADMISSION_WAIT.test(what)) {
         add("waiting", "held at admission (start --wait)", ms, where);
         continue;
       }
-      const failed = commandFailed(c.cmd, c.exitCode);
+      const failed = c.failed ?? commandFailed(c.cmd, c);
       add("command", what, ms, where, Number(failed));
       if (!failed) continue;
       const key = normalizeCommand(c.cmd, task.cd);
@@ -136,7 +146,8 @@ export function slowEntries(runs, { since = 0, now = Date.now() } = {}) {
   };
 
   // What came after an attempt ended: a park until its resume, or a result until someone took it up.
-  const addWait = (run, task, a, next, where) => {
+  // An unread result costs time only while the run was active: while another of its tasks ran (`others`).
+  const addWait = (run, task, a, next, where, others) => {
     const { result, ended } = a;
     if (!result || ended === null) return;
     const after = (...times) => Math.min(...times.filter((ms) => ms !== null && ms >= ended));
@@ -152,24 +163,37 @@ export function slowEntries(runs, { since = 0, now = Date.now() } = {}) {
       return;
     }
     if (next && ["retry", "interrupt"].includes(attemptReasonOf(task, next.n))) return;
-    const read = after(next?.started ?? null, time(readJson(path.join(a.dir, "evidence.json"))?.readAt),
+    const readAt = time(readJson(path.join(a.dir, "evidence.json"))?.readAt);
+    const read = after(next?.started ?? null, readAt,
       ...["closedAt", "acceptedAt", "rejectedAt", "stoppedAt", "decisionResolvedAt"].map((key) => time(task[key])),
       ...reviewRoundsOf(run, task.id).map((r) => time(r.at)));
-    if (Number.isFinite(read)) addSpan("waiting", "finished result, until it was read", ended, read, where);
-    // One that finished before the period is work nobody waits for any more.
-    else if (ended >= since) addSpan("waiting", "finished result, still unread", ended, now, where);
+    // Taken up with no recorded read, or read before the attempt ended: how long it waited is not known.
+    if (readAt === null ? Number.isFinite(read) : readAt < ended) return;
+    // One still unread that finished before the period is work nobody waits for any more.
+    const unread = !Number.isFinite(read);
+    if (unread && ended < since) return;
+    let from = Math.max(ended, since), ms = 0;
+    for (const o of others) {
+      const to = Math.min(o.ended, read, now);
+      const start = Math.max(o.started, from);
+      if (to > start) { ms += to - start; from = to; }
+    }
+    if (ms) add("waiting", unread ? "finished result, still unread" : "finished result, until it was read", ms, where);
   };
 
   for (const run of runs) {
-    for (const task of listTaskRecords(run)) {
-      if (!(task.attempt > 0) || ![...POLICY_AGENTS, COMMAND_AGENT].includes(task.agent)) continue;
-      const attempts = attemptsOf(run, task, now);
+    const tasks = listTaskRecords(run).filter((task) => task.attempt > 0 && [...POLICY_AGENTS, COMMAND_AGENT].includes(task.agent))
+      .map((task) => ({ task, attempts: attemptsOf(run, task, now) }));
+    const ran = tasks.flatMap(({ task, attempts }) => attempts.filter((a) => a.started !== null && a.ended !== null)
+      .map(({ started, ended }) => ({ task, started, ended }))).sort((a, b) => a.started - b.started);
+    for (const { task, attempts } of tasks) {
+      const others = ran.filter((o) => o.task !== task);
       const failures = new Map(); // the task's failing commands, across its attempts
       for (const [i, a] of attempts.entries()) {
         const next = attempts[i + 1];
         const where = { run: run.id, task: task.id, attempt: a.n };
         const agentRan = attemptAgent(task, a.n) !== COMMAND_AGENT;
-        if (agentRan) addWait(run, task, a, next, where);
+        if (agentRan) addWait(run, task, a, next, where, others);
         if ((a.ended ?? 0) < since) continue;
         addCommands(task, a, where, failures);
         if (!agentRan || a.live) continue;
