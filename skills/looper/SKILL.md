@@ -22,12 +22,13 @@ The looper is one background task that removes the biggest cause of lost agent t
 
 ## Start it (main session)
 
-Start a looper only when the user asked for one. First check with `$ORCH runs` that none is running.
-Start a second one only for a different area, such as another repository, and name the area in both.
+Start a looper only when the user asked for one and `$ORCH runs` shows none running. Start a second one only for
+a different area, such as another repository, and name the area in both.
 
 ```bash
 $ORCH new --repo /abs/path/to/repo --name looper --goal "Remove what slows agents down: <area>"
-$ORCH worktree <run> looper
+git -C /abs/path/to/repo fetch origin
+$ORCH worktree <run> looper --from origin/<default>
 $ORCH start <run> looper --agent gemini --tier complex --why "standing looper for <area>" --brief <brief-file>
 ```
 
@@ -37,10 +38,10 @@ Use `--agent codex --tier complex` when `$ORCH agents` does not show Gemini as r
 - The area, its repositories, and how each one accepts a change: gates, who reviews, who may merge.
 - You may start command tasks, fix workers and reviewers in runs of your own.
 
-Keep `$ORCH wait <run> --timeout 0` in the background. When the looper ends with `FRESH SESSION`, its
-session has grown long: run the same `start` command again, without `--session`, and the new session goes
-on from the notes file. After a failure, read `$ORCH result <run> looper`, then do the same. Stop it with
-`$ORCH stop <run> looper`, only when the user asks.
+Keep `$ORCH wait <run> --timeout 0` in the background. When the looper asks to be restarted, answer `yes`;
+once it ends with `FRESH SESSION`, run the same `start` command again, without `--session`. After a failure,
+read `$ORCH result <run> looper`, then do the same. After a second failure in a row, do not restart it: fix the
+cause first, or post one card with the failure. Stop it with `$ORCH stop <run> looper`, only when the user asks.
 
 ## Each pass (looper)
 
@@ -67,8 +68,9 @@ Read the notes file first, every time. Finish or drop what "Now" lists before yo
 Every change goes through its repository's normal path, also a change to the orchestrator itself:
 
 - Create a run of your own for that repository (`$ORCH new --repo ...`) and reuse it for later fixes.
-- Give each fix its own task and worktree there: `$ORCH worktree <own-run> <fix>`, then `start` a
-  worker at the lightest tier that can do it, with your measurement in the brief.
+- Give each fix its own task and worktree on the newest code: `git fetch origin` in that repository, then
+  `$ORCH worktree <own-run> <fix> --from origin/<default>`. Then `start` a worker at the lightest tier that
+  can do it, with your measurement in the brief.
 - Have another agent review it (`$ORCH review <own-run> <fix>`), then `rework` or `accept`.
 - Land it by that repository's merge rules. Where a person must approve, open the pull request, log its
   link, and go on without watching it. Close finished tasks in your runs.
@@ -79,18 +81,17 @@ Every change goes through its repository's normal path, also a change to the orc
 $ORCH park-until --every 5m --for 20m --why "the next pass" -- false
 ```
 
-Then end your turn with `PARKED: waits for the next pass` and an `orch-result` block with outcome
-`parked`. `false` never succeeds, so the watcher wakes you when `--for` has passed, or sooner when one of
-your tasks finishes or a message arrives. No model runs while you are parked.
+Then end your turn with `PARKED: waits for the next pass` and outcome `parked`. A watcher with no model wakes you
+when `--for` has passed (`false` never succeeds), or sooner when a task of yours finishes or a message arrives.
 
 - The wait is 20 minutes. When nothing left is worth more than about 5 minutes a day, log that and
   double it: 40m, 80m, then at most 2h. Go back to 20m after a pass that finds something to fix.
 - When a task's result woke you, handle it, then finish the pass it belongs to.
 
-You never finish by yourself: nothing to fix means a longer wait. The one exception is a session that has
-grown long, after about 12 passes or once its context was compacted. Bring the notes up to date, then
-end with `FRESH SESSION` as the first line and outcome `done`, and do not park. Do this only when none of
-your tasks runs.
+You never finish by yourself: nothing to fix means a longer wait. After about 12 passes, or once your context
+was compacted, run `$ORCH ask "My session is long. Will you restart me now?" --options "yes|no"` when none of
+your tasks runs, and park as usual. Only after a `yes`, bring the notes up to date and end with `FRESH SESSION`
+as the first line and outcome `done`. With no answer, go on, and ask again at a later wake.
 
 ## The notes file
 
@@ -100,8 +101,7 @@ before each park:
 - **Now:** the item in work, its run and task ids, its first measurement, the next step.
 - **State:** the current wait, your own run for each repository, the open card's id.
 - **Ruled out:** what is not worth fixing or cannot be fixed, with the reason.
-- **Log,** newest first, one line per pass:
-  `<date time> | <what was slow> | before 6m10s | after 1m05s | <commit or pull request>`
+- **Log,** newest first: `<date time> | <what was slow> | before 6m10s | after 1m05s | <commit or pull request>`
 
 ## What you may change
 

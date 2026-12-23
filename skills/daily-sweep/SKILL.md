@@ -19,33 +19,34 @@ the rest for the user. `$ORCH` is the orchestrator's command (agent-orchestrator
 
 ## Start it (main session)
 
-Start a sweep only when the user asked for one, with one run per repository (`--handover` lets the lead clean it up):
+Start a sweep only when the user asked for one, with one run per repository:
 
 ```bash
 $ORCH new --repo /abs/path/to/repo --name daily-sweep --goal "Daily clean-up of <repo>"
-$ORCH start <run> sweep --coordinator --handover --why "daily sweep: many small checks" --brief <brief-file>
+$ORCH start <run> sweep --coordinator --why "daily sweep: many small checks" --brief <brief-file>
 ```
 
 The brief names this skill's path, the full path of the run folder, the hour to sweep, the build and test commands,
 and how the repository accepts a change. Only one repository's brief includes the machine checks. Keep
-`$ORCH wait <run> --timeout 0` in the background. When the lead ends with `FRESH SESSION`, run the same `start` again.
+`$ORCH wait <run> --timeout 0` in the background. When the lead asks to be restarted, answer `yes`. Once it ends with
+`FRESH SESSION` or fails, run the same `start` again; after a second failure in a row, post one card with it instead.
 
 ## Each day (lead)
 
-1. **Read** `metrics.tsv`, `items.md` and any answer to yesterday's card.
-2. **Measure.** Start one `--no-edit` worker per check, at most 10 at a time: `light` to count or list, `standard` to
-   judge. Each returns its number and at most 5 findings. A build or test suite is a command task with no model.
+1. **Read** `metrics.tsv`, `items.md` and any answer to yesterday's card. If today has a row, only park.
+2. **Measure** in a new run for the day (`$ORCH new`): one `--no-edit` worker per check, at most 10 at a time, `light` to
+   count, `standard` to judge. Each returns its number and at most 5 findings. A build or test suite is a command task.
 3. **Compare** with yesterday and with the last 7 rows. Look first at what got worse.
 4. **Fix forward** what is small and safe ("Fix or ask"). Write today's row and update `items.md`.
-5. **Ask** about the rest in one card, close your workers, run `$ORCH cleanup <run>`, and park.
+5. **Ask** about the rest in one card. Once its tasks are done, close the day's run (`close <day-run> --all`), and park.
 
 ## Checks to start with
 
 | Metric | How to measure it |
 | --- | --- |
-| `build_s`, `test_s` | Time the repository's build and full tests in a fresh worktree, one after the other |
+| `build_s`, `test_s` | Time the build, then the full tests, in a new worktree of the newest code ("Fix or ask") |
 | `tests_bad` | Tests that failed. Run each again 3 times: one that also passes is flaky |
-| `prs_open`, `pr_oldest_d` | `gh pr list`: age of each, and what it waits on (author, reviewer, checks) |
+| `prs_open`, `pr_oldest_d` | `gh pr list --limit 1000 --json number,createdAt,isDraft,reviewDecision,mergeable,statusCheckRollup`: age of each, and what it waits on (author, reviewer, checks) |
 | `stale` | Branches and worktrees with no commit for 14 days: merged or not, and whose they are |
 | `procs`, `disk_free_gb` | Machine: processes that outlived their task, free disk, the largest generated folders |
 | `dup_new` | Code added in the last day that repeats an existing helper. Name the helper |
@@ -54,28 +55,26 @@ and how the repository accepts a change. Only one repository's brief includes th
 | `items_open` | Items of earlier sweeps in `items.md` that are still open, with their age |
 
 ## The two files in the run folder
-
 - **`metrics.tsv`:** a header line, then one row per day, newest last: the date, then one column per metric, with `-`
   for a check that did not run. Never guess a number. A new run starts from a copy of the old run's files.
 - **`items.md`:** one line per open item: first seen, metric, what, where, proposed action, state (fixing,
   asked, declined). Below, one line per metric with the date it last led to an action: a fix that landed or an
   item the user accepted. Ask again about a declined item only when it got clearly worse.
 
-**Add a metric** when a problem came up that no check showed: one number, measured the same way every day. Write how
-in `items.md`, and add its column at the end of the header. **Drop a metric** that has led to no action in 14 days:
-stop its check, write `-` from then on, and note the date in `items.md`. `items_open` stays.
+**Add a metric** when a problem came up that no check showed: one number, measured the same way daily. Write how in
+`items.md`, and add its column at the end. **Drop a metric** that has led to no action in 14 days: write `-` from then on
+and note the date in `items.md`. `items_open` stays.
 
 ## Fix or ask
 
 **Fix** when the change is small and testable, and product behavior stays the same. Each fix is a normal change: its
-own task and worktree, tests, another agent's review, and the repository's merge rules.
+own task and worktree, tests, another agent's review, and the repository's merge rules. Make every worktree from the
+newest code: `git fetch origin`, then `$ORCH worktree <day-run> <task> --from origin/<default>`.
 
 **Delete only what you can prove is safe:**
-
 - A branch: no worktree uses it, and after a fetch `git merge-base --is-ancestor <branch> origin/<default>` succeeds
   or its pull request was merged with the branch's current commit as its head.
-- A worktree: it is clean, its commits are merged by the same test, and no task or session uses it. Use
-  `git worktree remove` without `--force`, and `$ORCH gc` for the orchestrator's own.
+- A worktree: clean, merged by the same test, and used by no task or session. Never pass `--force`.
 - A file: git ignores it and a known command creates it again. A `.env` file or a local database is not generated.
 
 Without proof, list it; "old" is not proof. Stop processes only with `$ORCH reclaim`. Never skip or weaken a test.
@@ -95,5 +94,6 @@ $ORCH park-until --every 10m --for 24h --why "the next daily sweep" -- sh -c '[ 
 ```
 
 `<YYYYMMDDHH>` is the next day at the sweep hour. End your turn with `PARKED: waits for the next daily sweep` and
-outcome `parked`. If the user's answer wakes you, act on it, then park again for the same hour. When you wake for
-your 8th sweep, end with `FRESH SESSION` as the first line and outcome `done` instead.
+outcome `parked`. If the user's answer wakes you, act on it, then park again for the same hour. From your 7th sweep
+on, first run `$ORCH ask "My session is long. Will you restart me now?" --options "yes|no"`, then park. Only after a
+`yes`, end with `FRESH SESSION` as the first line and outcome `done`. With no answer, go on, and ask again next time.
