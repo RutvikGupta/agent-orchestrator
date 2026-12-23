@@ -30,7 +30,7 @@ The attention lane: decisions, failures, results awaiting review and silent task
 - **Plan as data**: a JSON plan of tasks with owned paths, shared resources, dependencies and a `check` for each. A write task also names its expected `files`, a `checkpoint`, and, when it cannot be split, a `whole` reason. `brief` drafts each brief from a template.
 - **Task splitting**: a multi-part job splits along stages and seams: an investigation first, one builder per seam, and command tasks for full suites, builds and long gates. Builders run only short, focused tests. Reviews use separate agents. `plan` refuses a write task at `strong`, `complex` or `frontier` with no `checkpoint`, and a lone `complex` or `frontier` write task with no `whole`. It only notes a missing `files` count, more than 5 files or 3 owned paths, and a missing `checkpoint` at a lighter tier. The agent commits at its checkpoint and says so with `tell`.
 - **Held tasks**: a running write task with no new commit for 45 minutes (`AGENT_ORCH_HOLD_AFTER`, `0` turns it off) is flagged. `wait` returns it once, so you can split it, steer it or leave it.
-- **Coordinator tasks**: `start --coordinator` runs a background Claude task at the main session's level, on the main session's model, read again at each attempt. It plans, dispatches, reviews and integrates a whole job with several tasks while the main session stays free to answer you.
+- **Coordinator tasks**: `start --coordinator` runs a background lead at the main session's level: Gemini Neon when Gemini is ready, otherwise Claude on the main session's model, read again at each attempt. It plans, dispatches, reviews and integrates a whole job with several tasks while the main session stays free to answer you.
 - **Dispatch**: `dispatch` starts every ready task, up to 10 per run and the machine's limits on live agents and free memory. Each writer gets its own worktree and branch.
 - **Three agents, tiers by complexity**: Claude `light` (Haiku `xhigh`), `standard` (Sonnet `xhigh`), `strong` (Opus `high`), `complex` (Opus `xhigh`) and `frontier` (Fable); Codex `light`/`standard` (astra `low`), `strong` (`medium`) and `complex` (`high`); Gemini 4 via Antigravity `light` (Hydrogen `low`), `standard` (Hydrogen `high`), `strong` (Neon `medium`) and `complex` (Neon `xhigh`). `pick` shares tasks between agents by public benchmark and measured first-try record, with pinned coding shares at `strong` and `complex`. Each start records why. On Codex `complex`, opt-in `--persistent` (or `"persistent": true` in a plan) runs Codex Persistent mode for long, unsplittable tasks without flagging them silent or held while alive.
 - **Cost and time**. Every task has a budget. `cost` and `stats` show dollars and time per accepted task. `stats` also breaks them down by task type.
@@ -56,7 +56,7 @@ The attention lane: decisions, failures, results awaiting review and silent task
 flowchart TB
     U([You]) --> Orch["Main session<br/>Claude Code, Codex or Antigravity"]
     Orch -->|"shell commands"| CLI["orch.mjs CLI"]
-    Orch -.->|"start --coordinator"| Coord["Coordinator<br/>a Claude task on the main session's model"]
+    Orch -.->|"start --coordinator"| Coord["Coordinator<br/>Gemini Neon, or Claude on the main session's model"]
     Coord -->|"the same commands"| CLI
     CLI <-->|"plan, tasks, inbox items"| State[("Run state on disk")]
     CLI -->|"creates"| WT["Git worktrees<br/>one branch per writer"]
@@ -87,7 +87,7 @@ flowchart TB
 ```
 
 You talk to one session, the main session, which runs `orch.mjs` commands. For a job with several
-tasks it can start a coordinator, a background Claude task that runs the same commands in its place.
+tasks it can start a coordinator, a background task that runs the same commands in its place.
 The CLI keeps all run state in files, by default under `~/.local/state/agent-orchestrator`, makes a
 git worktree for each writer and starts one relay process per task. Each relay runs one agent CLI
 (Claude Code, Codex CLI, or Gemini through Antigravity’s `agy`) and writes its events and result back to
@@ -210,8 +210,9 @@ sequenceDiagram
     M->>U: a short report
 ```
 
-The coordinator runs at the main session's level, on the main session's model, read again at each
-attempt, and it works through the whole job: plan, dispatch, review, integrate and pull request. The
+The coordinator runs at the main session's level, on Gemini Neon when Gemini is ready and otherwise on
+Claude with the main session's model, read again at each attempt. `--agent` picks one yourself. It
+works through the whole job: plan, dispatch, review, integrate and pull request. The
 main session keeps one `wait` running and stays quiet. Only what needs you reaches you: a decision
 the coordinator passes up through the main session, a card in the inbox for something only you can
 answer or do, and the coordinator's short hand-back when it finishes. Use one for a job with several
