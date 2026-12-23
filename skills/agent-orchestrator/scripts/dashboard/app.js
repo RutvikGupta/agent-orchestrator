@@ -200,6 +200,7 @@ function sectionView(run){
   for(const t of listed){if(t.parentKey)kids.set(t.parentKey,(kids.get(t.parentKey)||0)+1);for(let p=t.parentKey;p;p=byKey.get(p)?.parentKey){below.set(p,(below.get(p)||0)+1);if(t.state==="running")busy.set(p,(busy.get(p)||0)+1)}}
   const hiddenBy=t=>{for(let p=t.parentKey;p;p=byKey.get(p)?.parentKey)if(!isOpen(run.id+"/"+p))return true;return false};
   const shown=listed.filter(t=>!hiddenBy(t)),guides=treeGuides(shown.map(t=>({key:t.key,depth:t.depth,tone:dotClass(t)})));
+  const items=new Map((run.runs||[]).flatMap(r=>r.work?.items||[]).map(i=>[i.run+"/"+i.id,i]));
   const rows=shown.map(t=>{
     const key=run.id+"/"+t.key,c="session"+(sel===key?" sel":"")+(t.closed?" closed":"")+(reviewing(t)?" reviewing":""),nk=kids.get(t.key)||0,nd=below.get(t.key)||0,shut=nk>0&&!isOpen(key);
     const indent=(w,second)=>({class:"name",style:"padding-left:"+(6+t.depth*IND+w)+"px;--pad:"+(4+t.depth*IND)+"px"+guideLayers(t.depth,guides.get(t.key),second)});
@@ -210,7 +211,7 @@ function sectionView(run){
         t.scopeViolations?.length?$("span",{class:"warn",title:"changed outside its planned files:\n"+t.scopeViolations.join("\n")},"⚠"):null,
         t.inbox?.unread>0?$("span",{class:"mail"},"✉ "+t.inbox.unread+" waiting"):null,
         shut&&nd?$("span",{class:"more"},"+"+nd+" hidden"+(busy.get(t.key)?" · "+busy.get(t.key)+" running":"")):null),$("td",{},t.coordinator?"coordinator":t.kind||t.agent),$("td",{},t.modelLabel),$("td",{},t.mode),
-      $("td",{class:"state "+(reviewing(t)?"s-ask":cls(outcome(t)))},exitedLabel(t)+(outcome(t)==="running"?t.interrupting?" · resuming":t.idle?" · idle"+(t.reported?" · reported":""):"":"")),$("td",ticking(t)?{class:"num el","data-start":String(Date.parse(t.startedAt))}:{class:"num"},ticking(t)?elapsedText(Date.now()-Date.parse(t.startedAt)):shortElapsed(t.elapsed)),$("td",{class:"num"},t.steps),
+      $("td",{class:"state "+(reviewing(t)?"s-ask":cls(outcome(t)))},exitedLabel(t)+(outcome(t)==="running"?t.interrupting?" · resuming":t.idle?" · idle"+(t.reported?" · reported":""):"":"")),$("td",ticking(t)?{class:"num el","data-start":String(Date.parse(t.startedAt)),...(items.has(t.run+"/"+t.id)?{class:"num el paced","data-item":t.run+"/"+t.id,...paceOf(items.get(t.run+"/"+t.id),Date.now())}:{})}:{class:"num"},ticking(t)?elapsedText(Date.now()-Date.parse(t.startedAt)):shortElapsed(t.elapsed)),$("td",{class:"num"},t.steps),
       $("td",{class:"num"},(t.tokensExact?"":"~")+fmt(t.tokensIn)),$("td",{class:"num"},(t.tokensExact?"":"~")+fmt(t.tokensOut)),
       $("td",{},t.session?t.session.slice(0,8):"-")),
       $("tr",{class:"nowrow"},$("td",{...indent(32,true),colspan:"10"},nowText(t))))});
@@ -220,7 +221,7 @@ function sectionView(run){
   const worked=(run.runs||[]).filter(r=>r.work&&workTotal(r.work));
   const toggle=older.size?$("button",{class:"older","data-run":run.id},showOlder?"hide older":"show "+older.size+" older"):null;
   return $("div",{class:"run","data-run":run.id},$("h2",{},sectionTitle(run).length>TITLE_MAX?$("span",{class:"ttl","data-run":run.id,"data-full":sectionTitle(run)},shortTitle(sectionTitle(run))):sectionTitle(run),$("span",{class:"sub"}," · "+summary),toggle),
-    ...worked.map(r=>$("div",{class:"run-work"},progressNode(r.work),worked.length>1?$("span",{class:"muted"},shortTitle(sectionTitle(r))):null)),
+    ...worked.map(r=>$("div",{class:"run-work"},progressNode(r.work,r.id),worked.length>1?$("span",{class:"muted"},shortTitle(sectionTitle(r))):null)),
     $("table",{},$("thead",{},$("tr",{},$("th",{},"task"),$("th",{},"agent"),$("th",{},"model"),$("th",{},"mode"),$("th",{},"state"),$("th",{class:"num"},"elapsed"),
       $("th",{class:"num"},"steps"),$("th",{class:"num"},"tokens in"),$("th",{class:"num"},"out"),$("th",{},"session"))),...(rows.length?rows:[$("tbody",{},$("tr",{},$("td",{colspan:"10",class:"muted"},older.size?"every row is older; show them from the header":"no tasks yet")))])),
   )}
@@ -335,14 +336,60 @@ function renderInbox(force=false){
     ...(answeredOpen&&answered.length?[$("div",{class:"ic-answered-list"},...answered.map(inboxAnsweredRow))]:[])));
   box.hidden=false;
 }
-// A run's progress, from the counts the server made (runWork in dashboard-state.mjs): one bar in parts,
-// each with its own pattern as well as its color, and "7 of 12 done". Assistive tools read the label.
+// A run's progress, from the counts and the task items the server sent (runWork in dashboard-state.mjs).
+// The bar fills with the work done so far, in parts that each have a pattern as well as a color; the empty
+// part is what is left. The page works out the value itself every second (moveProgress), from start times.
 const WORK_PARTS=[["done","done"],["review","in review or rework"],["running","running"],["needs","needs someone"],["waiting","not started"]];
 const workTotal=w=>WORK_PARTS.reduce((n,[k])=>n+w[k],0);
-function progressNode(w){const total=workTotal(w),said=w.done+" of "+total+" done",rest=WORK_PARTS.slice(1).filter(([k])=>w[k]).map(([k,label])=>w[k]+" "+label);
-  const label=[said,...rest].join(", ");
-  return $("div",{class:"progress",role:"img","aria-label":label,title:label},
-    $("span",{class:"pbar"},...WORK_PARTS.filter(([k])=>w[k]).map(([k])=>$("span",{class:"pp p-"+k,style:"flex-grow:"+w[k]}))),$("span",{class:"psay"},said))}
+// How much of a stage is done after `x` times its usual time: it grows quickly, then ever slower, and
+// never reaches 1. The powers come from past tasks: commands vary far more than agents, so theirs is flatter.
+const shareAt=(x,kind)=>kind==="command"?x**.5/(x**.5+1):x**.8/(x**.8+.5);
+// One task at `now`: how far it is (`value`, 0 to 1), its whole usual time, what is left of it, and whether
+// someone works on it (`live`) and has for twice as long as usual (`late`). Past tasks still needed about 0.65
+// of their usual time wherever they were between half and one and a half times it, so no less is left until then.
+function itemAt(item,now){let usual=0,got=0,left=0,live=false,late=false;
+  for(const s of item.stages){const on=s.since.length>0,ms=s.since.reduce((n,at)=>n+Math.max(0,now-at),s.spent);usual+=s.usual;
+    live=live||(on&&item.part!=="done");if(s.done||item.part==="done"){got+=s.usual;continue}
+    got+=s.usual*shareAt(ms/s.usual,item.kind);if(on&&ms>=2*s.usual)late=true;else left+=Math.max(on?.65*s.usual:0,s.usual-ms)}
+  return{value:got/usual,usual,left,live,late}}
+// The time left until the last task ends, after the tasks each one waits for; `late` when that path has a late task.
+function timeLeft(items){const at=new Map(items.map(e=>[e.item.run+"/"+e.item.id,e])),known=new Map();
+  const path=e=>{if(known.has(e))return known.get(e);known.set(e,{ms:0,late:false});
+    const before=longest((e.item.after||[]).map(id=>at.get(e.item.run+"/"+id)).filter(Boolean)),own={ms:e.left+before.ms,late:e.late||before.late};known.set(e,own);return own};
+  const longest=list=>list.map(path).reduce((a,b)=>b.ms>a.ms||(b.ms===a.ms&&b.late)?b:a,{ms:0,late:false});
+  return longest(items)}
+const leftText=ms=>ms<6e4?"less than a minute left":ms<54e5?"about "+Math.round(ms/6e4)+" min left":"about "+Math.round(ms/36e5)+" h left";
+// What a run does now, in plain words: what agents work on, or else what it waits for. A lead is named only when nothing else runs.
+function doingText(items){const name=i=>i.name||i.id,live=items.filter(e=>e.live),busy=live.filter(e=>!e.item.lead&&!live.some(r=>r.item.reviews===e.item.id&&r.item.run===e.item.run));
+  const say=({item:i})=>i.reviews?"review of "+name(items.map(e=>e.item).find(x=>x.run===i.run&&x.id===i.reviews)||{id:i.reviews}):i.kind==="review"?"review "+name(i):i.kind==="write"?(i.part==="review"?"reworking ":"building ")+name(i):i.kind==="command"?"running "+name(i):"working on "+name(i);
+  const list=all=>all.slice(0,2).join(", ")+(all.length>2?" and "+(all.length-2)+" more":"");
+  if(busy.length)return list([...new Set(busy.map(say))]);
+  if(live.length)return"lead "+name(live[0].item)+" is working";
+  const idle=[["needs","needs someone: "],["review","ready for review: "],["running","paused: "],["waiting","not started: "]].find(([k])=>items.some(e=>e.item.part===k));
+  return idle?idle[1]+list(items.filter(e=>e.item.part===idle[0]).map(e=>name(e.item))):""}
+// Everything the bar of a run shows at `now`. Once every task is done, the bar is full and has no percentage.
+function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(item,now)})),counted=items.filter(e=>e.item.part),total=workTotal(w);
+  const said=w.done+" of "+total+" done",over=w.done===total;
+  const all=counted.reduce((n,e)=>n+e.usual,0)||1,sum=k=>counted.filter(e=>e.item.part===k).reduce((n,e)=>n+e.usual*e.value,0)/all;
+  const parts=WORK_PARTS.filter(([k])=>w[k]&&k!=="waiting").map(([k])=>[k,sum(k)]),value=parts.reduce((n,[,v])=>n+v,0);
+  if(!over)parts.push(["waiting",Math.max(0,1-value)]);
+  const left=timeLeft(counted.filter(e=>e.item.part!=="done")),head=[over?null:"about "+Math.min(99,Math.round(value*100))+"%",
+    w.waits==="you"?"waits for you":over?null:items.some(e=>e.live&&!e.item.lead)?left.late?"taking longer than usual":left.ms?leftText(left.ms):null:!items.some(e=>e.live)&&w.waits?"waits for "+w.waits:null].filter(Boolean);
+  const doing=over?"":doingText(items),counts=WORK_PARTS.slice(1).filter(([k])=>w[k]).map(([k,label])=>w[k]+" "+label);
+  return{parts,head:head.join(" · "),doing,said,label:[...head,doing,said,...counts].filter(Boolean).join(", ")}}
+function progressNode(w,run=""){const p=progressAt(w,Date.now());
+  return $("div",{class:"progress",role:"img","aria-label":p.label,title:p.label,"data-run":run},
+    $("span",{class:"pbar"},...p.parts.map(([k,v])=>$("span",{class:"pp p-"+k,style:"flex-grow:"+v.toFixed(4)}))),
+    $("span",{class:"psay"},$("span",{class:"phead"},p.head),$("span",{class:"pdone"},p.said)),$("span",{class:"pdoing"},p.doing))}
+// The small bar under a running row's elapsed time.
+const paceOf=(item,now)=>{const pct=Math.min(99,itemAt(item,now).value*100);return{style:"--p:"+pct.toFixed(1)+"%",title:"about "+Math.round(pct)+"%"}};
+// Moves the bars in place between redraws: the runs' own, and the rows'.
+function moveProgress(now){const runs=state.flatMap(sec=>(sec.runs||[]).filter(r=>r.work)),put=(el,text)=>{if(el.textContent!==text)el.textContent=text};
+  const works=new Map(runs.map(r=>[r.id,r.work])),items=new Map(runs.flatMap(r=>(r.work.items||[]).map(i=>[i.run+"/"+i.id,i])));
+  for(const el of document.querySelectorAll(".progress[data-run]")){const w=works.get(el.dataset.run);if(!w)continue;const p=progressAt(w,now);
+    p.parts.forEach(([,v],i)=>{const part=el.querySelector(".pbar").children[i];if(part)part.style.flexGrow=v.toFixed(4)});
+    put(el.querySelector(".phead"),p.head);put(el.querySelector(".pdoing"),p.doing);if(el.title!==p.label){el.title=p.label;el.setAttribute("aria-label",p.label)}}
+  for(const el of document.querySelectorAll("td.el[data-item]")){const i=items.get(el.dataset.item);if(!i)continue;const pace=paceOf(i,now);el.setAttribute("style",pace.style);el.title=pace.title}}
 // The work board: a card per top-level run, in the column the server chose. Done shows the newest few.
 const WORK_COLUMNS=[["needs","Needs you"],["working","Working"],["review","In review"],["done","Done"]],DONE_CARDS=4;
 const workShut=()=>{try{return localStorage.getItem("orchWorkShut")==="1"}catch{return false}};
@@ -359,7 +406,7 @@ function workNode(){
 function workCard(r){const w=r.work,open=()=>[...document.querySelectorAll(".run")].find(e=>e.dataset.run===r.section)?.scrollIntoView({block:"start"});
   return $("div",{class:"wcard",onclick:e=>{if(!e.target.closest("a")&&getSelection().isCollapsed)open()}},
     $("button",{type:"button",class:"wc-goal","data-run":r.id,title:sectionTitle(r)},sectionTitle(r)),
-    workTotal(w)?progressNode(w):null,
+    workTotal(w)?progressNode(w,r.id):null,
     $("div",{class:"wc-foot muted"},...w.prs.map(url=>$("a",{class:"wc-pr","data-run":r.id,"data-pr":url,href:url,target:"_blank",rel:"noopener noreferrer"},"PR #"+url.split("/").pop())),$("span",{},"last active "+clock(w.activeMs))))}
 function redrawWork(){const old=document.querySelector("section.work"),root=document.getElementById("board")||document.getElementById("runs"),focus=focusedOn(root);old?.replaceWith(workNode());refocus(root,focus)}
 function digestNode(){
@@ -859,6 +906,7 @@ document.addEventListener("pointerover",e=>{const t=e.target?.closest?.(".ttl");
 document.getElementById("runs").addEventListener("scroll",()=>{if(tipRun)hideTip()},{passive:true});
 function dur(ms){const t=Math.max(0,Math.floor(ms/1000)),d=Math.floor(t/86400),h=Math.floor(t%86400/3600),m=Math.floor(t%3600/60),x=t%60,p=n=>String(n).padStart(2,"0");if(d>=365)return Math.floor(d/365)+"y "+Math.floor(d%365/30)+"mo";if(d>=30)return Math.floor(d/30)+"mo "+d%30+"d";if(d)return d+"d "+h+"h";return h?h+"h "+p(m)+"m":m?m+"m "+p(x)+"s":x+"s"}
 function tick(){const now=Date.now();for(const el of document.querySelectorAll("td.el[data-start]"))el.textContent=elapsedText(now-Number(el.dataset.start));for(const el of document.querySelectorAll(".tick[data-since],.waited[data-since]"))el.textContent=(el.classList.contains("waited")?"waited ":"")+dur(now-Number(el.dataset.since));
+  moveProgress(now);
   if(hintDue!=null&&now>=hintDue)compose()}
 setTimeout(()=>{tick();setInterval(tick,1000)},1000-Date.now()%1000);
 // A new dashboard server reloads the page. Keep the chosen row, the panel and the typed drafts in

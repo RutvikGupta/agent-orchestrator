@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { usualTimes, workedMs } from '../scripts/lib/usual-times.mjs';
 import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
 
 const app = fs.readFileSync(new URL('../scripts/dashboard/app.js', import.meta.url), 'utf8');
@@ -60,6 +61,34 @@ test("a run's counts cover its plan and the tasks outside it, and a review task 
   review(writer.attempt);
   const reviewing = await boardWork(dash, (w) => w[run.id]?.review === 1);
   assert.deepEqual(counts(reviewing[run.id]), counts(before[run.id]));
+
+  // The page gets start times and usual times: the write task is built, and its review runs now.
+  const item = (id) => reviewing[run.id].items.find((i) => i.id === id);
+  assert.deepEqual(item('writer').stages.map((s) => [s.done, s.since.length, s.usual > 0]), [[true, 0, true], [false, 1, true]]);
+  assert.equal(item('writer').stages[1].since[0], Date.parse(readJson(file).startedAt));
+  assert.deepEqual([item('review-writer').part, item('review-writer').reviews], [null, 'writer']);
+  assert.deepEqual([item('second').part, item('second').after], ['waiting', ['first']]);
+  // A lead is no piece of work while the run has others.
+  const lead = f.taskFile(run, 'runner');
+  writeJson(lead, { ...readJson(lead), coordinator: true });
+  const led = await boardWork(dash, (w) => w[run.id]?.running === 0);
+  assert.equal(led[run.id].items.find((i) => i.id === 'runner').part, null);
+
+  // A write task reports while its background work runs, then wakes: it stays built.
+  const { run: second, env: secondEnv } = await sessionRun(f, 'work-wake');
+  const server = await f.start(second, 'server', { env: secondEnv, config: { hold: true, reportWhileHeld: true,
+    finalMessage: 'Built.\n```orch-result\n{"outcome":"done","decisions":[]}\n```',
+    extraEvents: [
+      { type: 'assistant', message: { id: 'start', content: [{ type: 'tool_use', id: 'bg', name: 'Bash', input: { command: 'node server.mjs', run_in_background: true } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'bg', content: 'Command running in background with ID: b1' }] }, tool_use_result: { backgroundTaskId: 'b1' } },
+    ] } });
+  await f.ready(server);
+  const built = (w) => w[second.id].items[0].stages.map((s) => s.done);
+  const reported = await boardWork(dash, (w) => w[second.id]?.review === 1);
+  assert.deepEqual(built(reported), [true, false]);
+  fs.appendFileSync(path.join(server.outDir, 'events.jsonl'), `${JSON.stringify({ type: 'assistant', message: { id: 'wake', content: [{ type: 'text', text: 'The server ended.' }] } })}\n`);
+  const woken = await boardWork(dash, (w) => w[second.id]?.running === 1);
+  assert.deepEqual(built(woken), [true, false]);
 });
 
 test('each run lands in one column, and a run started inside another belongs to it', async (t) => {
@@ -108,22 +137,96 @@ test('each run lands in one column, and a run started inside another belongs to 
   assert.deepEqual(work[finished.run.id].prs, []);
 });
 
+test('usual times are medians per kind and tier, and count the work of a task up to its result', () => {
+  const at = (from, to, more = {}) => ({ status: 'completed', startedAt: new Date(from * 1000).toISOString(), finishedAt: new Date(to * 1000).toISOString(), ...more });
+  // The wait while it was parked, and the rework after its result, are no part of its time.
+  assert.equal(workedMs({ agent: 'claude' }, [at(0, 60, { finalMessage: 'PARKED: waits for CI' }), at(500, 560), at(900, 990)]), 120_000);
+  assert.equal(workedMs({ agent: 'claude', readOnly: true }, [at(0, 60), at(100, 130)]), 90_000);
+  assert.equal(workedMs({ agent: 'claude' }, [at(0, 60, { status: 'failed' })]), null);
+  assert.equal(workedMs({ agent: 'claude', coordinator: true }, [at(0, 60)]), null);
+  const item = (tier) => (ms) => ({ kind: 'write', tier, ms });
+  const times = usualTimes([...[5, 1, 3, 2, 4].map(item('light')), ...[100, 200].map(item('strong'))]);
+  assert.deepEqual([...times], [['write', 4], ['write/light', 3]]); // two strong tasks are too few
+});
+
+// The page's progress code, in a context of its own.
+const pageCode = (context) => {
+  vm.runInContext(`${app.slice(app.indexOf('const WORK_PARTS='), app.indexOf('function redrawWork('))};function redrawWork(){redrawn++}`, context);
+  return context;
+};
+
+test('the bar moves while work runs, never fills or goes back before the end, and says what goes on', () => {
+  const context = pageCode(vm.createContext({ clock: String }));
+  const show = (work, now) => { Object.assign(context, { work, now }); return vm.runInContext('progressAt(work,now)', context); };
+  const MIN = 60_000;
+  const stage = (usual, more = {}) => ({ usual: usual * MIN, spent: 0, since: [], done: false, ...more });
+  const run = (items, more = {}) => ({ done: 0, review: 0, running: 0, needs: 0, waiting: 0, column: 'working', waits: null, items: items.map((i) => ({ run: 'r', kind: 'write', ...i })), ...more });
+  const filled = (p) => p.parts.filter(([k]) => k !== 'waiting').reduce((n, [, v]) => n + v, 0);
+
+  const building = run([{ id: 'skill', part: 'running', stages: [stage(8, { since: [0] }), stage(4)] }], { running: 1 });
+  let last = -1;
+  for (const minute of [0, 0.1, 1, 4, 8, 30, 600]) {
+    const now = filled(show(building, minute * MIN));
+    assert.ok(now > last && now < 8 / 12, `${now} at ${minute} min`);
+    last = now;
+  }
+  assert.match(show(building, 1 * MIN).head, /^about \d+% · about 11 min left$/);
+  assert.equal(show(building, 4 * MIN).doing, 'building skill');
+  // Until twice its usual time, 0.65 of it is still left, and then its review.
+  for (const minute of [4, 8, 15]) assert.match(show(building, minute * MIN).head, /% · about 9 min left$/);
+  assert.match(show(building, 16 * MIN).head, /% · taking longer than usual$/);
+  assert.match(show({ ...building, waits: 'you' }, 4 * MIN).head, /% · waits for you$/);
+
+  // Its review goes on from there, and so does a rework.
+  const built = stage(8, { done: true });
+  const review = { id: 'check', part: null, kind: 'review', reviews: 'skill', stages: [stage(4, { since: [0] })] };
+  const reviewing = show(run([{ id: 'skill', part: 'review', stages: [built, stage(4, { since: [0] })] }, review], { review: 1 }), MIN);
+  assert.equal(reviewing.doing, 'review of skill');
+  assert.ok(filled(reviewing) > last);
+  const rework = show(run([{ id: 'skill', part: 'review', stages: [built, stage(4, { spent: MIN, since: [0] })] }], { review: 1 }), MIN);
+  assert.equal(rework.doing, 'reworking skill');
+  assert.ok(filled(rework) > filled(reviewing) && filled(rework) < 1);
+
+  // Only its own tasks' states finish a run: neither a collected result nor a failure fills the bar,
+  // so the review and the retry after them go on from there.
+  const collected = show(run([{ id: 'skill', part: 'review', stages: [built, stage(4)] }], { review: 1, column: 'done' }), 0);
+  assert.match(collected.head, /^about 67%$/);
+  assert.ok(filled(collected) < filled(reviewing));
+  const command = (part, more) => show(run([{ id: 'gate', part, kind: 'command', stages: [stage(2, { spent: 2 * MIN, ...more })] }], { [part]: 1, column: part === 'needs' ? 'done' : 'working' }), MIN);
+  assert.ok(filled(command('needs')) < filled(command('running', { since: [0] })));
+
+  // Tasks weigh by their usual time, and the time left follows what waits for what.
+  const mixed = run([
+    { id: 'check', part: 'done', kind: 'command', stages: [stage(2, { done: true })] },
+    { id: 'first', part: 'running', kind: 'read-only', stages: [stage(8, { since: [0] })] },
+    { id: 'second', part: 'waiting', kind: 'read-only', after: ['first'], stages: [stage(10)] },
+    { id: 'lead', part: null, lead: true, stages: [stage(10, { since: [0] })] },
+  ], { done: 1, running: 1, waiting: 1 });
+  assert.equal(show(mixed, 0).head, 'about 10% · about 18 min left');
+  assert.deepEqual([show(mixed, 0).doing, show(mixed, 0).said], ['working on first', '1 of 3 done']);
+
+  const over = show(run([{ id: 'skill', part: 'done', stages: [built, stage(4)] }], { done: 1, column: 'done' }), 0);
+  assert.deepEqual([JSON.stringify(over.parts), over.head, over.doing], ['[["done",1]]', '', '']);
+});
+
 test('the page draws the bar in parts with the same counts for a screen reader, and folds the board', () => {
   const $ = (tag, attrs = {}, ...kids) => ({ tag, attrs, kids: kids.flat().filter((k) => k != null) });
   const find = (node, cls) => (typeof node === 'string' ? [] : [...((node.attrs.class || '').split(' ').includes(cls) ? [node] : []), ...node.kids.flatMap((k) => find(k, cls))]);
   const text = (node) => (typeof node === 'string' ? node : node.kids.map(text).join(''));
-  const work = (column, activeMs, more = {}) => ({ done: 0, review: 0, running: 0, needs: 0, waiting: 0, column, prs: [], activeMs, ...more });
+  const work = (column, activeMs, more = {}) => ({ done: 0, review: 0, running: 0, needs: 0, waiting: 0, column, prs: [], activeMs, waits: null, items: [], ...more });
   const link = 'https://example.org/example-org/example-repo/pull/7';
+  const parts = { done: 7, review: 2, running: 1, needs: 1, waiting: 1 };
+  const tasks = Object.entries(parts).flatMap(([part, n]) => Array.from({ length: n }, (_, i) => (
+    { run: 'busy', id: `${part}-${i}`, part, kind: 'read-only', stages: [{ usual: 60_000, spent: 0, since: part === 'running' ? [Date.now()] : [], done: part === 'done' }] })));
   const runs = [
-    { id: 'busy', goal: 'Busy run', work: work('working', 5, { done: 7, review: 2, running: 1, needs: 1, waiting: 1, prs: [link] }) },
+    { id: 'busy', goal: 'Busy run', work: work('working', 5, { done: 7, review: 2, running: 1, needs: 1, waiting: 1, prs: [link], items: tasks }) },
     { id: 'inner', goal: 'Started inside', parent: { run: 'busy', task: 'lead' } },
     ...Array.from({ length: 10 }, (_, i) => ({ id: `old-${i}`, goal: `Old ${i}`, work: work('done', i, { done: 1 }) })),
   ];
   const stored = new Map();
   const localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v), removeItem: (k) => stored.delete(k) };
   const context = vm.createContext({ $, localStorage, state: [{ id: 'sec', runs }], sectionTitle: (r) => r.goal, clock: String, redrawn: 0 });
-  const code = app.slice(app.indexOf('const WORK_PARTS='), app.indexOf('function redrawWork('));
-  vm.runInContext(`${code};function redrawWork(){redrawn++}`, context);
+  pageCode(context);
   const board = vm.runInContext('workNode()', context);
 
   const [needs, working, review, done] = find(board, 'wcol');
@@ -132,8 +235,8 @@ test('the page draws the bar in parts with the same counts for a screen reader, 
   assert.equal(text(find(done, 'wmore')[0]), '6 more');
   const [bar] = find(working, 'progress');
   assert.deepEqual(find(bar, 'pp').map((p) => p.attrs.class), ['pp p-done', 'pp p-review', 'pp p-running', 'pp p-needs', 'pp p-waiting']);
-  assert.equal(text(bar), '7 of 12 done');
-  assert.equal(bar.attrs['aria-label'], '7 of 12 done, 2 in review or rework, 1 running, 1 needs someone, 1 not started');
+  assert.equal(text(bar), 'about 58% · about 1 min left7 of 12 doneworking on running-0');
+  assert.equal(bar.attrs['aria-label'], 'about 58%, about 1 min left, working on running-0, 7 of 12 done, 2 in review or rework, 1 running, 1 needs someone, 1 not started');
   assert.deepEqual(find(working, 'wc-pr').map((a) => [a.attrs.href, text(a)]), [[link, 'PR #7']]);
 
   // Folded, it keeps its counts, and the browser's storage remembers it.

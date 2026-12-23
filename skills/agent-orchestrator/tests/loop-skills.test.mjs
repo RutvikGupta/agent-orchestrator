@@ -7,11 +7,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixture, jsonl, readJson } from './helpers.mjs';
+import { eventually, fixture, jsonl, readJson } from './helpers.mjs';
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 const LIMITS = { looper: 120, 'daily-sweep': 100 };
-const read = (skill) => fs.readFileSync(path.join(REPO, 'skills', skill, 'SKILL.md'), 'utf8');
+const MILESTONE = 'looper/references/milestone.md';
+// A skill's SKILL.md, or a file of a skill by its path under skills/.
+const read = (skill) => fs.readFileSync(path.join(REPO, 'skills', skill.endsWith('.md') ? skill : `${skill}/SKILL.md`), 'utf8');
 
 // The arguments of the skill's first command that starts with `$ORCH <command>`, in a code block or
 // inline in the text, with `values` filled in.
@@ -19,7 +21,7 @@ function commandOf(skill, command, values = {}) {
   const text = read(skill);
   const blocks = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].flatMap((m) => m[1].replace(/\\\n\s*/g, '').split('\n'));
   const inline = [...text.replace(/```bash\n[\s\S]*?```/g, '').matchAll(/`(\$ORCH [^`]+)`/g)].map((m) => m[1].replace(/\s+/g, ' '));
-  let line = [...blocks, ...inline].find((l) => l.startsWith(`$ORCH ${command} `)) ?? assert.fail(`${skill} has no ${command} command`);
+  let line = [...blocks, ...inline].find((l) => `${l} `.startsWith(`$ORCH ${command} `)) ?? assert.fail(`${skill} has no ${command} command`);
   for (const [name, value] of Object.entries(values)) line = line.replaceAll(`<${name}>`, value);
   const out = spawnSync('sh', ['-c', `set -- ${line.slice('$ORCH '.length)}\nfor a in "$@"; do printf '%s\\0' "$a"; done`], { encoding: 'utf8' });
   assert.equal(out.status, 0, out.stderr);
@@ -46,6 +48,7 @@ test('looper and daily-sweep have front matter that says when to use them, and s
     assert.match(front, /^description: >-\n(?: {2}.*\n)*? {2}.*\bUse\s+only when the user asks/m);
     assert.ok(text.trimEnd().split('\n').length <= limit, `${skill} is over ${limit} lines`);
   }
+  assert.ok(read(MILESTONE).trimEnd().split('\n').length <= 90, 'milestone.md is over 90 lines');
 });
 
 test('install.sh links looper and daily-sweep', (t) => {
@@ -88,6 +91,80 @@ test('the looper commands start it in its own worktree, park it for 20 minutes, 
   assert.equal(fix.from, newest);
   f.release(task);
   await f.finished(run, 'looper');
+});
+
+test('the milestone commands take a plan from its record to items landed by a merge and by a squashed pull request', async (t) => {
+  const f = await fixture(t);
+  const created = await f.json(commandOf(MILESTONE, 'new', { repo: f.repo, goal: 'Faster tests' }));
+  assert.equal(created.repo, f.repo);
+  const run = await f.newRun('milestone');
+  const session = f.launchingSession(run, 'milestone-main-1', 'claude');
+  const newest = await newerOrigin(f);
+  await f.git(['branch', '-q', '--set-upstream-to=origin/main', 'main']);
+  const item = (id) => ({ id, goal: `Speed up ${id}`, type: 'implement', owns: [`src/${id}/`], files: 1, agent: 'claude', tier: 'standard',
+    why: 'Fixture item', checkpoint: 'Fixture checkpoint', check: 'npm test', brief: `briefs/${id}.md` });
+  const values = { run: run.id, 'run-dir': run.dir, item: 'api', default: 'main', number: '7', 'brief-file': f.brief('lead', { hold: true }) };
+  const plan = async (ids, env) => {
+    fs.writeFileSync(path.join(run.dir, 'plan-draft.json'), JSON.stringify({ goal: 'Faster tests', acceptance: ['`npm test` ends in under 5 minutes'], tasks: ids.map(item) }));
+    await f.json(commandOf(MILESTONE, 'plan', values), { env });
+    return readJson(path.join(run.dir, 'plan.json'));
+  };
+  const recorded = await plan(['api', 'ui', 'docs'], session);
+  assert.deepEqual([recorded.acceptance.length, recorded.tasks.length], [1, 3]);
+  const lead = await f.json(commandOf(MILESTONE, 'start', values), { env: session });
+  await f.ready(lead);
+  assert.equal(lead.coordinator, true);
+  assert.ok(readJson(path.join(run.dir, 'run.json')).handover, 'the lead has the whole run');
+
+  const env = { AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'lead', AGENT_ORCH_DEPTH: '1', AGENT_ORCH_COORDINATOR: '1', AGENT_ORCH_COORDINATOR_ATTEMPT: '1' };
+  const cost = await f.json(commandOf(MILESTONE, 'cost', values), { env });
+  assert.deepEqual([cost.task, cost.coordinator], ['lead', true]);
+  assert.deepEqual((await plan(['api', 'ui'], env)).tasks.map((task) => task.id), ['api', 'ui']);
+  const park = await f.json(commandOf(MILESTONE, 'park-until', values), { env });
+  assert.deepEqual([park.command, park.for], [['false'], 3600_000]);
+
+  const dash = await f.dashboard();
+  const work = await eventually(async () => (await dash.json('/api/state')).flatMap((s) => s.runs).find((r) => r.id === run.id)?.work, 'the board does not show the run', 20_000);
+  assert.deepEqual([work.running, work.waiting], [0, 2], 'the two items left wait, and the lead itself does not count');
+
+  const card = await f.json(commandOf(MILESTONE, 'ask'), { env });
+  assert.deepEqual([card.kind, card.to, card.options], ['todo', 'user', ['go on', 'stop']]);
+
+  // The lead takes both items. The first lands by a direct merge, the second as a squashed pull request.
+  fs.mkdirSync(path.join(run.dir, 'briefs'), { recursive: true });
+  const trees = {};
+  for (const id of ['api', 'ui']) {
+    trees[id] = await f.json(commandOf(MILESTONE, 'worktree', { ...values, item: id }), { env });
+    assert.equal(trees[id].from, newest);
+    fs.copyFileSync(f.brief(id), path.join(run.dir, 'briefs', `${id}.md`));
+  }
+  const wave = await f.json(commandOf(MILESTONE, 'dispatch', values), { env });
+  assert.deepEqual(wave.started.map((x) => x.id), ['api', 'ui']);
+  for (const id of ['api', 'ui']) {
+    await f.finished(run, id);
+    fs.writeFileSync(path.join(trees[id].path, `${id}.txt`), 'Faster\n');
+    await f.git(['-C', trees[id].path, 'add', '.']);
+    await f.git(['-C', trees[id].path, 'commit', '-qm', `Speed up ${id}`]);
+    await f.command(['accept', run.id, id, '--unverified', 'test fixture'], { env });
+  }
+  const phase = async (id) => (await f.json(['status', run.id])).tasks.find((task) => task.id === id).phase;
+  await f.git(['pull', '-q', '--ff-only']);
+  await f.command(commandOf(MILESTONE, 'integrate <run> <item>', values), { env });
+  await f.git(['push', '-q', 'origin', 'main']);
+  assert.equal(await phase('api'), 'integrated');
+
+  const tip = await f.git(['rev-parse', trees.ui.branch]);
+  const squash = await f.git(['commit-tree', `${tip}^{tree}`, '-p', 'origin/main', '-m', 'Squashed']);
+  await f.git(['push', '-q', 'origin', `${squash}:refs/heads/main`]);
+  await f.git(['fetch', '-q', 'origin']);
+  const bin = path.join(f.root, 'gh-bin');
+  fs.mkdirSync(bin);
+  const pr = JSON.stringify({ state: 'MERGED', mergedAt: '2026-01-01T12:00:00Z', headRefOid: tip, commits: [] });
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\n[ "$3" = 7 ] && echo '${pr}'\n`, { mode: 0o755 });
+  await f.command(commandOf(MILESTONE, 'integrate <run> <item> --into', { ...values, item: 'ui' }), { env: { ...env, PATH: `${bin}${path.delimiter}${f.env.PATH}` } });
+  assert.equal(await phase('ui'), 'integrated');
+  f.release(lead);
+  await f.finished(run, 'lead');
 });
 
 test('the daily-sweep commands start a lead that measures the newest code, cleans up its day, asks in one card, and parks until tomorrow', async (t) => {

@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { mainSession, sessionAbsence, sessionLabel } from "./addressee.mjs";
 import { CLAUDE_PROJECTS, HOME, RUNS_DIR } from "./config.mjs";
+import { summarizeEvents } from "./events.mjs";
 import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
@@ -18,8 +19,10 @@ import { claudeNativeAgents, listNative, mainRow, mainTranscript } from "./nativ
 import { reviveParked } from "./park.mjs";
 import { DASHBOARD_CALLER, ownershipOf, resetHostView, sessionsEnded } from "./ownership.mjs";
 import { planPath, planProgress, readPlan } from "./plan.mjs";
+import { parseReport } from "./report.mjs";
 import { baseModelId, ceilingFor, modelExceedsCeiling, readPolicy, resolveModel } from "./policy.mjs";
-import { exists, isParked, listRuns, listTasks, loadTask, processSnapshot, relayAlive, resumeBlockedMs } from "./runs.mjs";
+import { exists, isParked, listRuns, listTasks, loadTask, parkedSignal, processSnapshot, relayAlive, resumeBlockedMs } from "./runs.mjs";
+import { kindOf, usualTime } from "./usual-times.mjs";
 import { INBOX_HANDLED_FILE, buildSectionInbox, hasOpenSessionInbox } from "./user-inbox.mjs";
 import { fileStat, parseDuration, tailText } from "./util.mjs";
 import { totals, totalsText, treeOrder } from "./views.mjs";
@@ -653,9 +656,47 @@ function pullRequestLinks(t, record) {
   return links.map((link) => link.toLowerCase().replace(/^http:/, "https:"));
 }
 
+// Whether a Claude attempt reported a complete result, from its event log, which keeps the latest
+// report through the turns after it. describe() has read the log already, so this reads only what is new.
+function reportedResult(t, { n, agent }) {
+  if (agent !== "claude" || !t.outDir) return false;
+  const message = summarizeEvents(agent, path.join(path.dirname(t.outDir), `attempt-${n}`, "events.jsonl"), t.cd).turnResult?.message;
+  return Boolean(message) && !parkedSignal(message) && !parseReport(message)?.decisions?.length;
+}
+
+// What the page needs to work out how far a task is, at any moment, without asking again: its stages,
+// each with its usual time (`usual`), the time already worked in it (`spent`), when the work going on
+// now started (`since`), and whether it is over (`done`). A write task has two: building, up to its
+// first complete result, then review and landing, where its reviews and later attempts count. A result
+// it reported while its background work still ran is one too, also once it works again after it. Any
+// other task has one. Time that nobody works, such as a wait for a review, counts nowhere.
+function taskStages(t, record, reviewRows) {
+  const kind = kindOf(record), key = `${t.run}/${t.id}`;
+  const stage = (usual) => ({ usual, spent: 0, since: [], done: false });
+  const stages = [stage(usualTime(key, kind, record.attemptTiers?.[1] || record.tier))];
+  if (kind === "write") stages.push(stage(usualTime(key, "review", null)));
+  const add = (row, into) => {
+    let at = into;
+    for (const a of [...(row.attempts || [])].sort((x, y) => x.n - y.n)) {
+      const started = Date.parse(a.startedAt), current = a.n === row.attempt;
+      if (current && row.state === "running" && row.phase !== "parked" && !row.reported) at.since.push(started || Date.now());
+      else at.spent += a.durationMs ?? (current ? Math.max(0, row.lastActiveMs - started) || 0 : 0);
+      if (row === t && kind === "write" && (a.state === "completed" || reportedResult(t, a))) {
+        stages[0].done = true;
+        at = stages[1];
+      }
+    }
+  };
+  add(t, stages[0]);
+  if (kind === "write") for (const r of reviewRows) add(r, stages[1]);
+  return { kind, stages };
+}
+
 // A top-level run's progress and its place on the work board, over `runs`: the run and every run
 // started inside it. Counts the plan's tasks and the tasks started outside it; a review task moves
-// the task it reviews instead of counting itself. The columns:
+// the task it reviews instead of counting itself, and a lead (a coordinator task) counts only in a run
+// that has nothing else. `items` holds every started or planned task with its stages (taskStages);
+// its `part` is null when it does not count. `waits` names who must act: "you", or an agent. The columns:
 // - needs: one of its items waits for the user, in the inbox or the attention lane;
 // - working: something runs, is parked, waits for the agent that started it, or has not started yet;
 // - review: no work is left, and a pull request it opened is not recorded as merged;
@@ -669,11 +710,8 @@ function runWork(runs, tasks, records, inbox) {
   const reviews = own.filter((t) => recordOf(t)?.reviews?.task);
   const reviewed = new Set(reviews.filter((t) => t.state === "running").map((t) => `${t.run}/${recordOf(t).reviews.task}/${recordOf(t).reviews.attempt}`));
   const counts = Object.fromEntries(WORK_PARTS.map((part) => [part, 0]));
-  const counted = own.filter((t) => !reviews.includes(t));
-  for (const t of counted) {
-    const part = workPart(t, recordOf(t), reviewed);
-    if (part) counts[part] += 1;
-  }
+  const work = own.filter((t) => !reviews.includes(t));
+  const items = [];
   const planned = new Set();
   for (const run of runs) {
     const plan = fs.existsSync(planPath(run.dir)) ? readPlan(run.dir) : null;
@@ -681,10 +719,25 @@ function runWork(runs, tasks, records, inbox) {
     const phases = new Map(own.filter((t) => t.run === run.id).map((t) => [t.id, t.phase]));
     try {
       const { ready, blocked } = planProgress(plan, phases);
-      counts.waiting += ready.length + blocked.length;
+      for (const task of [...ready, ...blocked.map((b) => b.task)]) {
+        const kind = kindOf(task), key = `${run.id}/${task.id}`;
+        const usual = [usualTime(key, kind, task.tier), ...(kind === "write" ? [usualTime(key, "review", null)] : [])];
+        items.push({ run: run.id, id: task.id, part: "waiting", kind, after: task.dependsOn || [], stages: usual.map((ms) => ({ usual: ms, spent: 0, since: [], done: false })) });
+      }
       for (const t of plan.tasks) planned.add(`${run.id}/${t.id}`);
     } catch {} // a malformed plan: the run's recorded tasks still count
   }
+  // A lead is no piece of work: it counts only when the run has nothing else.
+  const others = work.filter((t) => !t.coordinator && workPart(t, recordOf(t), reviewed));
+  const counted = others.length || items.length ? work.filter((t) => !t.coordinator) : work;
+  for (const t of own) {
+    const record = recordOf(t);
+    if (!record?.attempt) continue;
+    const of = (r) => r.run === t.run && recordOf(r).reviews.task === t.id;
+    items.push({ run: t.run, id: t.id, ...(t.name ? { name: t.name } : {}), part: counted.includes(t) ? workPart(t, record, reviewed) : null,
+      ...(t.coordinator ? { lead: true } : {}), ...(reviews.includes(t) ? { reviews: record.reviews.task } : {}), ...taskStages(t, record, reviews.filter(of)) });
+  }
+  for (const item of items) if (item.part) counts[item.part] += 1;
   const prs = new Map(); // link -> whether it may still be open
   for (const t of counted) {
     for (const link of pullRequestLinks(t, recordOf(t))) prs.set(link, prs.get(link) !== false && t.phase !== "integrated");
@@ -696,7 +749,9 @@ function runWork(runs, tasks, records, inbox) {
   const working = counts.waiting > 0 || rows.some((t) => t.state === "running" || t.attention || (t.phase === "awaiting-review" && planned.has(`${t.run}/${t.id}`)));
   const column = forUser ? "needs" : working ? "working" : [...prs.values()].includes(true) ? "review" : "done";
   if (column === "done" && !WORK_PARTS.some((part) => counts[part])) return null;
-  return { ...counts, column, prs: [...prs.keys()], activeMs: Math.max(...runs.map((r) => Date.parse(r.createdAt) || 0), ...rows.map((t) => t.lastActiveMs || 0)) };
+  const next = rows.filter((t) => t.attention?.to === "agent").map((t) => t.attention)[0];
+  const waits = forUser ? "you" : next ? next.agentTask?.task || "its session" : null;
+  return { ...counts, column, items, waits, prs: [...prs.keys()], activeMs: Math.max(...runs.map((r) => Date.parse(r.createdAt) || 0), ...rows.map((t) => t.lastActiveMs || 0)) };
 }
 
 export function buildDashboardState() {

@@ -119,10 +119,27 @@ Items belonging to an agent stay in the attention lane, not in the inbox.
 Both come from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Nobody
 updates them, and nothing is stored.
 
-- **The progress bar**, in a run's header and on its card, has these parts in order: done, in review
-  or rework, running, needs someone (failed, stopped or waiting for an answer), not started. It
-  counts the plan's tasks and those started outside it, also in runs started inside the run. A review
-  task is not counted: while it runs, the task it reviews counts as in review.
+- **The progress bar**, in a run's header and on its card, fills with the work done so far and moves
+  every second while something runs. Its parts, in order: done, in review or rework, running, needs
+  someone (failed, stopped or waiting for an answer), and the empty rest. Under it: about how far the
+  run is, about how long it still takes, how many tasks are done, and what it does now. A task that
+  runs keeps at least 0.65 of its usual time as time left, as past tasks did. Once the task that decides
+  the time left has worked twice its usual time, it says "taking longer than usual". When something
+  waits for the user, it says so and gives no time. Once every task is done, the bar is
+  full and has no percentage.
+- **What counts.** The plan's tasks and those started outside it, also in runs started inside the run.
+  A review task is not counted: while it runs, the task it reviews counts as in review. A lead (a
+  coordinator task) counts only in a run that has nothing else. Each task weighs by its usual time.
+- **How far a task is** is an estimate from the time its agents worked against the usual time. It grows
+  ever slower and is never full before the task is done. A write task keeps the last part for review and
+  landing, and a later attempt goes on from there. Time that nobody works moves nothing. A task that
+  starts outside the plan adds work, so the run's percentage can drop then.
+- **Usual times** (`scripts/lib/usual-times.mjs`) are the medians per kind (write, read-only, review,
+  command) and tier of the last 30 days, from `task.json` and `result.json`. With fewer than 5 finished
+  tasks, the kind's median over all tiers stands in, and with none a fixed time. The dashboard reads them
+  in the background when it starts, and then every hour. Its first board waits for them, at most 3
+  seconds; after that it uses the fixed times until they are read.
+- **A running row** has the same bar under its elapsed time.
 - **The Work section**, under the inbox, has one card per top-level run; a click goes to its table.
   **Needs you**: an item waits for the user. **Working**: a task runs, is parked, waits for its lead,
   or has not started. **In review**: no work is left, and a pull request linked in a write task's

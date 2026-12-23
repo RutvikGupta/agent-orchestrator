@@ -10,7 +10,8 @@ command, a field or the board does.
 Use `--coordinator` for a job with several tasks, where the main session would otherwise spend its
 turns launching, waiting on, reviewing and integrating agents. Never use one for a single task: run
 that directly with `start --agent ... --tier ...`. A job for several leads is in
-`references/patterns.md` ("Standing teams").
+`references/patterns.md` ("Standing teams"). A big goal of many items, over hours or days, runs in the
+`looper` skill's milestone mode.
 
 ## How the main session works with a lead
 
