@@ -345,11 +345,12 @@ const workTotal=w=>WORK_PARTS.reduce((n,[k])=>n+w[k],0);
 // never reaches 1. The powers come from past tasks: commands vary far more than agents, so theirs is flatter.
 const shareAt=(x,kind)=>kind==="command"?x**.5/(x**.5+1):x**.8/(x**.8+.5);
 // One task at `now`: how far it is (`value`, 0 to 1), its whole usual time, what is left of it, and whether
-// someone works on it (`live`) and has for longer than usual (`late`).
+// someone works on it (`live`) and has for twice as long as usual (`late`). Past tasks still needed about 0.65
+// of their usual time wherever they were between half and one and a half times it, so no less is left until then.
 function itemAt(item,now){let usual=0,got=0,left=0,live=false,late=false;
   for(const s of item.stages){const on=s.since.length>0,ms=s.since.reduce((n,at)=>n+Math.max(0,now-at),s.spent);usual+=s.usual;
-    if(s.done||item.part==="done"){got+=s.usual;continue}
-    got+=s.usual*shareAt(ms/s.usual,item.kind);left+=Math.max(0,s.usual-ms);if(on){live=true;late=late||ms>=s.usual}}
+    live=live||(on&&item.part!=="done");if(s.done||item.part==="done"){got+=s.usual;continue}
+    got+=s.usual*shareAt(ms/s.usual,item.kind);if(on&&ms>=2*s.usual)late=true;else left+=Math.max(on?.65*s.usual:0,s.usual-ms)}
   return{value:got/usual,usual,left,live,late}}
 // The time left until the last task ends, after the tasks each one waits for; `late` when that path has a late task.
 function timeLeft(items){const at=new Map(items.map(e=>[e.item.run+"/"+e.item.id,e])),known=new Map();
@@ -366,14 +367,14 @@ function doingText(items){const name=i=>i.name||i.id,live=items.filter(e=>e.live
   if(live.length)return"lead "+name(live[0].item)+" is working";
   const idle=[["needs","needs someone: "],["review","ready for review: "],["running","paused: "],["waiting","not started: "]].find(([k])=>items.some(e=>e.item.part===k));
   return idle?idle[1]+list(items.filter(e=>e.item.part===idle[0]).map(e=>name(e.item))):""}
-// Everything the bar of a run shows at `now`. A run with nothing left to do has a full bar and no percentage.
+// Everything the bar of a run shows at `now`. Once every task is done, the bar is full and has no percentage.
 function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(item,now)})),counted=items.filter(e=>e.item.part),total=workTotal(w);
-  const said=w.done+" of "+total+" done",over=w.done===total||(!counted.some(e=>e.live)&&(w.column==="done"||w.column==="review"));
-  const all=counted.reduce((n,e)=>n+e.usual,0)||1,sum=(k,full)=>counted.filter(e=>e.item.part===k).reduce((n,e)=>n+e.usual*(full?1:e.value),0)/all;
-  const parts=WORK_PARTS.filter(([k])=>w[k]&&(over||k!=="waiting")).map(([k])=>[k,sum(k,over)]),value=parts.reduce((n,[,v])=>n+v,0);
+  const said=w.done+" of "+total+" done",over=w.done===total;
+  const all=counted.reduce((n,e)=>n+e.usual,0)||1,sum=k=>counted.filter(e=>e.item.part===k).reduce((n,e)=>n+e.usual*e.value,0)/all;
+  const parts=WORK_PARTS.filter(([k])=>w[k]&&k!=="waiting").map(([k])=>[k,sum(k)]),value=parts.reduce((n,[,v])=>n+v,0);
   if(!over)parts.push(["waiting",Math.max(0,1-value)]);
   const left=timeLeft(counted.filter(e=>e.item.part!=="done")),head=[over?null:"about "+Math.min(99,Math.round(value*100))+"%",
-    w.waits==="you"?"waits for you":over?null:items.some(e=>e.live&&!e.item.lead)?left.late||!left.ms?"taking longer than usual":leftText(left.ms):!items.some(e=>e.live)&&w.waits?"waits for "+w.waits:null].filter(Boolean);
+    w.waits==="you"?"waits for you":over?null:items.some(e=>e.live&&!e.item.lead)?left.late?"taking longer than usual":left.ms?leftText(left.ms):null:!items.some(e=>e.live)&&w.waits?"waits for "+w.waits:null].filter(Boolean);
   const doing=over?"":doingText(items),counts=WORK_PARTS.slice(1).filter(([k])=>w[k]).map(([k,label])=>w[k]+" "+label);
   return{parts,head:head.join(" · "),doing,said,label:[...head,doing,said,...counts].filter(Boolean).join(", ")}}
 function progressNode(w,run=""){const p=progressAt(w,Date.now());

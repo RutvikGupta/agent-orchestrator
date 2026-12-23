@@ -1,7 +1,7 @@
 // How long tasks usually take on this machine: the median per kind and tier over the finished tasks of
 // the last 30 days, for the dashboard's progress bars. It reads each task's task.json and result.json
 // files, never its event log, and stores nothing. The dashboard's worker scans in the background, so
-// no board build waits for it; until the first scan ends, the fixed times below stand in.
+// only its first board waits for one, for at most 3 seconds; then the fixed times below stand in.
 import fs from "node:fs";
 import path from "node:path";
 import { COMMAND_AGENT } from "./policy.mjs";
@@ -71,9 +71,10 @@ async function scan() {
 }
 
 let times = null;
+// Resolves once the first scan has ended.
 export function readUsualTimesInBackground() {
   const read = () => scan().then((found) => { times = found; }, () => {}).finally(() => setTimeout(read, REFRESH_MS).unref());
-  read();
+  return read();
 }
 
 // The usual time of the task `key`. A task keeps its first measured one while this process runs, so

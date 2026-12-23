@@ -73,6 +73,22 @@ test("a run's counts cover its plan and the tasks outside it, and a review task 
   writeJson(lead, { ...readJson(lead), coordinator: true });
   const led = await boardWork(dash, (w) => w[run.id]?.running === 0);
   assert.equal(led[run.id].items.find((i) => i.id === 'runner').part, null);
+
+  // A write task reports while its background work runs, then wakes: it stays built.
+  const { run: second, env: secondEnv } = await sessionRun(f, 'work-wake');
+  const server = await f.start(second, 'server', { env: secondEnv, config: { hold: true, reportWhileHeld: true,
+    finalMessage: 'Built.\n```orch-result\n{"outcome":"done","decisions":[]}\n```',
+    extraEvents: [
+      { type: 'assistant', message: { id: 'start', content: [{ type: 'tool_use', id: 'bg', name: 'Bash', input: { command: 'node server.mjs', run_in_background: true } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'bg', content: 'Command running in background with ID: b1' }] }, tool_use_result: { backgroundTaskId: 'b1' } },
+    ] } });
+  await f.ready(server);
+  const built = (w) => w[second.id].items[0].stages.map((s) => s.done);
+  const reported = await boardWork(dash, (w) => w[second.id]?.review === 1);
+  assert.deepEqual(built(reported), [true, false]);
+  fs.appendFileSync(path.join(server.outDir, 'events.jsonl'), `${JSON.stringify({ type: 'assistant', message: { id: 'wake', content: [{ type: 'text', text: 'The server ended.' }] } })}\n`);
+  const woken = await boardWork(dash, (w) => w[second.id]?.running === 1);
+  assert.deepEqual(built(woken), [true, false]);
 });
 
 test('each run lands in one column, and a run started inside another belongs to it', async (t) => {
@@ -154,9 +170,11 @@ test('the bar moves while work runs, never fills or goes back before the end, an
     assert.ok(now > last && now < 8 / 12, `${now} at ${minute} min`);
     last = now;
   }
-  assert.match(show(building, 4 * MIN).head, /^about \d+% · about 8 min left$/);
+  assert.match(show(building, 1 * MIN).head, /^about \d+% · about 11 min left$/);
   assert.equal(show(building, 4 * MIN).doing, 'building skill');
-  assert.match(show(building, 9 * MIN).head, /% · taking longer than usual$/);
+  // Until twice its usual time, 0.65 of it is still left, and then its review.
+  for (const minute of [4, 8, 15]) assert.match(show(building, minute * MIN).head, /% · about 9 min left$/);
+  assert.match(show(building, 16 * MIN).head, /% · taking longer than usual$/);
   assert.match(show({ ...building, waits: 'you' }, 4 * MIN).head, /% · waits for you$/);
 
   // Its review goes on from there, and so does a rework.
@@ -168,6 +186,14 @@ test('the bar moves while work runs, never fills or goes back before the end, an
   const rework = show(run([{ id: 'skill', part: 'review', stages: [built, stage(4, { spent: MIN, since: [0] })] }], { review: 1 }), MIN);
   assert.equal(rework.doing, 'reworking skill');
   assert.ok(filled(rework) > filled(reviewing) && filled(rework) < 1);
+
+  // Only its own tasks' states finish a run: neither a collected result nor a failure fills the bar,
+  // so the review and the retry after them go on from there.
+  const collected = show(run([{ id: 'skill', part: 'review', stages: [built, stage(4)] }], { review: 1, column: 'done' }), 0);
+  assert.match(collected.head, /^about 67%$/);
+  assert.ok(filled(collected) < filled(reviewing));
+  const command = (part, more) => show(run([{ id: 'gate', part, kind: 'command', stages: [stage(2, { spent: 2 * MIN, ...more })] }], { [part]: 1, column: part === 'needs' ? 'done' : 'working' }), MIN);
+  assert.ok(filled(command('needs')) < filled(command('running', { since: [0] })));
 
   // Tasks weigh by their usual time, and the time left follows what waits for what.
   const mixed = run([

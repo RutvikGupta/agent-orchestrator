@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { mainSession, sessionAbsence, sessionLabel } from "./addressee.mjs";
 import { CLAUDE_PROJECTS, HOME, RUNS_DIR } from "./config.mjs";
+import { summarizeEvents } from "./events.mjs";
 import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
@@ -18,8 +19,9 @@ import { claudeNativeAgents, listNative, mainRow, mainTranscript } from "./nativ
 import { reviveParked } from "./park.mjs";
 import { DASHBOARD_CALLER, ownershipOf, resetHostView, sessionsEnded } from "./ownership.mjs";
 import { planPath, planProgress, readPlan } from "./plan.mjs";
+import { parseReport } from "./report.mjs";
 import { baseModelId, ceilingFor, modelExceedsCeiling, readPolicy, resolveModel } from "./policy.mjs";
-import { exists, isParked, listRuns, listTasks, loadTask, processSnapshot, relayAlive, resumeBlockedMs } from "./runs.mjs";
+import { exists, isParked, listRuns, listTasks, loadTask, parkedSignal, processSnapshot, relayAlive, resumeBlockedMs } from "./runs.mjs";
 import { kindOf, usualTime } from "./usual-times.mjs";
 import { INBOX_HANDLED_FILE, buildSectionInbox, hasOpenSessionInbox } from "./user-inbox.mjs";
 import { fileStat, parseDuration, tailText } from "./util.mjs";
@@ -654,10 +656,19 @@ function pullRequestLinks(t, record) {
   return links.map((link) => link.toLowerCase().replace(/^http:/, "https:"));
 }
 
+// Whether a Claude attempt reported a complete result, from its event log, which keeps the latest
+// report through the turns after it. describe() has read the log already, so this reads only what is new.
+function reportedResult(t, { n, agent }) {
+  if (agent !== "claude" || !t.outDir) return false;
+  const message = summarizeEvents(agent, path.join(path.dirname(t.outDir), `attempt-${n}`, "events.jsonl"), t.cd).turnResult?.message;
+  return Boolean(message) && !parkedSignal(message) && !parseReport(message)?.decisions?.length;
+}
+
 // What the page needs to work out how far a task is, at any moment, without asking again: its stages,
 // each with its usual time (`usual`), the time already worked in it (`spent`), when the work going on
 // now started (`since`), and whether it is over (`done`). A write task has two: building, up to its
-// first complete result, then review and landing, where its reviews and later attempts count. Any
+// first complete result, then review and landing, where its reviews and later attempts count. A result
+// it reported while its background work still ran is one too, also once it works again after it. Any
 // other task has one. Time that nobody works, such as a wait for a review, counts nowhere.
 function taskStages(t, record, reviewRows) {
   const kind = kindOf(record), key = `${t.run}/${t.id}`;
@@ -670,7 +681,7 @@ function taskStages(t, record, reviewRows) {
       const started = Date.parse(a.startedAt), current = a.n === row.attempt;
       if (current && row.state === "running" && row.phase !== "parked" && !row.reported) at.since.push(started || Date.now());
       else at.spent += a.durationMs ?? (current ? Math.max(0, row.lastActiveMs - started) || 0 : 0);
-      if (row === t && kind === "write" && (a.state === "completed" || (current && row.reported))) {
+      if (row === t && kind === "write" && (a.state === "completed" || reportedResult(t, a))) {
         stages[0].done = true;
         at = stages[1];
       }
