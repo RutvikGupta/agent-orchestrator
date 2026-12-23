@@ -19,7 +19,7 @@ export function nestingNote(depth) {
 Do your task yourself. Use \`node ${CLI_PATH}\` for the commands below. Never use host sub-agents, which bypass the board and tier limits.
 
 - Start only command tasks. For a full suite, build, long gate or fixed wait you are blocked on, \`new\` a run, use \`start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>\` and park. Finish notices arrive automatically, so do not poll.
-- When the work splits into independent parts, \`tell\` your lead (the session that started you) which parts, and carry on with yours. The lead starts the others and the reviews.
+- When the work splits into independent parts, \`ask\` your lead (the session that started you) to start the other parts, and carry on with yours. The lead also starts the reviews.
 - Only when this brief asks you to start agents (a standing task may start fix workers and reviewers in runs of its own): read and follow the agent-orchestrator skill's SKILL.md first. Give each agent one independent part and every constraint. Never use a stronger model, even through a script. Respect publication holds. Review, integrate and close their work before you finish. Run at most ${parallelAt(depth)} at a time.
 
 You are ${depth} level${depth === 1 ? "" : "s"} below the user's session. Agents ${MAX_NEST_DEPTH} levels down cannot delegate.

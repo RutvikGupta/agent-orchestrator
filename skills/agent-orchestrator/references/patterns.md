@@ -64,8 +64,8 @@ Besides the feature leads, start two:
 - **CI/CD lead:** keeps builds and tests green and fast.
 - **System lead:** finds what breaks across the teams, cleans up, and fixes it.
 
-These two own shared breakage: a feature lead that meets some tells the main session, which passes it
-to them, and carries on. They do not watch individual pull requests. Give each lead its own files and
+These two own shared breakage: a feature lead that meets some uses `ask` to reach the main session, which
+passes it to them, and carries on. They do not watch individual pull requests. Give each lead its own files and
 its own run, because a run has one lead at a time.
 
 Two skills keep this going, once the user asks for them:

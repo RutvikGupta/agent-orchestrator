@@ -21,7 +21,7 @@ that directly with `start --agent ... --tier ...`. A job for several leads is in
 $ORCH start <run> <task-id> --coordinator [--agent gemini|claude] --why "<why this multi-task job uses a lead>" --brief <brief-file>
 ```
 
-3. Keep one background `$ORCH wait <run> --notes --timeout 0` running in Claude Code.
+3. Keep one background `$ORCH wait <run> --timeout 0` running in Claude Code.
 4. Stay quiet while it works. Relay the user's steering or answers to it with
    `$ORCH send <run> <task-id> "<message>"` (or `--steer` to interrupt it).
 5. Relay only what needs the user: a decision the lead passed up, or its short hand-back when it
@@ -38,8 +38,8 @@ The main session only manages. A lead manages and also works hands-on. Until the
 2. **Stay active between dispatches.** Do small pieces that no worker holds, such as a small fix, a
    conflict or the next brief. Never edit a worker's files. Never review your own work: another
    agent does (`references/review.md`, "A reviewer started by hand").
-3. **Start the parts a worker names.** Workers do not start agents. When one tells you that its work
-   splits, start the other parts yourself. Such a part must be outside the files that worker still
+3. **Start the parts a worker names.** Workers do not start agents. When one asks because its work
+   splits, start the other parts yourself and answer it with `send`. Such a part must be outside the files that worker still
    holds; otherwise let the worker finish first, because `start` refuses overlapping files.
 4. **Report every hour**, at your first step after the hour.
 5. **Park** when no result waits and no small piece is left, for at most an hour at a time so that

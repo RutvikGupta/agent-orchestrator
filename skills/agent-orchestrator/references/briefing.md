@@ -86,7 +86,7 @@ Do not repeat these sections in your brief — `start` appends them automaticall
 - **"How to work"**: mode-tailored working rules (coding, reuse and fix-forward rules on write tasks, focused-test guidance where applicable, and Codex board notes).
 - **"Decisions"**: decide what the brief covers, stop after two failed fixes, ask via `ask` while working (when state-writable), or end with `NEEDS DECISION:` (`SKILL.md`, "Decisions agents hand back"); weigh other agents' objections on their merits; send no needless messages.
 - **"Structured result"**: `orch-result` schema, 25-line cap, and mode-appropriate evidence guidance parsed by `result` and `wait`. Its optional `handoff` holds what the next agent on this work needs and cannot see in the diff, in at most 5 lines.
-- **"Delegating further"**: do the task yourself, start only command tasks, and tell the lead when the work splits; with the rules for a brief that asks for deeper nesting. For online, non-sandboxed write tasks above `AGENT_ORCH_MAX_DEPTH`.
+- **"Delegating further"**: do the task yourself, start only command tasks, and `ask` the lead when the work splits; with the rules for a brief that asks for deeper nesting. For online, non-sandboxed write tasks above `AGENT_ORCH_MAX_DEPTH`.
 - **"Working as a coordinator"**: in its place for a lead (`references/coordinator.md`).
 - **"Web tools"**: configured Firecrawl MCP search/scrape preference with built-in web fallback when web tools are active.
 - **"Browser"**: headless browser only, one reused page closed in `finally`, and reporting any step that cannot run hidden (omitted on Claude `--read-only`; a hook refuses these in delegated tasks).

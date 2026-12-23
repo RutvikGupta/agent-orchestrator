@@ -102,7 +102,7 @@ for (const agent of ['claude', 'codex', 'gemini']) {
   });
 }
 
-test('a worker brief says to do its own task, start only command tasks and tell its lead when the work splits', async (t) => {
+test('a worker brief says to do its own task, start only command tasks and ask its lead when the work splits', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
   const started = await f.start(run, 'writer');
@@ -112,7 +112,7 @@ test('a worker brief says to do its own task, start only command tasks and tell 
   assert.ok(noteLength > 0 && noteLength < 2500, `the note stays short: ${noteLength} characters`);
   assert.match(note, /Do your task yourself.*node .*orch\.mjs.*Never use host sub-agents/);
   assert.match(note, /Start only command tasks\..*full suite, build, long gate.*start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>.*park.*Finish notices.*do not poll/);
-  assert.match(note, /When the work splits into independent parts, .tell. your lead.*The lead starts the others and the reviews/);
+  assert.match(note, /When the work splits into independent parts, .ask. your lead.*to start the other parts.*The lead also starts the reviews/);
   // Deeper nesting stays possible, for a brief that asks for it.
   assert.match(note, /Only when this brief asks you to start agents \(a standing task may start fix workers and reviewers in runs of its own\): read and follow.*SKILL\.md first.*one independent part and every constraint.*Never use a stronger model.*through a script.*Respect publication holds.*Review, integrate and close.*Run at most 6 at a time/);
   assert.match(note, /1 level below the user's session\. Agents 4 levels down cannot delegate/);

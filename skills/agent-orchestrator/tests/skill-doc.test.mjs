@@ -107,17 +107,17 @@ test('review docs route diff reading to reviewers, gates to command tasks, and l
   }
 });
 
-test('lead and review docs keep splits, notes, hourly reports and clean verdicts workable', () => {
+test('lead and review docs keep splits, questions, hourly reports and clean verdicts workable', () => {
   const flat = (rel) => read(rel).replace(/\s+/g, ' ');
   const lead = flat('references/coordinator.md');
   assert.match(lead, /outside the files that worker still holds; otherwise let the worker finish first/);
   assert.match(lead, /for at most an hour at a time.*park-until --for 1h -- false/);
   assert.match(lead, /reviews and tests took longer than building: why, and which check you dropped/);
   assert.match(lead, /may start a coordinator, on Gemini or Claude/);
-  for (const rel of ['SKILL.md', 'references/coordinator.md']) {
-    assert.match(flat(rel), /wait <run> --notes --timeout 0/, rel);
-    assert.doesNotMatch(flat(rel), /wait <run> --timeout 0/, rel);
-  }
+  // A question wakes the parent's `wait`; a `tell` note does not.
+  assert.match(flat('SKILL.md'), /When its work splits, it `ask`s its lead/);
+  assert.match(flat('references/patterns.md'), /shared breakage: a feature lead that meets some uses `ask`/);
+  for (const rel of ['SKILL.md', 'references/coordinator.md']) assert.doesNotMatch(flat(rel), /--notes/, rel);
   assert.match(flat('references/briefs/review.md'), /A clean verdict is a normal result, and a limit on findings is not a target.*Duplicated logic, only where an existing helper/);
 });
 

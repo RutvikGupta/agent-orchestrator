@@ -64,8 +64,9 @@ or a user reply when a launching session is gone); orchestrator notices never an
 
 ## Notes
 
-`$ORCH tell "<text>"` sends the parent a one-way note, such as "the parser work splits in two: ...".
-It needs no answer and never reaches the user. Use `ask` for decisions.
+`$ORCH tell "<text>"` sends the parent a one-way note, such as "checkpoint reached". It needs no
+answer and never reaches the user. Use `ask` for decisions, and for what the parent must act on (work
+that splits, shared breakage), because a question wakes its `wait` and a note does not.
 
 **Keep quiet.** An agent sends a message only when it is blocked, when its brief asks for one (the
 checkpoint note), or when the message saves another agent work. It sends no acknowledgements and no
@@ -77,8 +78,7 @@ What the next agent needs goes in the `handoff` field of the report (`references
   that `wait`: `wait` holds it and prints every held note, oldest first, with its next exit of any
   kind, the timeout included. A note sent while no `wait` ran prints with the next one's exit.
   Each note prints once.
-- `wait --notes` ends at the first new note instead, with exit 6. A main session waits this way, so
-  that a note about a split or shared breakage wakes it.
+- `wait --notes` ends at the first new note instead, with exit 6.
 
 ## Steering a running agent
 

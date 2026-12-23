@@ -41,7 +41,7 @@ workers, within the machine-wide agent limit (`references/plan.md`, "Parallel li
 - **Lead: manages one job, hands-on.** It also does small pieces that no worker holds, between dispatches, and
   reports every hour (`references/coordinator.md`, "The lead's loop"). Use one for a multi-task job so the main
   session stays quiet, not for one task. `$ORCH takeover <run> <task>` keeps its tasks running.
-- **Worker: does its own task itself.** It starts only command tasks. When its work splits, it `tell`s its lead,
+- **Worker: does its own task itself.** It starts only command tasks. When its work splits, it `ask`s its lead,
   who starts the parts. It starts agents only when its brief asks for that: a standing task such as `looper` may
   start command tasks, fix workers and reviewers in runs of its own.
 
@@ -90,14 +90,14 @@ ORCH="node <skill-dir>/scripts/orch.mjs"     # write the expanded path in each c
 $ORCH agents --refresh                        # which agents are ready (READY yes), and their usage limits
 ```
 
-- **Claude Code:** `start`/`dispatch` return at once. Run `$ORCH wait <run> --notes --timeout 0`
-  with `run_in_background: true` (an agent's `tell` note wakes it too), keep working, handle exits (steps 5–6), and restart `wait` (one per run). Do not
+- **Claude Code:** `start`/`dispatch` return at once. Run `$ORCH wait <run> --timeout 0` with
+  `run_in_background: true`, keep working, handle exits (steps 5–6), and restart `wait` (one per run). Do not
   `sleep`-poll or shell-background with `&`/`nohup`/`disown` (never notifies Claude). While tasks run, do not
   open question dialogs or stop for the user, because that blocks `wait` (`orch-ask.mjs` enforces): ask in your
   reply and continue (`references/monitor.md`).
 - **Codex:** read `references/monitor.md`, "Waiting from Codex" first (commands run outside the sandbox in 9m waits).
 - **Antigravity (`agy`):** read `references/monitor.md`, "Waiting from Antigravity" first (outside the terminal
-  sandbox with a scoped allow rule, keeping one background `wait <run> --notes --timeout 0`).
+  sandbox with a scoped allow rule, keeping one background `wait <run> --timeout 0`).
 - **Skill changes and bugs:** when told the skill changed, re-read the named files and run `$ORCH skill --loaded`
   (`references/monitor.md`). Report skill bugs to the maintaining session instead of editing live skill files,
   because edits affect every running session at once (`references/troubleshooting.md`).
@@ -175,7 +175,7 @@ before your first `dispatch`/`start`), or run `dispatch` after every `integrate`
 ## 5. Wait and monitor
 
 ```bash
-$ORCH wait <run> [<task-id>...] [--all] [--notes] [--timeout 9m|0]   # 0 a result, 3 timeout, 5 attention, 6 a message or, with --notes, a `tell` note
+$ORCH wait <run> [<task-id>...] [--all] [--timeout 9m|0]   # 0 a result, 3 timeout, 5 attention, 6 a message; `tell` notes print with the next exit
 $ORCH status <run>          # every task: state, elapsed, steps, tokens in/out, current activity
 $ORCH cost [<run> <task>]   # spend against the tier's budget; no task: each tier's cost
 $ORCH log <run> <task-id>   # tail of a running or failed task's relay output
