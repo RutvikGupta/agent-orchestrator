@@ -125,7 +125,7 @@ test('the milestone commands take a plan from its record to items landed by a me
 
   const dash = await f.dashboard();
   const work = await eventually(async () => (await dash.json('/api/state')).flatMap((s) => s.runs).find((r) => r.id === run.id)?.work, 'the board does not show the run', 20_000);
-  assert.deepEqual([work.running, work.waiting], [1, 2], 'the lead runs, and the two items left wait');
+  assert.deepEqual([work.running, work.waiting], [0, 2], 'the two items left wait, and the lead itself does not count');
 
   const card = await f.json(commandOf(MILESTONE, 'ask'), { env });
   assert.deepEqual([card.kind, card.to, card.options], ['todo', 'user', ['go on', 'stop']]);
