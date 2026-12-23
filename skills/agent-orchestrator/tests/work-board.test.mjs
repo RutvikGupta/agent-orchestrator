@@ -84,3 +84,40 @@ test('each run lands in one column, and a run started inside another belongs to 
   assert.deepEqual(work[opened.run.id].prs, [link]);
   assert.deepEqual(work[finished.run.id].prs, []);
 });
+
+test('the page draws the bar in parts with the same counts for a screen reader, and folds the board', () => {
+  const $ = (tag, attrs = {}, ...kids) => ({ tag, attrs, kids: kids.flat().filter((k) => k != null) });
+  const find = (node, cls) => (typeof node === 'string' ? [] : [...((node.attrs.class || '').split(' ').includes(cls) ? [node] : []), ...node.kids.flatMap((k) => find(k, cls))]);
+  const text = (node) => (typeof node === 'string' ? node : node.kids.map(text).join(''));
+  const work = (column, activeMs, more = {}) => ({ done: 0, review: 0, running: 0, needs: 0, waiting: 0, column, prs: [], activeMs, ...more });
+  const link = 'https://example.org/example-org/example-repo/pull/7';
+  const runs = [
+    { id: 'busy', goal: 'Busy run', work: work('working', 5, { done: 7, review: 2, running: 1, needs: 1, waiting: 1, prs: [link] }) },
+    { id: 'inner', goal: 'Started inside', parent: { run: 'busy', task: 'lead' } },
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `old-${i}`, goal: `Old ${i}`, work: work('done', i, { done: 1 }) })),
+  ];
+  const stored = new Map();
+  const localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v), removeItem: (k) => stored.delete(k) };
+  const context = vm.createContext({ $, localStorage, state: [{ id: 'sec', runs }], sectionTitle: (r) => r.goal, clock: String, redrawn: 0 });
+  const code = app.slice(app.indexOf('const WORK_PARTS='), app.indexOf('function redrawWork('));
+  vm.runInContext(`${code};function redrawWork(){redrawn++}`, context);
+  const board = vm.runInContext('workNode()', context);
+
+  const [needs, working, review, done] = find(board, 'wcol');
+  assert.deepEqual([needs, working, review, done].map((c) => find(c, 'wcard').length), [0, 1, 0, 8]);
+  assert.deepEqual(find(done, 'wc-goal').map(text), [9, 8, 7, 6, 5, 4, 3, 2].map((i) => `Old ${i}`));
+  assert.equal(text(find(done, 'wmore')[0]), '2 more');
+  const [bar] = find(working, 'progress');
+  assert.deepEqual(find(bar, 'pp').map((p) => p.attrs.class), ['pp p-done', 'pp p-review', 'pp p-running', 'pp p-needs', 'pp p-waiting']);
+  assert.equal(text(bar), '7 of 12 done');
+  assert.equal(bar.attrs['aria-label'], '7 of 12 done, 2 in review or rework, 1 running, 1 needs someone, 1 not started');
+  assert.deepEqual(find(working, 'wc-pr').map((a) => [a.attrs.href, text(a)]), [[link, 'PR #7']]);
+
+  // Folded, it keeps its counts, and the browser's storage remembers it.
+  find(board, 'work-fold')[0].attrs.onclick();
+  const folded = vm.runInContext('workNode()', context);
+  assert.equal(context.redrawn, 1);
+  assert.equal(find(folded, 'wcol').length, 0);
+  assert.equal(find(folded, 'work-fold')[0].attrs['aria-expanded'], 'false');
+  assert.match(text(folded), /1 working · 10 done/);
+});

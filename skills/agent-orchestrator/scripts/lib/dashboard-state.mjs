@@ -18,7 +18,7 @@ import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
 import { claudeNativeAgents, listNative, mainRow, mainTranscript } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
 import { DASHBOARD_CALLER, ownershipOf, resetHostView, sessionsEnded } from "./ownership.mjs";
-import { planProgress, readPlan } from "./plan.mjs";
+import { planPath, planProgress, readPlan } from "./plan.mjs";
 import { baseModelId, ceilingFor, modelExceedsCeiling, readPolicy, resolveModel } from "./policy.mjs";
 import { exists, isParked, listRuns, listTasks, loadTask, processSnapshot, relayAlive, resumeBlockedMs } from "./runs.mjs";
 import { INBOX_HANDLED_FILE, buildSectionInbox, hasOpenSessionInbox } from "./user-inbox.mjs";
@@ -650,8 +650,8 @@ function workPart(t, record, reviewed) {
 // changes nothing opened none: it only mentions one.
 function pullRequestLink(t, record) {
   if (!record || record.reviews || record.readOnly || record.noEdit || t.agent === "command") return null;
-  const number = taskPullRequest(record, t.finalMessage);
   const text = `${record.pr?.url ?? record.pr ?? ""} ${t.finalMessage || ""}`;
+  const number = text.includes("/pull/") ? taskPullRequest(record, t.finalMessage) : null;
   return number ? text.match(new RegExp(`https://[\\w.-]+/[\\w.-]+/[\\w.-]+/pull/${number}(?![\\w-])`, "i"))?.[0] ?? null : null;
 }
 
@@ -678,7 +678,7 @@ function runWork(runs, tasks, records, inbox) {
   }
   const planned = new Set();
   for (const run of runs) {
-    const plan = readPlan(run.dir);
+    const plan = fs.existsSync(planPath(run.dir)) ? readPlan(run.dir) : null;
     if (!plan) continue;
     const phases = new Map(own.filter((t) => t.run === run.id).map((t) => [t.id, t.phase]));
     const { ready, blocked } = planProgress(plan, phases);
