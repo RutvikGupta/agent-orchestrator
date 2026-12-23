@@ -39,7 +39,7 @@ test('commands are grouped by what they are, without paths, ids, numbers, text o
   }
   assert.doesNotMatch(commandGroup('python3 fetch.py -u alice:samplepass'), /alice|samplepass/);
   assert.equal(commandGroup('git push -u origin topic'), 'git push -u origin topic');
-  for (const wait of ['sleep 60', 'caffeinate -dimsu', 'caffeinate -t 3600', 'node /x/orch.mjs nap 5m; tail -3 /tmp/log', 'node $O wait run-1 --any']) assert.equal(commandGroup(wait), null, wait);
+  for (const wait of ['sleep 60', 'caffeinate -dimsu', 'caffeinate -t 3600', 'caffeinate -dimsu sleep 43200', 'node /x/orch.mjs nap 5m; tail -3 /tmp/log', 'node $O wait run-1 --any']) assert.equal(commandGroup(wait), null, wait);
   assert.equal(commandGroup('sleep 5; npm test'), 'npm test');
   assert.equal(commandGroup('caffeinate -i npm test'), 'caffeinate -i npm test');
   assert.equal(commandGroup('bash tools/test.sh tests/a.mjs'), 'bash test.sh <path>');
@@ -157,6 +157,10 @@ test('waiting, rework and failed attempts are ranked with their time', async (t)
   shift(f, run, 'reworked', 2, { from: 79, to: 64, task: { attemptReasons: { 1: 'first', 2: 'rework' } } });
   await finished(f, run, 'broken', [], 'codex', { status: 'failed', error: 'no' });
   shift(f, run, 'broken', 1, { from: 45, to: 20, task: { closedAt: at(19) } });
+  // A command that only waits is no loss, and does not make its run active.
+  await f.command(['start', run.id, 'awake', '--agent', 'command', '--why', 'Keeps the machine awake', '--', 'sleep', '0']);
+  await f.finished(run, 'awake');
+  shift(f, run, 'awake', 1, { from: 64, to: 1 });
   await finished(f, run, 'starter', claudeCommand('node /x/orch.mjs start r t --agent codex --wait 10m', 12, 8));
   const { entries } = await f.json(['slow', run.id, '--limit', '50']);
   const by = (what) => entries.find((e) => e.what.startsWith(what));
@@ -166,6 +170,7 @@ test('waiting, rework and failed attempts are ranked with their time', async (t)
   assert.equal(by('finished result, until it was read').count, 1);
   // Read or not, a result waits only while another task of the run runs: not after the run went quiet.
   check('finished result, still unread', 35, 'reworked');
+  assert.equal(by('sleep'), undefined);
   check('rework', 15, 'reworked');
   check('attempt ended failed', 25, 'broken');
   check('held at admission (start --wait)', 8, 'starter');

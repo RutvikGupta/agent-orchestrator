@@ -32,16 +32,17 @@ function shownWord(word) {
 // The words of a simple command as shown: its program, and the script an interpreter runs, keep
 // their file name. Several paths in a row show as one.
 const INTERPRETER = /^(?:node|bun|deno|(?:ba|z)?sh|python[\d.]*|ruby|perl)$/;
-// A login (curl -u NAME:PASSWORD, -su, --user): the flag, whose next word is hidden, or both in one
-// word. git's -u, and an interpreter's own (python3 -u SCRIPT), take no login.
-const LOGIN_FLAG = /^(?:-[A-Za-z]*u|--user)$/;
+// A login (-u NAME:PASSWORD, --user, curl's -su): the flag, whose next word is hidden, or both in
+// one word. git's -u, and an interpreter's own (python3 -u SCRIPT), take no login.
+const LOGIN_FLAG = /^(?:-u|--user)$/;
+const CURL_LOGIN_FLAG = /^-[A-Za-z]*u$/;
 const LOGIN = /^(?:--user=|-[A-Za-z]*u[^=]*:)/;
 function shownCommand(words) {
   let named = true; // this word is a program, or the script of the interpreter before it
   return words.map((word, i) => {
     if (i && /^--?[A-Za-z][\w-]*$/.test(words[i - 1]) && secretFlag(words[i - 1])) return "[redacted]";
     if (LOGIN.test(word)) return "[redacted]";
-    if (i && LOGIN_FLAG.test(words[i - 1]) && !(i === 2 && INTERPRETER.test(path.basename(words[0]))) && words[0] !== "git") return "[redacted]";
+    if (i && (LOGIN_FLAG.test(words[i - 1]) || (path.basename(words[0]) === "curl" && CURL_LOGIN_FLAG.test(words[i - 1]))) && !(i === 2 && INTERPRETER.test(path.basename(words[0]))) && words[0] !== "git") return "[redacted]";
     const shown = shownWord(named && !/\s/.test(word) ? path.basename(word) : word);
     named = named && INTERPRETER.test(path.basename(word));
     return shown;
@@ -51,7 +52,7 @@ function shownCommand(words) {
 // What a command is, for grouping and display: normalizeCommand's words, with paths, ids and numbers
 // replaced. A chain is named by its steps that do more than read or change directory, each once;
 // the log has the whole command. Null for a command that only waits on purpose.
-const WAIT = /^(?:sleep\b|caffeinate(?: -\w+| \d+)*$|(?:\S*node )?(?:\S*\borch(?:\.mjs)?|\$\S+) (?:nap|wait)\b)/;
+const WAIT = /^(?:sleep\b|caffeinate(?: -\w+| \d+)*(?: sleep\b.*)?$|(?:\S*node )?(?:\S*\borch(?:\.mjs)?|\$\S+) (?:nap|wait)\b)/;
 export function commandGroup(cmd, cwd) {
   let tokens;
   try {
@@ -184,7 +185,9 @@ export function slowEntries(runs, { since = 0, now = Date.now() } = {}) {
   for (const run of runs) {
     const tasks = listTaskRecords(run).filter((task) => task.attempt > 0 && [...POLICY_AGENTS, COMMAND_AGENT].includes(task.agent))
       .map((task) => ({ task, attempts: attemptsOf(run, task, now) }));
-    const ran = tasks.flatMap(({ task, attempts }) => attempts.filter((a) => a.started !== null && a.ended !== null)
+    // When the run was active. A command task that only waits (caffeinate) keeps no run active.
+    const idle = (task, a) => attemptAgent(task, a.n) === COMMAND_AGENT && commandGroup(commandText(a.result?.command ?? task.command)) === null;
+    const ran = tasks.flatMap(({ task, attempts }) => attempts.filter((a) => a.started !== null && a.ended !== null && !idle(task, a))
       .map(({ started, ended }) => ({ task, started, ended }))).sort((a, b) => a.started - b.started);
     for (const { task, attempts } of tasks) {
       const others = ran.filter((o) => o.task !== task);
