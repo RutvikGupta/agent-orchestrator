@@ -36,7 +36,7 @@ export async function eventually(check, message = 'condition did not become true
   while (Date.now() < deadline) {
     const value = await check();
     if (value) return value;
-    await delay(10);
+    await delay(30);
   }
   assert.fail(message);
 }

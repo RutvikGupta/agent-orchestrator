@@ -237,8 +237,12 @@ test('a refused resume is recorded with its first time, shows everywhere, and cl
   // The other writer ends: the watcher's next try succeeds, and the record of the refusal is gone.
   f.release(writer);
   await f.finished(r, 'writer');
-  await eventually(() => readJson(f.taskFile(r, 'sit')).attempt === 2, 'the watcher did not resume the task', SLOW);
-  const resumed = readJson(checkFile(r, 'sit'));
+  // The watcher saves the new attempt first and the check's record after it: wait for the record.
+  const resumed = await eventually(() => {
+    const check = readJson(checkFile(r, 'sit'));
+    return check.resumed ? check : null;
+  }, 'the watcher did not resume the task', SLOW);
+  assert.equal(readJson(f.taskFile(r, 'sit')).attempt, 2);
   assert.equal(resumed.resumed, 2);
   assert.equal(resumed.waiting, undefined);
   assert.equal(resumed.waitingSince, undefined);

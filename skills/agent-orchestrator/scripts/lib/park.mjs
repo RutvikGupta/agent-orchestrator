@@ -642,7 +642,7 @@ export async function checkPark(dir, generation) {
   const runRecord = readJson(path.join(runDir, "run.json"));
   if (!runRecord || !(n > 0)) return DONE;
   const run = { ...runRecord, dir: runDir };
-  const task = loadTask(run, id);
+  let task = loadTask(run, id);
   if (!task || task.attempt !== n || parkWatcher(dir).generation !== generation) return DONE;
   const held = parkClaim(dir);
   if (["live", "done"].includes(held.state) || relayAlive(task.pid, task.startedAt, task.outDir)) return DONE;
@@ -740,6 +740,8 @@ export async function checkPark(dir, generation) {
   // Claim first: a resume that loses to another (or to a stop) writes nothing.
   const claim = claimParked(run, task, "watcher");
   if (!claim || claim.refused) return DONE;
+  // The record may have changed while the condition ran: resume from the one on disk now.
+  task = loadTask(run, id) || task;
   const { StartRefused, startTask } = await import("./commands/start.mjs");
   const messagesFile = messages.length ? path.join(taskDir(run, id), `attempt-${n + 1}`, PARK_MESSAGES_FILE) : null;
   const brief = path.join(dir, "park-resume.md");

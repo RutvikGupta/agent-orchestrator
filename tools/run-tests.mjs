@@ -23,7 +23,7 @@ if (!process.env.NODE_COMPILE_CACHE && !process.env.NODE_DISABLE_COMPILE_CACHE) 
 }
 // A stopped run stops its test files, and exits here so that the cache goes too.
 const stop = new AbortController();
-for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
   process.once(signal, () => { stop.abort(); process.exit(code); });
 }
 
