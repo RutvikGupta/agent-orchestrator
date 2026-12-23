@@ -22,7 +22,7 @@ import { underLiveCoordinator, watchForFinish } from "./finish-notice.mjs";
 import { markRead, markSteered, readInbox, replyHint, senderLabel } from "./inbox.mjs";
 import { parkEnv } from "./park.mjs";
 import { COMMAND_AGENT } from "./policy.mjs";
-import { describe, exists, loadTask, processStarted, relayAlive, resumeClaim, resumeFile, resumeHandoffFile, saveTask, shownName, taskDir, waitForExit } from "./runs.mjs";
+import { attemptAgent, describe, exists, loadTask, processStarted, relayAlive, resumeClaim, resumeFile, resumeHandoffFile, saveTask, shownName, taskDir, waitForExit } from "./runs.mjs";
 import { readJson, writeJson } from "./util.mjs";
 
 // The agents whose relay resumes a session with --session, so an interrupt can stop the relay and
@@ -609,7 +609,7 @@ export async function runInterrupt(runDir, id, n, generation) {
   const { StartRefused, startTask } = await import("./commands/start.mjs");
   const brief = path.join(dir, INTERRUPT_BRIEF);
   const args = (check, briefData = null) => ({
-    _: [run.dir, id], ...(task.coordinator ? { coordinator: true } : { agent: task.agent }), brief, briefData, passthrough: ["--session", first.session],
+    _: [run.dir, id], ...(task.coordinator ? { coordinator: true, agent: attemptAgent(task, task.attempt) || task.agent || "claude" } : { agent: task.agent }), brief, briefData, passthrough: ["--session", first.session],
     // The relay's options, kept; --force: the task holds its slot in the parallel limit already;
     // --no-escalate: an interrupt keeps the tier.
     relayFrom: Array.isArray(task.argv) ? task.argv : [], force: true, "no-escalate": true,

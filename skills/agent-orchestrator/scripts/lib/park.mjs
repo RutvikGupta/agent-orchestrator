@@ -751,7 +751,7 @@ export async function checkPark(dir, generation) {
     // as an interrupt does.
     const keep = { relayFrom: Array.isArray(task.argv) ? task.argv : [], "no-escalate": true, ...(task.readOnly ? { "read-only": true } : {}), ...(task.noEdit ? { "no-edit": true } : {}) };
     ({ task: started } = startTask({
-      _: [run.dir, id], ...(task.coordinator ? { coordinator: true } : { agent: task.agent }), brief, briefData: data, passthrough: [...resumeSandbox(task), "--session", session], parkClaim: claim,
+      _: [run.dir, id], ...(task.coordinator ? { coordinator: true, agent: attemptAgent(task, task.attempt) || task.agent || "claude" } : { agent: task.agent }), brief, briefData: data, passthrough: [...resumeSandbox(task), "--session", session], parkClaim: claim,
       ...keep,
       attemptFiles: messages.length ? { [PARK_MESSAGES_FILE]: messagesText(messages) } : {},
     }));

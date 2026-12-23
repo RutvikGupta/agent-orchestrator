@@ -170,18 +170,21 @@ Usage: node orch.mjs <command> [args] [--json]
                                   does not name needs --unplanned, which --force does not imply.
                                   Later attempts skip plan checks; parked tasks and command tasks
                                   hold no plan reservation.
-  start RUN TASK --coordinator [--handover] --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
+  start RUN TASK --coordinator [--agent gemini|claude] [--handover] --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
         [-- RELAY_ARGS...]
-                                  Launch a main-level coordinator task on Claude, with no --agent or
-                                  --tier. Reads the launching main Claude session's current model
-                                  (and effort when recorded) from its transcript, and resolves it
-                                  again on every new attempt. Only a main session (depth 0) may
-                                  start one. Inside it, start and dispatch run with main-session
-                                  standing (any tier, parallel limit 8, nesting counted from it),
-                                  which never passes down to its children. By default it owns only
-                                  the tasks it starts; pass --handover to take over every other task
-                                  of this run while it runs. See references/coordinator.md
+                                  Launch a main-level lead (coordinator task), with no --tier.
+                                  Defaults to Gemini complex (Neon xhigh) when Gemini is ready,
+                                  else Claude on the launching main Claude session's model (and
+                                  effort when recorded), re-resolved on every new attempt.
+                                  --agent gemini requires Gemini to be ready; --agent claude
+                                  forces Claude; --agent codex is refused. Only a main session
+                                  (depth 0) may start one. Inside it, start and dispatch run with
+                                  main-session standing (any tier, main parallel limit, nesting
+                                  counted from it), which never passes down to its children. By
+                                  default it owns only the tasks it starts; pass --handover to
+                                  take over every other task of this run while it runs. See
+                                  references/coordinator.md
   start RUN TASK --agent command --why TEXT [--max-tier TIER] [--done MARKER] [--timeout DUR] [--cd DIR] [--title TEXT]
         [--max-parallel N] [--force] [--unplanned] -- COMMAND [ARG...]
                                   --max-tier uses a Claude policy tier; defaults to the delegated
