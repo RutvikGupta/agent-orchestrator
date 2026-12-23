@@ -1139,7 +1139,9 @@ function recoverRun(run, rows, own, dirty) {
       next: (items) => `${CLI} start ${run.id} ${id1(items)} --agent <agent> --why "..." --brief <brief>`,
     },
     // `review --standing`: `wait` starts their turn and watches it.
-    { key: "queued-reviews", label: "queued for the standing reviewer", items: phase("prepared").filter((r) => records.get(r.id)?.standing), show: label, next: (items) => `${CLI} wait ${run.id} ${items.map((r) => r.id).join(" ")}` },
+    ...([...records.values()].some((t) => t?.standingBatch)
+      ? [{ key: "queued-reviews", label: "queued for the standing reviewer", items: phase("prepared").filter((r) => records.get(r.id)?.standing), show: label, next: (items) => `${CLI} wait ${run.id} ${items.map((r) => r.id).join(" ")}` }]
+      : []),
   ];
   const integrated = phase("integrated");
   const closedFailed = phase("failed").filter(closed);

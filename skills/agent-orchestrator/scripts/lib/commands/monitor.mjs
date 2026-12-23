@@ -401,7 +401,7 @@ export async function cmdWait(args, resumed = null) {
     if (main) for (const r of [run, ...adopted]) noteMainWait(r, checkedAt);
     const rows = snapshot();
     // The reviewer that a watched review is queued for (review.mjs), whoever started it.
-    const standing = standingFor(run, (t) => (ids.length ? ids.includes(t.id) : (t.startedBy?.task || null) === (caller?.task || null)));
+    const standing = standingFor(run, rows, (t) => (ids.length ? ids.includes(t.id) : (t.startedBy?.task || null) === (caller?.task || null)));
     let tasks = rows.filter((t) => t.id === standing || (ids.length ? ids.includes(t.id) : !["prepared", "closed"].includes(t.state)));
     if (main && !ids.length) {
       // While a handover coordinator (`start --coordinator --handover`) runs in the run, the
@@ -477,11 +477,12 @@ export async function cmdWait(args, resumed = null) {
     // A reported relay still runs. Announce its turn once, without collecting its result.
     // Under --all, hold the announcement until all remaining live tasks have reported.
     const live = [...running.map((t) => ({ run, t })), ...runningBelow];
-    const ready = !args.all || live.every(({ t }) => t.reported);
+    // A review queued for the `standing` reviewer has not ended, also while no slot is free for its turn.
+    const ready = !args.all || (!standing && live.every(({ t }) => t.reported));
     const needsAnswer = (t) => t.decisions?.length || t.report.outcome !== "done";
     const reports = live.filter(({ run: r, t }) => t.reported && !t.reported.read && !t.reported.announced &&
       !["accepted", "integrated"].includes(t.phase) && (ready || needsAnswer(t)) && (!mayTask(r, t.id) || markReported(t, "announced")));
-    const done = (tasks.length > 0 && !live.length && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (ready && (reports.length > 0 || finishedNow.length > 0 || unreadBelow.length > 0));
+    const done = (tasks.length > 0 && !live.length && !standing && !(sessionInboxOpen && !args.all && finishedNow.length === 0)) || (ready && (reports.length > 0 || finishedNow.length > 0 || unreadBelow.length > 0));
     // A finish notice about a task this wait watches is no reason to wake: the finished result
     // wakes it (exit 0) and names the task. The notice stays unread for the hook or `inbox`.
     const message = wake.check((m) => m.kind === "finished" && m.about?.run === run.id && tasks.some((t) => t.id === m.about.task));

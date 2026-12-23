@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fixture, jsonl, readJson } from './helpers.mjs';
+import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
 
 const block = (unresolved = [], checks = []) => `\`\`\`orch-result\n${JSON.stringify({ outcome: 'done', changed: [], checks, decisions: [], unresolved })}\n\`\`\`\n`;
 // The standing reviewer's answer on one diff: its heading, its findings, its verdict, its block.
@@ -241,4 +241,112 @@ test('--validate checks the findings of a standing review with a separate valida
   await f.finished(run, review);
   const validator = await f.finished(run, 'validate-one');
   assert.equal(readJson(f.taskFile(run, validator.id)).validates.reviewer, review);
+});
+
+// A relay that has ended, before any command has collected its turn.
+const ended = (task) => eventually(() => {
+  try { process.kill(task.pid, 0); return false; } catch { return true; }
+}, 'the relay did not end');
+const currentTurn = (f, run) => readJson(f.taskFile(run, 'standing-reviewer'));
+
+test("a report never carries another diff's verdict, when that review was closed during the turn or its heading is missing", async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await authored(f, run, ['zero', 'a', 'b', 'c', 'd']);
+  const first = await standing(f, run, 'zero', { hold: true, finalMessage: answer('zero', 'clean') });
+  await f.ready(first.started);
+  await standing(f, run, 'a', { hold: true, finalMessage: `${answer('a', 'changes', ['a.txt:1 (high): wrong; fix: right.'])}\n${answer('b', 'clean')}` });
+  await standing(f, run, 'b', {});
+  f.release(first.started);
+  await ended(first.started);
+  await f.command(['status', run.id]);
+  await f.ready(currentTurn(f, run));
+  await f.command(['close', run.id, 'review-b']);
+  f.release(currentTurn(f, run));
+  await f.finished(run, 'review-a');
+  assert.deepEqual(roundsOf(run, 'a').map((r) => [r.verdict, r.note]), [['changes', '1 finding: a.txt:1 (high): wrong; fix: right.']]);
+  assert.deepEqual(roundsOf(run, 'b'), []);
+
+  const hold = await standing(f, run, 'c', { hold: true, finalMessage: 'No answer.' });
+  await f.ready(hold.started);
+  await standing(f, run, 'd', {});
+  // c goes back to the queue and shares the next turn with d, whose heading its report lacks.
+  fs.writeFileSync(readJson(f.taskFile(run, 'review-c')).briefSource, controls({ finalMessage: `${answer('c', 'changes', ['c.txt:1 (high): wrong; fix: right.'])}\n${answer('d', 'clean').replace('Review of', 'Report on')}` }));
+  f.release(hold.started);
+  await f.finished(run, 'review-c');
+  assert.deepEqual(roundsOf(run, 'c'), [], "d's clean verdict is not c's");
+});
+
+test('concurrent --standing calls for one task queue it once', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await authored(f, run, ['one']);
+  const calls = await Promise.allSettled([1, 2, 3].map(() => standing(f, run, 'one', { finalMessage: answer('one', 'clean') })));
+  assert.deepEqual(calls.map((call) => call.status).sort(), ['fulfilled', 'rejected', 'rejected']);
+  for (const call of calls.filter((c) => c.reason)) assert.match(call.reason.message, /review-one is still reviewing one/);
+  await f.finished(run, 'review-one');
+  assert.equal(roundsOf(run, 'one').length, 1);
+});
+
+test('the standing reviewer and its reviews take no name that the plan uses for a task', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await authored(f, run, ['one']);
+  const task = (id, dependsOn = []) => ({ id, type: 'implement', goal: `Do ${id}`, dependsOn, owns: [`${id}.txt`], agent: 'claude', tier: 'complex', why: 'Fixture plan', checkpoint: 'Fixture checkpoint', brief: f.brief(id) });
+  const file = path.join(f.root, 'plan.json');
+  writeJson(file, { goal: 'Names', tasks: [task('one'), task('standing-reviewer'), task('review-one'), task('after', ['standing-reviewer'])] });
+  await f.command(['plan', run.id, file]);
+
+  const sent = await standing(f, run, 'one', { finalMessage: answer('one', 'clean') });
+  assert.deepEqual([sent.reviewer, sent.review], ['standing-reviewer-2', 'review-one-2']);
+  await f.finished(run, sent.review);
+  const planned = new Map((await f.json(['status', run.id])).plannedTasks.map((entry) => [entry.id, entry.status]));
+  assert.deepEqual([planned.get('standing-reviewer'), planned.get('after')], ['ready', 'waiting']);
+});
+
+test('a turn counts once against a diff it left without a verdict, also when its collection was interrupted', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await authored(f, run, ['one']);
+  const { started } = await standing(f, run, 'one', { finalMessage: 'No answer.' });
+  await ended(started);
+  const before = currentTurn(f, run);
+  await f.command(['recover', run.id]); // collects the turn and starts none
+  // As if the first collection had ended before it saved the reviewer's record.
+  writeJson(f.taskFile(run, 'standing-reviewer'), before);
+  await f.command(['recover', run.id]);
+  assert.equal(await stateOf(f, run, 'review-one'), 'prepared');
+  assert.equal((await f.finished(run, 'review-one')).state, 'failed');
+  assert.equal(currentTurn(f, run).attempt, 2, 'the diff got its second turn');
+});
+
+test('wait keeps a queued review pending while no slot is free for its turn', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await authored(f, run, ['one', 'two']);
+  const first = await standing(f, run, 'one', { hold: true, finalMessage: answer('one', 'clean') });
+  await f.ready(first.started);
+  await standing(f, run, 'two', { finalMessage: answer('two', 'clean') });
+  const worker = await f.start(run, 'worker', { config: { hold: true }, flags: ['--read-only'] });
+  await f.ready(worker);
+  f.release(first.started);
+  await ended(first.started);
+
+  // One slot, and the worker holds it until wait has polled.
+  const { stdout } = await f.waitAfterPoll([run.id, 'review-two', '--json'], async () => {
+    assert.equal(currentTurn(f, run).attempt, 1);
+    f.release(worker);
+  }, { env: { AGENT_ORCH_MAX_PARALLEL: '1' } });
+  assert.deepEqual(JSON.parse(stdout).tasks.map((task) => [task.id, task.state]), [['review-two', 'completed']]);
+});
+
+test('recover lists the review queue only in a run that has a standing reviewer', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await authored(f, run, ['one']);
+  const groups = async () => (await f.json(['recover', run.id])).runs[0].groups;
+  assert.ok(!('queued-reviews' in await groups()));
+  const { started } = await standing(f, run, 'one', { hold: true });
+  await f.ready(started);
+  assert.deepEqual((await groups())['queued-reviews'], ['review-one']);
 });
