@@ -14,7 +14,7 @@
   - Inbox cards show images (`ask --user --image`), and Approve / Reject when there are no options.
   - `slow` ranks what cost agents the most time.
   - `review --standing` shares one reviewer across tasks, and a fast pass counts fewer defects.
-  - The dashboard has a Work board and a progress bar per run.
+  - The dashboard has a Work board, and a progress bar per run that moves while agents work and says about how long is left.
   - New `looper` and `daily-sweep` skills; rerun `install.sh` to link them.
 - Added `--area security-research|biology-research|cryptography-research|llm-pretraining` for research that Claude's safeguards move to an older Claude model, so it goes to Codex or Gemini from the start:
   - `pick --area` leaves out every Claude tier and scales the other agents' shares to 100%. `start --area` saves the area on the task, and a plan entry takes `"area"`. `start --agent claude` with an area warns which older model the session can drop to, and goes ahead.
