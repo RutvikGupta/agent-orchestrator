@@ -56,6 +56,11 @@ if (args[0] === "--version") {
     process.exit(1);
   } else {
     if (mode === "edit") fs.writeFileSync(process.env.FAKE_EDIT_PATH || "changed.txt", "changed");
+    if (mode === "files") for (const [name, content] of JSON.parse(process.env.FAKE_FILES)) {
+      if (content === null) fs.rmSync(name);
+      else { fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, content); }
+    }
+    if (mode === "force-add") require("node:child_process").execFileSync("git", ["add", "-f", process.env.FAKE_EDIT_PATH]);
     if (mode === "switch-branch") require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.FAKE_BRANCH]);
     if (mode === "index-only") require("node:child_process").execFileSync("git", [
       "update-index", "--cacheinfo", "100644," + process.env.FAKE_INDEX_BLOB + "," + process.env.FAKE_EDIT_PATH,
@@ -256,6 +261,60 @@ test("the read-only tripwire detects dirty, ignored and index-only edits with un
     assert.deepEqual(f.result().readOnlyChangedPaths, [name]);
     assert.ok(f.result().error.includes(name), f.result().error);
     assert.equal(f.result().status, "failed");
+  }
+});
+
+// One path per kind of gitignored tool cache.
+const toolCaches = ["pkg/__pycache__/mod.cpython-313.pyc", ".pytest_cache/v/cache/lastfailed", ".mypy_cache/3.13/mod.meta.json",
+  ".ruff_cache/0.8/x", "node_modules/.cache/vitest/x", ".DS_Store", ".spannercg/spannercg.db-wal", ".spannercg/spannercg.db-shm"];
+
+// A repository whose ignore rules are only its own, so a developer's global excludes cannot hide a case.
+function cacheRepo(f, ignore, files = []) {
+  execFileSync("git", ["-C", f.cwd, "config", "core.excludesFile", "/dev/null"]);
+  for (const [name, content] of [[".gitignore", ignore], ...files.map((name) => [name, "before"])]) {
+    fs.mkdirSync(path.dirname(path.join(f.cwd, name)), { recursive: true });
+    fs.writeFileSync(path.join(f.cwd, name), content);
+  }
+}
+
+test("the read-only tripwire ignores gitignored tool cache churn", (t) => {
+  for (const flag of ["--read-only", "--no-edit"]) {
+    const f = fixture(t);
+    cacheRepo(f, "__pycache__/\n.pytest_cache/\n.mypy_cache/\n.ruff_cache/\nnode_modules/\n.DS_Store\n.spannercg/\n",
+      toolCaches.flatMap((cache) => [`changed/${cache}`, `deleted/${cache}`]));
+    const FAKE_FILES = JSON.stringify(toolCaches.flatMap((cache) => [[cache, "new"], [`changed/${cache}`, "after"], [`deleted/${cache}`, null]]));
+    const run = f.run([flag], { env: { FAKE_MODE: "files", FAKE_FILES } });
+    assert.equal(run.status, 0, `${flag}: ${run.stderr}`);
+    assert.equal(f.result().readOnlyViolation, false, flag);
+  }
+});
+
+test("the read-only tripwire still fails on real edits beside or inside tool caches", (t) => {
+  const churn = [["pkg/__pycache__/mod.cpython-313.pyc", "after"], [".spannercg/spannercg.db-wal", "after"]];
+  const ignore = "__pycache__/\n.env\nnode_modules/\n.spannercg/\n";
+  for (const [name, exists] of [[".env", true], [".spannercg/spannercg.db", false], ["node_modules/pkg/index.js", true], ["pkg/__pycache__/tracked.txt", true]]) {
+    const f = fixture(t);
+    cacheRepo(f, ignore, exists ? [name] : []);
+    if (name.endsWith("tracked.txt")) {
+      execFileSync("git", ["-C", f.cwd, "add", "-f", name, ".gitignore"]);
+      execFileSync("git", ["-C", f.cwd, "-c", "user.name=Relay Test", "-c", "user.email=test@example.org", "commit", "-qm", "Set up fixture"]);
+    }
+    const run = f.run(["--read-only"], { env: { FAKE_MODE: "files", FAKE_FILES: JSON.stringify([...churn, [name, "after"]]) } });
+    assert.equal(run.status, 1, name);
+    assert.equal(f.result().readOnlyViolation, true, name);
+    assert.deepEqual(f.result().readOnlyChangedPaths, [name]);
+  }
+  // An unignored file under a cache folder, and a force-staged ignored cache file.
+  const cache = "pkg/__pycache__/mod.pyc";
+  for (const [rules, files, env] of [
+    ["", [], { FAKE_MODE: "files", FAKE_FILES: JSON.stringify([[cache, "new"]]) }],
+    ["__pycache__/\n", [cache], { FAKE_MODE: "force-add", FAKE_EDIT_PATH: cache }],
+  ]) {
+    const f = fixture(t);
+    cacheRepo(f, rules, files);
+    assert.equal(f.run(["--no-edit"], { env }).status, 1, env.FAKE_MODE);
+    assert.equal(f.result().readOnlyViolation, true, env.FAKE_MODE);
+    assert.deepEqual(f.result().readOnlyChangedPaths, [cache]);
   }
 });
 

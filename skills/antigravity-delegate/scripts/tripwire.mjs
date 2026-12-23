@@ -6,6 +6,9 @@ import path from "node:path";
 const MAX_GIT_OUTPUT = 16 * 1024 * 1024;
 const MAX_HASH_BYTES = 128 * 1024 * 1024;
 const MAX_HASH_MS = 5000;
+// Sidecars that tools rewrite just by reading code. Skipped only when gitignored.
+const IGNORED_CACHE_PATH =
+  /(^|\/)(?:(?:__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|node_modules\/\.cache)(?:\/|$)|\.DS_Store$|\.spannercg\/[^/]+\.(?:db|sqlite3?)-(?:wal|shm)$)/;
 
 function gitFields(root, args) {
   const result = spawnSync("git", args, { cwd: root, timeout: 5000, maxBuffer: MAX_GIT_OUTPUT });
@@ -21,19 +24,24 @@ function dirtyEntries(root, excludes) {
   const fields = gitFields(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all",
     "--ignored=traditional", "--", ...excludes]);
   if (fields === null) return null;
+  const entries = [];
   const paths = new Map();
   for (let i = 0; i < fields.length; i++) {
     const field = fields[i];
     if (field.length < 4 || field[2] !== " ") return null;
-    paths.set(field.slice(3), field.slice(0, 2));
-    if (/[RC]/.test(field.slice(0, 2))) {
+    const status = field.slice(0, 2), file = field.slice(3);
+    if (status === "!!" && IGNORED_CACHE_PATH.test(file)) continue;
+    entries.push(field);
+    paths.set(file, status);
+    if (/[RC]/.test(status)) {
       // Porcelain -z emits destination then source for a rename or copy.
       const origin = fields[++i];
       if (!origin) return null;
+      entries.push(origin);
       paths.set(origin, field);
     }
   }
-  return { fields, paths };
+  return { entries, paths };
 }
 
 function indexFingerprints(root, paths) {
@@ -101,7 +109,7 @@ export function snapshotReadOnly(root, excludes) {
   const index = indexFingerprints(root, dirty.paths);
   const budget = { deadline: Date.now() + MAX_HASH_MS, bytes: MAX_HASH_BYTES, buffer: Buffer.allocUnsafe(64 * 1024) };
   const files = new Map([...dirty.paths.keys()].map((file) => [file, fingerprint(path.join(root, file), budget)]));
-  return { headTree, entries: dirty.fields, statuses: dirty.paths, index, files };
+  return { headTree, entries: dirty.entries, statuses: dirty.paths, index, files };
 }
 
 export function readOnlyVerdict(before, after, originalStatus, currentStatus) {

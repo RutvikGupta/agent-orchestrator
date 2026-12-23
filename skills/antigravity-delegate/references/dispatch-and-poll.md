@@ -76,3 +76,6 @@ temporary folders. See the [sandbox guide](https://antigravity.google/docs/sandb
 dirty and ignored files, and index entries before and after the run. A proven change sets
 `readOnlyViolation` to `true` and fails an otherwise successful run. An incomplete check
 returns `null` unless another check proves a change. The check cannot undo changes.
+The tripwire skips gitignored tool caches
+(`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `node_modules/.cache`,
+`.DS_Store` and `.spannercg/*.db-wal`/`.db-shm`).

@@ -526,6 +526,53 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
   assert.match(cxRefused.stderr, /dubious ownership|checkout boundary/i);
 });
 
+test("codex --no-edit tripwire ignores gitignored tool caches but not real edits", (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "no-edit-caches-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(repo);
+  fs.mkdirSync(bin);
+  execFileSync("git", ["init", "-q", repo]);
+  git(repo, ["config", "core.excludesFile", "/dev/null"]);
+  const write = (name, content) => {
+    fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    fs.writeFileSync(path.join(repo, name), content);
+  };
+  // Only *.pyc is ignored under __pycache__, so any other file there is unignored.
+  write(".gitignore", "*.pyc\n.env\n.spannercg/\n");
+  const caches = ["pkg/__pycache__/mod.pyc", ".spannercg/spannercg.db-wal", ".spannercg/spannercg.db-shm"];
+  for (const name of [...caches, ".env", ".spannercg/spannercg.db"]) write(name, "before");
+  fs.writeFileSync(path.join(bin, "codex"), `#!/usr/bin/env node
+const fs = require("node:fs");
+if (process.argv[2] === "--version") { console.log("codex-cli 0.172.0"); process.exit(0); }
+for (const name of JSON.parse(process.env.MOCK_FILES)) {
+  fs.mkdirSync(require("node:path").dirname(name), { recursive: true });
+  fs.writeFileSync(name, "after");
+}
+console.log(JSON.stringify({ type: "thread.started", thread_id: "cx-thread-1" }));
+console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 5 } }));
+`, { mode: 0o755 });
+  const brief = path.join(root, "brief.md");
+  fs.writeFileSync(brief, "Run check\n");
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    HOME: root, CODEX_HOME: root, AGENT_ORCH_HOME: path.join(root, "state") };
+
+  for (const [i, [files, violation]] of [
+    [[...caches, "other/__pycache__/new.pyc"], false],
+    [[".env"], true],
+    [[".spannercg/spannercg.db"], true],
+    [["pkg/__pycache__/notes.txt"], true],
+  ].entries()) {
+    const out = path.join(root, `out-${i}`);
+    const run = spawnSync(process.execPath, [
+      CODEX_RELAY, "--cd", repo, "--out-dir", out, "--brief", brief, "--no-edit", "--sandbox", "danger-full-access",
+    ], { env: { ...env, MOCK_FILES: JSON.stringify(files) }, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(readJson(path.join(out, "result.json")).readOnlyViolation, violation, files.join(", "));
+  }
+});
+
 test("start --no-edit refuses launch when git checkout lookup fails (dubious ownership)", async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();

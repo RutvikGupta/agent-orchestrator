@@ -49,3 +49,6 @@ Shell calls use separate permissions, so the tripwire compares git status and fi
 ignored files and their index entries. A proven change sets `readOnlyViolation: true` and fails an
 otherwise successful run. Incomplete coverage, such as an unreadable path, nested repository, or
 exceeded fingerprint budget, yields `null` unless another check proves a change.
+The tripwire skips gitignored tool caches
+(`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `node_modules/.cache`,
+`.DS_Store` and `.spannercg/*.db-wal`/`.db-shm`).

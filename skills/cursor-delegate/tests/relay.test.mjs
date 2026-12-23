@@ -32,6 +32,11 @@ if (args[0] === "--version") {
     process.exitCode = 7;
   } else {
     if (mode === "edit") fs.writeFileSync(process.env.FAKE_EDIT_PATH || "changed.txt", "changed");
+    if (mode === "files") for (const [name, content] of JSON.parse(process.env.FAKE_FILES)) {
+      if (content === null) fs.rmSync(name);
+      else { fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, content); }
+    }
+    if (mode === "force-add") require("node:child_process").execFileSync("git", ["add", "-f", process.env.FAKE_EDIT_PATH]);
     if (mode === "switch-branch") require("node:child_process").execFileSync("git", ["checkout", "-q", process.env.FAKE_BRANCH]);
     if (mode === "index-only") require("node:child_process").execFileSync("git", [
       "update-index", "--cacheinfo", "100644," + process.env.FAKE_INDEX_BLOB + "," + process.env.FAKE_EDIT_PATH,
@@ -365,6 +370,50 @@ test("the read-only tripwire detects dirty, ignored and index-only edits with un
     assert.equal(run.status, 1, kind);
     assert.equal(f.result().readOnlyViolation, true, kind);
     assert.equal(f.result().status, "failed");
+  }
+});
+
+// One path per kind of gitignored tool cache.
+const toolCaches = ["pkg/__pycache__/mod.cpython-313.pyc", ".pytest_cache/v/cache/lastfailed", ".mypy_cache/3.13/mod.meta.json",
+  ".ruff_cache/0.8/x", "node_modules/.cache/vitest/x", ".DS_Store", ".spannercg/spannercg.db-wal", ".spannercg/spannercg.db-shm"];
+
+// A repository whose ignore rules are only its own, so a developer's global excludes cannot hide a case.
+function cacheRepo(f, ignore, files = []) {
+  execFileSync("git", ["-C", f.cwd, "config", "core.excludesFile", "/dev/null"]);
+  for (const [name, content] of [[".gitignore", ignore], ...files.map((name) => [name, "before"])]) {
+    fs.mkdirSync(path.dirname(path.join(f.cwd, name)), { recursive: true });
+    fs.writeFileSync(path.join(f.cwd, name), content);
+  }
+}
+
+test("the read-only tripwire ignores gitignored tool cache churn", (t) => {
+  for (const flag of ["--read-only", "--no-edit"]) {
+    const f = fixture(t);
+    cacheRepo(f, "__pycache__/\n.pytest_cache/\n.mypy_cache/\n.ruff_cache/\nnode_modules/\n.DS_Store\n.spannercg/\n",
+      toolCaches.flatMap((cache) => [`changed/${cache}`, `deleted/${cache}`]));
+    const FAKE_FILES = JSON.stringify(toolCaches.flatMap((cache) => [[cache, "new"], [`changed/${cache}`, "after"], [`deleted/${cache}`, null]]));
+    const run = f.run([flag], { env: { FAKE_MODE: "files", FAKE_FILES } });
+    assert.equal(run.status, 0, `${flag}: ${run.stderr}`);
+    assert.equal(f.result().readOnlyViolation, false, flag);
+  }
+});
+
+test("the read-only tripwire still fails on real edits beside or inside tool caches", (t) => {
+  const cache = "pkg/__pycache__/mod.pyc";
+  const files = (name) => ({ FAKE_MODE: "files", FAKE_FILES: JSON.stringify([[name, "after"]]) });
+  for (const [label, rules, existing, env] of [
+    ["ignored .env", ".env\n", [".env"], files(".env")],
+    ["ignored database", ".spannercg/\n", [], files(".spannercg/spannercg.db")],
+    ["ignored package", "node_modules/\n", ["node_modules/pkg/index.js"], files("node_modules/pkg/index.js")],
+    ["tracked file", "", [cache], files(cache)],
+    ["unignored file", "", [], files(cache)],
+    ["force-staged cache", "__pycache__/\n", [cache], { FAKE_MODE: "force-add", FAKE_EDIT_PATH: cache }],
+  ]) {
+    const f = fixture(t);
+    cacheRepo(f, rules, existing);
+    if (label === "tracked file") execFileSync("git", ["-C", f.cwd, "add", "."]);
+    assert.equal(f.run(["--read-only"], { env }).status, 1, label);
+    assert.equal(f.result().readOnlyViolation, true, label);
   }
 });
 
