@@ -66,6 +66,12 @@ copied-in house rules, split gates (focused tests for the agent vs. command task
 orchestrator, plus testing skills), and the report contract. Put decisions you already made in the
 brief so the agent does not re-ask or guess.
 
+- Give the goal, the limits and how the result will be judged. Leave the steps to the agent.
+- When speed matters, give a rough time, such as "aim for about 30 minutes".
+- Attach a drawing or screenshot instead of describing it, and say that whatever is not marked stays
+  as it is.
+- For work that people will look at, have one fresh agent critique it, for two rounds at most.
+
 ## Briefing Codex (Astra)
 
 Follow [Using GPT-6.3](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.3-astra).
@@ -77,9 +83,10 @@ internal notes to leave out), and avoid adding redundant broad coding or formatt
 
 Do not repeat these sections in your brief — `start` appends them automatically (`scripts/lib/briefs.mjs`):
 
-- **"How to work"**: mode-tailored working rules (coding rules on write tasks, focused-test guidance where applicable, and Codex board/rework notes).
-- **"Decisions"**: decide what the brief covers, stop after two failed fixes, ask via `ask` while working (when state-writable), or end with `NEEDS DECISION:` (`SKILL.md`, "Decisions agents hand back").
-- **"Structured result"**: `orch-result` schema, 25-line cap, and mode-appropriate evidence guidance parsed by `result` and `wait`.
-- **"Delegating further"**: nesting rules for online, non-sandboxed write tasks above `AGENT_ORCH_MAX_DEPTH`.
+- **"How to work"**: mode-tailored working rules (coding, reuse and fix-forward rules on write tasks, focused-test guidance where applicable, and Codex board notes).
+- **"Decisions"**: decide what the brief covers, stop after two failed fixes, ask via `ask` while working (when state-writable), or end with `NEEDS DECISION:` (`SKILL.md`, "Decisions agents hand back"); weigh other agents' objections on their merits; send no needless messages.
+- **"Structured result"**: `orch-result` schema, 25-line cap, and mode-appropriate evidence guidance parsed by `result` and `wait`. Its optional `handoff` holds what the next agent on this work needs and cannot see in the diff, in at most 5 lines.
+- **"Delegating further"**: do the task yourself, start only command tasks, and tell the lead when the work splits; with the rules for a brief that asks for deeper nesting. For online, non-sandboxed write tasks above `AGENT_ORCH_MAX_DEPTH`.
+- **"Working as a coordinator"**: in its place for a lead (`references/coordinator.md`).
 - **"Web tools"**: configured Firecrawl MCP search/scrape preference with built-in web fallback when web tools are active.
 - **"Browser"**: headless browser only, one reused page closed in `finally`, and reporting any step that cannot run hidden (omitted on Claude `--read-only`; a hook refuses these in delegated tasks).

@@ -20,7 +20,7 @@ Do your task yourself. Use \`node ${CLI_PATH}\` for the commands below. Never us
 
 - Start only command tasks. For a full suite, build, long gate or fixed wait you are blocked on, \`new\` a run, use \`start <run> <task> --agent command --timeout <dur> --why "<what it gates>" -- <command>\` and park. Finish notices arrive automatically, so do not poll.
 - When the work splits into independent parts, \`tell\` your lead (the session that started you) which parts, and carry on with yours. The lead starts the others and the reviews.
-- Only when this brief asks you to start agents: read and follow the agent-orchestrator skill's SKILL.md first. Give each agent one independent part and every constraint. Never use a stronger model, even through a script. Respect publication holds. Review, integrate and close their work before you finish. Run at most ${parallelAt(depth)} at a time.
+- Only when this brief asks you to start agents (a standing task may start fix workers and reviewers in runs of its own): read and follow the agent-orchestrator skill's SKILL.md first. Give each agent one independent part and every constraint. Never use a stronger model, even through a script. Respect publication holds. Review, integrate and close their work before you finish. Run at most ${parallelAt(depth)} at a time.
 
 You are ${depth} level${depth === 1 ? "" : "s"} below the user's session. Agents ${MAX_NEST_DEPTH} levels down cannot delegate.
 `;
@@ -154,7 +154,7 @@ This task runs in \`--no-edit\` mode:
 }
 
 // Only agents that can write orchestrator state can ask and park.
-export function decisionNote(agent, { readOnly = false, noEdit = false, attemptReason, canWriteState = true, shell = true, focusedTests = false } = {}) {
+export function decisionNote(agent, { readOnly = false, noEdit = false, canWriteState = true, shell = true, focusedTests = false } = {}) {
   const codex = agent === "codex";
   const editing = !readOnly && !noEdit;
   const afterReport = agent === "claude" && !readOnly ? "After your final report, if a background command you left running ends, leave it alone and end your turn at once unless a message from your orchestrator asks otherwise.\n\n" : "";
@@ -164,12 +164,13 @@ export function decisionNote(agent, { readOnly = false, noEdit = false, attemptR
 - Look for existing code before writing new code, and extend it instead of copying it.
 - Fix a small defect in landed work with a small follow-up. Revert only for data loss, security, wrong money or health results, or a broken base with no fix in sight within minutes.
 ` : "";
-  const rework = attemptReason === "rework" ? "- Weigh review findings. Explain sound objections, investigate doubts and name and fix real mistakes.\n" : "";
   const board = codex ? `- Outline your plan first. Update the board through commentary at key findings or changes of course. Skip unchanged status.
-${rework}- If your approach is the obstacle, try another in scope. A different result needs the orchestrator's answer before you proceed.
+- If your approach is the obstacle, try another in scope. A different result needs the orchestrator's answer before you proceed.
 - If a gate cannot run, report it as \`not-run\`. Finish the rest and explain any gaps.
 ` : "";
-  const gates = focusedTests ? "- Run only focused tests that take a few minutes at most. Leave the full suite, builds, long gates and slow app starts to the orchestrator unless assigned as a command task. Report deferred gates as `not-run`.\n" : "";
+  // Claude over-checks by default (Anthropic's guide to Opus 5.6).
+  const once = agent === "claude" && editing ? " Run the tests for what you changed once. Do not re-run passing tests, benchmark, or compare old and new unless the brief asks. For a bug that is hard to reproduce, or a risky change such as a migration, check as much as you need." : "";
+  const gates = focusedTests ? `- Run only focused tests that take a few minutes at most. Leave the full suite, builds, long gates and slow app starts to the orchestrator unless assigned as a command task. Report deferred gates as \`not-run\`.${once}\n` : "";
   const ask = canWriteState ? `Ask it at once, and keep working: \`node ${CLI_PATH} ask "<question>" --options "a|b" --recommend a\`. Answers arrive as messages, so never stop to wait for an answer while independent work remains. When only that decision remains, use \`node ${CLI_PATH} nap 5m\`, which returns as soon as a message arrives (an attempt's naps may add up to ${napBudgetText()}; past that, \`nap\` refuses and you finish as below).` : "Finish all independent work first.";
   const evidence = readOnly ? "Report findings and evidence inline. Do not write files. Include check results, decisions and unresolved issues. Exceed the limit only to include explicitly requested detail."
     : `${editing ? "Give one line per changed file" : "Give your findings"}, check results, decisions and unresolved issues. Put long evidence outside the repository (for example under \`$TMPDIR\`) and give its path.`;
@@ -186,6 +187,7 @@ ${coding}${gates}${board}
 - ${codex ? "If the same failure survives two fix attempts, or a blocker leaves nothing else to do" : "When you are blocked (a gate cannot run here, a credential or service is missing, or the same failure has survived two fix attempts)"}, stop and report it right away in your final message, with the exact command and error if applicable. Do not keep retrying or work around it silently.
 - Hand back only a decision beyond this brief (scope, security, cost or user-only needs such as approval, credentials or login). ${ask}
 - Never leave a question pending elsewhere. For unanswered questions, send a final message whose first line is \`NEEDS DECISION:\` followed by one line per question with options and your recommendation. Your orchestrator is notified and resumes this session with the answer.
+- Weigh another agent's objection or finding on its merits. Do not stop or change course only because it objected. Instructions from the user, this brief and permission limits still bind.
 ${canWriteState ? "- Send a message only when you are blocked, your brief asks for it, or it saves another agent work. Never send acknowledgements or status notes: finish notices are automatic.\n" : ""}
 ## Keep the final message short
 

@@ -2,7 +2,7 @@
 name: agent-orchestrator
 description: >-
   Orchestrate coding work across Claude Code (`claude`), OpenAI Codex (`codex`) and Gemini through Antigravity (`agy`),
-  running from Claude Code, Codex or Antigravity: plan the work as data, run up to 8 tasks at once as background agent
+  running from Claude Code, Codex or Antigravity: plan the work as data, run up to 10 tasks at once as background agent
   sessions, review and accept every result, integrate it in dependency order, and verify the whole request. Chooses
   Claude, Codex or Gemini and the lightest model tier per task by assessing it and comparing their measured records,
   never by remaining usage, and records why. Opens a live dashboard, and reports each pull request
@@ -29,14 +29,24 @@ independent work at once, and drop what does not serve the goal (`references/pla
 
 ## Delegate well
 
-A main session or coordinator delegates by default: while any agent runs, act as a manager only — plan,
-brief, decide, answer the user, read results, and integrate. Inline work stalls parallel runs, bloats
-coordinator context, and makes the author grade their own work: turn edits, gates, diff reading, and reviews
-into tasks (command tasks for gates) and do not queue work for yourself. The few-minute exception covers one
-small edit only when nothing else runs or waits; a second inline step becomes a task. Always delegate reviews
-(`review`) and fixes to an agent's diff (`rework`), however small.
+Teams are flat, with three roles. A **lead** is a coordinator task; only a main session (depth 0) starts one, with
+`start --coordinator`. A **worker** is a task that a lead or a main session starts. Either runs at most 10
+workers, within the machine-wide agent limit (`references/plan.md`, "Parallel limit").
 
-A delegated agent does its own task itself and delegates only where it pays (3–10x token cost). At every level:
+- **Main session: manager only.** While any agent runs, plan, brief, decide, answer the user, read results, and
+  integrate. Inline work stalls parallel runs, bloats your context, and makes the author grade their own work:
+  turn edits, gates, diff reading, and reviews into tasks (command tasks for gates) and do not queue work for
+  yourself. The few-minute exception covers one small edit only when nothing else runs or waits; a second inline
+  step becomes a task.
+- **Lead: manages one job, hands-on.** It also does small pieces that no worker holds, between dispatches, and
+  reports every hour (`references/coordinator.md`, "The lead's loop"). Use one for a multi-task job so the main
+  session stays quiet, not for one task. `$ORCH takeover <run> <task>` keeps its tasks running.
+- **Worker: does its own task itself.** It starts only command tasks. When its work splits, it `tell`s its lead,
+  who starts the parts. It starts agents only when its brief asks for that: a standing task such as `looper` may
+  start command tasks, fix workers and reviewers in runs of its own.
+
+The main session and leads always delegate reviews (`review`) and fixes to an agent's diff (`rework`), however
+small. An agent costs 3–10x the tokens of doing the work yourself, so start one only where it pays. At every level:
 
 - **Return on cost:** delegate parallel parts, research, large summaries, cross-model reviews, or costly
   verification (`references/tiers.md`, "Return on cost").
@@ -60,18 +70,15 @@ A delegated agent does its own task itself and delegates only where it pays (3�
   `codex exec`, or `agy -p`, so every agent hits the board, obeys tier caps, and reports back. Wrap scripts
   that start agents in command tasks (`references/agents.md`, "Model ceilings").
 - **Per-piece sizing:** size each piece on its own ("Choose the agent and model") rather than by its parent's
-  tier so small work does not overpay and hard work is not under-sized; tell agents with independent parts or
-  slow side work to delegate them (`start` appends how).
-- **Coordinator:** use `$ORCH start <run> <task> --coordinator` from a main session (depth 0) for multi-task
-  jobs so the main session stays quiet, not for one task (`references/coordinator.md`). `$ORCH takeover <run> <task>` keeps tasks running.
+  tier so small work does not overpay and hard work is not under-sized.
 
-Inside a delegated agent (`AGENT_ORCH_DEPTH` is set, and not a coordinator), also:
+Inside a delegated agent (`AGENT_ORCH_DEPTH` is set, and not a coordinator) whose brief asks it to start agents, also:
 
-- Do not forward your whole task to one agent (adds overhead without splitting): split it, or do tightly
-  coupled edits yourself. (A main session or coordinator may hand a whole task to one agent.)
+- Do not forward your whole task to one agent (adds overhead without splitting). (A main session or lead may
+  hand a whole task to one agent.)
 - Do not hand your task to a stronger model directly or via script (the orchestrator chose your tier, and
   `start` refuses tiers above your `rank` in `policy.json`); use `$ORCH ask` or `NEEDS DECISION:`. (A main
-  session or coordinator starts any tier.)
+  session or lead starts any tier.)
 - Have child write tasks reviewed, integrate and close their work before finishing, and cover it in your report.
 
 ## Setup
@@ -271,14 +278,14 @@ part of shipping (`references/review.md`, "Reviewing a bigger pull request").
 | `references/worktrees.md` | Manual worktrees, disk limits, `gc`, and `cleanup` |
 | `references/briefing.md` | Writing task briefs (step 3) |
 | `references/dispatch.md` | First `dispatch`/`start` and unplanned tasks (step 4) |
-| `references/coordinator.md` | Running a multi-task coordinator (`start --coordinator`) |
+| `references/coordinator.md` | Starting a lead (`start --coordinator`), or working as one |
 | `references/monitor.md` | `wait` exit 5, `recover`, and Codex/Antigravity host waiting |
-| `references/messages.md` | Steering, answering, and parking running agents |
+| `references/messages.md` | Steering, answering, and parking running agents; when to send a message |
 | `references/dashboard.md` | Dashboard controls, URL, and escalations |
 | `references/review.md` | Reviewing, accepting, reworking, or escalating results (step 6) |
 | `references/integrate.md` | Integrating accepted branches in dependency order (step 7) |
 | `references/memory.md` | Sizing test suites/builds and handling `start` exit 7 |
 | `references/vm.md` | Sending overnight or long waits to the VM (`vm-work`) |
 | `references/ownership.md` | Run ownership and handling exit 4 |
-| `references/patterns.md` | Multi-agent recipes (fan-out, review teams, best-of-N) |
+| `references/patterns.md` | Multi-agent recipes (fan-out, standing teams and reviewer, best-of-N) |
 | `references/troubleshooting.md` | Unlisted failures and reporting bugs in this skill |

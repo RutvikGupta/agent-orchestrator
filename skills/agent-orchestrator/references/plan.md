@@ -13,14 +13,17 @@ for that at every step:
 - **Work the critical path.** Order by what the finish waits on. Start the longest waits first
   (slow tests, builds, reviews, anything that needs the user) and run everything independent
   beside them. Ask at each step: what is the finish waiting on now, and is that running?
-- **Manage, do not queue inline:** while agents run, follow the manager-only delegation rule in
-  `SKILL.md`, "Delegate well", and start independent new work in the same turn it appears ("New work
-  that arrives mid-run").
+- **Do not queue work inline:** while agents run, keep to your role in `SKILL.md`, "Delegate well"
+  (a main session only manages; a lead also does small pieces), and start independent new work in
+  the same turn it appears ("New work that arrives mid-run").
 - **Batch what lands together.** Changes that will merge together share one integration branch
   and one full gate run, not one each. Give the user everything one decision needs in one message.
 - **Cut loops short.** One review round, reworked at once. A task past its checkpoint with nothing
   committed is re-split or taken back, not waited on. A blocked path gets a second route started
   beside it, not a retry of the same one.
+- **Fix forward.** A small defect in landed work gets a small follow-up fix, not a revert and a
+  rebuild. Revert only for data loss, a security hole, wrong money or health results, or a broken
+  base whose fix is not obvious within minutes.
 - **Fast never means unchecked.** Speed comes from less waiting, less rework and less work outside
   the goal. The gates, the `review` of write tasks and the user's confirmation rules all stay.
 - **Report against the goal:** what is delivered, what the finish still waits on, and what you
@@ -137,13 +140,13 @@ starts.
 
 ## Parallel limit
 
-- At most 8 tasks run at once in a run by default. `AGENT_ORCH_MAX_PARALLEL` overrides it. It is a
-  ceiling, not a target: start a task only after the delegation test (`SKILL.md`, "Delegate well").
-- Each level of delegation allows fewer, counted by the depth of the session that starts the tasks:
-  depth 0 (the user's session) allows 8 at once, depth 1 (an agent it started) 6, depth 2 allows 4,
-  and depth 3 allows 2. A start at depth 4 (`AGENT_ORCH_MAX_DEPTH`, default 4) is refused.
-- A coordinator (`references/coordinator.md`) counts as depth 0 for its own starts: it allows 8, and
-  the agents it starts are depth 1.
+- A main session or a lead runs at most 10 tasks at once in a run by default.
+  `AGENT_ORCH_MAX_PARALLEL` overrides it. It is a ceiling: start a task only after the delegation
+  test (`SKILL.md`, "Delegate well").
+- Teams are flat, so workers start only command tasks. When a brief asks for deeper nesting, each
+  level allows fewer, counted by the depth of the session that starts the tasks: depth 0 (the user's
+  session, or a lead) allows 10, depth 1 (an agent it started) 6, depth 2 allows 4, and depth 3
+  allows 2. A start at depth 4 (`AGENT_ORCH_MAX_DEPTH`, default 4) is refused.
 - Every agent start must also pass the machine-wide agent and memory admission check (exit 7 when
   full; see `references/memory.md`, "Agent admission", and `references/dispatch.md`).
 
