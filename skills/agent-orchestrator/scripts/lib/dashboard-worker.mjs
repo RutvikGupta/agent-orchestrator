@@ -4,10 +4,12 @@ import { buildDashboardState } from "./dashboard-state.mjs";
 import { heavyStatus } from "./heavy.mjs";
 import { watchExternalAgents } from "./external.mjs";
 import { readProcessesInBackground } from "./runs.mjs";
+import { readUsualTimesInBackground } from "./usual-times.mjs";
 import { readVendorStatusInBackground } from "./vendor-status.mjs";
 
 readProcessesInBackground();
 readVendorStatusInBackground();
+readUsualTimesInBackground();
 watchExternalAgents();
 // The HTTP server owns this process; never outlive its IPC connection.
 process.on("disconnect", () => process.exit(0));
