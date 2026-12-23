@@ -31,7 +31,7 @@ The attention lane: decisions, failures, results awaiting review and silent task
 - **Task splitting**: a multi-part job splits along stages and seams: an investigation first, one builder per seam, and command tasks for full suites, builds and long gates. Builders run only short, focused tests. Reviews use separate agents. `plan` refuses a write task at `strong`, `complex` or `frontier` with no `checkpoint`, and a lone `complex` or `frontier` write task with no `whole`. It only notes a missing `files` count, more than 5 files or 3 owned paths, and a missing `checkpoint` at a lighter tier. The agent commits at its checkpoint and says so with `tell`.
 - **Held tasks**: a running write task with no new commit for 45 minutes (`AGENT_ORCH_HOLD_AFTER`, `0` turns it off) is flagged. `wait` returns it once, so you can split it, steer it or leave it.
 - **Coordinator tasks**: `start --coordinator` runs a background Claude task at the main session's level, on the main session's model, read again at each attempt. It plans, dispatches, reviews and integrates a whole job with several tasks while the main session stays free to answer you.
-- **Dispatch**: `dispatch` starts every ready task, up to 8 per run and the machine's limits on live agents and free memory. Each writer gets its own worktree and branch.
+- **Dispatch**: `dispatch` starts every ready task, up to 10 per run and the machine's limits on live agents and free memory. Each writer gets its own worktree and branch.
 - **Three agents, tiers by complexity**: Claude `light` (Haiku `xhigh`), `standard` (Sonnet `xhigh`), `strong` (Opus `high`), `complex` (Opus `xhigh`) and `frontier` (Fable); Codex `light`/`standard` (astra `low`), `strong` (`medium`) and `complex` (`high`); Gemini 4 via Antigravity `light` (Hydrogen `low`), `standard` (Hydrogen `high`), `strong` (Neon `medium`) and `complex` (Neon `xhigh`). `pick` shares tasks between agents by public benchmark and measured first-try record, with pinned coding shares at `strong` and `complex`. Each start records why. On Codex `complex`, opt-in `--persistent` (or `"persistent": true` in a plan) runs Codex Persistent mode for long, unsplittable tasks without flagging them silent or held while alive.
 - **Cost and time**. Every task has a budget. `cost` and `stats` show dollars and time per accepted task. `stats` also breaks them down by task type.
 - **Command tasks and parking**: a command that only runs or waits needs no model (`start --agent command`). A task that must judge after a wait ends its turn with `park-until`, and a watcher with no model wakes it.
@@ -385,8 +385,8 @@ run once on the merged result before any merge.
 
 ```mermaid
 flowchart TD
-    D0["Depth 0: the user's session<br/>starts up to 8 tasks at once<br/>any tier"]
-    CO["A coordinator it started<br/>counts as depth 0 for its own starts<br/>up to 8 at once, any tier"]
+    D0["Depth 0: the user's session<br/>starts up to 10 tasks at once<br/>any tier"]
+    CO["A coordinator it started<br/>counts as depth 0 for its own starts<br/>up to 10 at once, any tier"]
     D0 -->|"start --coordinator"| CO
     D0 -->|"starts"| D1["Depth 1: a delegated agent<br/>starts up to 6 at once<br/>tier at or below its own"]
     CO -->|"starts"| D1
@@ -397,11 +397,11 @@ flowchart TD
     CT -->|"environment limits"| SA["Agents its command starts<br/>claude -p or codex exec"]
 ```
 
-Each level gets fewer slots, since every level multiplies the agents: 8 for the user's session
+Each level gets fewer slots, since every level multiplies the agents: 10 for the user's session
 (`AGENT_ORCH_MAX_PARALLEL`), then 6, 4 and 2, and a start at depth `AGENT_ORCH_MAX_DEPTH` (default 4)
 is refused. A delegated agent may start a tier at its own rank or lower on any agent, never higher,
 and `start` refuses the rest. A coordinator, which only a main session can start, counts as depth 0
-for its own starts: it has 8 slots, any tier and no inherited ceiling, and the agents it starts are
+for its own starts: it has 10 slots, any tier and no inherited ceiling, and the agents it starts are
 depth 1. A command task has no model, but the agents its command starts get a ceiling, set in
 `AGENT_ORCH_MAX_TIER` and in model and effort limits that `orch.mjs model` prints for a script; it is
 a default, not a lock, and an explicit `--model` on a script's own `claude` or `codex` is not stopped.
@@ -491,7 +491,7 @@ git clone https://github.com/RutvikGupta/agent-orchestrator.git ~/agent-orchestr
 cd ~/agent-orchestrator && ./install.sh
 ```
 
-`install.sh` links `agent-orchestrator`, `claude-delegate`, `codex-delegate` and `antigravity-delegate` into `~/.agents/skills/` and `~/.claude/skills/`, the shared shell hooks into
+`install.sh` links `agent-orchestrator`, `claude-delegate`, `codex-delegate`, `antigravity-delegate`, `looper` and `daily-sweep` into `~/.agents/skills/` and `~/.claude/skills/`, the shared shell hooks into
 `~/.claude/hooks/`, and a browser agent and a Chrome DevTools MCP definition into `~/.claude/`. It moves anything in the way to `~/.agents/backups/` and never writes to `~/.gemini/`. Because these are links, changes
 to the checkout reach every session at once.
 
