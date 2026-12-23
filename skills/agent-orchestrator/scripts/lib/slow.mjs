@@ -1,7 +1,7 @@
 // Where agents lost time (`slow`): what each run's records and event logs show, ranked by time.
 // It only reads. Each log is streamed once and only its commands' times are kept.
 import path from "node:path";
-import { commandFailed, commandTimes, stuckRepeats } from "./events.mjs";
+import { commandFailed, commandTimes, commandWords, readOnlyCommand, stuckRepeats } from "./events.mjs";
 import { attemptReasonOf, reviewRoundsOf } from "./lifecycle.mjs";
 import { redactSecrets } from "./park.mjs";
 import { COMMAND_AGENT, POLICY_AGENTS } from "./policy.mjs";
@@ -29,9 +29,22 @@ function shownWord(word) {
     .replace(/\d+/g, "N");
 }
 
-// What a command is, for grouping and display: normalizeCommand's words, with paths, ids and numbers
-// replaced. A program and the script an interpreter runs keep their file name.
+// The words of a simple command as shown: its program, and the script an interpreter runs, keep
+// their file name. Several paths in a row show as one.
 const INTERPRETER = /^(?:node|bun|deno|(?:ba|z)?sh|python[\d.]*|ruby|perl)$/;
+function shownCommand(words) {
+  let named = true; // this word is a program, or the script of the interpreter before it
+  return words.map((word, i) => {
+    if (i && /^--?[A-Za-z][\w-]*$/.test(words[i - 1]) && secretFlag(words[i - 1])) return "[redacted]";
+    const shown = shownWord(named && !/\s/.test(word) ? path.basename(word) : word);
+    named = named && INTERPRETER.test(path.basename(word));
+    return shown;
+  }).join(" ").replace(/<path>(?: <path>)+/g, "<path>");
+}
+
+// What a command is, for grouping and display: normalizeCommand's words, with paths, ids and numbers
+// replaced. A chain is named by its steps that do more than read or change directory, each once;
+// the log has the whole command.
 export function commandGroup(cmd, cwd) {
   let tokens;
   try {
@@ -39,22 +52,16 @@ export function commandGroup(cmd, cwd) {
   } catch {
     return "<unreadable command>"; // an open quote: its words cannot be told apart
   }
-  const out = [];
-  let first = true; // the next word is a program, or the script of the interpreter before it
-  let flag = null;
-  for (const { op, word } of tokens) {
-    if (op) {
-      out.push(op);
-      first = !/[<>]/.test(op);
-      flag = null;
-      continue;
-    }
-    const shown = flag && secretFlag(flag) ? "[redacted]" : shownWord(first && !/\s/.test(word) ? path.basename(word) : word);
-    out.push(shown);
-    first = first && INTERPRETER.test(shown);
-    flag = /^--?[A-Za-z][\w-]*$/.test(word) ? word : null;
+  const steps = [[]];
+  for (let i = 0; i < tokens.length; i++) {
+    const { op, word } = tokens[i];
+    if (!op) steps.at(-1).push(word);
+    else if (/[<>]/.test(op)) i++; // a redirect and its file
+    else steps.push([]);
   }
-  return redactSecrets(out.join(" ")).replace(/^(?:cd \S+ (?:&&|;) )+(?=\S)/, "") || "<no command>";
+  const commands = steps.map((lead) => ({ lead, words: commandWords(lead) })).filter((c) => c.words.length);
+  const work = commands.filter((c) => !readOnlyCommand(c));
+  return redactSecrets([...new Set((work.length ? work : commands).map((c) => shownCommand(c.words)))].join(" ; ")) || "<no command>";
 }
 
 // The attempts of a task with their times. One without a result ended when its log did, unless it
@@ -148,7 +155,9 @@ export function slowEntries(runs, { since = 0, now = Date.now() } = {}) {
     const read = after(next?.started ?? null, time(readJson(path.join(a.dir, "evidence.json"))?.readAt),
       ...["closedAt", "acceptedAt", "rejectedAt", "stoppedAt", "decisionResolvedAt"].map((key) => time(task[key])),
       ...reviewRoundsOf(run, task.id).map((r) => time(r.at)));
-    addSpan("waiting", Number.isFinite(read) ? "finished result, until it was read" : "finished result, still unread", ended, Math.min(read, now), where);
+    if (Number.isFinite(read)) addSpan("waiting", "finished result, until it was read", ended, read, where);
+    // One that finished before the period is work nobody waits for any more.
+    else if (ended >= since) addSpan("waiting", "finished result, still unread", ended, now, where);
   };
 
   for (const run of runs) {

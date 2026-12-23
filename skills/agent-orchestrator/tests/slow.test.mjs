@@ -30,6 +30,10 @@ test('commands are grouped by what they are, without paths, ids, numbers, text o
   same('node --test tests/a.test.mjs', 'env FOO=1 node --test /repo/tests/b.test.mjs | tail -5');
   same('cd /elsewhere && npm test', 'npm test');
   same('git show 1a2b3c4d5e', 'git show 99887766aabb');
+  same('npm test a/1.js a/2.js a/3.js', 'npm test a/1.js');
+  same("cat > /tmp/x <<'EOF'\nsecret body\nEOF\ncd sub; grep -n x y; npm test && git status", 'npm test');
+  same('for i in 1 2 3; do bash tools/test.sh a/b; done', 'bash tools/test.sh a/b');
+  same('cat a/b | wc -l', 'cat c/d | wc -l');
   assert.equal(commandGroup('bash tools/test.sh tests/a.mjs'), 'bash test.sh <path>');
   assert.equal(commandGroup('node /opt/x/orch.mjs wait run-12'), 'node orch.mjs wait run-N');
   assert.equal(commandGroup('git commit -m "a private message"'), 'git commit -m <text>');
@@ -42,11 +46,14 @@ test('slow --json ranks shell commands by total time over a run', async (t) => {
   const f = await fixture(t), run = await f.newRun();
   await finished(f, run, 'one', [...claudeCommand('npm test -- tests/a.mjs', 50, 4), ...claudeCommand('git status', 40, 1)]);
   await finished(f, run, 'two', [...claudeCommand('npm test -- tests/b.mjs', 30, 6, { code: 1 })]);
-  const entries = (await f.json(['slow', run.id])).entries.filter((e) => e.kind === 'command');
+  // Anyone may read it, so a session that does not own the run gets the same answer.
+  f.launchingSession(run, 'owner');
+  const entries = (await f.json(['slow', run.id], { env: { CLAUDE_CODE_SESSION_ID: 'other' } })).entries.filter((e) => e.kind === 'command');
   assert.deepEqual(entries.map((e) => [e.kind, e.what, e.count, e.failed]), [['command', 'npm test -- <path>', 2, 1], ['command', 'git status', 1, 0]]);
   about(entries[0].ms, 10);
   about(entries[0].longestMs, 6);
   assert.deepEqual(entries[0].worst, { run: run.id, task: 'two', attempt: 1 });
+  writeJson(path.join(run.dir, 'run.json'), { ...readJson(path.join(run.dir, 'run.json')), orchestrator: null });
 });
 
 test('a live or unfinished command runs until its attempt ends, and a background one until its notice', async (t) => {
@@ -79,6 +86,12 @@ test('the period clips spans and drops what ended before it', async (t) => {
   assert.equal(test1.what, 'npm test');
   about(test1.ms, 30);
   assert.deepEqual(rest, []);
+  // A result nobody read counts only in the period it finished in.
+  const unread = async () => (await f.json(['slow', '--since', '1h'])).entries.some((e) => /unread/.test(e.what));
+  shift(f, run, 'one', 1, { from: 95, to: 30 });
+  assert.equal(await unread(), true);
+  shift(f, run, 'one', 1, { from: 95, to: 90 });
+  assert.equal(await unread(), false);
   assert.equal((await ranked(run.id)).length, 2);
   assert.equal((await f.command(['slow', 'x', 'y'], { code: 2 })).stdout, '');
   await f.command(['slow', '--limit', '0'], { code: 2 });

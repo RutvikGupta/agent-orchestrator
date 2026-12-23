@@ -463,7 +463,7 @@ function parseShell(text) {
 // A simple command's words from the program on: without variable assignments, `env`, `timeout N`,
 // and the shell words that only lead into a command (if, then, do, !, and the like).
 const LEADING = new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "time", "command", "builtin", "exec", "nohup"]);
-function commandWords(words) {
+export function commandWords(words) {
   let i = 0;
   while (i < words.length) {
     const w = words[i];
@@ -513,7 +513,7 @@ function neverFails({ words }) {
 // `rg --pre`, for the same reason.
 const INSPECT = new Set(["cat", "head", "tail", "less", "grep", "rg", "ls", "wc", "stat", "file", "jq", "pwd", "echo", "cd"]);
 const INERT = new Set(["done", "fi", "}", "for", "true", "false", ":"]);
-function readOnlyCommand({ words, lead }) {
+export function readOnlyCommand({ words, lead }) {
   if (lead.slice(0, lead.length - words.length).some((w) => w === "env" || /^[A-Za-z_]\w*=/.test(w))) return false;
   if (!words.length) return true;
   const [program, ...args] = words;
