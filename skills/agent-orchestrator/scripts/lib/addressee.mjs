@@ -10,10 +10,12 @@
 //   records each note a wait has printed, one {id, time} per line, so none prints twice.
 // - A message from another main session (`tell --to`) is a note too, with kind "session", its sender
 //   as `from` and its receiver as `to`, both {agent, sessionId}. It is for that session alone,
-//   whichever run holds it: a live `wait` of the session ends with it (exit 6), and otherwise the
-//   session's next command prints it (showMail, ownership.mjs). Its reader claims it first.
+//   whichever run holds it, and stays open until that session answers its sender or runs `tell
+//   --read`, since printed output is often thrown away. Until then every command of the session
+//   prints it (showMail, ownership.mjs), and a live `wait` of the session ends with it (exit 6) once:
+//   that exit is a line {id, time, woke: true} in notes-read.jsonl, which does not close it.
 // - Each poll of a `wait` that the session runs (one that no orch task runs) records the time in the
-//   run's main-wait.json, {pid, at, session}; `ps` shows a wait parked in its shell. A session with no live
+//   run's main-wait.json, {pid, at}; `ps` shows a wait parked in its shell. A session with no live
 //   `wait` on its run for AGENT_ORCH_AGENT_GRACE (15 minutes, and never less than twice
 //   AGENT_ORCH_PARK_MAX), or whose process has ended, no longer takes its items, and they go to the
 //   user. Whether its process still lives decides what they say (sessionAbsence).
@@ -31,6 +33,9 @@ import { parseDuration, readJson, writeJson } from "./util.mjs";
 // The `to` of a question for the launching main session of a top-level run.
 export const ORCHESTRATOR = "orchestrator";
 export const MAIN_WAIT_FILE = "main-wait.json";
+// The latest `wait` that the launching session itself ran, {pid, session}: main-wait.json also
+// records one that the user runs at a terminal, which takes none of the session's messages.
+const SESSION_WAIT_FILE = "session-wait.json";
 export const NOTES_FILE = "notes.jsonl";
 export const NOTES_READ_FILE = "notes-read.jsonl";
 
@@ -71,14 +76,15 @@ const exists = (pid) => {
 // session's id, or null when the user at a terminal waits.
 export function noteMainWait(run, now = Date.now(), session = null) {
   try {
-    writeJson(path.join(run.dir, MAIN_WAIT_FILE), { pid: process.pid, at: new Date(now).toISOString(), session });
+    writeJson(path.join(run.dir, MAIN_WAIT_FILE), { pid: process.pid, at: new Date(now).toISOString() });
+    if (session) writeJson(path.join(run.dir, SESSION_WAIT_FILE), { pid: process.pid, session });
   } catch {}
 }
 
 // Whether session `id` itself has a `wait` live on the run, from a process table: unlike waitLive,
 // a wait that someone else runs does not count, since it takes none of the session's messages.
 export function sessionWaits(run, id, table) {
-  const last = readJson(path.join(run.dir, MAIN_WAIT_FILE));
+  const last = readJson(path.join(run.dir, SESSION_WAIT_FILE));
   return Boolean(last?.pid) && last.session === id && String(table?.get(last.pid) ?? "").includes("orch.mjs wait");
 }
 
@@ -193,15 +199,18 @@ export function appendNote(run, entry) {
 function unread(run, wanted) {
   const notes = readLines(path.join(run.dir, NOTES_FILE)).filter((n) => typeof n.id === "string" && typeof n.text === "string" && wanted(n));
   if (!notes.length) return notes;
-  const read = new Set(readLines(path.join(run.dir, NOTES_READ_FILE)).map((r) => r.id));
-  return notes.filter((n) => !read.has(n.id));
+  const receipts = readLines(path.join(run.dir, NOTES_READ_FILE));
+  const read = new Set(receipts.filter((r) => !r.woke).map((r) => r.id));
+  const woke = new Set(receipts.filter((r) => r.woke).map((r) => r.id));
+  return notes.filter((n) => !read.has(n.id)).map((n) => (woke.has(n.id) ? { ...n, woke: true } : n));
 }
 
 // The run's notes from its tasks for its main session that no wait has printed yet, oldest first.
 export const unreadNotes = (run) => unread(run, (n) => n.kind !== "session");
 
-// The unread messages from other sessions to a session with one of these ids, in any run, as
-// { run, note }, oldest first. Every command looks for them, so it reads no run.json.
+// The open messages from other sessions to a session with one of these ids, in any run, as
+// { run, note }, oldest first; `note.woke` once a `wait` ended for it. Every command looks for them,
+// so it reads no run.json.
 export function unreadMail(ids) {
   let names = [];
   try {
@@ -213,19 +222,11 @@ export function unreadMail(ids) {
   }).sort((a, b) => Date.parse(a.note.time) - Date.parse(b.note.time));
 }
 
-// Take a message before printing it: true for one caller only, whose claim is the first line for it
-// in notes-read.jsonl. A session's `wait` and another of its commands may look at the same moment.
-export function claimNote(run, id) {
-  const claim = randomUUID();
-  const file = path.join(run.dir, NOTES_READ_FILE);
-  fs.appendFileSync(file, `${JSON.stringify({ id, time: new Date().toISOString(), claim })}\n`);
-  return readLines(file).find((r) => r.id === id)?.claim === claim;
-}
-
-export function markNotesRead(run, ids) {
+// `more`: { woke: true } records only that a `wait` ended for the notes, and leaves them open.
+export function markNotesRead(run, ids, more = {}) {
   if (!ids.length) return;
   const time = new Date().toISOString();
-  fs.appendFileSync(path.join(run.dir, NOTES_READ_FILE), ids.map((id) => `${JSON.stringify({ id, time })}\n`).join(""));
+  fs.appendFileSync(path.join(run.dir, NOTES_READ_FILE), ids.map((id) => `${JSON.stringify({ id, time, ...more })}\n`).join(""));
 }
 
 // A note as `wait` prints it.

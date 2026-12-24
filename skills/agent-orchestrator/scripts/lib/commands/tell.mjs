@@ -9,13 +9,15 @@
 // `tell --to <session>`: a main session sends a message to another main session that launched a run,
 // whatever host either one is. It is a note of kind "session" in one of that session's runs, which its
 // live `wait` or its next command prints (addressee.mjs; showMail, ownership.mjs). It never starts,
-// resumes or replaces a session.
+// resumes or replaces a session. It also closes the open messages from that session, which it
+// answers; `tell --read <id>` closes one that needs no answer.
 
 import fs from "node:fs";
 import path from "node:path";
-import { appendNote, mainSession, processCommands, sessionLabel, sessionWaits } from "../addressee.mjs";
+import { appendNote, mainSession, markNotesRead, processCommands, sessionLabel, sessionWaits } from "../addressee.mjs";
 import { callerTask, parentOf, runById } from "../finish-notice.mjs";
-import { askHow, callerIdentity, launcherLabel, sameLauncher, sessionEnded } from "../ownership.mjs";
+import { shortText } from "../format.mjs";
+import { askHow, callerIdentity, launcherLabel, pendingMail, sameLauncher, sessionEnded, showMail } from "../ownership.mjs";
 import { listRuns, listTaskRecords, loadTask } from "../runs.mjs";
 import { die, emit } from "../util.mjs";
 import { SendError, deliverMessage } from "./inbox.mjs";
@@ -60,7 +62,24 @@ function sessionNamed(ref) {
   return die(`"${ref}" matches ${found.length} sessions, so nothing was sent. Give more of the id, or a run id:\n${found.map((s) => `  ${s.session.agent} session ${s.session.sessionId} (run ${s.runs[0].id})`).join("\n")}`, 2);
 }
 
-function tellSession(args) {
+function closeMail(mail) {
+  for (const { run, note } of mail) markNotesRead(run, [note.id]);
+}
+
+function readMessage(args) {
+  const id = String(args.read);
+  const found = pendingMail().filter(({ note }) => note.id === id);
+  if (!found.length) {
+    showMail();
+    die(`you have no open message ${id}`, 2);
+  }
+  closeMail(found);
+  showMail();
+  emit(args, { closed: [id] }, `closed message ${id}`);
+}
+
+// `open`: the messages this command has just shown. One that arrives meanwhile stays open.
+function tellSession(args, open) {
   const caller = callerIdentity();
   if (process.env.AGENT_ORCH_DEPTH || callerTask()) die('tell --to is for main sessions; a delegated agent asks its own parent: ask "<question>"', 2);
   if (caller.kind !== "session") die("tell --to needs a sender with a session id, and this caller has none (a plain terminal, or a host that does not name its session)", 2);
@@ -82,11 +101,20 @@ function tellSession(args) {
     die(`not sent: could not write it (${error.message})`, 1);
   }
   const delivery = waited ? "its wait is live: it gets this now" : "no wait is live: it reads this with its next orch.mjs command";
-  emit(args, { to: note.to, run: run.id, note: note.id, waitLive: Boolean(waited), delivery }, `sent to ${label} (message ${note.id}, run ${run.id})\n${delivery}`);
+  const answered = open.filter((m) => sameLauncher(m.note.from, session));
+  try {
+    closeMail(answered);
+  } catch (error) {
+    process.stderr.write(`orch: sent, but could not close the messages it answers (${error.message}); they will show again\n`);
+  }
+  emit(args, { to: note.to, run: run.id, note: note.id, waitLive: Boolean(waited), delivery, ...(answered.length ? { closed: answered.map((m) => m.note.id) } : {}) },
+    `sent to ${label} (message ${note.id}, run ${run.id})${answered.map((m) => `\nanswers and closes its message ${m.note.id}: "${shortText(m.note.text, 100)}"`).join("")}\n${delivery}`);
 }
 
 export function cmdTell(args) {
-  if (args.to !== undefined) return tellSession(args);
+  if (args.read !== undefined) return readMessage(args);
+  const open = showMail();
+  if (args.to !== undefined) return tellSession(args, open);
   const me = callerTask();
   if (!me) die("tell is for a delegated agent, whose AGENT_ORCH_RUN and AGENT_ORCH_TASK name its task; in your own session, tell the user directly, or another session with --to <session>", 2);
   const run = runById(me.run) || die(`unknown run "${me.run}" (from AGENT_ORCH_RUN)`, 2);

@@ -218,9 +218,10 @@ Usage: node orch.mjs <command> [args] [--json]
                                   finished task has waited AGENT_ORCH_REVIEW_REMIND (default 10m)
                                   without accept, verdict or close, once per interval per task.
                                   Exit 6 = a new unread message for this agent; read it, then run
-                                  the same command again; also a message another session sent this
-                                  one (tell --to). In the session that launched the run, a
-                                  note a task sent with tell needs no answer and does not end wait:
+                                  the same command again; also, once per message, a message another
+                                  session sent this one (tell --to). In the session that launched
+                                  the run, a note a task sent with tell needs no answer and does
+                                  not end wait:
                                   wait prints every held note with its next exit, whatever ends it.
                                   --notes ends wait at the first new note instead (exit 6).
                                   Existing attention is listed
@@ -406,10 +407,13 @@ Usage: node orch.mjs <command> [args] [--json]
                                   launched a run, in any host. SESSION is its full session id, 8 or
                                   more first characters that match one session only, or the id of a
                                   run it launched. Its live wait on a run ends with it (exit 6);
-                                  otherwise its next orch.mjs command prints it on stderr. Says which
-                                  of the two applies; exit 1, and nothing sent, once that session has
-                                  ended. Only when the user asked, or to ask a run's owner about its
-                                  run. A delegated agent asks its parent instead
+                                  otherwise its next orch.mjs command prints it on stderr. Every
+                                  command there prints it until that session answers with tell --to
+                                  or closes it with tell --read. Says whether a wait is live; exit
+                                  1, and nothing sent, once that session has ended. Only when
+                                  the user asked, or to ask a run's owner about its run. A
+                                  delegated agent asks its parent instead
+  tell --read MESSAGE             Close a message from another session that needs no answer
   lesson (RUN | --repo DIR) [TEXT] [--evidence TEXT] [--list]
                                   Record a verified lesson for the repository, which every later
                                   brief includes; --list prints them
@@ -550,7 +554,7 @@ const specs = {
   questions: { bool: ["all"] },
   reply: { value: ["to", "file"] },
   ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"], multi: ["image"] },
-  tell: { value: ["file", "to"] },
+  tell: { value: ["file", "to", "read"] },
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },
   dispatch: { value: ["max", "timeout"], bool: ["dry-run", "follow", "adopt"] },
@@ -619,8 +623,8 @@ const load = (name) => import(`./lib/commands/${name}.mjs`);
 // A changed skill is reported on stderr before anything else is printed, the help text included, and
 // a caller's first command records its fingerprint whatever that command is (lib/skill-version.mjs).
 checkSkill(command);
-// So is a message that another main session sent this one; `wait` prints it itself.
-if (command !== "wait") showMail();
+// So is an open message that another main session sent this one; `wait` and `tell` show it themselves.
+if (!["wait", "tell"].includes(command)) showMail();
 
 if (command === "wait" && rest.includes("--help")) {
   process.stdout.write(`${USAGE.slice(USAGE.indexOf("  wait RUN"), USAGE.indexOf("  plan RUN"))}`);

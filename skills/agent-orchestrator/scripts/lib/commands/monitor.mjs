@@ -15,7 +15,7 @@ import { retryTask } from "../retry.mjs";
 import { taskAttention } from "../escalate.mjs";
 import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, agentName, nodeBin } from "../config.mjs";
 import { addresseeOf, heldAttention } from "../dashboard-state.mjs";
-import { callerIdentity, launcherLabel, mailText, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, ownsTask, pendingMail, showMail, takeMail, touchOwner, unseenNotices } from "../ownership.mjs";
+import { callerIdentity, launcherLabel, mailItems, mailText, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, ownsTask, pendingMail, showMail, touchOwner, unseenNotices } from "../ownership.mjs";
 import { effectiveAgentEnv } from "../readiness.mjs";
 import { describe, isHandoverCoordinator, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, shownName, taskDir } from "../runs.mjs";
 import { limitNext, untrustedTask } from "../api-billing.mjs";
@@ -329,8 +329,9 @@ export async function cmdWait(args, resumed = null) {
   // --notes, for a session that wants each note at once, the first new note ends the wait (exit 6).
   const caller = callerTask();
   const main = !caller && may;
-  // A message from another session (`tell --to`) ends the wait of the session it is for (exit 6).
-  // On a run the session does not own, it prints at once instead, as with any other command.
+  // A message from another session (`tell --to`) ends the wait of the session it is for (exit 6)
+  // once, and prints with every exit while it is open. On a run the session does not own, it prints
+  // at once instead, as with any other command.
   const self = main && mine && callerIdentity().kind === "session" ? callerIdentity().record.sessionId : null;
   if (!self && !resumed) showMail();
   // A coordinator's wait takes the open questions that the watched tasks asked it, in any run.
@@ -436,10 +437,12 @@ export async function cmdWait(args, resumed = null) {
       });
     }
     const sessionMessages = main ? unreadSessionMessages(run) : [];
-    const pending = self ? pendingMail() : [];
+    const mail = self ? pendingMail() : [];
+    const newMail = mail.filter(({ note }) => !note.woke);
     const sessionInboxOpen = main && !ids.length && hasOpenSessionInbox(run);
     const coordWaitingEmpty = coordSelf && !leads && !ids.length;
-    if (!tasks.length && !(main && !ids.length && (sessionInboxOpen || sessionMessages.length > 0 || pending.length > 0)) && !coordWaitingEmpty) {
+    if (!tasks.length && !(main && !ids.length && (sessionInboxOpen || sessionMessages.length > 0 || newMail.length > 0)) && !coordWaitingEmpty) {
+      if (self) showMail();
       die(ids.length ? `no tasks named ${ids.join(", ")}` : "no started tasks in this run");
     }
     // Snapshot before retries, so attention already present at entry never wakes a repeated wait.
@@ -495,9 +498,7 @@ export async function cmdWait(args, resumed = null) {
     const notes = notesBy.flatMap(([, list]) => list);
     // Only with --notes does a note end the wait by itself; otherwise it rides along with the next exit.
     const noteWake = wakeOnNotes && notes.length > 0;
-    // Claimed here, so this pass ends the wait and prints them.
-    const mail = takeMail(pending);
-    const sessionWake = sessionMessages.length > 0 || mail.length > 0;
+    const sessionWake = sessionMessages.length > 0 || newMail.length > 0;
     const due = may ? reviewsDue(run, tasks.filter((t) => mayTask(run, t.id))) : [];
     // An open question for the session wakes its wait every time, until it is answered with
     // `send`, even one asked before this wait began. So does one for the coordinator that waits.
@@ -579,6 +580,7 @@ export async function cmdWait(args, resumed = null) {
       const deliverSession = exitCode === 6 && sessionMessages.length > 0;
       const tail = newAttention || reportAttention.length ? "\n(a task needs attention)" : due.length ? reminded : askedNames.length ? `\n(${askedNames.join(", ")} ${askedNames.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : unreadWaitNames.length ? `\n(${unreadWaitNames.join(", ")} ${unreadWaitNames.length > 1 ? "have" : "has"} unread messages waiting)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || sessionWake ? "" : "\n(still running: wait timed out)";
       const noted = notes.length ? `\n${notes.map(noteText).join("\n")}\n(${notes.length > 1 ? "notes" : "a note"} from your tasks, sent with \`tell\`: no answer needed)` : "";
+      const messages = mailItems(mail);
       const answeredText = deliverSession ? `\n${sessionMessages.map(sessionMessageText).join("\n")}` : "";
       emit(args, {
         run: run.id, finished: done, tasks, attention: [...needing, ...reportAttention], ...(message ? { message } : {}),
@@ -586,11 +588,11 @@ export async function cmdWait(args, resumed = null) {
         ...(due.length ? { reminders: due.map((t) => ({ task: t.id, attempt: t.attempt, waitedMs: t.awaitingReviewMs })) } : {}),
         ...(notes.length ? { notes } : {}),
         ...(deliverSession ? { inboxAnswers: sessionMessages } : {}),
-        ...(mail.length ? { sessionMessages: mail } : {}),
+        ...(messages.length ? { sessionMessages: messages } : {}),
         ...(askedNames.length ? { questions: [...asked.map((t) => ({ task: t.id, ...t.sessionQuestion })), ...askedBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, ...t.sessionQuestion }))] } : {}),
         ...(claimedUnread.length ? { unreadMessages: claimedUnread.map(({ run: r, t, message: m }) => ({ ...(r.id !== run.id ? { run: r.id } : {}), task: t.id, id: m.id, time: m.time, waitedMs: m.ms, text: m.text })) } : {}),
         ...(unreadBelow.length ? { unreadBelow: unreadBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, state: t.state })) } : {}),
-      }, `${statusText(run, tasks, notices)}${hint}${open}${unreadNoticeText}${reportText}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${mail.map((m) => `\n${mailText(m)}`).join("")}${noted}`);
+      }, `${statusText(run, tasks, notices)}${hint}${open}${unreadNoticeText}${reportText}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${messages.map((m) => `\n${mailText(m)}`).join("")}${noted}`);
       if (message) {
         if (wakes || done) writeJson(wake.pendingPath, { id: message.id });
         else fs.rmSync(wake.pendingPath, { force: true });
@@ -602,6 +604,8 @@ export async function cmdWait(args, resumed = null) {
           writeJson(file, { ...readJson(file), ...Object.fromEntries(due.map((t) => [t.id, { attempt: t.attempt, at }])) });
         }
         for (const [r, list] of notesBy) markNotesRead(r, list.map((n) => n.id));
+        // Another exit leaves a message its own exit 6.
+        if (exitCode === 6) for (const { run: r, note } of newMail) markNotesRead(r, [note.id], { woke: true });
         if (deliverSession) markSessionMessagesRead(run, sessionMessages.map((m) => m.id));
         markNoticesSeen(run, notices); // each owner acknowledges a change for itself (ownership.mjs)
       } catch (error) {
