@@ -13,8 +13,8 @@ const LIVE = /\nits wait is live: it gets this now\n$/;
 const NEXT = /\nno wait is live: it reads this with its next orch\.mjs command\n$/;
 
 // A live session of `agent`, and, unless `launch` is false, a run that it launched.
-async function session(t, f, agent, id, { launch = true } = {}) {
-  const host = sessionHost(t, f, agent, { [VARIABLE[agent]]: id });
+async function session(t, f, agent, id, { launch = true, args = [] } = {}) {
+  const host = sessionHost(t, f, agent, { [VARIABLE[agent]]: id }, args);
   const run = launch ? JSON.parse((await host.run(['new', '--repo', f.repo, '--name', id, '--json'])).stdout) : null;
   return { ...host, agent, id, launched: run };
 }
@@ -154,6 +154,21 @@ test('a wait that ends for another reason prints the message and leaves it its o
     assert.match(stdout, /To answer: node \S+orch\.mjs tell --to sender-agy-1 /);
   }
   f.release(work);
+});
+
+test('an agy session resumed by id gets a message before it runs any command', async (t) => {
+  const f = await fixture(t);
+  const first = await session(t, f, 'agy', 'receiver-agy-1');
+  const me = await session(t, f, 'codex', 'sender-codex-1');
+  first.stop();
+  await gone(first.pid);
+  // A session resumed under another id is not this one.
+  await session(t, f, 'agy', 'receiver-agy-2', { launch: false, args: ['--conversation', 'receiver-agy-2'] });
+  assert.match((await me.run(['tell', '--to', first.id, 'Hello'], { code: 1 })).stderr, /agy session receiver-agy-1 has ended/);
+
+  const again = await session(t, f, 'agy', first.id, { launch: false, args: ['--conversation', first.id] });
+  assert.match((await me.run(['tell', '--to', first.id, 'Hello'])).stdout, NEXT);
+  assert.deepEqual(shown((await again.run(['runs'])).stderr), ['Hello']);
 });
 
 test('a message whose sender has ended since offers no answer', async (t) => {

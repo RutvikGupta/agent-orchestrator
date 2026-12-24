@@ -267,9 +267,11 @@ export function mainRow(run, liveness = (run) => sessionsEnded(ownershipOf(run, 
   const lastMs = stat ? Math.min(Date.parse(summary.lastAt) || stat.mtimeMs, stat.mtimeMs) : startedMs;
   const row = nativeRow({ id: "main", agent: o.agent, parent: null, startedMs, lastMs, running, summary, sessionId: o.sessionId, file: stat ? file : null, why: "the session that launched this run; its counts cover the whole session" });
   // A missing recorded PID is a cheap first check. The shared host view also finds resumes.
-  // Antigravity keeps no list of live sessions, so there the PID alone decides; a session resumed in
-  // another process records its new PID with its first command on the run.
-  const ended = pidLiveness(run, o).state === "ended" && (o.agent === "agy" || liveness(run, o).state === "ended");
+  // Antigravity keeps no list of live sessions, so there a session counts as ended unless a process
+  // says that it resumed it; one resumed from the menu records its new PID with its first command on
+  // the run.
+  const lives = () => liveness(run, o).state;
+  const ended = pidLiveness(run, o).state === "ended" && (o.agent === "agy" ? lives() !== "alive" : lives() === "ended");
   const state = ended ? "ended" : summary.sessionExited ? "idle"
     : row.stateSource === "transcript" ? running ? "running" : "idle"
     : row.state === "completed" ? "idle" : row.state;

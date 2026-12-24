@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
+import { eventually, fixture, jsonl, readJson, sessionHost, writeJson } from './helpers.mjs';
 
 const timestamp = new Date().toISOString();
 const prompt = (content, extra = {}) => ({
@@ -265,17 +265,22 @@ test('an Antigravity session gets a main row that follows its transcript', async
   await eventually(async () => { const row = await main(); return row.state === 'running' && row.tokensIn === 0; });
 });
 
-test('an Antigravity session whose process is gone has ended', async (t) => {
+test('an Antigravity session whose process is gone has ended, until it is resumed by id', async (t) => {
   const f = await fixture(t);
-  const { run, file } = await agySession(f);
+  const { run, id, env, file } = await agySession(f);
+  await f.start(run, 'work', { env });
+  await f.finished(run, 'work');
   const gone = spawn(process.execPath, ['-e', '']);
   await once(gone, 'exit');
   const runFile = path.join(run.dir, 'run.json');
   const saved = readJson(runFile);
   writeJson(runFile, { ...saved, orchestrator: { ...saved.orchestrator, pid: gone.pid } });
   jsonl(file, [ask(0, 'A turn left open')]);
+  assert.match((await f.command(['status', run.id])).stdout, /main session .* · ended · /);
+  // Resumed by id, it is live again, before it runs any command.
+  sessionHost(t, f, 'agy', {}, [`--conversation=${id}`]);
   const [section] = await (await f.dashboard()).json('/api/state');
-  assert.equal(section.tasks.find((row) => row.main).state, 'ended');
+  assert.equal(section.tasks.find((row) => row.main).state, 'running');
 });
 
 test('the dashboard serves only the transcript from the Antigravity folder', async (t) => {
