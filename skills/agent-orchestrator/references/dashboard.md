@@ -55,6 +55,11 @@ act on. `SKILL.md` step 5 says when to open it.
   (`stateSource` on the row), and from its transcript otherwise. It shows `ended` when its process
   is gone and the session has no live process. Codex's app server is read only with
   `AGENT_ORCH_CODEX_APP_SERVER=1`, because a standalone server cannot see threads another Codex process runs.
+  An Antigravity session's row is read from
+  `~/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/transcript.jsonl`
+  (`AGENT_ORCH_AGY_HOME` replaces `~/.gemini/antigravity-cli`). Antigravity keeps no list of live
+  sessions, so the row shows `ended` once the recorded process is gone. A session resumed in another
+  process shows its state again after its first `$ORCH` command on the run.
 
 ## Messages to a task
 
