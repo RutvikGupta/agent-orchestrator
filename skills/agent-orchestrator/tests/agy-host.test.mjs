@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
+import { eventually, fixture, readJson, sessionHost, writeJson } from './helpers.mjs';
 import { agentOfCommand } from '../scripts/lib/runs.mjs';
 import { agentOfCommand as originalAgentOfCommand } from './fixtures/pre-agy-matcher.mjs';
 
@@ -45,50 +45,6 @@ function makeHosts(f) {
       });
       assert.equal(r.status, code, `${chain.join('>')} orch.mjs ${args.join(' ')}\n${r.stdout}\n${r.stderr}`);
       return r;
-    },
-  };
-}
-
-// Persistent fake `agy` (or `antigravity`) session process that runs commands as its children so
-// every command shares one live host PID and start time, matching a live session and its resume.
-function sessionHost(t, f, binName, env) {
-  const dir = fs.mkdtempSync(path.join(f.root, `host-${binName}-`));
-  const bin = path.join(dir, binName);
-  fs.symlinkSync(process.execPath, bin);
-  const server = path.join(dir, 'host.mjs');
-  fs.writeFileSync(server, [
-    "import fs from 'node:fs';",
-    "import { spawnSync } from 'node:child_process';",
-    'const [dir, cliPath] = process.argv.slice(2);',
-    'let n = 0;',
-    'setInterval(() => {',
-    '  const req = `${dir}/req-${n + 1}.json`;',
-    '  if (!fs.existsSync(req)) return;',
-    '  n += 1;',
-    "  const r = spawnSync(process.execPath, [cliPath, ...JSON.parse(fs.readFileSync(req, 'utf8'))], { encoding: 'utf8' });",
-    '  fs.writeFileSync(`${dir}/res.tmp`, JSON.stringify({ code: r.status, stdout: r.stdout, stderr: r.stderr }));',
-    '  fs.renameSync(`${dir}/res.tmp`, `${dir}/res-${n}.json`);',
-    '}, 30);',
-  ].join('\n'));
-  const child = spawn(bin, [server, dir, cli], { cwd: f.repo, env: { ...f.env, ...env }, stdio: 'ignore', detached: true });
-  const stop = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
-  t.after(stop);
-  let calls = 0;
-  return {
-    pid: child.pid,
-    stop,
-    async run(args, { code = 0 } = {}) {
-      const k = ++calls;
-      fs.writeFileSync(path.join(dir, 'req.tmp'), JSON.stringify(args));
-      fs.renameSync(path.join(dir, 'req.tmp'), path.join(dir, `req-${k}.json`));
-      const answer = path.join(dir, `res-${k}.json`);
-      const res = JSON.parse(await eventually(
-        () => fs.existsSync(answer) && fs.readFileSync(answer, 'utf8'),
-        `${binName} orch.mjs ${args.join(' ')} did not finish`,
-        20_000,
-      ));
-      assert.equal(res.code, code, `${binName} orch.mjs ${args.join(' ')}\n${res.stdout}\n${res.stderr}`);
-      return res;
     },
   };
 }
@@ -283,7 +239,7 @@ test('resuming the same agy conversation keeps ownership and updates pid; a seco
   const other = sessionHost(t, f, 'agy', envB);
   const refusedClose = await other.run(['close', run.id, 'work'], { code: 4 });
   assert.match(refusedClose.stderr, new RegExp(`belongs to agy session ${convA}`));
-  assert.match(refusedClose.stderr, /Antigravity sessions take no messages from other sessions, so ask the user to pass the request on/);
+  assert.match(refusedClose.stderr, new RegExp(`send it the request with: node \\S+orch\\.mjs tell --to ${convA} `));
   assert.match(refusedClose.stderr, /Nothing was changed/);
   await other.run(['stop', run.id, 'work'], { code: 4 });
   await other.run(['send', run.id, 'work', 'hi', '--steer'], { code: 4 });

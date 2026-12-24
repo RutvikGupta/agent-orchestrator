@@ -174,7 +174,7 @@ test('every guarded command refuses another session\'s run, changes nothing and 
   for (const args of refused) {
     const r = await f.command(args, { code: 4, env: B });
     assert.match(r.stderr, OWNER_A, args.join(' '));
-    assert.match(r.stderr, /SendMessage|ask the user to pass the request on/, args.join(' '));
+    assert.match(r.stderr, /SendMessage|tell --to session-a /, args.join(' '));
     assert.match(r.stderr, /Nothing was changed/, args.join(' '));
   }
   // close --all over a mix of running, completed and failed tasks acts on none, and lists them.
