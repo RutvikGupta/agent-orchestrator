@@ -3,7 +3,10 @@
 ## Unreleased
 
 - `tell --to <session>`: a main session can message another main session that launched a run, in Claude Code, Codex or Antigravity. Its live `wait` ends with the message once (exit 6), and its commands show it until it answers or runs `tell --read <id>`.
-- Removed the progress bar per run for now: it counted agent tasks and read as progress towards the goal. A run says how many agent tasks are done and what runs now.
+- The dashboard's bar for a run shows its goals, not its agents:
+  - One block per goal, green only when the goal is recorded as met with proof. A run with open goals is never in Done.
+  - New `goal <run>` command (`--met`, `--open`, `--drop`, `--add`), and `serves` on plan tasks and `start --serves`. Only main sessions and leads record goals; a run without goals shows those of the runs its leads started.
+  - `wait`, `status`, `close --all` and the Stop hook (once per run) name goals still open after the last agent has finished.
 - The dashboard and `status` show the main session of a run launched from Antigravity: its model, state, steps, tokens, current activity and log.
 - Added a milestone mode to the `looper` skill (0.2.0), for a bigger goal of many items:
   - One lead works through the items in passes until a measurable finish line is met or the budget is spent (`references/milestone.md`).

@@ -107,8 +107,9 @@ $ORCH agents --refresh                        # which agents are ready (READY ye
 ## 1. Plan
 
 Read `AGENTS.md`, `CLAUDE.md`, test docs, touched code, and `references/plan.md`, "How to split the work".
-Write the plan as data with `acceptance` and one entry per task, show the user its tasks in a few lines, and
-dispatch without asking unless the plan changes scope, approval was requested, or no agent is ready.
+Write the plan as data with `acceptance` (3 to 5 checks that must be true at the end) and one entry per task.
+Show the user its tasks in a few lines, and dispatch without asking unless the plan changes scope, approval was
+requested, or no agent is ready.
 
 ### Choose the agent and model
 
@@ -150,7 +151,8 @@ on API billing by itself when its fallback key is set up; then the line says so 
 
 `$ORCH new --repo /abs/path/to/repo --name short-name --goal "one line"` prints the run id and directory;
 `$ORCH plan <run> <run-dir>/plan-draft.json [--check]` validates and records the plan (`references/worktrees.md`
-before starting a write task by hand).
+before starting a write task by hand). Its `acceptance` becomes the run's numbered goals, which the dashboard's
+bar shows. Without a plan, add them with `$ORCH goal <run> --add "<check>"`.
 
 ## 3. Write one brief per task
 
@@ -224,8 +226,10 @@ command tasks need no review.
 ## 7. Integrate and verify the goal
 
 Run `$ORCH integrate <run> <task-id>` in dependency order (`references/integrate.md`; use `--already-merged`
-for hand-merged branches). Then run full gates on the integrated tree, verify every `acceptance` item with
-evidence, and publish only as repository rules and the user's request allow.
+for hand-merged branches). Record each goal when you have checked it, not all at the end:
+`$ORCH goal <run> --met N --evidence "<what proves it>"` (`--open N --note` takes it back, `--drop N --note` takes it
+out). Finished tasks meet no goal by themselves. Then run full gates on the integrated tree, verify every `acceptance`
+item with evidence, and publish only as repository rules and the user's request allow.
 
 ## 8. Pull requests you open
 

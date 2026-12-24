@@ -21,6 +21,7 @@ import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
 import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
+import { goalsOf, servesProblem } from "../goals.mjs";
 import { areaProblem, claudeAreaWarning, validArea } from "../safeguards.mjs";
 import { BILLING_AGENTS, apiBillingFor, billingNote } from "../api-billing.mjs";
 import { gitHttpsEnv, inspectGitCheckout, relayHasApiKeyHome, relaySafetyArgs, unsupportedMode } from "../permissions.mjs";
@@ -169,6 +170,15 @@ export async function cmdStart(args) {
 
 // The relay of a command task: it runs the command with no model (scripts/command-relay.mjs).
 const COMMAND_RELAY = path.join(SKILL_DIR, "scripts", "command-relay.mjs");
+// The task with the goals of the run that `--serves 1,3` names (goals.mjs), kept by later attempts.
+function serving(run, args, task) {
+  if (args.serves === undefined) return task;
+  const serves = args.serves.split(",").map((n) => (n.trim() ? Number(n) : NaN));
+  const bad = servesProblem(serves, goalsOf(run.dir));
+  if (bad) refuse(`--serves ${args.serves}: ${bad}`, 2);
+  return { ...task, serves };
+}
+
 // The options a command task has no use for: it has no brief or sandbox. The model
 // policy refuses --tier, --model and --effort for it (policy.mjs).
 const NOT_FOR_COMMANDS = ["brief", "no-edit", "sandbox", "confine", "offline", "no-publish", "allow-merge", "allow-domain", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "protect", "verify-on-stop", "area"];
@@ -559,7 +569,7 @@ function prepareStart(args, extra = {}) {
   // start waits for the machine.
   const areaNow = () => (isCoordinator ? null : args.area || validArea(saved.area) || validArea(readPlan(run.dir)?.tasks?.find((t) => t.id === id)?.area));
   const plannedArea = areaNow();
-  const prev = plannedArea ? { ...saved, area: plannedArea } : saved;
+  const prev = serving(run, args, plannedArea ? { ...saved, area: plannedArea } : saved);
   const previousRow = prev.attempt ? describe(run, prev) : null;
   const previousAttempts = (previousRow?.attempts || []).slice().reverse();
   const sameAgent = Boolean(prev.attempt && prev.agent === key);
@@ -1446,7 +1456,7 @@ function spawnRelay(run, id, relay, relayArgs, outDir, cd, env, { coordinator = 
 // as read-only, since its work is never committed: `accept` takes it as it is, and it does not
 // claim its folder as a writer. Its environment links any agent it starts to the task.
 function startCommand(run, id, args, extra) {
-  const prev = loadTask(run, id) || { id, createdAt: new Date().toISOString() };
+  const prev = serving(run, args, loadTask(run, id) || { id, createdAt: new Date().toISOString() });
   if (args.auto) refuse("--auto applies to Claude tasks only (not command tasks)", 2);
   if (args.persistent) refuse(persistentRefusal(COMMAND_AGENT, null, loadPolicy(), "a command task"), 2);
   try {

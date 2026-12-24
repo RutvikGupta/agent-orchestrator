@@ -60,7 +60,7 @@ Usage: node orch.mjs <command> [args] [--json]
         [--area security-research|biology-research|cryptography-research|llm-pretraining]
         [--effort medium|high] [--persistent] [--cd DIR] [--read-only | --no-edit] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--allow-domain HOST]... [--strict-allowlist] [--scrub-env | --no-scrub-env] [--untrusted] [--protect GLOB]... [--verify-on-stop CMD]
-        [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
+        [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--serves N,N] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
                                   Launch the agent's relay in the background; returns at once.
                                   --force bypasses the run's parallel task limit, the same-checkout
                                   writer check and pending validation of this task.
@@ -144,6 +144,8 @@ Usage: node orch.mjs <command> [args] [--json]
                                   does not name needs --unplanned, which --force does not imply.
                                   Later attempts skip plan checks; parked tasks and command tasks
                                   hold no plan reservation.
+                                  --serves 1,3 names the run's goals (goal RUN lists them) that
+                                  this task works on, for the dashboard's bar.
   start RUN TASK --coordinator [--agent gemini|claude] [--handover] --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
         [-- RELAY_ARGS...]
@@ -232,7 +234,17 @@ Usage: node orch.mjs <command> [args] [--json]
                                   briefs, dependencies without cycles, and no owned path or resource
                                   shared by tasks that can run at once) and record it as plan.json.
                                   --check only validates. A new plan replaces the old one; started
-                                  tasks keep their records, and a running task cannot be dropped
+                                  tasks keep their records, and a running task cannot be dropped.
+                                  Its acceptance list becomes the run's goals, all open; one whose
+                                  text did not change keeps its number and state. A task's optional
+                                  serves: [1, 3] names the goals it works on
+  goal RUN [--met N --evidence TEXT | --open N --note TEXT | --drop N --note TEXT | --add TEXT...]
+                                  List the run's goals (what must be true at the end): number,
+                                  state, text, proof. --met records one as met, with what proves
+                                  it; --open takes that back; --drop takes one out of the goal;
+                                  --add adds one, also in a run without a plan. Only the run's
+                                  owner records them, a main session or a lead, never a
+                                  worker. The dashboard's bar shows only these
   dispatch RUN [--max N] [--dry-run] [--follow [--timeout DUR]]
                                   Start, in plan order and up to the free slots (and N), every
                                   planned task whose prerequisites are integrated: a write task in a
@@ -523,7 +535,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "variant", "scope", "knowledge", "ambiguity", "area", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "variant", "scope", "knowledge", "ambiguity", "area", "serves", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
@@ -557,6 +569,7 @@ const specs = {
   tell: { value: ["file", "to", "read"] },
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },
+  goal: { value: ["met", "evidence", "open", "drop", "note"], bool: ["adopt"], multi: ["add"] },
   dispatch: { value: ["max", "timeout"], bool: ["dry-run", "follow", "adopt"] },
   accept: { value: ["commit", "note", "unverified", "allow-scope"], bool: ["adopt"] },
   verify: { value: ["timeout"], bool: ["adopt"] },
@@ -608,6 +621,7 @@ const handlers = {
   steer: ["inbox", "cmdSteer"],
   lesson: ["lessons", "cmdLesson"],
   plan: ["lifecycle", "cmdPlan"],
+  goal: ["goal", "cmdGoal"],
   dispatch: ["lifecycle", "cmdDispatch"],
   accept: ["lifecycle", "cmdAccept"],
   verify: ["verify", "cmdVerify"],

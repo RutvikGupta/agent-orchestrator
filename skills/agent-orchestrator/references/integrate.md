@@ -63,4 +63,5 @@ every item of the plan's `acceptance` list:
 | --- | --- | --- | --- |
 | Trailing commas are rejected with a clear error | `parse_list` in `src/parser/list.py` | `parse_value` calls it, and the CLI's `check` command calls that | `pytest tests/test_parser.py` passes; `check bad.json` prints the error |
 
-A row without evidence, or code that nothing calls, is not done: dispatch a task for it.
+A row without evidence, or code that nothing calls, is not done: dispatch a task for it. Record each
+row that has its evidence with `goal <run> --met N` (`references/plan.md`, "Recording goals").

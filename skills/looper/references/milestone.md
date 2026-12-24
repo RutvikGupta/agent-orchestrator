@@ -13,8 +13,8 @@ few tasks use a plain lead (agent-orchestrator `references/coordinator.md`); for
 Write these four things down and show them to the user. Start nothing before the user approves them.
 
 - **Finish line:** the plan's `acceptance`: checks with a number or a command each ("`npm test` ends in 5 minutes").
-- **Items:** one plan task per item, so the dashboard's progress bar shows how many are done. The `type` is `implement`,
-  `review`, `research` or `debug`. Items that change the same files need a `dependsOn` (`references/plan.md` there).
+- **Items:** one plan task per item, with `serves` naming the checks it moves. The `type` is `implement`, `review`,
+  `research` or `debug`. Items that change the same files need a `dependsOn` (`references/plan.md` there).
 - **Budget:** hours since the start, parked time included, and dollars.
 - **What needs the user:** which items need their sign-off, manual check or review, and when.
 
@@ -44,9 +44,9 @@ The run you were handed is your own run: use it for every item, and create no ot
    - Direct merge: `git pull --ff-only`, then `$ORCH integrate <run> <item>`, then `git push`.
    - Pull request, once merged: `git fetch origin`, then
      `$ORCH integrate <run> <item> --into origin/<default> --already-merged --pr <number>`.
-3. **Check the finish line.** When it is met, go to "Stop". Otherwise reorder, add or drop items in `plan-draft.json`
-   and record it: `$ORCH plan <run> <run-dir>/plan-draft.json`. An item that widens the goal needs the user first. Stop
-   a running item before you drop it, and log the reason.
+3. **Check the finish line.** Record each check that is met: `$ORCH goal <run> --met N --evidence "<number or command>"`.
+   When all are, go to "Stop". Else reorder, add or drop items in `plan-draft.json` and record it with `$ORCH plan`. An
+   item that widens the goal needs the user first. Stop a running item before you drop it, and log the reason.
 4. **Take the next items** whose files do not overlap, as many as the team has room for. For each, run
    `git fetch origin`, then `$ORCH worktree <run> <item> --from origin/<default>`, and write its brief. Then run
    `$ORCH dispatch <run>`, adding `--max <free places>` when your brief caps the workers. It starts the ready items

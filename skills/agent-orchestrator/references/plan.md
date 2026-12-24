@@ -32,10 +32,10 @@ for that at every step:
 ## Its shape
 
 ```json
-{"goal": "one line: the user's original request", "acceptance": ["required behavior 1", "..."],
+{"goal": "one line: the user's original request", "acceptance": ["required behavior 1", "required behavior 2"],
  "tasks": [{"id": "parser-fix", "goal": "one sentence with a verifiable outcome", "type": "implement",
    "owns": ["src/parser/"], "files": 3, "uses": ["token-api"], "produces": ["parse-error-format"], "resources": ["port:8080"],
-   "dependsOn": ["lexer"], "agent": "codex", "tier": "standard", "why": "a well-specified 3-file change",
+   "dependsOn": ["lexer"], "serves": [1], "agent": "codex", "tier": "standard", "why": "a well-specified 3-file change",
    "readOnly": false, "checkpoint": "failing test for bad.json error format committed",
    "check": "pytest tests/test_parser.py; check bad.json prints the error", "brief": "briefs/parser-fix.md"}]}
 ```
@@ -43,7 +43,7 @@ for that at every step:
 | Field | Meaning |
 | --- | --- |
 | `goal` | The plan's: the user's original request. A task's: one sentence with a verifiable outcome |
-| `acceptance` | The request restated as checkable behaviors; step 7 checks every one before you report |
+| `acceptance` | The request restated as checkable behaviors, usually 3 to 5. They become the run's goals 1, 2, 3 and so on ("Recording goals"); step 7 checks every one before you report |
 | `id`, `type` | A short lowercase slug; `implement`, `review`, `research`, or `debug`, which picks the brief template |
 | `owns`, `readOnly` | Files or directories the task may change; `readOnly: true` (reviews, investigations, research, second opinions) owns nothing |
 | `checkpoint` | For a write task: one line naming the first result its parent can check early (a failing test written, an interface committed, one slice working). Required at `strong`, `complex` and `frontier`; noted on lighter tiers. `brief` puts it in the brief so the agent commits at it and says so |
@@ -52,6 +52,7 @@ for that at every step:
 | `uses`, `produces` | The interfaces or contracts the task relies on, and those it creates or changes |
 | `resources` | Shared runtime state it needs: `port:8080`, `db:local-postgres`, `file:generated/schema.json` |
 | `dependsOn` | Task ids that must be integrated before this task starts. `dispatch` waits for them, `start` refuses without them, and `integrate` takes tasks in this order |
+| `serves` | Optional: the numbers of the goals this task works on, such as `[1, 3]`. It only decides which block of the dashboard's bar shows as being worked on. `start --serves 1,3` does the same by hand |
 | `agent`, `tier`, `why` | The agent, its tier (Claude or Codex `light`, `standard`, `strong`, `complex` or `frontier`; Gemini `light`, `standard`, `strong` or `complex`; required), and your one-line assessment: the deciding factor, which names the criterion for `complex` or `frontier` and, for a choice between agents, the numbers that decided it |
 | `scores` | Optional `{ scope, knowledge, ambiguity }` (each 1, 2 or 3; `references/tiers.md`, "Task scores"); `plan` validates it and `dispatch` passes it to `start` |
 | `area` | Optional: `security-research`, `biology-research`, `cryptography-research` or `llm-pretraining`, for research Claude's safeguards flag (`references/tiers.md`, "Work Claude's safeguards flag"); `plan` validates it and `dispatch` passes it to `start` |
@@ -164,3 +165,27 @@ starts.
 - Add a task that belongs to the job to the plan. Starting one the plan does not name is an
   exception (`references/dispatch.md`, "Plan checks").
 - The briefs need not exist yet: `plan` lists the ones still to write, and `brief` drafts them.
+
+## Recording goals
+
+A run's goals are the checks that must be true at the end. Finished tasks do not meet them: only a
+recorded proof does. They are kept in `<run-dir>/goals.json`, and the dashboard's bar shows them.
+
+- Recording a plan starts the record with its `acceptance`, all open. `goal <run>` lists them with
+  their number, state, text and proof.
+- `goal <run> --met N --evidence "<what proves it>"` records one as met: a command and its result, a
+  link, a file. Do it as soon as you have checked it, so that the bar is right while the work goes on.
+- `--open N --note "<why>"` takes it back. `--drop N --note "<why>"` takes one out of the goal, for
+  example when the user no longer wants it.
+- `--add "<check>"` adds one, also in a run without a plan.
+- Recording the plan again keeps the number, state and proof of a check whose text did not change. A
+  new text is a new open goal, and one that the plan no longer lists is dropped. Numbers are never
+  used again.
+- Only the session or lead that owns the run records goals (`references/ownership.md`). A worker
+  reports what it proved, and its lead records it. A worker cannot record goals in a run it started
+  either: the plan of such a run records none.
+- Goals keep their owner. When a lead without `--handover` records the first plan of a run whose goals
+  someone else recorded, those goals stay as they are.
+- When the last agent has finished and goals are open, `wait`, `status` and `close --all` name them,
+  and the Stop hook reminds the main session once per run.
+- A run planned before goals were recorded shows `goals not recorded` until the first one is.

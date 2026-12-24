@@ -15,6 +15,8 @@ import { retryTask } from "../retry.mjs";
 import { taskAttention } from "../escalate.mjs";
 import { CLI_PATH, NODE_FALLBACK, RUNS_DIR, WAIT_POLL_MS, agentName, nodeBin } from "../config.mjs";
 import { addresseeOf, heldAttention } from "../dashboard-state.mjs";
+import { goalsLeftText } from "../goals.mjs";
+import { goalsLeftFor } from "./goal.mjs";
 import { callerIdentity, launcherLabel, mailItems, mailText, markNoticesSeen, mayAct, noticeText, noticesFile, ownershipOf, ownsTask, pendingMail, showMail, touchOwner, unseenNotices } from "../ownership.mjs";
 import { effectiveAgentEnv } from "../readiness.mjs";
 import { describe, isHandoverCoordinator, isParked, listRuns, listTaskRecords, listTasks, loadRun, loadTask, markReported, relayAlive, shownName, taskDir } from "../runs.mjs";
@@ -126,10 +128,11 @@ export function cmdStatus(args) {
     : activeHandover
       ? { task: activeHandover.id, at: activeHandover.startedAt || null, active: true }
       : null;
+  const left = mayAct(own) ? goalsLeftFor(run, tasks) : [];
   emit(
     args,
-    { run: run.id, dir: run.dir, tasks, plannedTasks, unplannedTasks, manualMerges, ownership, ...(handover ? { handover } : {}), ...(notices.length ? { changedByOthers: notices.map((n) => ({ ...n, text: noticeText(n) })) } : {}) },
-    [statusText(run, tasks, notices), ...planLines(plan, plannedTasks, unplannedTasks.map((id) => shown.get(id) || id), shown), ...manualMergeLines(run, manualMerges, shown)].join("\n"),
+    { run: run.id, dir: run.dir, tasks, ...(left.length ? { goalsOpen: left } : {}), plannedTasks, unplannedTasks, manualMerges, ownership, ...(handover ? { handover } : {}), ...(notices.length ? { changedByOthers: notices.map((n) => ({ ...n, text: noticeText(n) })) } : {}) },
+    [statusText(run, tasks, notices), ...planLines(plan, plannedTasks, unplannedTasks.map((id) => shown.get(id) || id), shown), ...manualMergeLines(run, manualMerges, shown), ...(left.length ? [goalsLeftText(left)] : [])].join("\n"),
   );
 }
 
@@ -580,6 +583,7 @@ export async function cmdWait(args, resumed = null) {
       const deliverSession = exitCode === 6 && sessionMessages.length > 0;
       const tail = newAttention || reportAttention.length ? "\n(a task needs attention)" : due.length ? reminded : askedNames.length ? `\n(${askedNames.join(", ")} ${askedNames.length > 1 ? "wait" : "waits"} for your answer)${done ? unreadText : ""}` : unreadWaitNames.length ? `\n(${unreadWaitNames.join(", ")} ${unreadWaitNames.length > 1 ? "have" : "has"} unread messages waiting)${done ? unreadText : ""}` : done && exitCode === 0 ? unreadText : message || noteWake || sessionWake ? "" : "\n(still running: wait timed out)";
       const noted = notes.length ? `\n${notes.map(noteText).join("\n")}\n(${notes.length > 1 ? "notes" : "a note"} from your tasks, sent with \`tell\`: no answer needed)` : "";
+      const left = may ? goalsLeftFor(run, rows) : [];
       const messages = mailItems(mail);
       const answeredText = deliverSession ? `\n${sessionMessages.map(sessionMessageText).join("\n")}` : "";
       emit(args, {
@@ -587,12 +591,13 @@ export async function cmdWait(args, resumed = null) {
         ...(reports.length ? { reported: reports.map(({ run: r, t }) => ({ run: r.id, task: t.id, turn: t.reported.turn })) } : {}),
         ...(due.length ? { reminders: due.map((t) => ({ task: t.id, attempt: t.attempt, waitedMs: t.awaitingReviewMs })) } : {}),
         ...(notes.length ? { notes } : {}),
+        ...(left.length ? { goalsOpen: left } : {}),
         ...(deliverSession ? { inboxAnswers: sessionMessages } : {}),
         ...(messages.length ? { sessionMessages: messages } : {}),
         ...(askedNames.length ? { questions: [...asked.map((t) => ({ task: t.id, ...t.sessionQuestion })), ...askedBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, ...t.sessionQuestion }))] } : {}),
         ...(claimedUnread.length ? { unreadMessages: claimedUnread.map(({ run: r, t, message: m }) => ({ ...(r.id !== run.id ? { run: r.id } : {}), task: t.id, id: m.id, time: m.time, waitedMs: m.ms, text: m.text })) } : {}),
         ...(unreadBelow.length ? { unreadBelow: unreadBelow.map(({ run: r, t }) => ({ run: r.id, task: t.id, state: t.state })) } : {}),
-      }, `${statusText(run, tasks, notices)}${hint}${open}${unreadNoticeText}${reportText}${tail}${message ? `\n${message.hint}` : ""}${answeredText}${messages.map((m) => `\n${mailText(m)}`).join("")}${noted}`);
+      }, `${statusText(run, tasks, notices)}${hint}${open}${unreadNoticeText}${reportText}${tail}${left.length ? `\n${goalsLeftText(left)}` : ""}${message ? `\n${message.hint}` : ""}${answeredText}${messages.map((m) => `\n${mailText(m)}`).join("")}${noted}`);
       if (message) {
         if (wakes || done) writeJson(wake.pendingPath, { id: message.id });
         else fs.rmSync(wake.pendingPath, { force: true });

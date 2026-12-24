@@ -6,6 +6,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { AGENTS, TASK_ID, agentName } from "./config.mjs";
+import { servesProblem } from "./goals.mjs";
 import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec, scoresProblem, variantOf } from "./policy.mjs";
 import { areaProblem } from "./safeguards.mjs";
 import { normalizeProtectGlob, validateAllowDomain } from "./sandbox.mjs";
@@ -96,13 +97,14 @@ export function variantProblem(task, policy = loadPolicy()) {
 // Check a parsed plan. Returns the problems with its fields and graph (errors), and the pairs of
 // tasks that may run at the same time but share an owned path or a resource (conflicts). `held`
 // maps each running task to the plan entry it started with: until it finishes, it keeps the paths
-// and resources of that entry, whatever the new plan says.
-export function validatePlan(plan, held = new Map()) {
+// and resources of that entry, whatever the new plan says. `goals` are the run's goals once this plan is
+// recorded (goals.mjs), which `serves` names.
+export function validatePlan(plan, held = new Map(), goals = []) {
   const errors = [];
   if (!plan || typeof plan !== "object" || Array.isArray(plan)) return { errors: ["the plan must be a JSON object"], conflicts: [] };
   if (!filled(plan.goal)) errors.push("goal is empty: one line with the user's original request");
-  if (plan.acceptance !== undefined && !(Array.isArray(plan.acceptance) && plan.acceptance.every((a) => typeof a === "string"))) {
-    errors.push("acceptance must be a list of strings");
+  if (plan.acceptance !== undefined && !stringList(plan.acceptance)) {
+    errors.push("acceptance must be a list of non-empty strings");
   }
   if (plan.protect !== undefined) {
     if (!stringList(plan.protect)) errors.push("protect must be a list of non-empty strings");
@@ -146,6 +148,8 @@ export function validatePlan(plan, held = new Map()) {
     if (badScores) bad(badScores);
     const badArea = areaProblem(task.area, "area");
     if (badArea) bad(badArea);
+    const badServes = task.serves === undefined ? null : servesProblem(task.serves, goals);
+    if (badServes) bad(badServes);
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
     if (stringList(task.protect)) {
       for (const glob of task.protect) {

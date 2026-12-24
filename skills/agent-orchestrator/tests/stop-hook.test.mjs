@@ -307,3 +307,72 @@ test('a parked task is not a finished result, and needs a wait like a running ta
   await f.command(['close', run.id, 'watch'], { env: OWNER });
   assert.equal(await blocked(f), null);
 });
+
+test('reminds once per run of goals that are open after its last agent, unless something waits for the user', async (t) => {
+  const f = await fixture(t);
+  const run = await finishedRun(f);
+  await f.command(['goal', run.id, '--add', 'The page loads', '--add', 'The tests pass'], { env: OWNER });
+  assert.match(await blocked(f), /nobody has read its result/, 'an unread result comes first');
+  await f.command(['result', run.id, 'work'], { env: OWNER });
+
+  // While the user is asked something, the session waits for that, and the reminder is not used up.
+  const question = await f.json(['ask', '--user', '--run', run.id, 'Which window?'], { env: OWNER });
+  assert.equal(await blocked(f), null);
+  await f.command(['ask', '--run', run.id, '--withdraw', question.id], { env: OWNER });
+  const reason = await blocked(f);
+  assert.match(reason, /no agent works any more, and 2 goals are open: 1\. The page loads; 2\. The tests pass/);
+  assert.ok(reason.includes(`node ${cli} goal ${run.id} --met N --evidence`), reason);
+  assert.equal(await blocked(f), null, 'once per run');
+
+  // Not while an agent works, nor for goals that are met, nor for a run planned before goals were recorded.
+  const met = await finishedRun(f), old = await finishedRun(f);
+  await f.command(['goal', met.id, '--add', 'The page loads'], { env: OWNER });
+  await f.command(['goal', met.id, '--met', '1', '--evidence', 'seen'], { env: OWNER });
+  writeJson(path.join(old.dir, 'plan.json'), { goal: 'Old', acceptance: ['The page loads'], tasks: [] });
+  for (const r of [met, old]) await f.command(['result', r.id, 'work'], { env: OWNER });
+  assert.equal(await blocked(f), null);
+});
+
+test('reminds of the open goals of a run that an ended lead started, unless something of that run waits for the user', async (t) => {
+  const f = await fixture(t);
+  const run = await finishedRun(f, 'lead');
+  await f.command(['result', run.id, 'lead'], { env: OWNER });
+  const inner = await f.newRun('inner', { AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'lead' });
+  await f.command(['goal', inner.id, '--add', 'The page loads'], { env: OWNER });
+  writeJson(f.taskFile(run, 'lead'), { ...readJson(f.taskFile(run, 'lead')), coordinator: true, handover: false });
+
+  const question = await f.json(['ask', '--user', '--run', inner.id, 'Which window?'], { env: OWNER });
+  assert.equal(await blocked(f), null);
+  await f.command(['ask', '--run', inner.id, '--withdraw', question.id], { env: OWNER });
+  const reason = await blocked(f);
+  assert.match(reason, /a goal is open: 1\. The page loads/);
+  assert.ok(reason.includes(`node ${cli} goal ${inner.id} --met N --evidence`), reason);
+  assert.equal(await blocked(f), null, 'once');
+  // Taking the inner run up makes it the session's own: its goals were named already.
+  await f.command(['goal', inner.id, '--add', 'The tests pass'], { env: OWNER });
+  assert.equal(readJson(path.join(inner.dir, 'run.json')).orchestrator.sessionId, SESSION);
+  assert.equal(await blocked(f), null);
+});
+
+test('reads no event log of the tasks when no goal is open', async (t) => {
+  const f = await fixture(t);
+  const run = await finishedRun(f);
+  await f.command(['result', run.id, 'work'], { env: OWNER });
+  await f.command(['goal', run.id, '--add', 'The page loads'], { env: OWNER });
+  await f.command(['goal', run.id, '--met', '1', '--evidence', 'seen'], { env: OWNER });
+  // Loaded into the hook's process: it lists every event log that is opened.
+  const seen = path.join(f.root, 'opened.txt'), spy = path.join(f.root, 'spy.mjs');
+  fs.writeFileSync(spy, `import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    for (const name of ['openSync', 'readFileSync']) {
+      const real = fs[name];
+      fs[name] = (file, ...rest) => { if (String(file).endsWith('events.jsonl')) fs.appendFileSync(${JSON.stringify(seen)}, file + '\\n'); return real(file, ...rest); };
+    }
+    syncBuiltinESMExports();\n`);
+  const env = { NODE_OPTIONS: `--import=${spy}` };
+  assert.equal(await blocked(f, input(), env), null);
+  assert.equal(fs.existsSync(seen), false);
+  await f.command(['goal', run.id, '--open', '1', '--note', 'It broke'], { env: OWNER });
+  assert.match(await blocked(f, input(), env), /a goal is open/);
+  assert.ok(fs.existsSync(seen), 'the check sees the logs that are read');
+});
