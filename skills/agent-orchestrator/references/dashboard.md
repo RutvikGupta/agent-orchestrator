@@ -124,7 +124,10 @@ Items belonging to an agent stay in the attention lane, not in the inbox.
 Both come from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Nobody
 updates them, and nothing is stored.
 
-- **The progress bar**, in a run's header and on its card, fills with the work done so far and moves
+- **No bar for a run, for now.** It counted agent tasks and read as progress towards the run's goal. A
+  run's header and its card only say how many agent tasks are done and what runs now. The rules below
+  still work out the small bar of a running row; "the progress bar" is the hidden one.
+- **The progress bar** of a run fills with the work done so far and moves
   every second while something runs. Its parts, in order: done, in review or rework, running, needs
   someone (failed, stopped or waiting for an answer), and the empty rest. Under it: about how far the
   run is, about how long it still takes, how many tasks are done, and what it does now. A task that

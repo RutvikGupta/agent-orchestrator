@@ -209,7 +209,7 @@ test('the bar moves while work runs, never fills or goes back before the end, an
   assert.deepEqual([JSON.stringify(over.parts), over.head, over.doing], ['[["done",1]]', '', '']);
 });
 
-test('the page draws the bar in parts with the same counts for a screen reader, and folds the board', () => {
+test('the page says how many agent tasks are done, with no bar or percentage for the run, and folds the board', () => {
   const $ = (tag, attrs = {}, ...kids) => ({ tag, attrs, kids: kids.flat().filter((k) => k != null) });
   const find = (node, cls) => (typeof node === 'string' ? [] : [...((node.attrs.class || '').split(' ').includes(cls) ? [node] : []), ...node.kids.flatMap((k) => find(k, cls))]);
   const text = (node) => (typeof node === 'string' ? node : node.kids.map(text).join(''));
@@ -233,10 +233,9 @@ test('the page draws the bar in parts with the same counts for a screen reader, 
   assert.deepEqual([needs, working, review, done].map((c) => find(c, 'wcard').length), [0, 1, 0, 4]);
   assert.deepEqual(find(done, 'wc-goal').map(text), [9, 8, 7, 6].map((i) => `Old ${i}`));
   assert.equal(text(find(done, 'wmore')[0]), '6 more');
-  const [bar] = find(working, 'progress');
-  assert.deepEqual(find(bar, 'pp').map((p) => p.attrs.class), ['pp p-done', 'pp p-review', 'pp p-running', 'pp p-needs', 'pp p-waiting']);
-  assert.equal(text(bar), 'about 58% · about 1 min left7 of 12 doneworking on running-0');
-  assert.equal(bar.attrs['aria-label'], 'about 58%, about 1 min left, working on running-0, 7 of 12 done, 2 in review or rework, 1 running, 1 needs someone, 1 not started');
+  const [progress] = find(working, 'progress');
+  assert.equal(text(progress), '7 of 12 agent tasks doneworking on running-0');
+  assert.deepEqual([find(board, 'pbar').length, find(board, 'pp').length], [0, 0]);
   assert.deepEqual(find(working, 'wc-pr').map((a) => [a.attrs.href, text(a)]), [[link, 'PR #7']]);
 
   // Folded, it keeps its counts, and the browser's storage remembers it.
