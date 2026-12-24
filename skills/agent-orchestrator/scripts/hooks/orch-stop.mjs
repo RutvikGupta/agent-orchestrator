@@ -10,7 +10,7 @@
 //
 // It finds the runs this session launched (run.json's orchestrator.sessionId is the session's id) and
 // blocks the stop — with {"decision":"block","reason":"..."} for Claude Code and Codex, or
-// {"decision":"continue","reason":"..."} for Antigravity — in two cases (both read by
+// {"decision":"continue","reason":"..."} for Antigravity — in three cases (read by
 // lib/session-work.mjs, which the question-dialog hook, orch-ask.mjs, shares):
 //
 // 1. Items address the session. Only tasks that report to it count (session-work.mjs): those it
@@ -19,6 +19,9 @@
 //    unread result, and a decision it read but has not resolved. A closed task never counts,
 //    whether or not it was accepted, nor does one whose attempt a stop ended.
 // 2. Nothing will wake it: a task of the run runs, or is parked, and no `orch.mjs wait` is live.
+// 3. Neither of these, but the last agent of a run has finished while goals of the run are open
+//    (lib/goals.mjs) and nothing of it waits for the user. Once per run, for a main session only; a
+//    run planned before goals were recorded has none.
 //
 // It never loops. STATE_ROOT/stop-hook/<session>.json keeps a hash of the last blocked set; the same
 // set is allowed through, and an empty set clears the record. It reads files and runs one `ps`: no
@@ -69,7 +72,7 @@ async function stop() {
   const { default: path } = await import("node:path");
   const { createHash } = await import("node:crypto");
   const { CLI_PATH, STATE_ROOT } = await import("../lib/config.mjs");
-  const { coordinatorWork, sessionWork } = await import("../lib/session-work.mjs");
+  const { claimReminder, coordinatorWork, goalsWaiting, sessionWork } = await import("../lib/session-work.mjs");
   const { readJson } = await import("../lib/util.mjs");
 
   const recordFile = path.join(STATE_ROOT, "stop-hook", isAgy ? "agy" : "", `${sessionId}.json`);
@@ -87,7 +90,15 @@ async function stop() {
   const idle = work.runs.filter((r) => r.running.length && !r.waiting).map((r) => ({ run: r.run, running: r.running.map((t) => t.ref) }));
 
   const keys = [...items.map((i) => i.key), ...idle.map((i) => `${i.run.id}:no-wait`)].sort();
-  if (!keys.length) return allow();
+  const block = (reason) => process.stdout.write(`${JSON.stringify({ decision: isAgy ? "continue" : "block", reason })}\n`);
+  if (!keys.length) {
+    allow();
+    const reminders = (await goalsWaiting(work.runs)).filter(({ run }) => claimReminder(run));
+    if (!reminders.length) return;
+    const { goalsLeftText } = await import("../lib/goals.mjs");
+    return void block([...reminders.map(({ run, left }) => `Run ${run.id}: ${goalsLeftText(run, left)}.`),
+      "\nIf you need the user for this, ask now. This reminder comes once for each run."].join("\n"));
+  }
   const hash = createHash("sha256").update(keys.join("\n")).digest("hex").slice(0, 16);
   // The same set was blocked before (a Stop that follows our own block has stop_hook_active set):
   // let the turn end. A different set blocks once more.
@@ -108,7 +119,7 @@ async function stop() {
   const reason = lines.join("\n");
   fs.mkdirSync(path.dirname(recordFile), { recursive: true });
   fs.writeFileSync(recordFile, `${JSON.stringify({ hash, at: new Date().toISOString(), keys })}\n`);
-  process.stdout.write(`${JSON.stringify({ decision: isAgy ? "continue" : "block", reason })}\n`);
+  block(reason);
 }
 
 if ((!process.env.AGENT_ORCH_TASK || process.env.AGENT_ORCH_COORDINATOR === "1") && process.env.AGENT_ORCH_STOP_HOOK !== "off") {

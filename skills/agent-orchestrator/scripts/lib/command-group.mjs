@@ -184,9 +184,9 @@ export function endRecordedGroup(dir) {
 // Our process identity is stable for its lifetime; caching it avoids a ps subprocess per write.
 let externalProcessStart = null;
 
-// Serialize record updates. A prepared nonempty directory makes rename an exclusive acquisition.
+// Serialize the updates of one record file (also goals.mjs); false when the lock stayed busy. A prepared nonempty directory makes rename an exclusive acquisition.
 // The reaper guard serializes removal with release; a crashed guard expires after ten seconds.
-function withExternalLock(file, action) {
+export function withFileLock(file, action) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`, guard = `${lock}.reap`;
   const ready = fs.mkdtempSync(`${lock}.${process.pid}.`);
@@ -319,7 +319,7 @@ function writeExternal(file, records) {
 // One line per session key, merging recovery metadata without losing known values.
 export function appendExternalRecord(file, record) {
   if (!record || typeof record.key !== "string" || !record.key) throw new TypeError("external record needs a key");
-  return withExternalLock(file, () => {
+  return withFileLock(file, () => {
     const records = readExternal(file);
     if (records.has(record.key) && record.pid == null) return;
     records.set(record.key, mergeExternal(records.get(record.key), record));
@@ -329,7 +329,7 @@ export function appendExternalRecord(file, record) {
 
 // Drop expired records while holding the same lock used by writers.
 export function compactExternalRecords(file, sinceMs) {
-  return withExternalLock(file, () => {
+  return withFileLock(file, () => {
     const records = readExternal(file);
     for (const [key, record] of records) if (!(record.seenMs > sinceMs)) records.delete(key);
     writeExternal(file, records);

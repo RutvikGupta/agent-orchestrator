@@ -23,8 +23,9 @@ import { decisionsIn } from "./briefs.mjs";
 import { CLI_PATH, RUNS_DIR } from "./config.mjs";
 import { summarizeEvents } from "./events.mjs";
 import { answerOf, readInbox, readQuestions } from "./inbox.mjs";
+import { goalsLeft, goalsPath } from "./goals.mjs";
 import { acceptedNow } from "./lifecycle.mjs";
-import { attemptAgent, coordinatorGone, describe, endedByStop, hasReportedReceipts, isHandoverCoordinator, isParked, liveHandoverCoordinator } from "./runs.mjs";
+import { attemptAgent, coordinatorGone, describe, endedByStop, hasReportedReceipts, isHandoverCoordinator, isParked, listTasks, liveHandoverCoordinator, loadTask } from "./runs.mjs";
 import { readJson } from "./util.mjs";
 
 export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a run, task or session id, never a path
@@ -98,6 +99,33 @@ export function coordinatorWork(me, { deadline = Infinity } = {}) {
     takes: (q) => q.to === to || (handover && (q.to === ORCHESTRATOR || coordinatorGone(run, q.to, relayAlive))),
   }), { deadline });
   return work && { runs: [], items: work.items };
+}
+
+// The runs of `work` (sessionWork's `runs`) whose agents are all done while goals are open, each { run,
+// left } with the open goals (goals.mjs). A run that waits for the user is left out: an open item in the
+// user's inbox, or a stop on a usage limit. So is one that was named before: `claimReminder` marks it.
+export async function goalsWaiting(work) {
+  const out = [];
+  for (const { run } of work) {
+    if (!fs.existsSync(goalsPath(run.dir)) || fs.existsSync(path.join(run.dir, REMINDER_FILE))) continue;
+    const tasks = listTasks(run), left = goalsLeft(run, tasks);
+    if (!left.length || tasks.some((t) => t.limitHit && !loadTask(run, t.id)?.closedAt)) continue;
+    const { hasOpenSessionInbox } = await import("./user-inbox.mjs");
+    const todo = (t) => readQuestions(path.join(run.dir, "tasks", t.id)).some((q) => q.kind === "todo" && !q.withdrawnAt && !q.answeredAt);
+    if (!hasOpenSessionInbox(run) && !tasks.some(todo)) out.push({ run, left });
+  }
+  return out;
+}
+
+const REMINDER_FILE = "goal-reminder.json";
+// Whether this is the first reminder of the run's open goals: only one is ever given.
+export function claimReminder(run) {
+  try {
+    fs.writeFileSync(path.join(run.dir, REMINDER_FILE), `${JSON.stringify({ at: new Date().toISOString() })}\n`, { flag: "wx" });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // The work of `runs`: `scope(run, relayAlive)` gives { counts(id, task), takes(question) }, which

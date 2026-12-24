@@ -121,37 +121,45 @@ Items belonging to an agent stay in the attention lane, not in the inbox.
 
 ## Progress and the work board
 
-Both come from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Nobody
-updates them, and nothing is stored.
+Both come from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Only the
+goals are recorded by hand (`references/plan.md`, "Recording goals").
 
-- **No bar for a run, for now.** It counted agent tasks and read as progress towards the run's goal. A
-  run's header and its card only say how many agent tasks are done and what runs now. The rules below
-  still work out the small bar of a running row; "the progress bar" is the hidden one.
-- **The progress bar** of a run fills with the work done so far and moves
-  every second while something runs. Its parts, in order: done, in review or rework, running, needs
-  someone (failed, stopped or waiting for an answer), and the empty rest. Under it: about how far the
-  run is, about how long it still takes, how many tasks are done, and what it does now. A task that
-  runs keeps at least 0.65 of its usual time as time left, as past tasks did. Once the task that decides
-  the time left has worked twice its usual time, it says "taking longer than usual". When something
-  waits for the user, it says so and gives no time. Once every task is done, the bar is
-  full and has no percentage.
-- **What counts.** The plan's tasks and those started outside it, also in runs started inside the run.
-  A review task is not counted: while it runs, the task it reviews counts as in review. A lead (a
-  coordinator task) counts only in a run that has nothing else. Each task weighs by its usual time.
+- **The bar** in a run's header and on its card has one block per goal, in order. Beside it:
+  `2 of 4 goals met`, with the number of dropped ones. There is no percentage for a run, because
+  finished tasks do not say how far the goal is. A block is:
+  - **solid green** only when the goal is recorded as met;
+  - **striped** while a task that serves it is under way, as far as its tasks are, and at most 90% full;
+  - **dashed with a question mark** when its agents are done and nobody has checked it yet;
+  - **an empty outline** when it is not reached yet, also after its only task failed.
+- Hover or focus on a block shows the goal's text and its proof. A dropped goal has no block; the
+  bar's label for screen readers gives the reason.
+- **The line under it** says what is worked on (the goal, or the task when nothing says which goal it
+  serves), how many agent tasks are done, the time left for the agents' work while some run, and what
+  the main session does. When no agent works and goals are open, it starts in bold with those goals
+  and who has to act.
+- **Without goals** there is no bar, only the line. A run that has none itself shows those of the runs
+  inside it. A run planned before goals were recorded shows `goals not recorded`.
+- **Which tasks count** as agent tasks: the plan's and those started outside it, also in runs started
+  inside the run. A review task is not counted: while it runs, the task it reviews counts as in review. A
+  lead (a coordinator task) counts only in a run that has nothing else.
 - **How far a task is** is an estimate from the time its agents worked against the usual time. It grows
   ever slower and is never full before the task is done. A write task keeps the last part for review and
-  landing, and a later attempt goes on from there. Time that nobody works moves nothing. A task that
-  starts outside the plan adds work, so the run's percentage can drop then.
+  landing, and a later attempt goes on from there. Time that nobody works moves nothing.
+- **The time left** is for the agents' work, not for the goal. A task that runs keeps at least 0.65 of
+  its usual time, as past tasks did. Once the task that decides it has worked twice its usual time, the
+  line says "taking longer than usual".
 - **Usual times** (`scripts/lib/usual-times.mjs`) are the medians per kind (write, read-only, review,
   command) and tier of the last 30 days, from `task.json` and `result.json`. With fewer than 5 finished
   tasks, the kind's median over all tiers stands in, and with none a fixed time. The dashboard reads them
   in the background when it starts, and then every hour. Its first board waits for them, at most 3
   seconds; after that it uses the fixed times until they are read.
-- **A running row** has the same bar under its elapsed time.
+- **A running row** has a small bar under its elapsed time: about how far that task is.
 - **The Work section**, under the inbox, has one card per top-level run; a click goes to its table.
-  **Needs you**: an item waits for the user. **Working**: a task runs, is parked, waits for its lead,
-  or has not started. **In review**: no work is left, and a pull request linked in a write task's
-  latest report is not recorded as merged (GitHub is not asked). **Done**: the rest, the newest 4.
+  **Needs you**: an item waits for the user; or goals are open, no agent works, and the main session has
+  ended or waits for the user's input (also for a run started from a terminal). **Working**: goals are
+  open; or a task runs, is parked, waits for its lead, or has not started. **In review**: no work is left,
+  and a pull request linked in a write task's latest report is not recorded as merged (GitHub is not
+  asked). **Done**: the rest, the newest 4. A run with open goals is never there.
 
 ## The attention lane
 

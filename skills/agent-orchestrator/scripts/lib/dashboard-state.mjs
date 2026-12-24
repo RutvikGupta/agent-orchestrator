@@ -14,6 +14,7 @@ import { summarizeEvents } from "./events.mjs";
 import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
+import { goalsPath, recordedGoals } from "./goals.mjs";
 import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
 import { claudeNativeAgents, listNative, mainRow, mainTranscript } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
@@ -262,6 +263,7 @@ function runStamp(run, ownsMain) {
     } catch {}
   };
   stamp(path.join(run.dir, "run.json"));
+  stamp(goalsPath(run.dir));
   stamp(path.join(run.dir, QUESTIONS_FILE));
   stamp(path.join(run.dir, ANSWERS_FILE));
   stamp(path.join(run.dir, INBOX_HANDLED_FILE));
@@ -315,7 +317,7 @@ function boardIdle(run, tasks, ownsMain, idleMs) {
   if (hasOpenSessionInbox(run)) return false;
   const counted = tasks.filter((t) => !t.main || ownsMain);
   if (counted.some((t) => t.state === "running")) return false;
-  const last = Math.max(Date.parse(run.createdAt) || 0, ...counted.map((t) => t.lastActiveMs || 0));
+  const last = Math.max(Date.parse(run.createdAt) || 0, fileStat(goalsPath(run.dir))?.mtimeMs || 0, ...counted.map((t) => t.lastActiveMs || 0));
   return Date.now() - last >= idleMs;
 }
 
@@ -630,7 +632,7 @@ export function foldCommandAgents(rows, policyReader = readPolicy) {
     });
 }
 
-// The parts of a run's progress bar, in the order the page draws them.
+// The parts that a run's agent tasks count in.
 const WORK_PARTS = ["done", "review", "running", "needs", "waiting"];
 
 // Which part a task counts in: `done`, `review` (in review or rework),
@@ -692,17 +694,39 @@ function taskStages(t, record, reviewRows) {
   return { kind, stages };
 }
 
-// A top-level run's progress and its place on the work board, over `runs`: the run and every run
-// started inside it. Counts the plan's tasks and the tasks started outside it; a review task moves
-// the task it reviews instead of counting itself, and a lead (a coordinator task) counts only in a run
-// that has nothing else. `items` holds every started or planned task with its stages (taskStages);
-// its `part` is null when it does not count. `waits` names who must act: "you", or an agent. The columns:
-// - needs: one of its items waits for the user, in the inbox or the attention lane;
-// - working: something runs, is parked, waits for the agent that started it, or has not started yet;
+// The goals a top-level run's bar shows (goals.mjs): its own, or, when it has none, those of the runs
+// inside it, oldest first. `of` names the run of each when several runs have some. `unrecorded` marks a
+// run planned before goals were recorded: nobody knows which of its checks are met.
+function runGoals(top, runs, plans) {
+  const recorded = (run) => (recordedGoals(run.dir) || []).map((g) => ({ run: run.id, n: g.n, text: g.text, state: g.state, at: g.at,
+    ...(g.evidence ? { evidence: shortText(g.evidence, 400) } : {}), ...(g.note ? { note: shortText(g.note, 400) } : {}) }));
+  const checks = (run) => Boolean(plans.get(run.id)?.acceptance?.length);
+  const own = recorded(top);
+  if (own.length || checks(top)) return { goals: own.length ? own : null, unrecorded: !own.length };
+  const inner = runs.filter((r) => r !== top).reverse().map((run) => ({ run, list: recorded(run) })).filter((x) => x.list.length);
+  const goals = inner.flatMap(({ run, list }) => (inner.length > 1 ? list.map((g) => ({ ...g, of: shortText(run.goal || run.id, 40) })) : list));
+  return { goals: goals.length ? goals : null, unrecorded: !goals.length && runs.some(checks) };
+}
+
+// What the session that launched the run does now: "working", "waiting" (for the user's input), "idle"
+// or "ended"; null for a run started from a terminal, which has no session.
+const mainState = (main) => (!main ? null : main.state === "ended" ? "ended" : main.waiting || main.state === "needs-decision" ? "waiting" : main.state === "running" ? "working" : "idle");
+
+// A top-level run's goals, its agents' work and its place on the work board, over `runs`: the run and
+// every run started inside it (`top` is the run itself, `main` its session's row). Counts the plan's
+// tasks and the tasks started outside it; a review task moves the task it reviews instead of counting
+// itself, and a lead (a coordinator task) counts only in a run that has nothing else. `items` holds
+// every started or planned task with its stages (taskStages); its `part` is null when it does not count.
+// `serves` lists the goals it works on, and `is` says how far it is: "waiting", "running" (parked or
+// asking, too), "review", "done" or "needs". `waits` names who must act: "you", or an agent. The columns:
+// - needs: one of its items waits for the user, in the inbox or the attention lane; or goals are open,
+//   no agent works, and the main session has ended or waits for the user;
+// - working: goals are open; or something runs, is parked, waits for the agent that started it, or has
+//   not started yet;
 // - review: no work is left, and a pull request it opened is not recorded as merged;
 // - done: the rest.
-// Null for a run that has no work yet.
-function runWork(runs, tasks, records, inbox) {
+// Null for a run that has no work and no goals yet.
+function runWork(top, runs, tasks, records, inbox, main) {
   const ids = new Set(runs.map((r) => r.id));
   const rows = tasks.filter((t) => !t.main && ids.has(t.run));
   const recordOf = (t) => records.get(`${t.run}/${t.id}`);
@@ -713,16 +737,19 @@ function runWork(runs, tasks, records, inbox) {
   const work = own.filter((t) => !reviews.includes(t));
   const items = [];
   const planned = new Set();
+  const plans = new Map(runs.map((run) => [run.id, fs.existsSync(planPath(run.dir)) ? readPlan(run.dir) : null]));
+  const served = new Map(); // task -> the goals its plan says it works on
   for (const run of runs) {
-    const plan = fs.existsSync(planPath(run.dir)) ? readPlan(run.dir) : null;
+    const plan = plans.get(run.id);
     if (!plan) continue;
+    for (const t of plan.tasks) if (Array.isArray(t?.serves)) served.set(`${run.id}/${t.id}`, t.serves);
     const phases = new Map(own.filter((t) => t.run === run.id).map((t) => [t.id, t.phase]));
     try {
       const { ready, blocked } = planProgress(plan, phases);
       for (const task of [...ready, ...blocked.map((b) => b.task)]) {
         const kind = kindOf(task), key = `${run.id}/${task.id}`;
         const usual = [usualTime(key, kind, task.tier), ...(kind === "write" ? [usualTime(key, "review", null)] : [])];
-        items.push({ run: run.id, id: task.id, part: "waiting", kind, after: task.dependsOn || [], stages: usual.map((ms) => ({ usual: ms, spent: 0, since: [], done: false })) });
+        items.push({ run: run.id, id: task.id, part: "waiting", is: "waiting", ...(served.has(key) ? { serves: served.get(key) } : {}), kind, after: task.dependsOn || [], stages: usual.map((ms) => ({ usual: ms, spent: 0, since: [], done: false })) });
       }
       for (const t of plan.tasks) planned.add(`${run.id}/${t.id}`);
     } catch {} // a malformed plan: the run's recorded tasks still count
@@ -734,7 +761,9 @@ function runWork(runs, tasks, records, inbox) {
     const record = recordOf(t);
     if (!record?.attempt) continue;
     const of = (r) => r.run === t.run && recordOf(r).reviews.task === t.id;
-    items.push({ run: t.run, id: t.id, ...(t.name ? { name: t.name } : {}), part: counted.includes(t) ? workPart(t, record, reviewed) : null,
+    const part = workPart(t, record, reviewed), serves = record.serves || served.get(`${t.run}/${t.id}`) || record.plan?.serves;
+    items.push({ run: t.run, id: t.id, ...(t.name ? { name: t.name } : {}), part: counted.includes(t) ? part : null,
+      is: t.phase === "running" || t.phase === "parked" ? "running" : part, ...(serves ? { serves } : {}),
       ...(t.coordinator ? { lead: true } : {}), ...(reviews.includes(t) ? { reviews: record.reviews.task } : {}), ...taskStages(t, record, reviews.filter(of)) });
   }
   for (const item of items) if (item.part) counts[item.part] += 1;
@@ -747,11 +776,20 @@ function runWork(runs, tasks, records, inbox) {
   const forUser = inbox.some((i) => ids.has(i.runId)) || rows.some((t) => t.attention && t.attention.to !== "agent" && !inInbox(t.attention));
   // Outside the plan, a result that was read has been seen; a planned one waits until it is accepted.
   const working = counts.waiting > 0 || rows.some((t) => t.state === "running" || t.attention || (t.phase === "awaiting-review" && planned.has(`${t.run}/${t.id}`)));
-  const column = forUser ? "needs" : working ? "working" : [...prs.values()].includes(true) ? "review" : "done";
-  if (column === "done" && !WORK_PARTS.some((part) => counts[part])) return null;
+  const { goals, unrecorded } = runGoals(top, runs, plans);
+  // Finished agents do not finish the goal: while one is open, the main session goes on, or else the user.
+  const open = Boolean(goals?.some((g) => g.state === "open")), session = mainState(main);
+  const live = rows.filter((t) => t.state === "running"), lead = live.find((t) => t.coordinator);
+  // Without a session row, the run was started from a terminal, or inside a run that is not on the board.
+  const mainStopped = session ? session === "ended" || session === "waiting" : !top.orchestrator?.parentRun;
+  const yours = forUser || (open && !live.length && mainStopped);
+  const column = yours ? "needs" : working || open ? "working" : [...prs.values()].includes(true) ? "review" : "done";
+  if (column === "done" && !goals && !WORK_PARTS.some((part) => counts[part])) return null;
   const next = rows.filter((t) => t.attention?.to === "agent").map((t) => t.attention)[0];
-  const waits = forUser ? "you" : next ? next.agentTask?.task || "its session" : null;
-  return { ...counts, column, items, waits, prs: [...prs.keys()], activeMs: Math.max(...runs.map((r) => Date.parse(r.createdAt) || 0), ...rows.map((t) => t.lastActiveMs || 0)) };
+  const waits = yours ? "you" : next ? next.agentTask?.task || "the main session"
+    : open && live.every((t) => t.coordinator) ? lead ? `lead ${lead.name || lead.id}` : "the main session" : null;
+  return { ...counts, column, items, waits, goals, ...(unrecorded ? { unrecorded } : {}), main: session, prs: [...prs.keys()],
+    activeMs: Math.max(...runs.map((r) => Date.parse(r.createdAt) || 0), ...rows.map((t) => t.lastActiveMs || 0), ...(goals || []).map((g) => Date.parse(g.at) || 0)) };
 }
 
 export function buildDashboardState() {
@@ -917,12 +955,12 @@ export function buildDashboardState() {
       for (let hops = 0, up; hops < 10 && (up = secRuns.find((x) => x.id === nestedIn(top))); hops++) top = up;
       nested.set(top.id, [...(nested.get(top.id) || []), r]);
     }
-    const workOf = (r) => (nested.has(r.id) ? runWork(nested.get(r.id), tasks, records, inbox) : null);
+    const workOf = (r) => (nested.has(r.id) ? runWork(r, nested.get(r.id), tasks, records, inbox, main) : null);
     return {
       ...newest,
       id,
       createdAt: secRuns[secRuns.length - 1].createdAt, // when the section's first run started
-      // `work`, on a top-level run: its progress and its column on the work board (runWork).
+      // `work`, on a top-level run: its goals, its progress and its column on the work board (runWork).
       runs: secRuns.map((r) => {
         const work = workOf(r);
         return { id: r.id, goal: r.goal || null, createdAt: r.createdAt, parent: parentOf(r), ...(work ? { work } : {}) };

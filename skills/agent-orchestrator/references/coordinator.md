@@ -15,7 +15,9 @@ that directly with `start --agent ... --tier ...`. A job for several leads is in
 
 ## How the main session works with a lead
 
-1. Create the run with `$ORCH new` and write the job brief.
+1. Create the run with `$ORCH new` and write the job brief. Record what the user will check as the run's
+   goals: with the plan's `acceptance`, or `$ORCH goal <run> --add "<check>"` (`references/plan.md`,
+   "Recording goals").
 2. Start the lead:
 
 ```bash
@@ -29,6 +31,8 @@ $ORCH start <run> <task-id> --coordinator [--agent gemini|claude] --why "<why th
    finishes (pull request link, what was tested and the result, decisions for the user, and any step
    only the main session can do). Its hourly reports stay in the file; read them when the user asks
    how the job goes.
+6. A lead without `--handover` cannot record goals that you recorded: record each one as met from the
+   proof in its report. With `--handover`, or in a run that the lead created, the lead records them.
 
 ## The lead's loop
 
@@ -42,8 +46,10 @@ The main session only manages. A lead manages and also works hands-on. Until the
 3. **Start the parts a worker names.** Workers do not start agents. When one asks because its work
    splits, start the other parts yourself and answer it with `send`. Such a part must be outside the files that worker still
    holds; otherwise let the worker finish first, because `start` refuses overlapping files.
-4. **Report every hour**, at your first step after the hour.
-5. **Park** when no result waits and no small piece is left, for at most an hour at a time so that
+4. **Record each goal** you may record as soon as it is proved: `$ORCH goal <run> --met N --evidence
+   "<proof>"`. Your workers cannot; they report the proof to you. Otherwise put it in your report.
+5. **Report every hour**, at your first step after the hour.
+6. **Park** when no result waits and no small piece is left, for at most an hour at a time so that
    the report stays hourly: `$ORCH park-until --for 1h -- false`. Finish notices and messages wake
    you sooner.
 

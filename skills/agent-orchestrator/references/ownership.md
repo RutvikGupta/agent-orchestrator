@@ -15,7 +15,7 @@ coordinator standing nor ownership.
 ## What stays open
 
 A refusal (exit 4) changes nothing. Reading stays open: `status`, `wait`, `result`, `log`,
-`recover`, `inbox`, and `send` without `--steer`.
+`recover`, `inbox`, `goal` without a change, and `send` without `--steer`.
 
 ## Ask the owner instead
 

@@ -307,3 +307,28 @@ test('a parked task is not a finished result, and needs a wait like a running ta
   await f.command(['close', run.id, 'watch'], { env: OWNER });
   assert.equal(await blocked(f), null);
 });
+
+test('reminds once per run of goals that are open after its last agent, unless something waits for the user', async (t) => {
+  const f = await fixture(t);
+  const run = await finishedRun(f);
+  await f.command(['goal', run.id, '--add', 'The page loads', '--add', 'The tests pass'], { env: OWNER });
+  assert.match(await blocked(f), /nobody has read its result/, 'an unread result comes first');
+  await f.command(['result', run.id, 'work'], { env: OWNER });
+
+  // While the user is asked something, the session waits for that, and the reminder is not used up.
+  const question = await f.json(['ask', '--user', '--run', run.id, 'Which window?'], { env: OWNER });
+  assert.equal(await blocked(f), null);
+  await f.command(['ask', '--run', run.id, '--withdraw', question.id], { env: OWNER });
+  const reason = await blocked(f);
+  assert.match(reason, /no agent works any more, and 2 goals are open: 1\. The page loads; 2\. The tests pass/);
+  assert.ok(reason.includes(`node ${cli} goal ${run.id} --met N --evidence`), reason);
+  assert.equal(await blocked(f), null, 'once per run');
+
+  // Not while an agent works, nor for goals that are met, nor for a run planned before goals were recorded.
+  const met = await finishedRun(f), old = await finishedRun(f);
+  await f.command(['goal', met.id, '--add', 'The page loads'], { env: OWNER });
+  await f.command(['goal', met.id, '--met', '1', '--evidence', 'seen'], { env: OWNER });
+  writeJson(path.join(old.dir, 'plan.json'), { goal: 'Old', acceptance: ['The page loads'], tasks: [] });
+  for (const r of [met, old]) await f.command(['result', r.id, 'work'], { env: OWNER });
+  assert.equal(await blocked(f), null);
+});

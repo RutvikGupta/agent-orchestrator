@@ -159,6 +159,7 @@ test('every guarded command refuses another session\'s run, changes nothing and 
     ['send', run.id, 'busy', 'Stop now.', '--steer'],
     ['steer', run.id, 'busy'],
     ['plan', run.id, planFile],
+    ['goal', run.id, '--add', 'The tests pass'],
     ['worktree', run.id, 'added', '--no-prep'],
     ['brief', run.id, 'added', '--type', 'review'],
     ['verify', run.id, 'done', '--', 'true'],
@@ -190,6 +191,7 @@ test('every guarded command refuses another session\'s run, changes nothing and 
   await f.command(['result', run.id, 'done'], { env: B });
   await f.command(['log', run.id, 'busy'], { env: B });
   await f.command(['inbox', run.id, 'busy'], { env: B });
+  await f.command(['goal', run.id], { env: B });
   await f.command(['plan', run.id, planFile, '--check'], { env: B });
   await f.command(['dispatch', run.id, '--dry-run'], { code: 1, env: B }); // no plan: refused for that, not its owner
   await f.command(['integrate', run.id, 'done', '--dry-run'], { code: 1, env: B }); // refused for its phase

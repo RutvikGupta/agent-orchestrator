@@ -60,7 +60,8 @@ body.resizing{cursor:col-resize;user-select:none}
 /* The whole title of a shortened heading, in one box outside the board, placed by the page under
    the title the pointer rests on. */
 .run h2 .ttl{cursor:default}
-#title-tip{position:fixed;z-index:20;max-width:min(760px,80vw);padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);box-shadow:0 4px 14px rgba(0,0,0,.25);font-size:14px;font-weight:600;pointer-events:none}.run h2 .sub{font-weight:400;color:var(--muted)}.run .meta{padding:0 12px 8px;font-size:12px}
+#title-tip{position:fixed;z-index:20;max-width:min(760px,80vw);padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);box-shadow:0 4px 14px rgba(0,0,0,.25);font-size:14px;font-weight:600;white-space:pre-line;overflow-wrap:anywhere;pointer-events:none}#title-tip.goal{max-width:min(460px,80vw);font-size:12.5px;font-weight:400}
+.run h2 .sub{font-weight:400;color:var(--muted)}.run .meta{padding:0 12px 8px;font-size:12px}
 /* A section's "show N older" / "hide older" control, after its summary. */
 .run h2 .older{margin-left:8px;padding:0 6px;border:1px solid var(--line);border-radius:10px;background:none;color:var(--muted);font:inherit;font-size:11.5px;font-weight:400;line-height:18px;cursor:pointer;vertical-align:1px}
 .run h2 .older:hover,.run h2 .older:focus-visible{background:var(--sel);color:var(--fg);outline:none}
@@ -211,22 +212,24 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 .digest-list{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:0 12px 8px 26px}
 .digest-link{border:0;background:none;color:var(--review);font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer;padding:1px 0}
 .digest-link:hover{text-decoration:underline}
-/* A run's progress bar. Each part has its own pattern too: done is solid, review striped, running
-   dotted, needs someone cross-hatched, and what is left an empty outline. */
-.progress{display:flex;flex-direction:column;gap:3px;font-size:12px;min-width:0}
-.pbar{display:flex;gap:2px;height:10px;min-width:60px}
-.psay{display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline;font-variant-numeric:tabular-nums}.phead{font-weight:600}.pdone{color:var(--muted);font-size:11px}
-.pdoing{color:var(--muted);overflow-wrap:anywhere}.phead:empty,.pdoing:empty{display:none}
-.pp{flex:1 1 0;min-width:6px;border:1px solid var(--pc);border-radius:2px;--pc:var(--idle);transition:flex-grow 1s linear}
-.p-done{--pc:var(--ok);background:var(--pc)}
-.p-review{--pc:var(--review);background:repeating-linear-gradient(135deg,var(--pc) 0 3px,transparent 3px 6px)}
-.p-running{--pc:var(--run);background:radial-gradient(circle,var(--pc) 1.5px,transparent 1.9px) 0 0/5px 4px}
-.p-needs{--pc:var(--bad);background:repeating-linear-gradient(45deg,var(--pc) 0 1.5px,transparent 1.5px 5px),repeating-linear-gradient(135deg,var(--pc) 0 1.5px,transparent 1.5px 5px)}
-.run-work{display:flex;align-items:center;gap:12px;padding:0 12px 8px;font-size:12px}
-.run-work .progress{flex:0 1 auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:3px 10px}.run-work .pbar{flex:0 0 220px}
-/* The same bar for one running task, under its elapsed time. */
+/* A run's goals: one block each, with a pattern as well as a color. Met is solid; one in work is striped
+   as far as its tasks are, never full; one whose agents are done but that nobody checked has a dashed
+   outline and a question mark; an open one is an empty outline. */
+.progress{display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:0}
+.pgoals{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px}
+.pbar{display:flex;flex:1 1 120px;gap:3px;height:12px;min-width:60px}
+.pgoal{--pc:var(--idle);flex:1 1 0;min-width:6px;border:1px solid var(--pc);border-radius:2px;overflow:hidden;font-size:9.5px;font-weight:700;line-height:10px;text-align:center;color:var(--pc)}
+.pgoal:focus-visible{outline:2px solid var(--review);outline-offset:1px}
+.g-met{--pc:var(--ok);background:var(--pc)}
+.g-work{--pc:var(--run)}.g-work::before{content:"";display:block;height:100%;width:var(--p);background:repeating-linear-gradient(135deg,var(--pc) 0 3px,transparent 3px 6px);transition:width 1s linear}
+.g-check{--pc:var(--review);border-style:dashed}.g-check::before{content:"?"}
+.pdone{font-variant-numeric:tabular-nums}.pline{color:var(--muted);overflow-wrap:anywhere}
+.pnext{color:var(--fg);font-weight:600}.pnext:not(:empty)+.pdoing:not(:empty)::before{content:" · "}
+.run-work{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 12px;padding:0 12px 8px;font-size:12px}
+.run-work .progress{flex-direction:row;flex-wrap:wrap;align-items:center;gap:3px 10px}.run-work .pbar{flex:0 0 220px}
+/* A small bar for one running task, under its elapsed time: about how far it is. */
 td.paced::after{content:"";display:block;height:3px;margin-top:1px;border-radius:2px;background:linear-gradient(90deg,var(--run) var(--p),var(--line) var(--p))}
-@media (prefers-reduced-motion:reduce){.pp{transition:none}}
+@media (prefers-reduced-motion:reduce){.g-work::before{transition:none}}
 /* The work board: one card per top-level run, in four columns. */
 .work{border:1px solid var(--line);border-radius:8px;background:var(--card);margin-bottom:16px;padding:10px 12px}
 .work h2{font-size:14px;margin:0}.work h2 .muted{font-weight:400;font-size:12.5px}

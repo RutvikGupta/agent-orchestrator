@@ -11,6 +11,7 @@ import path from "node:path";
 import { CACHE_PATH, CLI_PATH, MAX_NEST_DEPTH, QUIET_AFTER_MS, nodeBin, parallelAt } from "../config.mjs";
 import { agoText, formatElapsed, shortText, table } from "../format.mjs";
 import { taskPullRequest, viewPullRequest } from "../github.mjs";
+import { changeGoals, plannedGoals, recordedGoals } from "../goals.mjs";
 import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { MAX_TASK_FILES, MAX_TASK_OWNS, SPLIT_HINT, briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
 import { POLICY_AGENTS, scoresProblem } from "../policy.mjs";
@@ -70,7 +71,10 @@ export function cmdPlan(args) {
     const recorded = r.state === "running" && ids.has(r.id) ? loadTask(run, r.id)?.plan : null;
     if (recorded) held.set(r.id, recorded);
   }
-  const { errors, conflicts } = validatePlan(plan, held);
+  // Its `acceptance` as the run's goals, with what is known about the ones it keeps (goals.mjs).
+  const goalsNow = (mark) => plannedGoals(recordedGoals(run.dir) || [], plan?.acceptance, mark);
+  let goals = goalsNow();
+  const { errors, conflicts } = validatePlan(plan, held, goals);
   const problems = [...errors, ...conflicts.map(conflictText)];
   const dropped = (readPlan(run.dir)?.tasks || []).map((t) => t.id).filter((id) => !ids.has(id));
   for (const id of dropped) {
@@ -83,6 +87,7 @@ export function cmdPlan(args) {
     const runFile = path.join(run.dir, "run.json");
     const currentRun = readJson(runFile);
     if (currentRun) writeJson(runFile, { ...currentRun, planBy: g.actor });
+    if (goals.length) goals = changeGoals(run, g.actor, () => goalsNow({ at: new Date().toISOString(), by: g.actor }));
     recordChange(run, g, { action: "plan replaced" });
   }
   const kept = dropped.filter((id) => rows.has(id)).map((id) => `${id} (${rows.get(id).state})`);
@@ -119,12 +124,13 @@ export function cmdPlan(args) {
   const whole = plan.tasks.filter((t) => writes(t) && typeof t.whole === "string" && t.whole.trim()).map((t) => ({ id: t.id, whole: t.whole.trim() }));
   emit(
     args,
-    { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, ...(plan.denyEnv ? { denyEnv: true } : {}), dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },
+    { run: run.id, recorded: !args.check, path: args.check ? null : planPath(run.dir), tasks: plan.tasks.length, ...(goals.length ? { goals } : {}), ...(plan.denyEnv ? { denyEnv: true } : {}), dropped: kept, pendingBriefs: pending, missingCheckpoint: noCheckpoint, missingFiles: unestimated, largeTasks: large, whole },
     [
       `plan for ${run.id}: ${plural(plan.tasks.length, "task")}${modeCounts ? ` (${modeCounts})` : ""}, no conflicts`,
       `goal: ${plan.goal}`,
       plan.denyEnv ? "secret files: denied (.env* and similar files; denyEnv)" : null,
       table(listed, ["id", "agent", "mode", "after"]),
+      goals.length ? `goals (${CLI} goal ${run.id} --met N --evidence "<proof>" once one is met):\n${goals.map((x) => `  ${x.n}. ${shortText(x.text, 100)}${x.state === "open" ? "" : ` (${x.state})`}`).join("\n")}` : null,
       whole.length ? `kept whole:\n${whole.map((w) => `  ${w.id}: ${w.whole}`).join("\n")}` : null,
       args.check ? "checked only (--check): nothing recorded" : `recorded ${planPath(run.dir)}`,
       kept.length ? `dropped from the previous plan, records kept: ${kept.join(", ")}` : null,

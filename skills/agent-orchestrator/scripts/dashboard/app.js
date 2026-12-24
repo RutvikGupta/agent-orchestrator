@@ -218,10 +218,10 @@ function sectionView(run){
   // The run's goal as its title, with a short status after it. The heading has no tooltip.
   const tt=run.totals,ap=tt.exact?"":"~",started=clock(Date.parse(run.createdAt)),awaiting=(run.attention||[]).filter(a=>a.kind==="awaiting-review").length;
   const summary=[tt.running?tt.running+" running":null,tt.finished?tt.finished+" finished":null,awaiting?awaiting+" awaiting review":null,ap+fmt(tt.tokensIn)+" in / "+ap+fmt(tt.tokensOut)+" out","started "+started,!run.running&&run.activeMs?"last active "+clock(run.activeMs):null].filter(Boolean).join(" · ");
-  const worked=(run.runs||[]).filter(r=>r.work&&workTotal(r.work));
+  const worked=(run.runs||[]).filter(r=>r.work);
   const toggle=older.size?$("button",{class:"older","data-run":run.id},showOlder?"hide older":"show "+older.size+" older"):null;
   return $("div",{class:"run","data-run":run.id},$("h2",{},sectionTitle(run).length>TITLE_MAX?$("span",{class:"ttl","data-run":run.id,"data-full":sectionTitle(run)},shortTitle(sectionTitle(run))):sectionTitle(run),$("span",{class:"sub"}," · "+summary),toggle),
-    ...worked.map(r=>$("div",{class:"run-work"},progressNode(r.work,r.id),worked.length>1?$("span",{class:"muted"},shortTitle(sectionTitle(r))):null)),
+    ...worked.map(r=>$("div",{class:"run-work"},worked.length>1?$("span",{},shortTitle(sectionTitle(r))):null,progressNode(r.work,r.id))),
     $("table",{},$("thead",{},$("tr",{},$("th",{},"task"),$("th",{},"agent"),$("th",{},"model"),$("th",{},"mode"),$("th",{},"state"),$("th",{class:"num"},"elapsed"),
       $("th",{class:"num"},"steps"),$("th",{class:"num"},"tokens in"),$("th",{class:"num"},"out"),$("th",{},"session"))),...(rows.length?rows:[$("tbody",{},$("tr",{},$("td",{colspan:"10",class:"muted"},older.size?"every row is older; show them from the header":"no tasks yet")))])),
   )}
@@ -229,7 +229,7 @@ function sectionView(run){
 // an attention item, or a section's "older" toggle) is found again and focused without scrolling, so
 // Tab and Enter keep working. Focus outside the board, such as in the message box, is never taken.
 // The details panel passes its own `keys` (PANEL_FOCUS).
-const FOCUS_KEYS=[["tbody.session",["key"]],[".attn",["key"]],[".older",["run"]],[".work-fold",[]],[".wc-goal",["run"]],[".wc-pr",["run","pr"]]];
+const FOCUS_KEYS=[["tbody.session",["key"]],[".attn",["key"]],[".older",["run"]],[".work-fold",[]],[".run-work .pgoal",["run","goal"]],[".wcard .pgoal",["run","goal"]],[".wc-goal",["run"]],[".wc-pr",["run","pr"]]];
 function focusedOn(root,keys=FOCUS_KEYS){const a=document.activeElement;if(!a||a===root||!root.contains(a))return null;
   const hit=keys.find(([s])=>a.matches(s));
   return hit?hit[0]+hit[1].map(k=>"[data-"+k+'="'+CSS.escape(a.dataset[k]??"")+'"]').join(""):null}
@@ -336,11 +336,11 @@ function renderInbox(force=false){
     ...(answeredOpen&&answered.length?[$("div",{class:"ic-answered-list"},...answered.map(inboxAnsweredRow))]:[])));
   box.hidden=false;
 }
-// A run's progress, from the counts and the task items the server sent (runWork in dashboard-state.mjs).
-// The bar fills with the work done so far, in parts that each have a pattern as well as a color; the empty
-// part is what is left. The page works out the value itself every second (moveProgress), from start times.
-const WORK_PARTS=[["done","done"],["review","in review or rework"],["running","running"],["needs","needs someone"],["waiting","not started"]];
-const workTotal=w=>WORK_PARTS.reduce((n,[k])=>n+w[k],0);
+// A run's goals and its agents' work, from what the server sent (runWork in dashboard-state.mjs). The bar has
+// one block per goal, and only a goal recorded as met is a full one: no count of finished tasks fills it.
+// The page works out the rest itself every second (moveProgress), from start times.
+const WORK_PARTS=["done","review","running","needs","waiting"];
+const workTotal=w=>WORK_PARTS.reduce((n,k)=>n+w[k],0);
 // How much of a stage is done after `x` times its usual time: it grows quickly, then ever slower, and
 // never reaches 1. The powers come from past tasks: commands vary far more than agents, so theirs is flatter.
 const shareAt=(x,kind)=>kind==="command"?x**.5/(x**.5+1):x**.8/(x**.8+.5);
@@ -367,26 +367,42 @@ function doingText(items){const name=i=>i.name||i.id,live=items.filter(e=>e.live
   if(live.length)return"lead "+name(live[0].item)+" is working";
   const idle=[["needs","needs someone: "],["review","ready for review: "],["running","paused: "],["waiting","not started: "]].find(([k])=>items.some(e=>e.item.part===k));
   return idle?idle[1]+list(items.filter(e=>e.item.part===idle[0]).map(e=>name(e.item))):""}
-// Everything the bar of a run shows at `now`. Once every task is done, the bar is full and has no percentage.
-function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(item,now)})),counted=items.filter(e=>e.item.part),total=workTotal(w);
-  const said=w.done+" of "+total+" done",over=w.done===total;
-  const all=counted.reduce((n,e)=>n+e.usual,0)||1,sum=k=>counted.filter(e=>e.item.part===k).reduce((n,e)=>n+e.usual*e.value,0)/all;
-  const parts=WORK_PARTS.filter(([k])=>w[k]&&k!=="waiting").map(([k])=>[k,sum(k)]),value=parts.reduce((n,[,v])=>n+v,0);
-  if(!over)parts.push(["waiting",Math.max(0,1-value)]);
-  const left=timeLeft(counted.filter(e=>e.item.part!=="done")),head=[over?null:"about "+Math.min(99,Math.round(value*100))+"%",
-    w.waits==="you"?"waits for you":over?null:items.some(e=>e.live&&!e.item.lead)?left.late?"taking longer than usual":left.ms?leftText(left.ms):null:!items.some(e=>e.live)&&w.waits?"waits for "+w.waits:null].filter(Boolean);
-  const doing=over?"":doingText(items),counts=WORK_PARTS.slice(1).filter(([k])=>w[k]).map(([k,label])=>w[k]+" "+label);
-  return{parts,head:head.join(" · "),doing,said,label:[...head,doing,said,...counts].filter(Boolean).join(", ")}}
-// The bar itself is not drawn for now: it counted agent tasks and read as progress towards the run's goal.
-// Only its words are shown, until a bar over the goal's own checks replaces it.
-function progressNode(w,run=""){
-  return $("div",{class:"progress","data-run":run},$("span",{class:"pdone"},w.done+" of "+workTotal(w)+" agent tasks done"),$("span",{class:"pdoing"},progressAt(w,Date.now()).doing))}
+// What a goal's block looks like: `met`, `work` (an agent works on it, or between two of its tasks), `check`
+// (its agents are done, and nobody has checked it yet) or `open`. `fill` is how far its tasks are, never full.
+const GOAL_LOOKS={met:"met",work:"in work",check:"agents done, not checked yet",open:"not reached yet"};
+function goalAt(goal,items){const serving=items.filter(({item:i})=>i.is&&i.run===goal.run&&i.serves?.includes(goal.n)),live=serving.some(e=>e.live),is=(...k)=>e=>k.includes(e.item.is);
+  const look=goal.state==="met"?"met":live||serving.some(is("running"))?"work":!serving.some(is("done","review"))?"open":serving.every(is("done","review"))?"check":serving.every(is("done","review","waiting"))?"work":"open";
+  const usual=serving.reduce((n,e)=>n+e.usual,0);
+  return{goal,look,live,fill:look==="work"?.9*serving.reduce((n,e)=>n+e.usual*e.value,0)/usual:0}}
+const goalName=g=>"goal "+g.n+(g.of?" of "+g.of:"");
+const namesOf=list=>list.length>3?list.length+" goals":list.some(e=>e.goal.of)||list.length<2?list.map(e=>goalName(e.goal)).join(", "):"goals "+list.slice(0,-1).map(e=>e.goal.n).join(", ")+" and "+list.at(-1).goal.n;
+const goalText=({goal:g,look})=>goalName(g)[0].toUpperCase()+goalName(g).slice(1)+": "+g.text+"\n"+(look==="met"?"Met. Proof: "+g.evidence:GOAL_LOOKS[look][0].toUpperCase()+GOAL_LOOKS[look].slice(1)+"."+(g.note?" Taken back: "+g.note:""));
+const MAIN_SAYS={working:"main session is working",waiting:"main session waits for your input",idle:"main session is idle",ended:"main session has ended"};
+// Everything a run shows at `now`: its goals' blocks, how many are met, who must act (`next`), and the line of
+// what goes on. That the agents are done never reads as the goal reached: `next` names what is still open.
+function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(item,now)})),total=workTotal(w);
+  const goals=(w.goals||[]).filter(g=>g.state!=="dropped").map(g=>goalAt(g,items)),dropped=(w.goals||[]).filter(g=>g.state==="dropped");
+  const met=goals.filter(e=>e.look==="met").length,left=goals.filter(e=>e.look!=="met"),check=left.filter(e=>e.look==="check"),working=left.filter(e=>e.live);
+  const said=w.unrecorded?"goals not recorded":!w.goals?"":(goals.length?met+" of "+goals.length+" goal"+(goals.length===1?"":"s")+" met":"no goal left")+(dropped.length?" · "+dropped.length+" dropped":"");
+  const drops=dropped.map(g=>goalName(g)+" dropped: "+g.text+" ("+g.note+")");
+  const busy=items.some(e=>e.live&&!e.item.lead),unchecked=check.length?namesOf(check)+" not checked yet":"",rest=left.filter(e=>e.look!=="check");
+  const missing=busy?[]:[unchecked,rest.length?namesOf(rest)+" not reached yet":""].filter(Boolean),stopped=w.waits==="you"&&left.length&&["ended","waiting"].includes(w.main);
+  const who=w.waits==="you"?"you have to act"+(stopped?", the "+MAIN_SAYS[w.main]:""):!busy&&w.waits?w.waits+" has to act":"";
+  const time=busy?timeLeft(items.filter(e=>e.item.part&&e.item.part!=="done")):null,doing=working.length?"working on: "+namesOf(working):doingText(items);
+  const line=[doing,busy?unchecked:"",total?"agents "+w.done+" of "+total+" done":"",time?.late?"agents: taking longer than usual":time?.ms?"agents: "+leftText(time.ms):"",stopped?"":MAIN_SAYS[w.main]].filter(Boolean).join(" · ");
+  return{goals,said,drops,next:[missing.join(", "),who].filter(Boolean).join(": "),line,label:[said,...goals.map(e=>goalName(e.goal)+": "+GOAL_LOOKS[e.look]),...drops].join(". ")}}
+function progressNode(w,run=""){const p=progressAt(w,Date.now());
+  return $("div",{class:"progress","data-run":run},
+    p.said?$("div",{class:"pgoals"},p.goals.length?$("div",{class:"pbar",role:"group","aria-label":p.label},...p.goals.map(e=>$("span",{class:"pgoal g-"+e.look,style:"--p:"+(e.fill*100).toFixed(1)+"%",tabindex:"0",role:"img","aria-label":goalText(e),"data-full":goalText(e),"data-run":run,"data-goal":e.goal.run+"/"+e.goal.n}))):null,
+      $("span",{class:"pdone",title:p.drops.join("\n")},p.said)):null,
+    $("div",{class:"pline"},$("b",{class:"pnext"},p.next),$("span",{class:"pdoing"},p.line)))}
 // The small bar under a running row's elapsed time.
 const paceOf=(item,now)=>{const pct=Math.min(99,itemAt(item,now).value*100);return{style:"--p:"+pct.toFixed(1)+"%",title:"about "+Math.round(pct)+"%"}};
-// Keeps the runs' words and the rows' bars current between redraws.
+// Keeps the runs' blocks and words and the rows' bars current between redraws.
 function moveProgress(now){const runs=state.flatMap(sec=>(sec.runs||[]).filter(r=>r.work)),put=(el,text)=>{if(el.textContent!==text)el.textContent=text};
   const works=new Map(runs.map(r=>[r.id,r.work])),items=new Map(runs.flatMap(r=>(r.work.items||[]).map(i=>[i.run+"/"+i.id,i])));
-  for(const el of document.querySelectorAll(".progress[data-run]")){const w=works.get(el.dataset.run);if(w)put(el.querySelector(".pdoing"),progressAt(w,now).doing)}
+  for(const el of document.querySelectorAll(".progress[data-run]")){const w=works.get(el.dataset.run);if(!w)continue;
+    const p=progressAt(w,now),blocks=el.querySelectorAll(".pgoal");put(el.querySelector(".pnext"),p.next);put(el.querySelector(".pdoing"),p.line);p.goals.forEach((e,i)=>blocks[i]?.style.setProperty("--p",(e.fill*100).toFixed(1)+"%"))}
   for(const el of document.querySelectorAll("td.el[data-item]")){const i=items.get(el.dataset.item);if(!i)continue;const pace=paceOf(i,now);el.setAttribute("style",pace.style);el.title=pace.title}}
 // The work board: a card per top-level run, in the column the server chose. Done shows the newest few.
 const WORK_COLUMNS=[["needs","Needs you"],["working","Working"],["review","In review"],["done","Done"]],DONE_CARDS=4;
@@ -404,7 +420,7 @@ function workNode(){
 function workCard(r){const w=r.work,open=()=>[...document.querySelectorAll(".run")].find(e=>e.dataset.run===r.section)?.scrollIntoView({block:"start"});
   return $("div",{class:"wcard",onclick:e=>{if(!e.target.closest("a")&&getSelection().isCollapsed)open()}},
     $("button",{type:"button",class:"wc-goal","data-run":r.id,title:sectionTitle(r)},sectionTitle(r)),
-    workTotal(w)?progressNode(w,r.id):null,
+    progressNode(w,r.id),
     $("div",{class:"wc-foot muted"},...w.prs.map(url=>$("a",{class:"wc-pr","data-run":r.id,"data-pr":url,href:url,target:"_blank",rel:"noopener noreferrer"},"PR #"+url.split("/").pop())),$("span",{},"last active "+clock(w.activeMs))))}
 function redrawWork(){const old=document.querySelector("section.work"),root=document.getElementById("board")||document.getElementById("runs"),focus=focusedOn(root);old?.replaceWith(workNode());refocus(root,focus)}
 function digestNode(){
@@ -891,17 +907,22 @@ new ResizeObserver(()=>{const box=document.getElementById("compose");document.do
   addEventListener("pointerup",end);addEventListener("pointercancel",end);
   sp.addEventListener("dblclick",()=>{localStorage.removeItem("orchDetailWidth");set(0)})})();
 // Waiting timers tick together once a second from their absolute start, between redraws too.
-// The whole title of a shortened heading shows in one box outside the board (#title-tip), once the
-// pointer has rested on the title for 0.3s. The board rebuilds every heading whenever anything on
-// it changes, many times a minute, so a box inside a heading would start over at each rebuild: this
-// one is kept by the heading's run, and goes when the pointer is on anything else or the board scrolls.
-let tipRun=null,tipTimer=null;
-function hideTip(){clearTimeout(tipTimer);tipTimer=null;tipRun=null;const box=document.getElementById("title-tip");if(box)box.hidden=true}
-document.addEventListener("pointerover",e=>{const t=e.target?.closest?.(".ttl");if(!t){if(tipRun)hideTip();return}
-  if(tipRun===t.dataset.run)return;hideTip();tipRun=t.dataset.run;
-  tipTimer=setTimeout(()=>{const box=document.getElementById("title-tip"),el=[...document.querySelectorAll(".ttl")].find(x=>x.dataset.run===tipRun);if(!box||!el){hideTip();return}
-    const r=el.getBoundingClientRect();box.textContent=el.dataset.full;box.style.left=Math.max(8,r.left-6)+"px";box.style.top=r.bottom+4+"px";box.hidden=false},300)});
-document.getElementById("runs").addEventListener("scroll",()=>{if(tipRun)hideTip()},{passive:true});
+// The whole title of a shortened heading, and the text and proof of a goal's block, show in one box
+// outside the board (#title-tip), once the pointer has rested there for 0.3s, or at once on a block
+// that has the focus. The board rebuilds these elements whenever anything on it changes, many times a
+// minute, so a box inside one would start over at each rebuild: this one is kept by the element's
+// tipKey, and goes when the pointer or the focus is on anything else or the board scrolls.
+const TIPPED=".ttl,.pgoal",tipKey=el=>[el.className.split(" ")[0],el.closest(".wcard")?"card":"",el.dataset.run,el.dataset.goal].join(" ");
+let tipFor=null,tipTimer=null;
+function hideTip(){clearTimeout(tipTimer);tipTimer=null;tipFor=null;const box=document.getElementById("title-tip");if(box)box.hidden=true}
+function showTip(){const box=document.getElementById("title-tip"),el=[...document.querySelectorAll(TIPPED)].find(x=>tipKey(x)===tipFor);if(!box||!el){hideTip();return}
+  const r=el.getBoundingClientRect();box.textContent=el.dataset.full;box.classList.toggle("goal",el.matches(".pgoal"));box.hidden=false;
+  box.style.left=Math.max(8,Math.min(r.left-6,innerWidth-box.offsetWidth-8))+"px";box.style.top=r.bottom+4+"px"}
+document.addEventListener("pointerover",e=>{const t=e.target?.closest?.(TIPPED);if(!t){if(tipFor)hideTip();return}
+  if(tipFor===tipKey(t))return;hideTip();tipFor=tipKey(t);tipTimer=setTimeout(showTip,300)});
+document.addEventListener("focusin",e=>{if(!e.target?.matches?.(".pgoal"))return;hideTip();tipFor=tipKey(e.target);showTip()});
+document.addEventListener("focusout",e=>{if(e.target?.matches?.(".pgoal"))hideTip()});
+document.getElementById("runs").addEventListener("scroll",()=>{if(tipFor)hideTip()},{passive:true});
 function dur(ms){const t=Math.max(0,Math.floor(ms/1000)),d=Math.floor(t/86400),h=Math.floor(t%86400/3600),m=Math.floor(t%3600/60),x=t%60,p=n=>String(n).padStart(2,"0");if(d>=365)return Math.floor(d/365)+"y "+Math.floor(d%365/30)+"mo";if(d>=30)return Math.floor(d/30)+"mo "+d%30+"d";if(d)return d+"d "+h+"h";return h?h+"h "+p(m)+"m":m?m+"m "+p(x)+"s":x+"s"}
 function tick(){const now=Date.now();for(const el of document.querySelectorAll("td.el[data-start]"))el.textContent=elapsedText(now-Number(el.dataset.start));for(const el of document.querySelectorAll(".tick[data-since],.waited[data-since]"))el.textContent=(el.classList.contains("waited")?"waited ":"")+dur(now-Number(el.dataset.since));
   moveProgress(now);
