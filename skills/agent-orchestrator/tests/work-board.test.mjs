@@ -189,7 +189,7 @@ test('a run with open goals is never done: it stays with its main session while 
   assert.deepEqual([alive, met, none].map((r) => [ended[r.id].column, ended[r.id].waits]), [['needs', 'you'], ['done', null], ['done', null]]);
 });
 
-test('a run without goals of its own shows those of the runs inside it, in order', async (t) => {
+test('a run without goals of its own shows those of the runs that its lead started, in order, and none of a worker\'s run', async (t) => {
   const f = await fixture(t);
   const { run: top, env } = await sessionRun(f, 'outer');
   await f.ready(await f.start(top, 'lead', { config: { hold: true }, flags: ['--read-only'], env }));
@@ -199,6 +199,12 @@ test('a run without goals of its own shows those of the runs inside it, in order
     await f.command(['goal', run.id, '--add', `The ${name} check`], { env });
     inner.push(run);
   }
+  writeJson(f.taskFile(top, 'lead'), { ...readJson(f.taskFile(top, 'lead')), coordinator: true, handover: false });
+  // A worker's run: its goals, met or not, say nothing about the run that the worker is in.
+  await f.ready(await f.start(top, 'worker', { config: { hold: true }, flags: ['--read-only'], env }));
+  const own = await f.newRun('own', asTask(top, 'worker'));
+  await f.command(['goal', own.id, '--add', 'All is well'], { env });
+  await f.command(['goal', own.id, '--met', '1', '--evidence', 'seen'], { env });
   const dash = await f.dashboard();
   const goals = (work) => work[top.id].goals.map((g) => [g.run, g.text, Boolean(g.of)]);
   assert.deepEqual(goals(await boardWork(dash, (w) => w[top.id]?.goals?.length === 2)), [[inner[0].id, 'The first check', true], [inner[1].id, 'The second check', true]]);
@@ -298,13 +304,15 @@ test('only a goal recorded as met is a full block, whatever its agents did', () 
   const met = show({ ...over, waits: null, goals: goals.map((g) => (g.state === 'open' ? { ...g, state: 'met', evidence: 'seen' } : g)) });
   assert.deepEqual([looks(met), met.said, met.next], [['met', 'met', 'met', 'met'], '4 of 4 goals met · 1 dropped', '']);
 
-  // Between two tasks of a goal its block keeps what it had; one whose only task failed is open again.
+  // Between two tasks of a goal no agent works on it: an outline, as for one whose only task failed.
   const next = task('later', 'waiting', [2], [stage(8)]);
   const [between] = show(run([done, next], { goals: [goal(2)], done: 1, waiting: 1 })).goals;
-  assert.deepEqual([between.look, between.fill], ['work', 0.45]);
+  assert.deepEqual([between.look, between.fill], ['open', 0]);
+  const again = show(run([done, { ...next, part: 'running', is: 'running', stages: [stage(8, { since: [0] })] }], { goals: [goal(2)], done: 1, running: 1 })).goals[0];
+  assert.deepEqual([again.look, again.fill], ['work', 0.45]);
   assert.deepEqual(looks(show(run([{ ...done, part: 'needs' }], { goals: [goal(2)], needs: 1 }))), ['open']);
-  // A parked task still works on it. A task of another run serves that run's goals, not this one's.
-  assert.deepEqual(looks(show(run([{ ...done, part: 'needs', is: 'running' }], { goals: [goal(2)], needs: 1 }))), ['work']);
+  // A parked task does not work on it now. A task of another run serves that run's goals, not this one's.
+  assert.deepEqual(looks(show(run([{ ...done, part: 'needs', is: 'running' }], { goals: [goal(2)], needs: 1 }))), ['open']);
   assert.deepEqual(looks(show(run([{ ...done, run: 'inner' }], { goals: [goal(2)], done: 1 }))), ['open']);
   // Goals of several runs inside this one name their run.
   assert.match(show(run([], { goals: [goal(1, 'open', { of: 'Parser' }), goal(1, 'open', { run: 's', of: 'Guide' })], waits: 'the main session' })).next, /^goal 1 of Parser, goal 1 of Guide not reached yet/);

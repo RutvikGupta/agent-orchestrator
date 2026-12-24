@@ -367,11 +367,11 @@ function doingText(items){const name=i=>i.name||i.id,live=items.filter(e=>e.live
   if(live.length)return"lead "+name(live[0].item)+" is working";
   const idle=[["needs","needs someone: "],["review","ready for review: "],["running","paused: "],["waiting","not started: "]].find(([k])=>items.some(e=>e.item.part===k));
   return idle?idle[1]+list(items.filter(e=>e.item.part===idle[0]).map(e=>name(e.item))):""}
-// What a goal's block looks like: `met`, `work` (an agent works on it, or between two of its tasks), `check`
-// (its agents are done, and nobody has checked it yet) or `open`. `fill` is how far its tasks are, never full.
+// What a goal's block looks like: `met`, `work` (an agent works on it now), `check` (its agents are done, and
+// nobody has checked it yet) or `open`. `fill` is how far its tasks are, never full.
 const GOAL_LOOKS={met:"met",work:"in work",check:"agents done, not checked yet",open:"not reached yet"};
-function goalAt(goal,items){const serving=items.filter(({item:i})=>i.is&&i.run===goal.run&&i.serves?.includes(goal.n)),live=serving.some(e=>e.live),is=(...k)=>e=>k.includes(e.item.is);
-  const look=goal.state==="met"?"met":live||serving.some(is("running"))?"work":!serving.some(is("done","review"))?"open":serving.every(is("done","review"))?"check":serving.every(is("done","review","waiting"))?"work":"open";
+function goalAt(goal,items){const serving=items.filter(({item:i})=>i.is&&i.run===goal.run&&i.serves?.includes(goal.n)),live=serving.some(e=>e.live);
+  const look=goal.state==="met"?"met":live?"work":serving.length&&serving.every(e=>["done","review"].includes(e.item.is))?"check":"open";
   const usual=serving.reduce((n,e)=>n+e.usual,0);
   return{goal,look,live,fill:look==="work"?.9*serving.reduce((n,e)=>n+e.usual*e.value,0)/usual:0}}
 const goalName=g=>"goal "+g.n+(g.of?" of "+g.of:"");

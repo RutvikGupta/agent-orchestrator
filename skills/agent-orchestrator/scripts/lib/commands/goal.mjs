@@ -3,8 +3,9 @@
 import { CLI_PATH } from "../config.mjs";
 import { table } from "../format.mjs";
 import { changeGoals, goalCount, goalsOf, newGoal, recordedGoals, reset } from "../goals.mjs";
-import { guard, recordChange } from "../ownership.mjs";
+import { guard, recordChange, recordRefusal } from "../ownership.mjs";
 import { loadRun } from "../runs.mjs";
+import { goalsLeft } from "../session-work.mjs";
 import { die, emit } from "../util.mjs";
 
 const REASON = { met: "evidence", open: "note", drop: "note" }; // what each change must say
@@ -49,6 +50,10 @@ export function cmdGoal(args) {
   recordChange(run, g, { action: action === "add" ? "goals added" : `goal ${args[action]} recorded as ${STATE[action]}` });
   show(args, run, goals);
 }
+
+// The open goals that `status`, `wait` and `close --all` name to the caller once no agent works any more:
+// those it may record. `rows` are the run's tasks.
+export const goalsLeftFor = (run, rows) => goalsLeft(run, { rows, may: (r) => !recordRefusal(r, "goal") });
 
 function show(args, run, goals) {
   const recorded = Boolean(recordedGoals(run.dir));

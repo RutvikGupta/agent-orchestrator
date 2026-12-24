@@ -11,11 +11,11 @@ import path from "node:path";
 import { CACHE_PATH, CLI_PATH, MAX_NEST_DEPTH, QUIET_AFTER_MS, nodeBin, parallelAt } from "../config.mjs";
 import { agoText, formatElapsed, shortText, table } from "../format.mjs";
 import { taskPullRequest, viewPullRequest } from "../github.mjs";
-import { changeGoals, plannedGoals, recordedGoals } from "../goals.mjs";
+import { lockGoals, plannedGoals, recordedGoals, saveGoals } from "../goals.mjs";
 import { phaseMap, reviewRoundsOf, unlinkedVerifications, verificationsOf } from "../lifecycle.mjs";
 import { MAX_TASK_FILES, MAX_TASK_OWNS, SPLIT_HINT, briefMarkers, briefPath, briefProblem, conflictText, planPath, planProgress, readPlan, runningConflicts, manualMerge, tierProblem, typeProblem, validatePlan, waitsOnText } from "../plan.mjs";
 import { POLICY_AGENTS, scoresProblem } from "../policy.mjs";
-import { guard, launcherLabel, ownershipOf, ownsTask, readOnlyMark, recordChange, touchOwner } from "../ownership.mjs";
+import { guard, launcherLabel, ownershipOf, ownsTask, readOnlyMark, recordChange, recordRefusal, touchOwner } from "../ownership.mjs";
 import { delegateDepth, describe, detectOrchestrator, listRuns, listTaskRecords, listTasks, loadRun, loadTask, saveTask, syncDenialFields, taskLastActivity, validTask } from "../runs.mjs";
 import { die, emit, git, parseDuration, readJson, writeJson } from "../util.mjs";
 import { retryTask } from "../retry.mjs";
@@ -71,25 +71,36 @@ export function cmdPlan(args) {
     const recorded = r.state === "running" && ids.has(r.id) ? loadTask(run, r.id)?.plan : null;
     if (recorded) held.set(r.id, recorded);
   }
-  // Its `acceptance` as the run's goals, with what is known about the ones it keeps (goals.mjs).
-  const goalsNow = (mark) => plannedGoals(recordedGoals(run.dir) || [], plan?.acceptance, mark);
-  let goals = goalsNow();
-  const { errors, conflicts } = validatePlan(plan, held, goals);
-  const problems = [...errors, ...conflicts.map(conflictText)];
-  const dropped = (readPlan(run.dir)?.tasks || []).map((t) => t.id).filter((id) => !ids.has(id));
-  for (const id of dropped) {
-    if (rows.get(id)?.state === "running") problems.push(`task ${id} is running, and the new plan drops it: keep it in the plan, or stop it first (${CLI} stop ${run.id} ${id})`);
-  }
-  if (problems.length) die(`the plan has ${plural(problems.length, "problem")}:\n  - ${problems.join("\n  - ")}`);
-
-  if (!args.check) {
+  let goals, keptGoals, dropped;
+  const problems = [];
+  const record = () => {
+    // Its `acceptance` as the run's goals, with what is known about the ones it keeps (goals.mjs). A plan
+    // by someone who may not change the goals leaves them as they are.
+    const known = recordedGoals(run.dir), refused = recordRefusal(run, "goal");
+    keptGoals = refused ? `${known ? "not changed by this plan" : "not recorded"}: ${refused.split("\n")[0]}` : null;
+    goals = refused && known ? known : plannedGoals(known || [], plan?.acceptance, g ? { at: new Date().toISOString(), by: g.actor } : {});
+    const { errors, conflicts } = validatePlan(plan, held, goals);
+    problems.push(...errors, ...conflicts.map(conflictText));
+    dropped = (readPlan(run.dir)?.tasks || []).map((t) => t.id).filter((id) => !ids.has(id));
+    for (const id of dropped) {
+      if (rows.get(id)?.state === "running") problems.push(`task ${id} is running, and the new plan drops it: keep it in the plan, or stop it first (${CLI} stop ${run.id} ${id})`);
+    }
+    if (problems.length || args.check) return;
     writeJson(planPath(run.dir), plan);
     const runFile = path.join(run.dir, "run.json");
     const currentRun = readJson(runFile);
     if (currentRun) writeJson(runFile, { ...currentRun, planBy: g.actor });
-    if (goals.length) goals = changeGoals(run, g.actor, () => goalsNow({ at: new Date().toISOString(), by: g.actor }));
-    recordChange(run, g, { action: "plan replaced" });
+    if (goals.length && !refused) saveGoals(run, g.actor, goals);
+  };
+  try {
+    // The plan and its goals change together: of two plans recorded at once, one replaces the other whole.
+    if (args.check) record();
+    else lockGoals(run, record);
+  } catch (error) {
+    die(error.message);
   }
+  if (problems.length) die(`the plan has ${plural(problems.length, "problem")}:\n  - ${problems.join("\n  - ")}`);
+  if (!args.check) recordChange(run, g, { action: "plan replaced" });
   const kept = dropped.filter((id) => rows.has(id)).map((id) => `${id} (${rows.get(id).state})`);
   // Briefs may be written after the plan is recorded (`brief` drafts them from it); `dispatch`
   // starts a task only once its brief is ready.
@@ -130,7 +141,7 @@ export function cmdPlan(args) {
       `goal: ${plan.goal}`,
       plan.denyEnv ? "secret files: denied (.env* and similar files; denyEnv)" : null,
       table(listed, ["id", "agent", "mode", "after"]),
-      goals.length ? `goals (${CLI} goal ${run.id} --met N --evidence "<proof>" once one is met):\n${goals.map((x) => `  ${x.n}. ${shortText(x.text, 100)}${x.state === "open" ? "" : ` (${x.state})`}`).join("\n")}` : null,
+      goals.length ? `goals (${keptGoals || `${CLI} goal ${run.id} --met N --evidence "<proof>" once one is met`}):\n${goals.map((x) => `  ${x.n}. ${shortText(x.text, 100)}${x.state === "open" ? "" : ` (${x.state})`}`).join("\n")}` : null,
       whole.length ? `kept whole:\n${whole.map((w) => `  ${w.id}: ${w.whole}`).join("\n")}` : null,
       args.check ? "checked only (--check): nothing recorded" : `recorded ${planPath(run.dir)}`,
       kept.length ? `dropped from the previous plan, records kept: ${kept.join(", ")}` : null,

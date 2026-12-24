@@ -23,9 +23,9 @@ import { decisionsIn } from "./briefs.mjs";
 import { CLI_PATH, RUNS_DIR } from "./config.mjs";
 import { summarizeEvents } from "./events.mjs";
 import { answerOf, readInbox, readQuestions } from "./inbox.mjs";
-import { goalsLeft, goalsPath } from "./goals.mjs";
+import { runsInside, shownGoals } from "./goals.mjs";
 import { acceptedNow } from "./lifecycle.mjs";
-import { attemptAgent, coordinatorGone, describe, endedByStop, hasReportedReceipts, isHandoverCoordinator, isParked, listTasks, liveHandoverCoordinator, loadTask } from "./runs.mjs";
+import { attemptAgent, coordinatorGone, describe, endedByStop, hasReportedReceipts, isHandoverCoordinator, isParked, listRuns, listTasks, liveHandoverCoordinator } from "./runs.mjs";
 import { readJson } from "./util.mjs";
 
 export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a run, task or session id, never a path
@@ -101,31 +101,49 @@ export function coordinatorWork(me, { deadline = Infinity } = {}) {
   return work && { runs: [], items: work.items };
 }
 
-// The runs of `work` (sessionWork's `runs`) whose agents are all done while goals are open, each { run,
-// left } with the open goals (goals.mjs). A run that waits for the user is left out: an open item in the
-// user's inbox, or a stop on a usage limit. So is one that was named before: `claimReminder` marks it.
+// The goals that `run` shows (shownGoals) and that are open once no agent works any more, in it or in a
+// run inside it; else an empty list. A run without an open goal costs no read of its tasks. `rows` are the
+// run's own (listTasks), when the caller has them; `may(run)` says whether the caller records goals of a
+// run, and leaves out the others. A lead that asks does not count as an agent that works.
+export function goalsLeft(run, { rows = null, all = listRuns(), may = () => true } = {}) {
+  const runs = runsInside(run, all);
+  const left = shownGoals(run, all).goals.filter((g) => g.state === "open" && may(runs.find((r) => r.id === g.run)));
+  if (!left.length) return left;
+  const self = (r, t) => r.id === process.env.AGENT_ORCH_RUN && t.id === process.env.AGENT_ORCH_TASK;
+  const others = runs.flatMap((r) => ((r === run && rows) || listTasks(r)).filter((t) => !self(r, t)));
+  return others.some((t) => t.attempt) && !others.some((t) => t.state === "running") ? left : [];
+}
+
+// The runs of `work` (sessionWork's `runs`) that have such goals, each { run, left }. A run that waits for
+// the user is left out, by the board's own rule. So is one that was named before (claimReminder).
 export async function goalsWaiting(work) {
   const out = [];
+  let all;
   for (const { run } of work) {
-    if (!fs.existsSync(goalsPath(run.dir)) || fs.existsSync(path.join(run.dir, REMINDER_FILE))) continue;
-    const tasks = listTasks(run), left = goalsLeft(run, tasks);
-    if (!left.length || tasks.some((t) => t.limitHit && !loadTask(run, t.id)?.closedAt)) continue;
-    const { hasOpenSessionInbox } = await import("./user-inbox.mjs");
-    const todo = (t) => readQuestions(path.join(run.dir, "tasks", t.id)).some((q) => q.kind === "todo" && !q.withdrawnAt && !q.answeredAt);
-    if (!hasOpenSessionInbox(run) && !tasks.some(todo)) out.push({ run, left });
+    if (fs.existsSync(path.join(run.dir, REMINDER_FILE))) continue;
+    const left = goalsLeft(run, { all: all ??= listRuns() });
+    if (!left.length) continue;
+    const { waitsForUser } = await import("./dashboard-state.mjs");
+    if (!waitsForUser(runsInside(run, all))) out.push({ run, left });
   }
   return out;
 }
 
 const REMINDER_FILE = "goal-reminder.json";
-// Whether this is the first reminder of the run's open goals: only one is ever given.
-export function claimReminder(run) {
-  try {
-    fs.writeFileSync(path.join(run.dir, REMINDER_FILE), `${JSON.stringify({ at: new Date().toISOString() })}\n`, { flag: "wx" });
-    return true;
-  } catch {
-    return false;
-  }
+// Whether this is the first reminder of the open goals in `left`, which `run` shows: only one is ever
+// given. A run inside `run` that has some of them is marked too, since it can become the session's own.
+export function claimReminder({ run, left }) {
+  const claim = (dir) => {
+    try {
+      fs.writeFileSync(path.join(dir, REMINDER_FILE), `${JSON.stringify({ at: new Date().toISOString() })}\n`, { flag: "wx" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const first = claim(run.dir);
+  for (const id of new Set(left.map((g) => g.run))) if (id !== run.id) claim(path.join(RUNS_DIR, id));
+  return first;
 }
 
 // The work of `runs`: `scope(run, relayAlive)` gives { counts(id, task), takes(question) }, which

@@ -128,9 +128,11 @@ goals are recorded by hand (`references/plan.md`, "Recording goals").
   `2 of 4 goals met`, with the number of dropped ones. There is no percentage for a run, because
   finished tasks do not say how far the goal is. A block is:
   - **solid green** only when the goal is recorded as met;
-  - **striped** while a task that serves it is under way, as far as its tasks are, and at most 90% full;
+  - **striped** only while an agent works on a task that serves it, as far as its tasks are, and at most
+    90% full;
   - **dashed with a question mark** when its agents are done and nobody has checked it yet;
-  - **an empty outline** when it is not reached yet, also after its only task failed.
+  - **an empty outline** when it is not reached yet, also between two of its tasks, while its task is
+    parked, and after its only task failed.
 - Hover or focus on a block shows the goal's text and its proof. A dropped goal has no block; the
   bar's label for screen readers gives the reason.
 - **The line under it** says what is worked on (the goal, or the task when nothing says which goal it
@@ -138,7 +140,9 @@ goals are recorded by hand (`references/plan.md`, "Recording goals").
   the main session does. When no agent works and goals are open, it starts in bold with those goals
   and who has to act.
 - **Without goals** there is no bar, only the line. A run that has none itself shows those of the runs
-  inside it. A run planned before goals were recorded shows `goals not recorded`.
+  that its leads started inside it, never those of a run that a worker started. `status`, `wait`,
+  `close --all` and the Stop hook name the same goals. A run planned before goals were recorded shows
+  `goals not recorded`.
 - **Which tasks count** as agent tasks: the plan's and those started outside it, also in runs started
   inside the run. A review task is not counted: while it runs, the task it reviews counts as in review. A
   lead (a coordinator task) counts only in a run that has nothing else.

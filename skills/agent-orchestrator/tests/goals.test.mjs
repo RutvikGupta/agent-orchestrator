@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { withFileLock } from '../scripts/lib/command-group.mjs';
 import { fixture, jsonl, readJson, writeJson } from './helpers.mjs';
 
 // A run's goals: the checks that must be true at the end, and which of them are met (lib/goals.mjs).
 
+const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
 const OWNER = { CLAUDE_CODE_SESSION_ID: 'owner', CODEX_THREAD_ID: 'owner' };
 // The shell of the agent that `start` launched as task `id` of `run`.
 const as = (run, id, extra = {}) => ({ AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: id, ...extra });
@@ -103,6 +107,41 @@ test('goals recorded at once by several commands all count', async (t) => {
   assert.deepEqual((await goals(f, run)).map((g) => g.evidence), ['proof 1', 'proof 2', 'proof 3']);
 });
 
+test('a plan and its goals change together: while another command changes the goals, a plan replaces neither', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('together', OWNER);
+  await plan(f, run, CHECKS);
+  await f.command(['goal', run.id, '--met', '2', '--evidence', 'npm test: 12 passed'], { env: OWNER });
+  const files = () => ['plan.json', 'goals.json'].map((name) => fs.readFileSync(path.join(run.dir, name), 'utf8'));
+  const before = files();
+  const next = path.join(f.root, 'next-plan.json');
+  writeJson(next, { goal: 'Clean up the example parser', acceptance: ['Something else'], tasks: [entry('two')] });
+  let result;
+  withFileLock(path.join(run.dir, 'goals.json'), () => {
+    result = spawnSync(process.execPath, [cli, 'plan', run.id, next], { cwd: f.repo, env: { ...f.env, ...OWNER }, encoding: 'utf8' });
+  });
+  assert.deepEqual(files(), before);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /another command is changing the goals or the plan/);
+});
+
+test('a worker records no goals, not even in a run it started', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('parent');
+  const env = f.launchingSession(run, 'owner');
+  await f.ready(await f.start(run, 'worker', { config: { hold: true }, flags: ['--read-only'], env }));
+  const its = as(run, 'worker');
+  const nested = await f.newRun('nested', its);
+  const refused = await f.command(['goal', nested.id, '--add', 'All is well'], { code: 4, env: its });
+  assert.match(refused.stderr, /only a main session or a running lead records goals/);
+  // It may still plan its run: the checks stay the plan's own, and no goals are recorded.
+  const planned = JSON.parse((await plan(f, nested, CHECKS, [entry('one', { serves: [2] })], { env: its })).stdout);
+  assert.equal(planned.recorded, true);
+  assert.equal(fs.existsSync(path.join(nested.dir, 'goals.json')), false);
+  await f.command(['goal', nested.id, '--met', '1', '--evidence', 'I say so'], { code: 4, env: its });
+  assert.equal((await f.json(['goal', nested.id], { env: its })).recorded, false);
+});
+
 test('only the owner of the run records goals: a worker and another session are refused, a lead records its own', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun('owned');
@@ -136,6 +175,19 @@ test('only the owner of the run records goals: a worker and another session are 
   // The session that owns the run may always record them.
   await f.command(['goal', bare.id, '--add', 'The session\'s check'], { env });
   assert.deepEqual(await states(f, bare), ['1 met', '2 open']);
+
+  // A lead that records the first plan of a run does not take over the goals its session recorded there.
+  const kept = await f.newRun('kept');
+  f.launchingSession(kept, 'owner');
+  await f.command(['goal', kept.id, '--add', 'The page loads'], { env });
+  await f.command(['goal', kept.id, '--met', '1', '--evidence', 'seen'], { env });
+  const before = fs.readFileSync(path.join(kept.dir, 'goals.json'), 'utf8');
+  const planner = await lead(kept, 'lead');
+  await plan(f, kept, CHECKS, [entry('one', { serves: [1] })], { env: planner });
+  assert.equal(readJson(path.join(kept.dir, 'plan.json')).tasks[0].id, 'one');
+  const drop = await f.command(['goal', kept.id, '--drop', '1', '--note', 'Not needed'], { code: 4, env: planner });
+  assert.match(drop.stderr, /goals recorded by someone else already exist/);
+  assert.equal(fs.readFileSync(path.join(kept.dir, 'goals.json'), 'utf8'), before);
 });
 
 test('a run without a plan can have goals, and a run planned before goals were recorded keeps its checks', async (t) => {
@@ -196,4 +248,28 @@ test('once the last agent is done, `status`, `wait` and `close --all` name the o
   await f.command(['goal', run.id, '--met', '2', '--evidence', 'npm test'], { env });
   assert.doesNotMatch(await status(env), /no agent works any more/);
   assert.equal((await f.json(['status', run.id], { env })).goalsOpen, undefined);
+});
+
+test('a run without goals names the open ones of a run that its lead started, once nobody works in either', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('top');
+  const env = f.launchingSession(run, 'owner');
+  await f.start(run, 'lead', { flags: ['--read-only'], env });
+  await f.finished(run, 'lead');
+  const nested = await f.newRun('nested', as(run, 'lead'));
+  await f.command(['goal', nested.id, '--add', 'The tests pass'], { env });
+  const task = await f.start(nested, 'reader', { config: { hold: true }, flags: ['--read-only'], env });
+  await f.ready(task);
+  const file = f.taskFile(run, 'lead');
+  const status = async () => (await f.json(['status', run.id], { env })).goalsOpen?.map((g) => [g.run, g.n]);
+  assert.equal(await status(), undefined, 'the run of a worker counts nowhere else');
+  writeJson(file, { ...readJson(file), coordinator: true, handover: false });
+  assert.equal(await status(), undefined, 'an agent still works in the inner run');
+  f.release(task);
+  await f.finished(nested, 'reader');
+  assert.deepEqual(await status(), [[nested.id, 1]]);
+  for (const command of [['status', run.id], ['wait', run.id, '--timeout', '10s'], ['close', run.id, '--all']]) {
+    const { stdout } = await f.command(command, { env });
+    assert.ok(/a goal is open: 1\. The tests pass/.test(stdout) && stdout.includes(` goal ${nested.id} --met N`), stdout);
+  }
 });

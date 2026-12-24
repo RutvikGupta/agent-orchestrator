@@ -243,7 +243,8 @@ Usage: node orch.mjs <command> [args] [--json]
                                   state, text, proof. --met records one as met, with what proves
                                   it; --open takes that back; --drop takes one out of the goal;
                                   --add adds one, also in a run without a plan. Only the run's
-                                  owner records them. The dashboard's bar shows only these
+                                  owner records them, a main session or a lead, never a
+                                  worker. The dashboard's bar shows only these
   dispatch RUN [--max N] [--dry-run] [--follow [--timeout DUR]]
                                   Start, in plan order and up to the free slots (and N), every
                                   planned task whose prerequisites are integrated: a write task in a

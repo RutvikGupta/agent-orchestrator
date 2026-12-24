@@ -57,17 +57,52 @@ export function reset(goal, state, mark = {}) {
   return Object.assign(goal, { state, ...mark });
 }
 
-// Record `change(goals)`, which returns the new list and may throw to change nothing. Two commands at
-// once both count: each reads what the other wrote. Returns the new list.
-export function changeGoals(run, actor, change) {
+// Run `action` while no other command changes the goals or the plan of `run`, so that of two commands at
+// once each reads what the other wrote. It may throw, and must not exit the process.
+export function lockGoals(run, action) {
+  if (!withFileLock(goalsPath(run.dir), action)) throw new Error(`another command is changing the goals or the plan of run ${run.id}; run this one again`);
+}
+
+export function saveGoals(run, actor, goals) {
   const file = goalsPath(run.dir);
+  writeJson(file, { by: readJson(file)?.by ?? actor, goals });
+}
+
+// Record `change(goals)`, which returns the new list and may throw to change nothing. Returns the new list.
+export function changeGoals(run, actor, change) {
   let goals;
-  const done = withFileLock(file, () => {
-    goals = change(goalsOf(run.dir));
-    writeJson(file, { by: readJson(file)?.by ?? actor, goals });
-  });
-  if (!done) throw new Error(`another command is changing the goals of run ${run.id}; run this one again`);
+  lockGoals(run, () => saveGoals(run, actor, goals = change(goalsOf(run.dir))));
   return goals;
+}
+
+// `top` and the runs started inside it, out of `all`. `follow(run, parent)` may leave one out, together
+// with the runs inside it.
+export function runsInside(top, all, follow = () => true) {
+  const inside = new Map([[top.id, top]]);
+  for (let size = 0; size !== inside.size;) {
+    size = inside.size;
+    for (const run of all) {
+      const parent = inside.get(run.orchestrator?.parentRun);
+      if (parent && !inside.has(run.id) && follow(run, parent)) inside.set(run.id, run);
+    }
+  }
+  return [...inside.values()];
+}
+
+// The goals that a run shows, on the board and in every reminder: its own, or, when it has none, those
+// of the runs that leads started inside it, oldest first. A run that a worker started is that worker's
+// own matter: its goals show nowhere else. `all` is every run (listRuns). Each goal has its `run`, and
+// `of` names that run when several have some. `unrecorded` marks a run planned before goals were
+// recorded: nobody knows which of its checks are met.
+export function shownGoals(top, all, checksOf = (run) => readJson(path.join(run.dir, "plan.json"))?.acceptance) {
+  const recorded = (run) => (recordedGoals(run.dir) || []).map((g) => ({ run: run.id, ...g }));
+  const own = recorded(top);
+  if (own.length || checksOf(top)?.length) return { goals: own, unrecorded: !own.length };
+  const byLead = (run, parent) => Boolean(readJson(path.join(parent.dir, "tasks", String(run.orchestrator.parentTask), "task.json"))?.coordinator);
+  const inner = runsInside(top, all, byLead).slice(1).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const lists = inner.map((run) => ({ run, list: recorded(run) })).filter((x) => x.list.length);
+  const goals = lists.flatMap(({ run, list }) => (lists.length > 1 ? list.map((g) => ({ ...g, of: shortText(run.goal || run.id, 40) })) : list));
+  return { goals, unrecorded: !goals.length && inner.some((run) => checksOf(run)?.length) };
 }
 
 // What is wrong with the goal numbers a task serves, or null.
@@ -83,15 +118,9 @@ export const goalCount = (goals) => {
   return `${kept.filter((g) => g.state === "met").length} of ${kept.length} goal${kept.length === 1 ? "" : "s"} met${dropped ? `, ${dropped} dropped` : ""}`;
 };
 
-// The recorded goals that are open once no agent of the run works any more; else an empty list.
-// `tasks` are the run's rows: one that runs or is parked reads `running`. A lead that asks does not
-// count as one of them, and hears only of goals that it may record.
-export function goalsLeft(run, tasks) {
-  const self = process.env.AGENT_ORCH_RUN === run.id ? tasks.find((t) => t.id === process.env.AGENT_ORCH_TASK) : null;
-  const others = tasks.filter((t) => t !== self);
-  if (!others.some((t) => t.attempt) || others.some((t) => t.state === "running")) return [];
-  if (self && !self.handover && readJson(goalsPath(run.dir))?.by?.task !== self.id) return [];
-  return (recordedGoals(run.dir) || []).filter((g) => g.state === "open");
+// The line that names `left`, the goals that are open after the last agent (goalsLeft in session-work.mjs).
+export function goalsLeftText(left) {
+  const runs = [...new Set(left.map((g) => g.run))], one = left.length === 1;
+  const list = left.map((g) => `${g.n}. ${shortText(g.text, 80)}${runs.length > 1 ? ` (run ${g.run})` : ""}`).join("; ");
+  return `no agent works any more, and ${one ? "a goal is" : `${left.length} goals are`} open: ${list}. Go on with ${one ? "it" : "them"}, or record each one that is met: \`node ${CLI_PATH} goal ${runs.length > 1 ? "<run>" : runs[0]} --met N --evidence "<what proves it>"\``;
 }
-
-export const goalsLeftText = (run, left) => `no agent works any more, and ${left.length === 1 ? "a goal is" : `${left.length} goals are`} open: ${left.map((g) => `${g.n}. ${shortText(g.text, 80)}`).join("; ")}. Go on with ${left.length === 1 ? "it" : "them"}, or record each one that is met: \`node ${CLI_PATH} goal ${run.id} --met N --evidence "<what proves it>"\``;

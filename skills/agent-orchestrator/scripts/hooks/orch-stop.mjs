@@ -24,8 +24,9 @@
 //    run planned before goals were recorded has none.
 //
 // It never loops. STATE_ROOT/stop-hook/<session>.json keeps a hash of the last blocked set; the same
-// set is allowed through, and an empty set clears the record. It reads files and runs one `ps`: no
-// network and no board build. Any error allows the stop, so the hook never wedges a session. It exits 0.
+// set is allowed through, and an empty set clears the record. It reads files and runs one `ps`, and
+// for open goals (3) a second one: no network and no board build. Any error allows the stop, so the
+// hook never wedges a session. It exits 0.
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a session id, never a path (as session-work.mjs checks)
 const BUDGET_MS = 1800; // Claude Code gives the hook a few seconds; stop early rather than risk it
@@ -93,10 +94,10 @@ async function stop() {
   const block = (reason) => process.stdout.write(`${JSON.stringify({ decision: isAgy ? "continue" : "block", reason })}\n`);
   if (!keys.length) {
     allow();
-    const reminders = (await goalsWaiting(work.runs)).filter(({ run }) => claimReminder(run));
+    const reminders = (await goalsWaiting(work.runs)).filter(claimReminder);
     if (!reminders.length) return;
     const { goalsLeftText } = await import("../lib/goals.mjs");
-    return void block([...reminders.map(({ run, left }) => `Run ${run.id}: ${goalsLeftText(run, left)}.`),
+    return void block([...reminders.map(({ run, left }) => `Run ${run.id}: ${goalsLeftText(left)}.`),
       "\nIf you need the user for this, ask now. This reminder comes once for each run."].join("\n"));
   }
   const hash = createHash("sha256").update(keys.join("\n")).digest("hex").slice(0, 16);

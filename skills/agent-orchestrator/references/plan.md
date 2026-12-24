@@ -182,7 +182,10 @@ recorded proof does. They are kept in `<run-dir>/goals.json`, and the dashboard'
   new text is a new open goal, and one that the plan no longer lists is dropped. Numbers are never
   used again.
 - Only the session or lead that owns the run records goals (`references/ownership.md`). A worker
-  reports what it proved, and its lead records it.
+  reports what it proved, and its lead records it. A worker cannot record goals in a run it started
+  either: the plan of such a run records none.
+- Goals keep their owner. When a lead without `--handover` records the first plan of a run whose goals
+  someone else recorded, those goals stay as they are.
 - When the last agent has finished and goals are open, `wait`, `status` and `close --all` name them,
   and the Stop hook reminds the main session once per run.
 - A run planned before goals were recorded shows `goals not recorded` until the first one is.

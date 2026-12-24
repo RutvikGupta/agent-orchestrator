@@ -5,7 +5,8 @@ import { processSnapshot, reclaimTask } from "../reclaim.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { compact, formatElapsed, shortText } from "../format.mjs";
-import { goalsLeft, goalsLeftText } from "../goals.mjs";
+import { goalsLeftText } from "../goals.mjs";
+import { goalsLeftFor } from "./goal.mjs";
 import { isClosedPreparation, verificationsOf } from "../lifecycle.mjs";
 import { computeEvidence, evidenceText, evidenceWarning } from "../report.mjs";
 import { endPark, hasActivePark } from "../park.mjs";
@@ -485,7 +486,7 @@ export async function cmdClose(args) {
     errors.push(...below.errors);
   }
   const after = listTasks(run);
-  const left = args.all ? goalsLeft(run, after) : [];
+  const left = args.all ? goalsLeftFor(run, after) : [];
   const allClosed = after.every((r) => {
     const task = loadTask(run, r.id);
     return task?.pid ? Boolean(task.closedAt) : Boolean(task && isClosedPreparation(task));
@@ -520,7 +521,7 @@ export async function cmdClose(args) {
   }
   const cleanupNote = cleanup ? collectionText(cleanup, false, { hideSkips }) : "";
   if (cleanupNote) lines.push(cleanupNote);
-  if (left.length) lines.push(goalsLeftText(run, left));
+  if (left.length) lines.push(goalsLeftText(left));
   emit(args, { run: run.id, closed: ids, ...(left.length ? { goalsOpen: left } : {}), cleanup, ...(stoppedBelow.length ? { stoppedBelow } : {}) }, lines.join("\n"));
   if (errors.length) {
     process.stderr.write(errorLines(errors));

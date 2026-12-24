@@ -708,6 +708,22 @@ export function guard(run, what, { adopt = false, refused = [], caller = null, e
   return g;
 }
 
+// Why `caller` may not change the plan or the goals (`what`: "plan" or "goal") of `run`, although it may
+// act on the run; or null. Goals are for main sessions and running leads: a worker records none, not even
+// in a run it started. A lead without `--handover` leaves alone what someone else recorded in its
+// containing run; the goals go with the plan there, and with who recorded the first of them.
+export function recordRefusal(run, what, caller = callerIdentity()) {
+  if (caller.record?.agent !== "delegated-agent") return null;
+  if (!isCoordinatorCaller()) return what === "goal" ? "only a main session or a running lead records goals; a worker reports what it proved, and its lead records it" : null;
+  const coordId = caller.record.parentTask;
+  if (caller.record.parentRun !== run.id || !sameRunDir(run) || isHandoverCoordinator(run, loadTask(run, coordId))) return null;
+  const byOther = (by) => !(by?.agent === "delegated-agent" && by.run === run.id && by.task === coordId);
+  const goals = what === "goal" ? readJson(path.join(run.dir, "goals.json")) : null;
+  const plan = fs.existsSync(path.join(run.dir, "plan.json")) && byOther(readJson(path.join(run.dir, "run.json"))?.planBy);
+  if (!plan && !(goals && byOther(goals.by))) return null;
+  return `${plan ? "a plan" : "goals"} recorded by someone else already exist${plan ? "s" : ""}, and coordinator ${coordId} owns only the tasks it started (run ${run.id} belongs to ${ownerText(ownershipOf(run, caller))}).\n  Pass --handover when starting the coordinator to ${what === "goal" ? "record the run's goals" : "replace the run's plan"}, or create a nested run with \`new\``;
+}
+
 // orch.mjs runs this before every command: it checks a guarded command that does not check
 // ownership itself on its RUN argument, and records an owner's use of the run its first argument
 // names when the command exits (after `status` has read the process table, which then serves to
@@ -723,6 +739,8 @@ export function gateCommand(command, args) {
     if (!rule.open?.(args)) {
       const run = runNamed(args._[0]);
       const caller = callerIdentity();
+      const refused = run && ["plan", "goal"].includes(command) ? recordRefusal(run, command, caller) : null;
+      if (refused) die(`refusing to run \`${command}\` on run ${run.id}: ${refused}.\n  Nothing was changed.`, REFUSED);
       // Without `--handover`, a coordinator on its containing run owns only the tasks it started:
       // refuse whole-run mutations and commands targeting tasks it did not start.
       if (run && command !== "takeover" && command !== "gc" && !(command === "close" && args.all) &&
@@ -734,17 +752,7 @@ export function gateCommand(command, args) {
             const own = ownershipOf(run, caller);
             die(`refusing to run \`${command}\` on run ${run.id}: coordinator ${coordId} owns only the tasks it started (run ${run.id} belongs to ${ownerText(own)}).\n  Pass --handover when starting the coordinator to manage the whole run, or create a nested run with \`new\`.\n  Nothing was changed.`, REFUSED);
           }
-          if (command === "plan" || command === "goal") {
-            // The run's goals go with its plan; in a run without one, with who recorded the first goal.
-            const hasPlan = fs.existsSync(path.join(run.dir, "plan.json"));
-            const goals = command === "goal" && !hasPlan ? readJson(path.join(run.dir, "goals.json")) : null;
-            const by = goals ? goals.by : run.planBy;
-            const byMe = by?.agent === "delegated-agent" && by.run === run.id && by.task === coordId;
-            if ((hasPlan || goals) && !byMe) {
-              const own = ownershipOf(run, caller);
-              die(`refusing to run \`${command}\` on run ${run.id}: ${goals ? "goals" : "a plan"} recorded by someone else already exist${goals ? "" : "s"}, and coordinator ${coordId} owns only the tasks it started (run ${run.id} belongs to ${ownerText(own)}).\n  Pass --handover when starting the coordinator to ${command === "goal" ? "record the run's goals" : "replace the run's plan"}, or create a nested run with \`new\`.\n  Nothing was changed.`, REFUSED);
-            }
-          } else if (command !== "dispatch") {
+          if (!["plan", "goal", "dispatch"].includes(command)) {
             const targets = ["stop", "close"].includes(command) ? args._.slice(1) : args._[1] ? [args._[1]] : [];
             const selfOk = ["rename", "inbox", "reply"].includes(command);
             const unowned = targets.filter((rawId) => {
