@@ -214,8 +214,8 @@ const addressed = (run, record, row, item, now, table, liveness) => {
 
 // Whether a launching session's process lives, for sessionAbsence, during one board build:
 // ownership.mjs's answer, which checks the recorded PID's program and start time, and finds a session
-// resumed in a new process (Claude Code's session files, or a Codex process that holds its rollout
-// open). It is read only for a session that no longer takes its items. One host view, a single
+// resumed in a new process (Claude Code's session files, a Codex process that holds its rollout
+// open, or an Antigravity command that names it). It is read only for a session that no longer takes its items. One host view, a single
 // process listing and a single open-file listing, serves the whole build, however many runs and
 // sessions it checks. The board builds often, so an answer is kept for LIVENESS_MS across builds; a
 // recorded PID that ends in the meantime starts a new check at once.

@@ -58,8 +58,9 @@ act on. `SKILL.md` step 5 says when to open it.
   An Antigravity session's row is read from
   `~/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/transcript.jsonl`
   (`AGENT_ORCH_AGY_HOME` replaces `~/.gemini/antigravity-cli`). Antigravity keeps no list of live
-  sessions, so the row shows `ended` once the recorded process is gone. A session resumed in another
-  process shows its state again after its first `$ORCH` command on the run.
+  sessions, so the row shows `ended` once the recorded process is gone, unless another process
+  resumed it by id (`agy --conversation <id>`). One resumed from Antigravity's own menu shows its
+  state again after its first `$ORCH` command on the run.
 
 ## Messages to a task
 

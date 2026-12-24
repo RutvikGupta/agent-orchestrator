@@ -383,6 +383,18 @@ function codexSessionLive(id, root, recorded) {
   return state;
 }
 
+// Whether an Antigravity process resumed conversation `id`, as its command says (`agy --conversation
+// <id>`). Antigravity keeps no list of live sessions, and one resumed from its own menu names no id,
+// so no match proves nothing: unknown.
+function agySessionLive(id) {
+  for (const row of processTable()?.values() || []) {
+    if (row.state.startsWith("Z") || agentOfCommand(row.command) !== "agy") continue;
+    const args = row.command.split(/\s+/);
+    if (args.some((a, i) => /^(--?conversation|--?resume|-r)$/.test(a) ? args[i + 1] === id : /^--?(conversation|resume|r)=/.test(a) && a.endsWith(`=${id}`))) return "alive";
+  }
+  return "unknown";
+}
+
 // A session launcher: alive while its recorded process runs, or while the host reports its session
 // live in another process; ended only when neither is so; unknown when either cannot be read, or
 // when no process was recorded for it. The host's report is read under the root the launcher
@@ -398,7 +410,8 @@ function sessionLiveness(o) {
   if (!o.sessionId) return { state: "ended", why };
   const recorded = typeof o.hostRoot === "string" && o.hostRoot ? o.hostRoot : null;
   const root = recorded || hostRootOf(o.agent);
-  const live = !root ? "unknown"
+  const live = o.agent === "agy" ? agySessionLive(o.sessionId)
+    : !root ? "unknown"
     : o.agent === "claude" ? claudeSessionLive(o.sessionId, root, Boolean(recorded))
       : o.agent === "codex" ? codexSessionLive(o.sessionId, root, Boolean(recorded))
         : "unknown";

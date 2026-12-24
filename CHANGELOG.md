@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `tell --to <session>`: a main session can message another main session that launched a run, in Claude Code, Codex or Antigravity. Its live `wait` ends with the message once (exit 6), and its commands show it until it answers or runs `tell --read <id>`.
+- An Antigravity session resumed with `agy --conversation <id>` no longer counts as ended: it takes messages, and the dashboard shows its state.
 - The dashboard's bar for a run shows its goals, not its agents:
   - One block per goal, green only when the goal is recorded as met with proof. A run with open goals is never in Done.
   - New `goal <run>` command (`--met`, `--open`, `--drop`, `--add`), and `serves` on plan tasks and `start --serves`. Only main sessions and leads record goals; a run without goals shows those of the runs its leads started.

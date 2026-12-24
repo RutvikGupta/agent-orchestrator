@@ -88,8 +88,9 @@ function execute(bin, args, options) {
 
 // A persistent fake host session process (`agy`, `antigravity`, `claude` or `codex`) that runs
 // orch.mjs commands as its children, one at a time, so every command shares one live host PID and
-// start time, matching a live session and its resume.
-export function sessionHost(t, f, binName, env) {
+// start time, matching a live session and its resume. `args` end its command line, as
+// `--conversation <id>` does in a session resumed by id.
+export function sessionHost(t, f, binName, env, args = []) {
   const dir = fs.mkdtempSync(path.join(f.root, `host-${binName}-`));
   const bin = path.join(dir, binName);
   fs.symlinkSync(process.execPath, bin);
@@ -108,7 +109,7 @@ export function sessionHost(t, f, binName, env) {
     '  fs.renameSync(`${dir}/res.tmp`, `${dir}/res-${n}.json`);',
     '}, 30);',
   ].join('\n'));
-  const child = spawn(bin, [server, dir, cli], { cwd: f.repo, env: { ...f.env, ...env }, stdio: 'ignore', detached: true });
+  const child = spawn(bin, [server, dir, cli, ...args], { cwd: f.repo, env: { ...f.env, ...env }, stdio: 'ignore', detached: true });
   const stop = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
   t.after(stop);
   let calls = 0;
