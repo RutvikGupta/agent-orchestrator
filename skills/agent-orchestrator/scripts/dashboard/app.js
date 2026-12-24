@@ -377,18 +377,16 @@ function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(
     w.waits==="you"?"waits for you":over?null:items.some(e=>e.live&&!e.item.lead)?left.late?"taking longer than usual":left.ms?leftText(left.ms):null:!items.some(e=>e.live)&&w.waits?"waits for "+w.waits:null].filter(Boolean);
   const doing=over?"":doingText(items),counts=WORK_PARTS.slice(1).filter(([k])=>w[k]).map(([k,label])=>w[k]+" "+label);
   return{parts,head:head.join(" · "),doing,said,label:[...head,doing,said,...counts].filter(Boolean).join(", ")}}
-function progressNode(w,run=""){const p=progressAt(w,Date.now());
-  return $("div",{class:"progress",role:"img","aria-label":p.label,title:p.label,"data-run":run},
-    $("span",{class:"pbar"},...p.parts.map(([k,v])=>$("span",{class:"pp p-"+k,style:"flex-grow:"+v.toFixed(4)}))),
-    $("span",{class:"psay"},$("span",{class:"phead"},p.head),$("span",{class:"pdone"},p.said)),$("span",{class:"pdoing"},p.doing))}
+// The bar itself is not drawn for now: it counted agent tasks and read as progress towards the run's goal.
+// Only its words are shown, until a bar over the goal's own checks replaces it.
+function progressNode(w,run=""){
+  return $("div",{class:"progress","data-run":run},$("span",{class:"pdone"},w.done+" of "+workTotal(w)+" agent tasks done"),$("span",{class:"pdoing"},progressAt(w,Date.now()).doing))}
 // The small bar under a running row's elapsed time.
 const paceOf=(item,now)=>{const pct=Math.min(99,itemAt(item,now).value*100);return{style:"--p:"+pct.toFixed(1)+"%",title:"about "+Math.round(pct)+"%"}};
-// Moves the bars in place between redraws: the runs' own, and the rows'.
+// Keeps the runs' words and the rows' bars current between redraws.
 function moveProgress(now){const runs=state.flatMap(sec=>(sec.runs||[]).filter(r=>r.work)),put=(el,text)=>{if(el.textContent!==text)el.textContent=text};
   const works=new Map(runs.map(r=>[r.id,r.work])),items=new Map(runs.flatMap(r=>(r.work.items||[]).map(i=>[i.run+"/"+i.id,i])));
-  for(const el of document.querySelectorAll(".progress[data-run]")){const w=works.get(el.dataset.run);if(!w)continue;const p=progressAt(w,now);
-    p.parts.forEach(([,v],i)=>{const part=el.querySelector(".pbar").children[i];if(part)part.style.flexGrow=v.toFixed(4)});
-    put(el.querySelector(".phead"),p.head);put(el.querySelector(".pdoing"),p.doing);if(el.title!==p.label){el.title=p.label;el.setAttribute("aria-label",p.label)}}
+  for(const el of document.querySelectorAll(".progress[data-run]")){const w=works.get(el.dataset.run);if(w)put(el.querySelector(".pdoing"),progressAt(w,now).doing)}
   for(const el of document.querySelectorAll("td.el[data-item]")){const i=items.get(el.dataset.item);if(!i)continue;const pace=paceOf(i,now);el.setAttribute("style",pace.style);el.title=pace.title}}
 // The work board: a card per top-level run, in the column the server chose. Done shows the newest few.
 const WORK_COLUMNS=[["needs","Needs you"],["working","Working"],["review","In review"],["done","Done"]],DONE_CARDS=4;
