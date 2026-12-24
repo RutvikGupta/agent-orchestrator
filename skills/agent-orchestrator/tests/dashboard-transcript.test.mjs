@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { eventually, fixture, jsonl, readJson, writeJson } from './helpers.mjs';
 
 const timestamp = new Date().toISOString();
@@ -202,4 +203,97 @@ test('Claude exit and quit close a main session turn', async (t) => {
     fs.appendFileSync(file, line(prompt('Start another turn')));
     await eventually(async () => await state() === 'running', 'the next prompt did not open a turn');
   }
+});
+
+// Invented steps in the shape of Antigravity's transcript.jsonl: one line per step, arguments as JSON strings.
+const step = (step_index, type, extra = {}) => ({
+  step_index, source: type === 'USER_INPUT' ? 'USER_EXPLICIT' : 'MODEL', type, status: 'DONE', created_at: new Date().toISOString(), ...extra,
+});
+const ask = (n, text) => step(n, 'USER_INPUT', { content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nhidden\n</ADDITIONAL_METADATA>` });
+const respond = (n, extra) => step(n, 'PLANNER_RESPONSE', { model: 'gemini-4-neon-xhigh', input_tokens: 100, cache_read_tokens: 900, output_tokens: 10, ...extra });
+const runCommand = (command) => ({ tool_calls: [{ name: 'run_command', args: { CommandLine: JSON.stringify(command), toolSummary: '"Test"' } }] });
+const output = (n, text) => step(n, 'GENERIC', { content: `Created At: 2026-01-01\nCompleted At: 2026-01-01\n${text}`, exit_code: 0 });
+
+async function agySession(f, id = randomUUID()) {
+  const run = await f.newRun('agy');
+  const env = f.launchingSession(run, id, 'agy');
+  const home = path.join(f.root, 'agy');
+  f.env.AGENT_ORCH_AGY_HOME = home;
+  return { run, id, env, home, file: path.join(home, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl') };
+}
+
+test('an Antigravity session gets a main row that follows its transcript', async (t) => {
+  const f = await fixture(t);
+  const { run, env, file } = await agySession(f);
+  const board = await f.dashboard();
+  const main = async () => (await board.json('/api/state'))[0].tasks.find((row) => row.main);
+  const missing = await main();
+  assert.deepEqual([missing.agent, missing.now, missing.outDir], ['agy', 'transcript not found', null]);
+
+  jsonl(file, [ask(0, 'Fix the parser'), respond(1, runCommand('npm test'))]);
+  const running = await eventually(async () => { const row = await main(); return row.state === 'running' && row; });
+  assert.deepEqual([running.modelLabel, running.now, running.steps, running.tokensIn, running.tokensCached, running.tokensOut],
+    ['4-neon xhigh', '$ npm test', 1, 1000, 900, 10]);
+
+  // The file grows, first by a part of a line: each step counts once.
+  const reply = line(respond(3, { content: 'The parser is fixed.' }));
+  fs.appendFileSync(file, line(output(2, 'all passed')) + reply.slice(0, 40));
+  assert.equal((await main()).tokensIn, 1000);
+  fs.appendFileSync(file, reply.slice(40));
+  const idle = await eventually(async () => { const row = await main(); return row.state === 'idle' && row; });
+  assert.deepEqual([idle.now, idle.finalMessage, idle.steps, idle.tokensIn, idle.tokensOut],
+    ['The parser is fixed.', 'The parser is fixed.', 1, 2000, 20]);
+
+  const log = await board.json(transcriptRoute(file));
+  assert.deepEqual(log, { prompts: [], events: [
+    { kind: 'user', text: 'Fix the parser' }, { kind: 'tool', text: '$ npm test' },
+    { kind: 'output', text: 'all passed' }, { kind: 'says', text: 'The parser is fixed.' },
+  ] });
+
+  // A notice of finished background work starts a turn; a cancel ends it.
+  fs.appendFileSync(file, line(step(4, 'SYSTEM_MESSAGE', { source: 'SYSTEM', content: 'Task finished' })));
+  await eventually(async () => (await main()).state === 'running');
+  fs.appendFileSync(file, line(step(5, 'PLANNER_RESPONSE', { status: 'CANCELED', model: 'gemini-4-neon-xhigh' })));
+  await eventually(async () => (await main()).state === 'idle');
+
+  await f.start(run, 'work', { env });
+  await f.finished(run, 'work');
+  assert.match((await f.command(['status', run.id])).stdout, /main session .*: 4-neon xhigh · idle · tokens 2\.0k\/20 · The parser is fixed\./);
+
+  // A cut file is read again from its start.
+  jsonl(file, [ask(0, 'Again')]);
+  await eventually(async () => { const row = await main(); return row.state === 'running' && row.tokensIn === 0; });
+});
+
+test('an Antigravity session whose process is gone has ended', async (t) => {
+  const f = await fixture(t);
+  const { run, file } = await agySession(f);
+  const gone = spawn(process.execPath, ['-e', '']);
+  await once(gone, 'exit');
+  const runFile = path.join(run.dir, 'run.json');
+  const saved = readJson(runFile);
+  writeJson(runFile, { ...saved, orchestrator: { ...saved.orchestrator, pid: gone.pid } });
+  jsonl(file, [ask(0, 'A turn left open')]);
+  const [section] = await (await f.dashboard()).json('/api/state');
+  assert.equal(section.tasks.find((row) => row.main).state, 'ended');
+});
+
+test('the dashboard serves only the transcript from the Antigravity folder', async (t) => {
+  const f = await fixture(t);
+  const { file, home } = await agySession(f);
+  jsonl(file, [ask(0, 'Hello')]);
+  const logs = path.dirname(file);
+  const put = (name) => { fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, '{}\n'); return name; };
+  const tokens = put(path.join(home, 'mcp_oauth_tokens.json'));
+  const board = await f.dashboard();
+  const status = async (name) => (await fetch(new URL(transcriptRoute(name), board.url))).status;
+  assert.equal(await status(file), 200);
+  const linked = path.join(home, 'brain', randomUUID(), '.system_generated', 'logs', 'transcript.jsonl');
+  fs.mkdirSync(path.dirname(linked), { recursive: true });
+  fs.symlinkSync(put(path.join(home, 'history.jsonl')), linked);
+  for (const name of [
+    tokens, path.join(home, 'history.jsonl'), linked, put(path.join(logs, 'transcript_full.jsonl')),
+    `${logs}/../../../../mcp_oauth_tokens.json`, `${logs}/../../../../history.jsonl`,
+    put(path.join(home, 'brain', 'not-a-uuid', '.system_generated', 'logs', 'transcript.jsonl')),
+  ]) assert.equal(await status(name), 403, name);
 });

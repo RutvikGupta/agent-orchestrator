@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { claudeTool, subagentEvent } from "./claude.mjs";
-import { eventShape } from "./events.mjs";
+import { agyTool, eventShape } from "./events.mjs";
 import { REPLY_PREFIX, readInbox, readReplies } from "./inbox.mjs";
 import { compact, formatElapsed, relPath, shortText, unwrapShell } from "./format.mjs";
 import { REMOTE_WHERE, readRemote } from "./remote.mjs";
@@ -120,10 +120,22 @@ function codexRolloutText(e, cwd) {
   return null;
 }
 
+// One step of an Antigravity transcript as log entries.
+function agyText(e) {
+  const text = String(e.content ?? "");
+  if (e.type === "USER_INPUT") return ["user", /<USER_REQUEST>\s*([\s\S]*?)\s*(?:<\/USER_REQUEST>|$)/.exec(text)?.[1] ?? text];
+  if (e.type === "GENERIC") return [e.status === "ERROR" ? "error" : "output", text.replace(/^Created At:.*\n(?:Completed At:.*\n)?/, "")];
+  if (e.type === "ERROR_MESSAGE") return ["error", e.error || text];
+  if (e.type === "CHECKPOINT") return ["session", "context compacted"];
+  if (e.type !== "PLANNER_RESPONSE") return null;
+  return [["thinking", e.thinking ?? ""], ["says", text], ...(e.tool_calls || []).map((call) => ["tool", agyTool(call, 0)]),
+    ...(e.status === "CANCELED" ? [["error", "turn canceled"]] : [])];
+}
+
 // Log of a session that orch.mjs did not start, read from its host's transcript. A Codex
 // sub-agent's rollout opens with a copy of its parent's history; Codex ids are time-ordered
 // (UUIDv7), so turns older than the thread itself belong to that copy and are skipped.
-export function transcriptLog(file, codex, limit) {
+export function transcriptLog(file, codex, limit, agy = false) {
   const text = tailText(file);
   if (text == null) return [];
   const own = codex ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(file)?.[1] : null;
@@ -147,6 +159,8 @@ export function transcriptLog(file, codex, limit) {
         if (e.type === "turn_context" && p.cwd) cwd = p.cwd;
         if (!turn || (own && turn < own)) continue;
         r = codexRolloutText(e, cwd);
+      } else if (agy) {
+        r = agyText(e);
       } else {
         r = eventText("claude", e, e.cwd || null);
       }
@@ -230,9 +244,10 @@ function readPrompts(entry, file) {
   }
 }
 
-// The dashboard route passes an already-resolved path. Codex user turns are in its events.
-export function transcriptPrompts(file, codex) {
-  if (codex) return [];
+// The dashboard route passes an already-resolved path. The user turns of Codex and Antigravity are in
+// their events.
+export function transcriptPrompts(file, inEvents) {
+  if (inEvents) return [];
   const entry = promptCache.get(file) || { prompts: [] };
   promptCache.delete(file);
   try {

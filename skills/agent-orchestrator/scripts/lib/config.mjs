@@ -113,6 +113,8 @@ export const CLAUDE_PROJECTS = path.join(process.env.CLAUDE_CONFIG_DIR || path.j
 // Claude Code writes <pid>.json here for each running session, headless ones included.
 export const CLAUDE_SESSIONS = path.join(path.dirname(CLAUDE_PROJECTS), "sessions");
 export const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, ".codex");
+// Antigravity keeps one folder per conversation here, named by the conversation's id.
+export const AGY_BRAIN = path.join(process.env.AGENT_ORCH_AGY_HOME || path.join(HOME, ".gemini", "antigravity-cli"), "brain");
 // The Codex home that holds the API-key login of the API-billing fallback (api-billing.mjs).
 export const codexApiHome = (env = process.env) => path.resolve(env.AGENT_ORCH_CODEX_API_HOME || path.join(HOME, ".codex-api"));
 // The folder holding the API key of Claude's API-billing fallback (api-billing.mjs).

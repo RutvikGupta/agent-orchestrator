@@ -505,8 +505,8 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
     if (host) [section, run, parent] = [host[0], host[1].run, host[1].id];
     else {
       for (const [agent, id] of sessions) {
-        // Antigravity sessions have no transcript reader here; create an agy section without a
-        // main row so its external agents stay attributed to it instead of falling through.
+        // An Antigravity session gets its section even without a transcript (then with no main row), so
+        // its external agents stay attributed to it instead of falling through.
         section = sections.get(`${agent}-${id}`) || sessionSection(agent, id, x.startedMs, agent === "agy");
         if (section) break;
       }
