@@ -17,7 +17,7 @@ import { StringDecoder } from "node:string_decoder";
 import { STATE_ROOT } from "./config.mjs";
 import { applyClaudeEvent, claudeActionEvent, claudeCommandEvent, claudeLineShortcut } from "./claude.mjs";
 import { applyCodexEvent, applyCodexRolloutEvent, codexActionEvent, codexCommandEvent } from "./codex.mjs";
-import { unwrapShell } from "./format.mjs";
+import { relPath, shortText, unwrapShell } from "./format.mjs";
 import { rememberClaudeLimits } from "./limits.mjs";
 import { fileStat } from "./util.mjs";
 
@@ -660,6 +660,69 @@ export function summarizeRollout(file) {
     }
   });
   maybeSave(file, "rollout", entry);
+  return entry.summary;
+}
+
+// An Antigravity tool call in short. Its arguments are JSON-encoded strings, and a long one is cut.
+export function agyTool({ name, args }, width = 60) {
+  const arg = (key) => {
+    try {
+      return JSON.parse(args[key]);
+    } catch {
+      return String(args?.[key] ?? "").replace(/^"/, "");
+    }
+  };
+  if (name === "run_command") return `$ ${width ? shortText(arg("CommandLine"), width) : arg("CommandLine")}`;
+  if (name === "call_mcp_tool") return `${arg("ServerName")}.${arg("ToolName")}`;
+  return `${name} ${args?.Path ? relPath(arg("Path")) : shortText(arg("query"), 40)}`.trim();
+}
+
+// One step of an Antigravity transcript. Each step is one line, written once it is over, so its
+// tokens count once. A turn ends with a response that calls no tool, a canceled step, or an error of
+// the host itself (SYSTEM_SDK); Antigravity retries after the other errors. A system message, such as
+// the notice of a finished background command, starts a turn as a prompt does.
+function applyAgyStep(s, e) {
+  s.lastAt = e.created_at || s.lastAt;
+  if (e.output_tokens != null) {
+    s.tokens.input += (e.input_tokens || 0) + (e.cache_read_tokens || 0); // apart in the file, as in the relay's usage
+    s.tokens.cached += e.cache_read_tokens || 0;
+    s.tokens.output += e.output_tokens;
+    s.exact = true;
+  }
+  if (e.type === "USER_INPUT" || e.type === "SYSTEM_MESSAGE") s.busy = true;
+  else if (e.status === "CANCELED") s.busy = false;
+  else if (e.type === "ERROR_MESSAGE") {
+    s.activity = `error: ${shortText(e.error, 50)}`;
+    if (e.source === "SYSTEM_SDK") s.busy = false;
+  }
+  if (e.type !== "PLANNER_RESPONSE") return;
+  // Antigravity puts the effort in the model id (gemini-4-neon-xhigh).
+  const [, model, effort] = /^(.+?)(?:-(low|medium|high|xhigh|max))?$/.exec(e.model || "") || [];
+  if (model) Object.assign(s, { model, effort: effort || null });
+  const calls = e.tool_calls || [];
+  const text = (e.content || "").trim();
+  s.steps += calls.length;
+  if (text) s.lastMessage = text;
+  if (calls.length) s.activity = agyTool(calls.at(-1));
+  else if (text) s.activity = `says: ${shortText(text, 50)}`;
+  if (e.status === "DONE") s.busy = calls.length > 0;
+}
+
+// Incremental parse of an Antigravity transcript, like summarizeRollout. A file that was cut is read again.
+export function summarizeAgy(file) {
+  let entry = eventCache.get(file);
+  if (!entry || fileStat(file)?.size < entry.offset) {
+    entry = loadSaved(file, "agy") || { offset: 0, rest: "", summary: { ...newSummary(), busy: false, lastMessage: null, lastAt: null, effort: null } };
+    eventCache.set(file, entry);
+  }
+  readNewLines(entry, file, (line) => {
+    try {
+      applyAgyStep(entry.summary, JSON.parse(line));
+    } catch {
+      // Skip a malformed line.
+    }
+  });
+  maybeSave(file, "agy", entry);
   return entry.summary;
 }
 

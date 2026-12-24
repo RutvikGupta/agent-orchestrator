@@ -593,6 +593,23 @@ test('a Codex agent that a skill\'s codex_review.sh runs from a session\'s shell
   assert.equal(record.parent.claude, 'launching-session');
 });
 
+test('an Antigravity session that launched no run heads the section of the agents it started', async (t) => {
+  const { f, fakes } = await setup(t);
+  const conversation = randomUUID();
+  f.env.AGENT_ORCH_AGY_HOME = path.join(f.root, 'agy');
+  const file = jsonl(path.join(f.root, 'agy', 'brain', conversation, '.system_generated', 'logs', 'transcript.jsonl'),
+    [{ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: new Date().toISOString(), content: 'Review the change.' }]);
+  const id = codexId();
+  fakes.start(fakes.session('shell', 'agy', [
+    fakes.script(`${SKILL}/codex_review.sh`, fakes.codex('review', rollout(f, id), { env: { ANTIGRAVITY_CONVERSATION_ID: conversation } })),
+  ]));
+  await fakes.ready('review');
+  const { row, rows } = await outside(await f.dashboard(), id);
+  assert.equal(row.section, `agy-${conversation}`);
+  const main = rows.find((r) => r.section === row.section && r.main);
+  assert.deepEqual([main.agent, main.state, main.outDir, row.parentKey], ['agy', 'running', file, main.key]);
+});
+
 test('a Codex agent\'s row adds its sub-threads\' tokens and steps, and takes their model when it has none', async (t) => {
   const { f, fakes } = await setup(t);
   await launchedRun(f);

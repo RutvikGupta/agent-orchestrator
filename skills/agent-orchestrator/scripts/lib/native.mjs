@@ -9,10 +9,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pidLiveness } from "./addressee.mjs";
-import { CLAUDE_PROJECTS, QUIET_AFTER_MS, TURN_SILENT_MS } from "./config.mjs";
+import { AGY_BRAIN, CLAUDE_PROJECTS, QUIET_AFTER_MS, TURN_SILENT_MS } from "./config.mjs";
 import { decisionsIn } from "./briefs.mjs";
 import { codexMeta, codexRolloutFor, codexRolloutsSince, codexThreadStart } from "./codex.mjs";
-import { newSummary, summarizeEvents, summarizeRollout } from "./events.mjs";
+import { newSummary, summarizeAgy, summarizeEvents, summarizeRollout } from "./events.mjs";
 import { firstLine, formatElapsed, slug } from "./format.mjs";
 import { DASHBOARD_CALLER, ownershipOf, sessionsEnded } from "./ownership.mjs";
 import { listRuns } from "./runs.mjs";
@@ -24,7 +24,7 @@ import { claudeSessions, codexThreads } from "./vendor-status.mjs";
 const BACKGROUND_QUIET_MS = 15000;
 
 export function nativeRow({ id, agent, parent, startedMs, lastMs, running, summary, sessionId, file, description, why }) {
-  let status = sessionId && (agent === "claude" ? claudeSessions() : codexThreads())?.get(sessionId);
+  let status = sessionId && (agent === "claude" ? claudeSessions() : agent === "codex" ? codexThreads() : null)?.get(sessionId);
   // Claude Code lists a session as busy while a command it started in the background runs (a
   // `wait`, a test run), even after its turn ended. Its transcript says the turn ended: the model is
   // idle, so the row is too, once the transcript has been quiet for a moment (a new turn's first
@@ -56,7 +56,7 @@ export function nativeRow({ id, agent, parent, startedMs, lastMs, running, summa
     model,
     tier: null,
     ...(summary.effort === "persistent" ? { persistent: true } : {}),
-    modelLabel: model ? `${model.replace(/^(claude|gpt|codex)-/, "")} ${summary.effort || ""}`.trim() : "-",
+    modelLabel: model ? `${model.replace(/^(claude|gpt|codex|gemini)-/, "")} ${summary.effort || ""}`.trim() : "-",
     why: why || `started with ${agent === "codex" ? "Codex's spawn_agent" : "Claude Code's Agent tool"}, not orch.mjs${description ? `: ${description}` : ""}`,
     session: sessionId,
     quietMs,
@@ -203,9 +203,15 @@ export function claudeTranscript(sessionId, cwd, projects = CLAUDE_PROJECTS) {
   return file;
 }
 
+// Where Antigravity writes a conversation's transcript, under its `brain` folder; null for an id that is
+// not a UUID, so the path never leaves that conversation's folder.
+export const agyTranscript = (id, brain = AGY_BRAIN) =>
+  (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? path.join(brain, id, ".system_generated", "logs", "transcript.jsonl") : null);
+
 export function mainTranscript(run) {
   const o = run.orchestrator;
   if (!o?.sessionId) return null;
+  if (o.agent === "agy") return agyTranscript(o.sessionId);
   if (o.agent === "codex") return codexRolloutFor(o.sessionId, 0);
   if (o.agent !== "claude") return null;
   const projects = o.hostRoot && path.join(o.hostRoot, "projects");
@@ -244,16 +250,16 @@ export function launcherClaudeModel(run) {
   return { ok: true, model, effort, file };
 }
 
-// The session that launched the run, read from its own transcript: Codex's rollout, or Claude
-// Code's <projects>/<project>/<session>.jsonl. Its counts cover the whole session, not only this
-// run, so they stay out of the run's totals.
+// The session that launched the run, read from its own transcript: Codex's rollout, Claude Code's
+// <projects>/<project>/<session>.jsonl, or Antigravity's (agyTranscript). Its counts cover the whole
+// session, not only this run, so they stay out of the run's totals.
 export function mainRow(run, liveness = (run) => sessionsEnded(ownershipOf(run, DASHBOARD_CALLER)), showMissing = false) {
   const o = run.orchestrator;
   const file = mainTranscript(run);
   const stat = file && fileStat(file);
-  if (!stat && (!showMissing || !o?.sessionId || !["claude", "codex"].includes(o.agent))) return null;
-  const summary = !stat ? newSummary() : o.agent === "codex" ? summarizeRollout(file) : summarizeEvents("claude", file, run.repo);
-  // Both hosts mark each turn's start and end; a turn left open but silent for long was cut off
+  if (!stat && (!showMissing || !o?.sessionId || !["claude", "codex", "agy"].includes(o.agent))) return null;
+  const summary = !stat ? newSummary() : o.agent === "codex" ? summarizeRollout(file) : o.agent === "agy" ? summarizeAgy(file) : summarizeEvents("claude", file, run.repo);
+  // The hosts mark each turn's start and end; a turn left open but silent for long was cut off
   // (the session was killed mid-turn). A Codex Persistent-mode turn can stay silent for hours.
   const running = Boolean(stat && summary.busy) && (summary.effort === "persistent" || Date.now() - stat.mtimeMs < TURN_SILENT_MS);
   const startedMs = (o.agent === "codex" && codexThreadStart(o.sessionId)) || stat?.birthtimeMs || stat?.mtimeMs || Date.parse(run.createdAt);
@@ -261,7 +267,9 @@ export function mainRow(run, liveness = (run) => sessionsEnded(ownershipOf(run, 
   const lastMs = stat ? Math.min(Date.parse(summary.lastAt) || stat.mtimeMs, stat.mtimeMs) : startedMs;
   const row = nativeRow({ id: "main", agent: o.agent, parent: null, startedMs, lastMs, running, summary, sessionId: o.sessionId, file: stat ? file : null, why: "the session that launched this run; its counts cover the whole session" });
   // A missing recorded PID is a cheap first check. The shared host view also finds resumes.
-  const ended = pidLiveness(run, o).state === "ended" && liveness(run, o).state === "ended";
+  // Antigravity keeps no list of live sessions, so there the PID alone decides; a session resumed in
+  // another process records its new PID with its first command on the run.
+  const ended = pidLiveness(run, o).state === "ended" && (o.agent === "agy" || liveness(run, o).state === "ended");
   const state = ended ? "ended" : summary.sessionExited ? "idle"
     : row.stateSource === "transcript" ? running ? "running" : "idle"
     : row.state === "completed" ? "idle" : row.state;

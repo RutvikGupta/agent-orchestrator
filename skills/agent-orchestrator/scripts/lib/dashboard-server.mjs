@@ -7,11 +7,12 @@ import { fork, spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CLAUDE_PROJECTS, CODEX_HOME, DASHBOARD_DIR, DASHBOARD_FILE, DASHBOARD_TOKEN_FILE, RUNS_DIR, STATE_ROOT, TASK_ID, USAGE_CACHE } from "./config.mjs";
+import { AGY_BRAIN, CLAUDE_PROJECTS, CODEX_HOME, DASHBOARD_DIR, DASHBOARD_FILE, DASHBOARD_TOKEN_FILE, RUNS_DIR, STATE_ROOT, TASK_ID, USAGE_CACHE } from "./config.mjs";
 import { eventLog, transcriptLog, transcriptPrompts } from "./event-log.mjs";
 import { createEscalator, escalationCheckMs } from "./escalate.mjs";
 import { codexLimits, limitsText } from "./limits.mjs";
 import { SendError, deliverMessage, steerQueued } from "./commands/inbox.mjs";
+import { agyTranscript } from "./native.mjs";
 import { DASHBOARD_CALLER } from "./ownership.mjs";
 import { diskLevelText, diskState, diskSummary, freeSpaceCommands } from "./disk.mjs";
 import { loadTask, readProcessesInBackground } from "./runs.mjs";
@@ -726,8 +727,11 @@ export async function serveDashboard({ host, port, args }) {
         if (!file) return send(404, "application/json", '{"error":"no such transcript"}');
         const under = (root) => Boolean(root) && file.startsWith(root + path.sep);
         const codex = under(real(path.join(CODEX_HOME, "sessions")));
-        if (!file.endsWith(".jsonl") || !(codex || under(real(CLAUDE_PROJECTS)))) return send(403, "application/json", '{"error":"not a session transcript"}');
-        return send(200, "application/json", JSON.stringify({ events: transcriptLog(file, codex, 400), prompts: transcriptPrompts(file, codex) }));
+        // Antigravity's folder also holds sign-in tokens, so only a conversation's transcript is served.
+        const brain = real(AGY_BRAIN);
+        const agy = under(brain) && file === agyTranscript(path.relative(brain, file).split(path.sep)[0], brain);
+        if (!file.endsWith(".jsonl") || !(codex || agy || under(real(CLAUDE_PROJECTS)))) return send(403, "application/json", '{"error":"not a session transcript"}');
+        return send(200, "application/json", JSON.stringify({ events: transcriptLog(file, codex, 400, agy), prompts: transcriptPrompts(file, codex || agy) }));
       }
       return send(404, "text/plain", "not found");
     } catch (error) {
