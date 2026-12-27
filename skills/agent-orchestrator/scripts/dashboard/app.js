@@ -44,8 +44,8 @@ const isOpen=k=>{const a=!!live.get(k),m=manual.get(k);if(m&&m.auto===a)return m
 // Sections whose older rows (finished and quiet a while; the server flags them) are shown, until
 // "hide older" is clicked or the page reloads.
 const olderShown=new Set();
-// Rows are rebuilt when data changes; starting every pulse at the page timeline's origin keeps
-// rebuilt dots in step instead of restarting their beat.
+// Rows and goal blocks are rebuilt when data changes; starting every pulse, and the stripes of a goal in
+// work, at the page timeline's origin keeps rebuilt ones in step instead of restarting their beat.
 // Rows that changed place glide from their old position to the new one (rising or dropping), and
 // new rows fade in, instead of the order jumping.
 const slide=(root,before)=>{if(!before.size||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
@@ -54,7 +54,7 @@ const slide=(root,before)=>{if(!before.size||matchMedia("(prefers-reduced-motion
     else if(Math.abs(dy)>1)b.animate([{transform:"translateY("+dy+"px)"},{transform:"none"}],{duration:550,easing:"cubic-bezier(.2,.8,.2,1)"})}};
 // A finished task whose result waits on review pulses purple, like a running one, until it is accepted.
 const reviewing=t=>t.attention?.kind==="awaiting-review";
-const syncPulses=root=>{for(const d of root.querySelectorAll(".dot.d-run,.dot.d-review"))for(const a of d.getAnimations())a.startTime=0};
+const syncPulses=root=>{for(const d of root.querySelectorAll(".dot.d-run,.dot.d-review,.g-work"))for(const a of d.getAnimations({subtree:true}))if(a.animationName)a.startTime=0};
 const dotClass=t=>{const s=outcome(t);return reviewing(t)?"d-review":s==="running"?"d-run":s==="needs-decision"?"d-ask":s==="completed"?"d-ok":s==="parked"?"d-park":["idle","ended","prepared","closed"].includes(s)?"":"d-bad"};
 // A row's elapsed time in the board's own format, but with no seconds once it passes a minute. A
 // running row's is counted here from its start, every second (tick), so it moves between board
@@ -422,7 +422,7 @@ function workCard(r){const w=r.work,open=()=>[...document.querySelectorAll(".run
     $("button",{type:"button",class:"wc-goal","data-run":r.id,title:sectionTitle(r)},sectionTitle(r)),
     progressNode(w,r.id),
     $("div",{class:"wc-foot muted"},...w.prs.map(url=>$("a",{class:"wc-pr","data-run":r.id,"data-pr":url,href:url,target:"_blank",rel:"noopener noreferrer"},"PR #"+url.split("/").pop())),$("span",{},"last active "+clock(w.activeMs))))}
-function redrawWork(){const old=document.querySelector("section.work"),root=document.getElementById("board")||document.getElementById("runs"),focus=focusedOn(root);old?.replaceWith(workNode());refocus(root,focus)}
+function redrawWork(){const old=document.querySelector("section.work"),root=document.getElementById("board")||document.getElementById("runs"),focus=focusedOn(root);old?.replaceWith(workNode());refocus(root,focus);syncPulses(root)}
 function digestNode(){
   const digests=state.flatMap(r=>(r.digest||[]).map(d=>({...d,sectionId:r.id}))).sort((a,b)=>b.latestMs-a.latestMs);
   if(!digests.length)return null;
@@ -443,7 +443,7 @@ function redrawDigest(){
   const root=document.getElementById("board")||document.getElementById("runs");if(!root)return;
   const keep=[...(root.children||root.childNodes)].filter(c=>!c.matches?.("section.digest")),work=keep.filter(c=>c.matches?.("section.work"));
   const dig=digestNode();
-  root.replaceChildren(...work,...(dig?[dig]:[]),...keep.filter(c=>!work.includes(c)));
+  root.replaceChildren(...work,...(dig?[dig]:[]),...keep.filter(c=>!work.includes(c)));syncPulses(root);
 }
 async function answerInbox(card,{answer="",done=false}){
   if(!sendKey()){renderInbox(true);return}
