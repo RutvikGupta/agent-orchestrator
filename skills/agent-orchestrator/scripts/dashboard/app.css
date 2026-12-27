@@ -213,7 +213,7 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 .digest-link{border:0;background:none;color:var(--review);font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer;padding:1px 0}
 .digest-link:hover{text-decoration:underline}
 /* A run's goals: one block each, with a pattern as well as a color. Met is solid; one in work is striped
-   as far as its tasks are, never full; one whose agents are done but that nobody checked has a dashed
+   as far as its tasks are, never full, and its stripes move to the right; one whose agents are done but that nobody checked has a dashed
    outline and a question mark; an open one is an empty outline. */
 .progress{display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:0}
 .pgoals{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px}
@@ -221,7 +221,8 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 .pgoal{--pc:var(--idle);flex:1 1 0;min-width:6px;border:1px solid var(--pc);border-radius:2px;overflow:hidden;font-size:9.5px;font-weight:700;line-height:10px;text-align:center;color:var(--pc)}
 .pgoal:focus-visible{outline:2px solid var(--review);outline-offset:1px}
 .g-met{--pc:var(--ok);background:var(--pc)}
-.g-work{--pc:var(--run)}.g-work::before{content:"";display:block;height:100%;width:var(--p);background:repeating-linear-gradient(135deg,var(--pc) 0 3px,transparent 3px 6px);transition:width 1s linear}
+.g-work{--pc:var(--run)}.g-work::before{content:"";display:block;height:100%;width:var(--p);background:linear-gradient(135deg,var(--pc) 25%,transparent 25% 50%,var(--pc) 50% 75%,transparent 75%) 0 0/8px 8px;transition:width 1s linear;animation:stripes 800ms linear infinite}
+@keyframes stripes{to{background-position:8px 0}}
 .g-check{--pc:var(--review);border-style:dashed}.g-check::before{content:"?"}
 .pdone{font-variant-numeric:tabular-nums}.pline{color:var(--muted);overflow-wrap:anywhere}
 .pnext{color:var(--fg);font-weight:600}.pnext:not(:empty)+.pdoing:not(:empty)::before{content:" · "}
@@ -229,7 +230,7 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 .run-work .progress{flex-direction:row;flex-wrap:wrap;align-items:center;gap:3px 10px}.run-work .pbar{flex:0 0 220px}
 /* A small bar for one running task, under its elapsed time: about how far it is. */
 td.paced::after{content:"";display:block;height:3px;margin-top:1px;border-radius:2px;background:linear-gradient(90deg,var(--run) var(--p),var(--line) var(--p))}
-@media (prefers-reduced-motion:reduce){.g-work::before{transition:none}}
+@media (prefers-reduced-motion:reduce){.g-work::before{transition:none;animation:none}}
 /* The work board: one card per top-level run, in four columns. */
 .work{border:1px solid var(--line);border-radius:8px;background:var(--card);margin-bottom:16px;padding:10px 12px}
 .work h2{font-size:14px;margin:0}.work h2 .muted{font-weight:400;font-size:12.5px}

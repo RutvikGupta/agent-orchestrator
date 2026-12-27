@@ -642,7 +642,7 @@ test('a row awaiting review is tinted purple and its dot pulses', () => {
   assert.equal(context.dotClass({ state: 'completed', phase: 'accepted', attention: null }), 'd-ok');
   assert.equal(context.dotClass({ state: 'needs-decision', attention: { kind: 'needs-decision' } }), 'd-ask');
   assert.ok(app.includes('(reviewing(t)?" reviewing":"")'), 'the row carries the reviewing class');
-  assert.ok(app.includes('querySelectorAll(".dot.d-run,.dot.d-review")'), 'review dots pulse in step with running ones');
+  assert.ok(app.includes('querySelectorAll(".dot.d-run,.dot.d-review,.g-work")'), 'review dots pulse in step with running ones');
   assert.match(css, /\.dot\.d-review\{background:var\(--ask\);animation:pulse /);
   assert.match(css, /tbody\.session\.reviewing\{background:color-mix\(in srgb,var\(--ask\)/);
 });

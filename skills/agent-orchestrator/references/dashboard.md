@@ -130,7 +130,7 @@ goals are recorded by hand (`references/plan.md`, "Recording goals").
   finished tasks do not say how far the goal is. A block is:
   - **solid green** only when the goal is recorded as met;
   - **striped** only while an agent works on a task that serves it, as far as its tasks are, and at most
-    90% full;
+    90% full. The stripes move to the right, except when the system asks for reduced motion;
   - **dashed with a question mark** when its agents are done and nobody has checked it yet;
   - **an empty outline** when it is not reached yet, also between two of its tasks, while its task is
     parked, and after its only task failed.
