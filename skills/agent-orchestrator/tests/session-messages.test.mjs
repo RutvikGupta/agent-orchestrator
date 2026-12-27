@@ -192,13 +192,14 @@ test('a wait that parks or wakes is live though the process list shows only its 
 
 test('an agy session resumed by id gets a message before it runs any command', async (t) => {
   const f = await fixture(t);
-  const first = await session(t, f, 'agy', 'receiver-agy-1');
+  // Its own ids: the check reads every process on the machine, also those of another test run.
+  const first = await session(t, f, 'agy', `resumed-${process.pid}-1`), other = `resumed-${process.pid}-2`;
   const me = await session(t, f, 'codex', 'sender-codex-1');
   first.stop();
   await gone(first.pid);
   // A session resumed under another id is not this one.
-  await session(t, f, 'agy', 'receiver-agy-2', { launch: false, args: ['--conversation', 'receiver-agy-2'] });
-  assert.match((await me.run(['tell', '--to', first.id, 'Hello'], { code: 1 })).stderr, /agy session receiver-agy-1 has ended/);
+  await session(t, f, 'agy', other, { launch: false, args: ['--conversation', other] });
+  assert.match((await me.run(['tell', '--to', first.id, 'Hello'], { code: 1 })).stderr, new RegExp(`agy session ${first.id} has ended`));
 
   const again = await session(t, f, 'agy', first.id, { launch: false, args: ['--conversation', first.id] });
   assert.match((await me.run(['tell', '--to', first.id, 'Hello'])).stdout, NEXT);
