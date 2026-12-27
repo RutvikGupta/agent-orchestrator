@@ -27,11 +27,13 @@ const BACKGROUND_QUIET_MS = 15000;
 const HOST_TOOLS = { claude: "Claude Code's Agent tool", codex: "Codex's spawn_agent", gemini: "Gemini's invoke_subagent" };
 
 // The row of a sub-agent whose turn was cut off.
-const cutOff = (row, how) => ({ ...row, state: "stopped", now: row.now ? `${how}; last: ${row.now}` : how });
+const cutOff = (row, how) => ({ ...row, state: "stopped", waiting: false, closed: true, now: row.now ? `${how}; last: ${row.now}` : how });
 
 // `nested`: `parent` names another sub-agent, not the task or session that all of them belong to.
 export function nativeRow({ id, agent, parent, nested = false, startedMs, lastMs, running, summary, sessionId, file, description, why }) {
   let status = sessionId && (agent === "claude" ? claudeSessions() : agent === "codex" ? codexThreads() : null)?.get(sessionId);
+  // Antigravity lists no live sessions, but its transcript shows a question dialog that is still open.
+  if (summary.asking != null) status = { state: "needs-decision", waiting: true };
   // Claude Code lists a session as busy while a command it started in the background runs (a
   // `wait`, a test run), even after its turn ended. Its transcript says the turn ended: the model is
   // idle, so the row is too, once the transcript has been quiet for a moment (a new turn's first
@@ -51,7 +53,7 @@ export function nativeRow({ id, agent, parent, nested = false, startedMs, lastMs
     ...(nested ? { nested } : {}),
     mode: "native",
     state: status?.state || (running ? "running" : decisions ? "needs-decision" : agent === "codex" ? "idle" : "completed"),
-    stateSource: status ? agent === "claude" ? "claude-agents" : "codex-app-server" : "transcript",
+    stateSource: !status || summary.asking != null ? "transcript" : agent === "claude" ? "claude-agents" : "codex-app-server",
     waiting: status?.waiting || false,
     attempt: 1,
     elapsed: formatElapsed((running ? Date.now() : lastMs) - startedMs),
@@ -218,8 +220,9 @@ export const agyTranscript = (id, brain = AGY_BRAIN) =>
   (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? path.join(brain, id, ".system_generated", "logs", "transcript.jsonl") : null);
 
 // Gemini sub-agents of a conversation, directly or through other sub-agents. `window` limits which
-// direct children count (by start time); their descendants always follow them.
-export function agyNativeAgents(conversationId, parentLabel, window = [0, Infinity]) {
+// direct children count (by start time); their descendants always follow them. `live` says whether the
+// session or task they belong to still runs: once it has ended, nobody can answer their open questions.
+export function agyNativeAgents(conversationId, parentLabel, window = [0, Infinity], live = () => true) {
   const rows = [];
   const seen = new Set([conversationId]);
   const taken = new Set();
@@ -240,7 +243,8 @@ export function agyNativeAgents(conversationId, parentLabel, window = [0, Infini
       const startedMs = stat.birthtimeMs || stat.mtimeMs;
       if (top && !(startedMs >= window[0] && startedMs < window[1])) continue;
       const summary = summarizeAgy(file);
-      const silent = summary.busy && Date.now() - stat.mtimeMs > TURN_SILENT_MS;
+      // An open question may wait for the user for hours.
+      const silent = summary.busy && (summary.asking != null ? !live() : Date.now() - stat.mtimeMs > TURN_SILENT_MS);
       const row = nativeRow({ id, agent: "gemini", parent, nested: !top, startedMs, lastMs: stat.mtimeMs, running: summary.busy && !silent, summary, sessionId, file, description: role });
       rows.push(summary.canceled ? cutOff(row, "canceled") : silent ? cutOff(row, "stopped without finishing") : row);
       walk(sessionId, id, false);
@@ -472,7 +476,7 @@ export function mainRow(run, liveness = (run) => sessionsEnded(ownershipOf(run, 
   const lives = () => liveness(run, o).state;
   const ended = pidLiveness(run, o).state === "ended" && (o.agent === "agy" ? lives() !== "alive" : lives() === "ended");
   const state = ended ? "ended" : summary.sessionExited ? "idle"
-    : row.stateSource === "transcript" ? running ? "running" : "idle"
+    : row.stateSource === "transcript" && !row.waiting ? running ? "running" : "idle"
     : row.state === "completed" ? "idle" : row.state;
   return { ...row, native: false, main: true, mode: "main", state, closed: false,
     ...(!stat ? { now: "transcript not found" } : ended || summary.sessionExited ? { quietMs: null, waiting: false, elapsed: formatElapsed(lastMs - startedMs), now: firstLine(summary.lastMessage) || summary.activity || "" } : {}) };
@@ -492,10 +496,10 @@ export function listNative(run, tasks, runs = null) {
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     const i = sessionRuns.findIndex((r) => r.id === run.id);
     const window = [i <= 0 ? 0 : Date.parse(run.createdAt), i >= 0 && i + 1 < sessionRuns.length ? Date.parse(sessionRuns[i + 1].createdAt) : Infinity];
-    rows.push(...NATIVE_AGENTS[o.agent](o.sessionId, "orchestrator", window));
+    rows.push(...NATIVE_AGENTS[o.agent](o.sessionId, "orchestrator", window, () => mainRow(run)?.state !== "ended"));
   }
   for (const t of tasks) {
-    if (t.session && !t.native && NATIVE_AGENTS[t.agent]) rows.push(...NATIVE_AGENTS[t.agent](t.session, t.id));
+    if (t.session && !t.native && NATIVE_AGENTS[t.agent]) rows.push(...NATIVE_AGENTS[t.agent](t.session, t.id, undefined, () => t.state === "running"));
   }
   return rows;
 }

@@ -60,7 +60,8 @@ act on. `SKILL.md` step 5 says when to open it.
   (`AGENT_ORCH_AGY_HOME` replaces `~/.gemini/antigravity-cli`). Antigravity keeps no list of live
   sessions, so the row shows `ended` once the recorded process is gone, unless another process
   resumed it by id (`agy --conversation <id>`). One resumed from Antigravity's own menu shows its
-  state again after its first `$ORCH` command on the run.
+  state again after its first `$ORCH` command on the run. While a question dialog (`ask_question`) is
+  open in it or in one of its sub-agents, that row shows `needs-decision`, "waiting for input".
 
 ## Messages to a task
 

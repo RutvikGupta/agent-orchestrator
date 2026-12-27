@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Dashboard: an Antigravity or Codex session that launched no run still gets a section of its own when it starts sub-agents, as Claude Code sessions already do.
+- The dashboard and `status` show that a Gemini session or sub-agent waits for an answer while its question dialog is open, instead of "running" or "idle".
+- The resume guard and `start ... -- --session <id>` refuse a second process on a Gemini conversation that a live `agy --conversation <id>` runs.
+- A Gemini task's brief no longer says to start long commands with `&`: Antigravity moves them to the background and sends a notice when they end.
 - The dashboard and `status` list the sub-agents that a Gemini session or task starts with `invoke_subagent`, under it. The start hook for Gemini no longer tells such a sub-agent to work as a main session.
 - `tell --to` no longer says that no wait is live while that wait parks or wakes, or when the machine is too busy to list its processes.
 - `wait` no longer crashes when the folder it was started in is deleted, such as a worktree that `integrate` removes.
