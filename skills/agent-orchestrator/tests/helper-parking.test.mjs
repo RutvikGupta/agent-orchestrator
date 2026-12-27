@@ -8,8 +8,8 @@ import { fixture, eventually } from './helpers.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
 const supported = typeof process.execve === 'function' && process.platform !== 'win32';
-function helper(t, f, args, env = {}) {
-  const child = spawn(process.execPath, [cli, ...args], { cwd: f.repo, env: { ...f.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+function helper(t, f, args, env = {}, cwd = f.repo) {
+  const child = spawn(process.execPath, [cli, ...args], { cwd, env: { ...f.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   child.stdout.on('data', (s) => { stdout += s; });
   child.stderr.on('data', (s) => { stderr += s; });
@@ -51,6 +51,21 @@ test('parked wait keeps its PID, wakes on completion, and removes its checkpoint
   assert.equal(out.code, 0, out.stderr);
   assert.equal(JSON.parse(out.stdout).finished, true);
   assert.equal(fs.readdirSync(f.env.TMPDIR).filter((name) => name.startsWith('orch-park-')).length, 0);
+});
+
+test('a parked wait goes on when the folder it was started in is deleted', { skip: !supported }, async (t) => {
+  const f = await fixture(t), { run, task } = await held(f);
+  const folder = path.join(f.root, 'worktree');
+  fs.mkdirSync(folder);
+  const wait = helper(t, f, ['wait', run.id, '--timeout', '0', '--json'], { AGENT_ORCH_PARK_MAX: '1s' }, folder);
+  await wait.parked();
+  fs.rmdirSync(folder);
+  // It wakes and parks again in between, with nothing to report.
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  f.release(task);
+  const out = await wait.ended;
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(JSON.parse(out.stdout).finished, true);
 });
 
 test('parked wait preserves its inbox baseline and wakes on a new question', { skip: !supported }, async (t) => {

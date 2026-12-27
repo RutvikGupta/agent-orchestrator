@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `tell --to` no longer says that no wait is live while that wait parks or wakes, or when the machine is too busy to list its processes.
+- `wait` no longer crashes when the folder it was started in is deleted, such as a worktree that `integrate` removes.
 - Dashboard: a session shows the goals of its newest run. Those of an earlier run fold behind "show N older", unless an agent works in it or it waits for you.
 - Dashboard: the stripes of a goal in work move from left to right. A goal whose agents are done is a full blue block that says "check", until its proof is recorded.
 - `tell --to <session>`: a main session can message another main session that launched a run, in Claude Code, Codex or Antigravity. Its live `wait` ends with the message once (exit 6), and its commands show it until it answers or runs `tell --read <id>`.

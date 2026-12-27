@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sessionWaits } from '../scripts/lib/addressee.mjs';
 import { eventually, fixture, readJson, sessionHost, writeJson } from './helpers.mjs';
 
 // `tell --to <session>`: one main session messages another, whatever host either one is. The message
@@ -13,8 +15,8 @@ const LIVE = /\nits wait is live: it gets this now\n$/;
 const NEXT = /\nno wait is live: it reads this with its next orch\.mjs command\n$/;
 
 // A live session of `agent`, and, unless `launch` is false, a run that it launched.
-async function session(t, f, agent, id, { launch = true, args = [] } = {}) {
-  const host = sessionHost(t, f, agent, { [VARIABLE[agent]]: id }, args);
+async function session(t, f, agent, id, { launch = true, args = [], env = {} } = {}) {
+  const host = sessionHost(t, f, agent, { [VARIABLE[agent]]: id, ...env }, args);
   const run = launch ? JSON.parse((await host.run(['new', '--repo', f.repo, '--name', id, '--json'])).stdout) : null;
   return { ...host, agent, id, launched: run };
 }
@@ -76,6 +78,7 @@ for (const [agent, other] of [['claude', 'codex'], ['codex', 'agy'], ['agy', 'cl
     const again = JSON.parse((await to.run(['wait', run.id, '--timeout', '1ms', '--json'], { code: 3 })).stdout);
     assert.deepEqual(again.sessionMessages.map((m) => m.text), ['And the schema?']);
     f.release(work);
+    await f.finished(run, 'work');
   });
 }
 
@@ -137,6 +140,7 @@ test('a wait that someone else runs on the session\'s run neither counts as its 
   await users;
   assert.deepEqual(shown((await waiting).stdout), ['For you alone.', 'And this.']);
   f.release(work);
+  await f.finished(to.launched, 'work');
 });
 
 test('a wait that ends for another reason prints the message and leaves it its own exit 6', async (t) => {
@@ -154,17 +158,48 @@ test('a wait that ends for another reason prints the message and leaves it its o
     assert.match(stdout, /To answer: node \S+orch\.mjs tell --to sender-agy-1 /);
   }
   f.release(work);
+  await f.finished(run, 'work');
+});
+
+test('a live wait is named as live when the process list cannot be read', async (t) => {
+  const f = await fixture(t);
+  const to = await session(t, f, 'claude', 'receiver-claude-1');
+  // Its `ps` fails for the list of every process alone, as it does when it takes too long.
+  const bin = path.join(f.root, 'no-list');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\n[ "$*" = "-axww -o pid=,command=" ] && exit 1\nPATH=/bin:/usr/bin exec ps "$@"\n', { mode: 0o755 });
+  const from = await session(t, f, 'codex', 'sender-codex-1', { env: { PATH: `${bin}${path.delimiter}${f.env.PATH}` } });
+  const work = JSON.parse((await to.run(['start', to.launched.id, 'work', '--agent', 'claude', '--tier', 'complex', '--why', 'fixture', '--brief', f.brief('work', { hold: true }), '--read-only', '--json'])).stdout);
+  await f.ready(work);
+  const waiting = to.run(['wait', to.launched.id, '--timeout', '0', '--json'], { code: 6 });
+  await waits(to.launched, to.id);
+  assert.match((await from.run(['tell', '--to', to.id, 'Hello'])).stdout, LIVE);
+  await waiting;
+  assert.match((await from.run(['tell', '--to', to.id, 'Again'])).stdout, NEXT);
+  f.release(work);
+  await f.finished(to.launched, 'work');
+});
+
+test('a wait that parks or wakes is live though the process list shows only its name, and another program is not', async (t) => {
+  const f = await fixture(t);
+  const run = { dir: path.join(f.root, 'waits') };
+  const live = (command, pid = process.pid) => { writeJson(path.join(run.dir, 'session-wait.json'), { pid, session: 'me' }); return sessionWaits(run, 'me', new Map(command === null ? [] : [[pid, command]])); };
+  fs.mkdirSync(run.dir);
+  const ended = spawnSync(process.execPath, ['-e', '']).pid;
+  assert.deepEqual(['sh orch.mjs wait some-run', '(sh)', '(node)', '', null].map((c) => live(c)), [true, true, true, true, true]);
+  assert.deepEqual([live('node server.mjs'), live('(sh)', ended), live(null, ended), sessionWaits(run, 'other', null)], [false, false, false, false]);
 });
 
 test('an agy session resumed by id gets a message before it runs any command', async (t) => {
   const f = await fixture(t);
-  const first = await session(t, f, 'agy', 'receiver-agy-1');
+  // Its own ids: the check reads every process on the machine, also those of another test run.
+  const first = await session(t, f, 'agy', `resumed-${process.pid}-1`), other = `resumed-${process.pid}-2`;
   const me = await session(t, f, 'codex', 'sender-codex-1');
   first.stop();
   await gone(first.pid);
   // A session resumed under another id is not this one.
-  await session(t, f, 'agy', 'receiver-agy-2', { launch: false, args: ['--conversation', 'receiver-agy-2'] });
-  assert.match((await me.run(['tell', '--to', first.id, 'Hello'], { code: 1 })).stderr, /agy session receiver-agy-1 has ended/);
+  await session(t, f, 'agy', other, { launch: false, args: ['--conversation', other] });
+  assert.match((await me.run(['tell', '--to', first.id, 'Hello'], { code: 1 })).stderr, new RegExp(`agy session ${first.id} has ended`));
 
   const again = await session(t, f, 'agy', first.id, { launch: false, args: ['--conversation', first.id] });
   assert.match((await me.run(['tell', '--to', first.id, 'Hello'])).stdout, NEXT);
