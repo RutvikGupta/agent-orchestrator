@@ -164,6 +164,8 @@ export function parkHelper(deadline, command, args, state, { pids = [], files = 
     const source = `/* ${label.replace(/\*\//g, "* /")} */ import fs from 'node:fs'; const file=process.argv[1]; const {args,state,execArgv}=JSON.parse(fs.readFileSync(file,'utf8')); fs.rmSync(process.argv[2],{recursive:true}); process.execArgv=execArgv; const mod=await import(${JSON.stringify(module)}); await mod.${command}(args,state);`;
     // Only sleep forks. PID checks, file tests and the bounded countdown are shell builtins.
     // Function arguments retain each path literally, including whitespace and newlines.
+    // Node cannot run a source given with -e in a folder that is gone, such as a worktree that
+    // `integrate` removed meanwhile, so the shell first leaves one.
     const script = `file=$1; dir=$2; ticks=$3; tail=$4; marker=$dir/marker; shift 4
 pids=; n=$1; shift
 while [ "$n" -gt 0 ]; do pids="$pids $1"; shift; n=$((n-1)); done
@@ -190,6 +192,7 @@ if [ "$woke" -eq 0 ] && [ "$tail" != 0 ]; then sleep "$tail" & child=$!; wait "$
 n=$1; shift
 while [ "$n" -gt 0 ]; do shift; n=$((n-1)); done
 ${NODE_FALLBACK}
+/bin/pwd >/dev/null 2>&1 || cd /
 exec "$@" "$file" "$dir"`;
     const ms = Math.min(max, Math.max(0, deadline - Date.now()));
     const watchedPids = [...new Set(pids)].filter((pid) => Number.isSafeInteger(pid) && pid > 0);
