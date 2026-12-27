@@ -17,7 +17,7 @@ import { newSummary, summarizeAgy, summarizeEvents, summarizeRollout } from "./e
 import { firstLine, formatElapsed, slug } from "./format.mjs";
 import { DASHBOARD_CALLER, ownershipOf, sessionsEnded } from "./ownership.mjs";
 import { listRuns } from "./runs.mjs";
-import { fileStat, readJson } from "./util.mjs";
+import { fileStat, headText, readJson } from "./util.mjs";
 import { claudeSessions, codexThreads } from "./vendor-status.mjs";
 
 // How long a Claude session's transcript must be quiet, after its turn ended, before a busy listing
@@ -322,59 +322,23 @@ function agyConversationIds(now) {
   return ids;
 }
 
-// An Antigravity sub-agent's own transcript names its parent conversation in an early
-// SYSTEM_MESSAGE (`[Message] ... sender=<uuid>`); a hook step can come before it, whereas a main
-// conversation starts with USER_INPUT. Reads only the file's head once and caches by inode.
-const AGY_SENDER = /\[Message\][^\n]*\bsender=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b/i;
-const agyParentCache = new Map();
-function agyParentOf(id, stat = null) {
+// The conversation that started an Antigravity sub-agent, or null for a main conversation. A
+// sub-agent's transcript opens with its brief, a message that names the sender; a hook's text can come
+// before it. A main conversation opens with the user's prompt. Read from the head of the file as text
+// (a long brief is cut there), and only once: these steps never change.
+const agyParents = new Map(); // transcript path -> parent id or null
+function agyParentOf(id) {
   const file = agyTranscript(id);
-  stat ||= file && fileStat(file);
-  if (!stat || !stat.size) return null;
-  const hit = agyParentCache.get(file);
-  if (hit && hit.ino === stat.ino && stat.size >= hit.size) return hit.parent;
-  let fd;
-  try {
-    fd = fs.openSync(file, "r");
-    const buf = Buffer.alloc(Math.min(stat.size, 65536));
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    const lines = buf.subarray(0, n).toString("utf8").split("\n");
-    let settled = false;
-    for (let i = 0; i < lines.length && i < 6; i++) {
-      if (!lines[i]) continue;
-      let step;
-      try {
-        step = JSON.parse(lines[i]);
-      } catch {
-        // A long brief can push the line past the head buffer; sender= sits before the brief.
-        if (/"type"\s*:\s*"SYSTEM_MESSAGE"/.test(lines[i])) {
-          const m = AGY_SENDER.exec(lines[i]);
-          if (m) {
-            agyParentCache.set(file, { ino: stat.ino, size: stat.size, parent: m[1] });
-            return m[1];
-          }
-        } else if (/"type"\s*:\s*"(USER_INPUT|PLANNER_RESPONSE)"/.test(lines[i])) settled = true;
-        break;
-      }
-      if (step?.type === "USER_INPUT" || step?.type === "PLANNER_RESPONSE") {
-        settled = true;
-        break;
-      }
-      if (step?.type === "SYSTEM_MESSAGE" && typeof step.content === "string") {
-        const m = AGY_SENDER.exec(step.content);
-        if (m) {
-          agyParentCache.set(file, { ino: stat.ino, size: stat.size, parent: m[1] });
-          return m[1];
-        }
-      }
-    }
-    if (settled) agyParentCache.set(file, { ino: stat.ino, size: stat.size, parent: null });
-    return null;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
+  if (agyParents.has(file)) return agyParents.get(file);
+  for (const line of headText(file, 65536).split("\n")) {
+    const type = /"type":"([A-Z_]+)"/.exec(line)?.[1];
+    if (!type) return null; // still being written
+    const parent = type === "SYSTEM_MESSAGE" ? /\[Message\] timestamp=\S+ sender=([0-9a-f-]{36}) /.exec(line)?.[1] : null;
+    if (parent === undefined) continue;
+    agyParents.set(file, parent);
+    return parent;
   }
+  return null;
 }
 
 // Climb from recent sub-agents to their root main session and group by root, skipping sessions
@@ -407,7 +371,7 @@ function agySessionsWithAgents(idleMs, now, known) {
     const file = agyTranscript(id);
     const stat = fileStat(file);
     if (!stat || now - stat.mtimeMs >= idleMs) continue;
-    const parentId = agyParentOf(id, stat);
+    const parentId = agyParentOf(id);
     if (parentId) children.push({ id, parentId, startedMs: stat.birthtimeMs || stat.mtimeMs, lastMs: stat.mtimeMs });
   }
   return sessionsFromChildren("agy", children, agyParentOf, known);
