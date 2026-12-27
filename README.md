@@ -500,7 +500,7 @@ Merge the example entries into your settings, keeping existing entries:
 
 - `integrations/claude/settings.example.json` into `~/.claude/settings.json`;
 - `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`;
-- `integrations/agy/hooks.example.json` into `<workspace>/.agents/hooks.json` (each top-level key is a hook name).
+- `integrations/agy/hooks.example.json` into `~/.gemini/config/hooks.json`, or `<workspace>/.agents/hooks.json` for one workspace (each top-level key is a hook name).
 
 In the interactive Codex CLI, open `/hooks` and review and trust the process-kill and
 visible-browser entries after merging them. Codex skips new or changed hook definitions
@@ -516,13 +516,14 @@ The hooks:
 - hand running agents their queued messages after each tool call (Claude Code and Codex) or before the next model call (`PreInvocation` in Antigravity);
 - keep your session from ending its turn while a result, question or decision waits on you, or a task runs with no live `wait` (Claude Code, Codex and Antigravity);
 - refuse the question dialog while your tasks run (Claude Code `AskUserQuestion` and Antigravity `ask_question`), and refuse a second resume of a session that still runs (Claude Code);
-- start the dashboard when a session starts a sub-agent (Claude Code), and tell new main sessions to load the skill (Claude Code and Antigravity `SessionStart`).
+- start the dashboard when a session starts a sub-agent (Claude Code), and tell main sessions to load the skill, at the start and after a context cut (Claude Code and Antigravity);
+- deny the first `invoke_subagent` calls of a main session and say how to start agents with `orch.mjs` (Antigravity).
 
 Leave out any you do not want. The Claude example also sets `AGENT_ORCH_CODEX_APP_SERVER=1`, so the dashboard reads Codex sessions.
 
 ### Antigravity (`agy`) as the main session
 
-Antigravity reads skills from `~/.agents/skills/`, so `install.sh` needs no extra link. Merge `integrations/agy/hooks.example.json` into `.agents/hooks.json` in your workspace (see `integrations/agy/README.md`). Run `orch.mjs` commands outside Antigravity's terminal sandbox with a scoped allow rule (`command(node /abs/path/to/orch.mjs)`), keep one background `wait <run> --timeout 0` per run through `run_command` (short `WaitMsBeforeAsync`), read its output with `manage_task`, and re-arm when it reports. What is not verified: maximum shell command lifetime, global hook placement under `~/.gemini/`, interactive (non-headless) sessions, cancelling during a `Stop` hook, and waking an exited `agy` CLI.
+Antigravity reads skills from `~/.agents/skills/`, so `install.sh` needs no extra link. Merge `integrations/agy/hooks.example.json` into `~/.gemini/config/hooks.json`, or into `.agents/hooks.json` in one workspace (see `integrations/agy/README.md`). Run `orch.mjs` commands outside Antigravity's terminal sandbox with a scoped allow rule (`command(node /abs/path/to/orch.mjs)`), keep one background `wait <run> --timeout 0` per run through `run_command` (short `WaitMsBeforeAsync`), read its output with `manage_task`, and re-arm when it reports. What is not verified: maximum shell command lifetime, interactive (non-headless) sessions, cancelling during a `Stop` hook, and waking an exited `agy` CLI.
 
 ### Known limits of Gemini tasks on Antigravity
 

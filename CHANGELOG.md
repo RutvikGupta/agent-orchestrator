@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Antigravity main sessions keep using the skill: new hooks repeat the reminder to read it once after each context cut, and deny the first `invoke_subagent` calls with how to use `orch.mjs start` instead (repeating the call goes through). Merge the new entries of `integrations/agy/hooks.example.json`.
 - `tell --to` no longer says that no wait is live while that wait parks or wakes, or when the machine is too busy to list its processes.
 - `wait` no longer crashes when the folder it was started in is deleted, such as a worktree that `integrate` removes.
 - Dashboard: a session shows the goals of its newest run. Those of an earlier run fold behind "show N older", unless an agent works in it or it waits for you.

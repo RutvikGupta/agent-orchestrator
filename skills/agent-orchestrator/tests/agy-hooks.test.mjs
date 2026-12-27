@@ -348,10 +348,128 @@ test('orch-skill-session prints the load-skill reminder in injectSteps shape for
   assert.equal(missing.stdout, '');
 });
 
-test('integrations/agy/hooks.example.json registers the four named hooks in Antigravity format', () => {
+// Invented transcript steps in agy's shape, one JSON line each.
+const agySteps = (first, ...types) => types.map((type, i) => `${JSON.stringify({
+  step_index: first + i, source: type === 'CHECKPOINT' ? 'SYSTEM' : 'MODEL', type, status: 'DONE', created_at: '2026-01-01T00:00:00Z', content: 'Invented "type":"CHECKPOINT" text.',
+})}\n`).join('');
+
+// The session hook as agy calls it for one conversation: `invoke` before a model call, `spawn` for one
+// `invoke_subagent` call. Each gives the hook's answer, or null when it prints nothing.
+function agySession(f, id, { env = f.env, extra = {} } = {}) {
+  const transcriptPath = path.join(f.root, `${id}.jsonl`);
+  const call = async (payload, args = []) => {
+    const r = await runHook(sessionHook, { args, payload: typeof payload === 'string' ? payload : { ...payload, transcriptPath, ...extra }, env });
+    assert.equal(r.code, 0);
+    assert.equal(r.stderr, '');
+    return r.stdout ? JSON.parse(r.stdout) : null;
+  };
+  return {
+    transcriptPath,
+    call,
+    invoke: () => call(agyPreInvocationPayload(id), ['PreInvocation']),
+    spawn: (stepIdx, name = 'invoke_subagent') => call({
+      ...agyCommon(id, 'PreToolUse'), stepIdx, toolCall: { id: `call-${stepIdx}`, name, args: { Prompt: 'Look around.', Role: 'Scout', TypeName: 'research' } },
+    }),
+  };
+}
+
+test('orch-skill-session reminds a main session once after each context cut, and is silent on any doubt', async (t) => {
+  const f = await fixture(t);
+  const s = agySession(f, 'conv-cut-1');
+  const start = await s.call(agySessionStartPayload('conv-cut-1'));
+
+  assert.equal(await s.invoke(), null, 'no transcript yet');
+  fs.writeFileSync(s.transcriptPath, agySteps(0, 'USER_INPUT', 'PLANNER_RESPONSE'));
+  assert.equal(await s.invoke(), null, 'no checkpoint; the word in a text is none');
+
+  // A checkpoint whose line is still being written counts once, not again when it is complete.
+  const cut = agySteps(2, 'CHECKPOINT');
+  fs.appendFileSync(s.transcriptPath, cut.slice(0, -10));
+  assert.deepEqual(await s.invoke(), start, 'the same text as at the start');
+  fs.appendFileSync(s.transcriptPath, cut.slice(-10) + agySteps(3, 'PLANNER_RESPONSE'));
+  assert.equal(await s.invoke(), null);
+  fs.appendFileSync(s.transcriptPath, agySteps(4, 'CHECKPOINT', 'PLANNER_RESPONSE'));
+  assert.deepEqual(await s.invoke(), start);
+  assert.equal(await s.invoke(), null);
+
+  // A sub-agent and a delegated task get none.
+  for (const [id, options] of [
+    ['conv-cut-sub', { extra: { rootConversationId: 'conv-cut-1' } }],
+    ['conv-cut-depth', { env: { ...f.env, AGENT_ORCH_DEPTH: '1' } }],
+    ['conv-cut-task', { env: { ...f.env, AGENT_ORCH_TASK: 'work' } }],
+  ]) {
+    const other = agySession(f, id, options);
+    fs.writeFileSync(other.transcriptPath, agySteps(0, 'CHECKPOINT'));
+    assert.equal(await other.invoke(), null, id);
+  }
+
+  // Neither do a transcript that is no text, a folder in its place, a bad id, and a broken event.
+  const broken = agySession(f, 'conv-cut-broken');
+  fs.writeFileSync(broken.transcriptPath, Buffer.from([0, 255, 10, 123, 34, 200]));
+  assert.equal(await broken.invoke(), null);
+  const folder = agySession(f, 'conv-cut-folder');
+  fs.mkdirSync(folder.transcriptPath);
+  assert.equal(await folder.invoke(), null);
+  fs.writeFileSync(path.join(f.root, 'cut.jsonl'), cut);
+  assert.equal(await agySession(f, 'conv-cut-bad', { extra: { conversationId: '../escape', rootConversationId: '../escape', transcriptPath: path.join(f.root, 'cut.jsonl') } }).invoke(), null);
+  assert.equal(await s.call('{"conversationId":', ['PreInvocation']), null);
+
+  // A new conversation's first record removes the records that nobody used for 30 days.
+  const records = path.join(f.state, 'session-hook');
+  const old = path.join(records, 'conv-cut-1.json');
+  const past = new Date(Date.now() - 31 * 24 * 3600 * 1000);
+  fs.utimesSync(old, past, past);
+  await agySession(f, 'conv-cut-new').invoke();
+  assert.deepEqual(fs.readdirSync(records).sort(), ['conv-cut-broken.json', 'conv-cut-folder.json', 'conv-cut-new.json']);
+});
+
+test('orch-skill-session denies the first response with invoke_subagent, again after a cut, and lets the repeat through', async (t) => {
+  const f = await fixture(t);
+  const s = agySession(f, 'conv-spawn-1');
+  fs.writeFileSync(s.transcriptPath, agySteps(0, 'USER_INPUT'));
+  assert.equal(await s.spawn(2), null, 'without the PreInvocation hook no call is denied');
+
+  const deniedBatch = async (first) => {
+    for (const out of await Promise.all([s.spawn(first), s.spawn(first + 1), s.spawn(first + 2)])) {
+      assert.deepEqual(Object.keys(out), ['decision', 'reason']);
+      assert.equal(out.decision, 'deny');
+      assert.match(out.reason, /orch\.mjs start <run> <task>/);
+      assert.match(out.reason, /repeat the call: it goes through/);
+    }
+  };
+  await s.invoke();
+  assert.equal(await s.spawn(2, 'run_command'), null, 'other tools pass');
+  await deniedBatch(2);
+  await s.invoke();
+  assert.equal(await s.spawn(6), null);
+  assert.equal(await s.spawn(7), null);
+
+  // The cut can come between the hook before the model call and the call itself.
+  await s.invoke();
+  fs.appendFileSync(s.transcriptPath, agySteps(8, 'CHECKPOINT', 'PLANNER_RESPONSE'));
+  await deniedBatch(10);
+  assert.ok((await s.invoke()).injectSteps, 'the reminder still comes');
+  assert.equal(await s.spawn(14), null);
+
+  // Never in a sub-agent; always in a delegated task, whose brief rules the tool out.
+  const sub = agySession(f, 'conv-spawn-sub', { extra: { rootConversationId: 'conv-spawn-1' } });
+  await sub.invoke();
+  assert.equal(await sub.spawn(2), null);
+  const task = agySession(f, 'conv-spawn-task', { env: { ...f.env, AGENT_ORCH_DEPTH: '1', AGENT_ORCH_TASK: 'work' } });
+  for (const stepIdx of [2, 6]) {
+    await task.invoke();
+    const out = await task.spawn(stepIdx);
+    assert.equal(out.decision, 'deny');
+    assert.match(out.reason, /A delegated task never uses/);
+  }
+});
+
+test('integrations/agy/hooks.example.json registers the six named hooks in Antigravity format', () => {
   const config = JSON.parse(fs.readFileSync(exampleFile, 'utf8'));
   assert.deepEqual(Object.keys(config), [
     'agent-orchestrator-session',
+    'agent-orchestrator-reminder',
+    'agent-orchestrator-subagent',
     'agent-orchestrator-inbox',
     'agent-orchestrator-ask',
     'agent-orchestrator-stop',
@@ -359,6 +477,7 @@ test('integrations/agy/hooks.example.json registers the four named hooks in Anti
   // SessionStart, PreInvocation, Stop use flat handler arrays.
   for (const [name, event, script] of [
     ['agent-orchestrator-session', 'SessionStart', 'orch-skill-session.mjs'],
+    ['agent-orchestrator-reminder', 'PreInvocation', 'orch-skill-session.mjs'],
     ['agent-orchestrator-inbox', 'PreInvocation', 'orch-inbox.mjs'],
     ['agent-orchestrator-stop', 'Stop', 'orch-stop.mjs'],
   ]) {
@@ -368,11 +487,16 @@ test('integrations/agy/hooks.example.json registers the four named hooks in Anti
     assert.ok(handlers[0].command.includes(script));
     assert.ok(fs.existsSync(path.join(skillDir, 'scripts/hooks', script)));
   }
-  // PreToolUse uses a grouped matcher array for ask_question.
-  const askGroups = config['agent-orchestrator-ask'].PreToolUse;
-  assert.ok(Array.isArray(askGroups) && askGroups.length === 1);
-  assert.equal(askGroups[0].matcher, 'ask_question');
-  assert.equal(askGroups[0].hooks[0].type, 'command');
-  assert.ok(askGroups[0].hooks[0].command.includes('orch-ask.mjs'));
-  assert.ok(fs.existsSync(path.join(skillDir, 'scripts/hooks/orch-ask.mjs')));
+  // PreToolUse uses a grouped matcher array.
+  for (const [name, matcher, script] of [
+    ['agent-orchestrator-subagent', 'invoke_subagent', 'orch-skill-session.mjs'],
+    ['agent-orchestrator-ask', 'ask_question', 'orch-ask.mjs'],
+  ]) {
+    const groups = config[name].PreToolUse;
+    assert.ok(Array.isArray(groups) && groups.length === 1);
+    assert.equal(groups[0].matcher, matcher);
+    assert.equal(groups[0].hooks[0].type, 'command');
+    assert.ok(groups[0].hooks[0].command.includes(script));
+    assert.ok(fs.existsSync(path.join(skillDir, 'scripts/hooks', script)));
+  }
 });

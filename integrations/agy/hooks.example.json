@@ -8,6 +8,29 @@
       }
     ]
   },
+  "agent-orchestrator-reminder": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "[ -z \"$AGENT_ORCH_DEPTH\" ] && node \"$HOME/.agents/skills/agent-orchestrator/scripts/hooks/orch-skill-session.mjs\" PreInvocation || true",
+        "timeout": 10
+      }
+    ]
+  },
+  "agent-orchestrator-subagent": {
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agents/skills/agent-orchestrator/scripts/hooks/orch-skill-session.mjs\" || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "agent-orchestrator-inbox": {
     "PreInvocation": [
       {
