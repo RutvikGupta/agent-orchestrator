@@ -232,16 +232,3 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 /* A small bar for one running task, under its elapsed time: about how far it is. */
 td.paced::after{content:"";display:block;height:3px;margin-top:1px;border-radius:2px;background:linear-gradient(90deg,var(--run) var(--p),var(--line) var(--p))}
 @media (prefers-reduced-motion:reduce){.g-work::before{transition:none;animation:none}}
-/* The work board: one card per top-level run, in four columns. */
-.work{border:1px solid var(--line);border-radius:8px;background:var(--card);margin-bottom:16px;padding:10px 12px}
-.work h2{font-size:14px;margin:0}.work h2 .muted{font-weight:400;font-size:12.5px}
-.work-fold{border:0;background:none;color:var(--fg);font:inherit;padding:0;cursor:pointer}
-.wcols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:8px}
-.wcol{min-width:0}.wcol h3{margin:0 0 6px;padding-top:6px;border-top:2px solid var(--wc,var(--idle));font-size:12.5px}.wcol h3 .muted{font-weight:400}
-.w-needs{--wc:var(--ask)}.w-working{--wc:var(--run)}.w-review{--wc:var(--review)}.w-done{--wc:var(--ok)}
-.wcard{display:flex;flex-direction:column;gap:6px;margin-bottom:8px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);cursor:pointer}.wcard:hover{background:var(--sel)}
-.wc-goal{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;border:0;background:none;color:var(--fg);font:inherit;font-size:13px;font-weight:600;line-height:1.35;text-align:left;overflow-wrap:anywhere;padding:0;cursor:pointer}
-.wc-foot{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px}.wc-foot a{color:var(--review);text-decoration:none}.wc-foot a:hover{text-decoration:underline}
-.work-fold:focus-visible,.wc-goal:focus-visible,.wc-pr:focus-visible{outline:2px solid var(--review);outline-offset:2px}
-.wmore{margin:0;font-size:12px}
-@media (max-width:900px){.wcols{grid-template-columns:repeat(2,minmax(0,1fr))}}

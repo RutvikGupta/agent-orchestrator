@@ -2,11 +2,12 @@
 
 ## Unreleased
 
+- Dashboard: a session shows the goals of its newest run. Those of an earlier run fold behind "show N older", unless an agent works in it or it waits for you.
 - Dashboard: the stripes of a goal in work move from left to right. A goal whose agents are done is a full blue block that says "check", until its proof is recorded.
 - `tell --to <session>`: a main session can message another main session that launched a run, in Claude Code, Codex or Antigravity. Its live `wait` ends with the message once (exit 6), and its commands show it until it answers or runs `tell --read <id>`.
 - An Antigravity session resumed with `agy --conversation <id>` no longer counts as ended: it takes messages, and the dashboard shows its state.
 - The dashboard's bar for a run shows its goals, not its agents:
-  - One block per goal, green only when the goal is recorded as met with proof. A run with open goals is never in Done.
+  - One block per goal, green only when the goal is recorded as met with proof.
   - New `goal <run>` command (`--met`, `--open`, `--drop`, `--add`), and `serves` on plan tasks and `start --serves`. Only main sessions and leads record goals; a run without goals shows those of the runs its leads started.
   - `wait`, `status`, `close --all` and the Stop hook (once per run) name goals still open after the last agent has finished.
 - The dashboard and `status` show the main session of a run launched from Antigravity: its model, state, steps, tokens, current activity and log.
@@ -22,7 +23,7 @@
   - Inbox cards show images (`ask --user --image`), and Approve / Reject when there are no options.
   - `slow` ranks what cost agents the most time.
   - `review --standing` shares one reviewer across tasks, and a fast pass counts fewer defects.
-  - The dashboard has a Work board, and a progress bar per run that moves while agents work and says about how long is left.
+  - The dashboard has a progress bar per run that moves while agents work and says about how long is left.
   - New `looper` and `daily-sweep` skills; rerun `install.sh` to link them.
 - Added `--area security-research|biology-research|cryptography-research|llm-pretraining` for research that Claude's safeguards move to an older Claude model, so it goes to Codex or Gemini from the start:
   - `pick --area` leaves out every Claude tier and scales the other agents' shares to 100%. `start --area` saves the area on the task, and a plan entry takes `"area"`. `start --agent claude` with an area warns which older model the session can drop to, and goes ahead.
