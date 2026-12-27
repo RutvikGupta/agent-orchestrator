@@ -17,7 +17,7 @@ import { newSummary, summarizeAgy, summarizeEvents, summarizeRollout } from "./e
 import { firstLine, formatElapsed, slug } from "./format.mjs";
 import { DASHBOARD_CALLER, ownershipOf, sessionsEnded } from "./ownership.mjs";
 import { listRuns } from "./runs.mjs";
-import { fileStat, readJson } from "./util.mjs";
+import { fileStat, headText, readJson } from "./util.mjs";
 import { claudeSessions, codexThreads } from "./vendor-status.mjs";
 
 // How long a Claude session's transcript must be quiet, after its turn ended, before a busy listing
@@ -86,7 +86,8 @@ export function nativeRow({ id, agent, parent, nested = false, startedMs, lastMs
 // limits which direct children count (by start time); their descendants always follow them.
 // Codex's automatic approval reviews are summed into one row per parent.
 export function codexNativeAgents(rootId, parentLabel, window = [0, Infinity]) {
-  const since = Math.min(window[0], codexThreadStart(rootId) || window[0]);
+  // A sub-agent never starts before its root thread, so skip earlier days when the root's start is known.
+  const since = codexThreadStart(rootId) || window[0];
   const metas = codexRolloutsSince(since)
     .map((file) => ({ file, meta: codexMeta(file) }))
     .filter((x) => x.meta?.parent_thread_id && ["subagent", "guardian_review"].includes(x.meta.thread_source));
@@ -251,6 +252,160 @@ export function agyNativeAgents(conversationId, parentLabel, window = [0, Infini
 
 // By the name of a run's launcher or of a task's agent; Antigravity goes by both of its names.
 const NATIVE_AGENTS = { claude: claudeNativeAgents, codex: codexNativeAgents, agy: agyNativeAgents, gemini: agyNativeAgents };
+export const nativeAgents = (agent, sessionId, parentLabel, window = [0, Infinity]) =>
+  (NATIVE_AGENTS[agent] ? NATIVE_AGENTS[agent](sessionId, parentLabel, window) : []);
+
+// Claude Code sessions that started sub-agents, found from Claude Code's own files
+// (<projects>/<project>/<session>/subagents/agent-*.jsonl), so the board also shows sessions that
+// never used this skill. Rescanned at most every few seconds.
+let claudeScan = { at: 0, root: null, sessions: [] };
+function claudeSessionsWithAgents() {
+  if (claudeScan.root === CLAUDE_PROJECTS && Date.now() - claudeScan.at < 5000) return claudeScan.sessions;
+  const sessions = [];
+  let projects = [];
+  try {
+    projects = fs.readdirSync(CLAUDE_PROJECTS);
+  } catch {}
+  for (const project of projects) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(path.join(CLAUDE_PROJECTS, project), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(CLAUDE_PROJECTS, project, entry.name, "subagents");
+      let names = [];
+      try {
+        names = fs.readdirSync(dir).filter((n) => /^agent-.*\.jsonl$/.test(n));
+      } catch {
+        continue;
+      }
+      let firstMs = Infinity;
+      let lastMs = 0;
+      for (const n of names) {
+        const st = fileStat(path.join(dir, n));
+        if (!st) continue;
+        firstMs = Math.min(firstMs, st.birthtimeMs || st.mtimeMs);
+        lastMs = Math.max(lastMs, st.mtimeMs);
+      }
+      if (firstMs !== Infinity) sessions.push({ agent: "claude", sessionId: entry.name, firstMs, lastMs });
+    }
+  }
+  claudeScan = { at: Date.now(), root: CLAUDE_PROJECTS, sessions };
+  return sessions;
+}
+
+// Antigravity conversation ids under AGY_BRAIN. Re-listed only when the folder itself changes
+// (after a 1s floor, like sessionSubagentDirs), so a folder with hundreds of conversations mostly stats.
+let agyBrainDirs = { at: 0, root: null, mtimeMs: null, ids: [] };
+function agyConversationIds(now) {
+  if (agyBrainDirs.root === AGY_BRAIN && now - agyBrainDirs.at < SUBAGENT_DIRS_MS) return agyBrainDirs.ids;
+  let stat = null;
+  try {
+    stat = fs.statSync(AGY_BRAIN, { throwIfNoEntry: false });
+  } catch {}
+  if (!stat?.isDirectory()) {
+    agyBrainDirs = { at: now, root: AGY_BRAIN, mtimeMs: null, ids: [] };
+    return [];
+  }
+  if (agyBrainDirs.root === AGY_BRAIN && agyBrainDirs.mtimeMs === stat.mtimeMs) {
+    agyBrainDirs.at = now;
+    return agyBrainDirs.ids;
+  }
+  let ids = [];
+  try {
+    ids = fs.readdirSync(AGY_BRAIN).filter((id) => Boolean(agyTranscript(id)));
+  } catch {}
+  agyBrainDirs = { at: now, root: AGY_BRAIN, mtimeMs: stat.mtimeMs, ids };
+  return ids;
+}
+
+// The conversation that started an Antigravity sub-agent, or null for a main conversation. A
+// sub-agent's transcript opens with its brief, a message that names the sender; a hook's text can come
+// before it. A main conversation opens with the user's prompt. Read from the head of the file as text
+// (a long brief is cut there), and only once: these steps never change.
+const agyParents = new Map(); // transcript path -> parent id or null
+function agyParentOf(id) {
+  const file = agyTranscript(id);
+  if (agyParents.has(file)) return agyParents.get(file);
+  for (const line of headText(file, 65536).split("\n")) {
+    const type = /"type":"([A-Z_]+)"/.exec(line)?.[1];
+    if (!type) return null; // still being written
+    const parent = type === "SYSTEM_MESSAGE" ? /\[Message\] timestamp=\S+ sender=([0-9a-f-]{36}) /.exec(line)?.[1] : null;
+    if (parent === undefined) continue;
+    agyParents.set(file, parent);
+    return parent;
+  }
+  return null;
+}
+
+// Climb from recent sub-agents to their root main session and group by root, skipping sessions
+// already shown (`known`). Shared by Gemini and Codex so neither scans or summarizes parents.
+function sessionsFromChildren(agent, children, parentOf, known) {
+  const byRoot = new Map();
+  for (const { id, parentId, startedMs, lastMs } of children) {
+    let root = parentId;
+    const seen = new Set([id, root]);
+    for (let up; (up = parentOf(root)) && !seen.has(up); ) {
+      root = up;
+      seen.add(root);
+    }
+    if (known?.has(root)) continue;
+    const cur = byRoot.get(root);
+    if (!cur) byRoot.set(root, { agent, sessionId: root, firstMs: startedMs, lastMs });
+    else {
+      cur.firstMs = Math.min(cur.firstMs, startedMs);
+      cur.lastMs = Math.max(cur.lastMs, lastMs);
+    }
+  }
+  return [...byRoot.values()];
+}
+
+// Antigravity main conversations that have sub-agents active within `idleMs`. Starts from recent
+// sub-agents (by transcript mtime) and climbs to their root without summarizing any transcript.
+function agySessionsWithAgents(idleMs, now, known) {
+  const children = [];
+  for (const id of agyConversationIds(now)) {
+    const file = agyTranscript(id);
+    const stat = fileStat(file);
+    if (!stat || now - stat.mtimeMs >= idleMs) continue;
+    const parentId = agyParentOf(id);
+    if (parentId) children.push({ id, parentId, startedMs: stat.birthtimeMs || stat.mtimeMs, lastMs: stat.mtimeMs });
+  }
+  return sessionsFromChildren("agy", children, agyParentOf, known);
+}
+
+// Codex main threads that started sub-agents within `idleMs`, using codexRolloutsSince and
+// codexMeta's caches. Sub-agent threads climb to their root thread so they never get a section.
+function codexSessionsWithAgents(idleMs, now, known) {
+  const children = [];
+  // One extra day catches a sub-agent started yesterday and still active within `idleMs`.
+  for (const file of codexRolloutsSince(now - Math.max(idleMs, 86_400_000))) {
+    const stat = fileStat(file);
+    if (!stat || now - stat.mtimeMs >= idleMs) continue;
+    const meta = codexMeta(file);
+    if (!meta?.parent_thread_id || meta.thread_source !== "subagent") continue;
+    children.push({ id: meta.id, parentId: meta.parent_thread_id, startedMs: Date.parse(meta.timestamp) || stat.birthtimeMs || stat.mtimeMs, lastMs: stat.mtimeMs });
+  }
+  const parentOf = (id) => {
+    const f = codexRolloutFor(id, 0);
+    return (f && codexMeta(f)?.parent_thread_id) || null;
+  };
+  return sessionsFromChildren("codex", children, parentOf, known);
+}
+
+// Recent main sessions across all supported hosts that started native sub-agents, newest first.
+export function sessionsWithAgents(idleMs, now = Date.now(), known = null) {
+  return [
+    ...claudeSessionsWithAgents(),
+    ...agySessionsWithAgents(idleMs, now, known),
+    ...codexSessionsWithAgents(idleMs, now, known),
+  ]
+    .filter((s) => now - s.lastMs < idleMs)
+    .sort((a, b) => b.lastMs - a.lastMs);
+}
 
 export function mainTranscript(run) {
   const o = run.orchestrator;

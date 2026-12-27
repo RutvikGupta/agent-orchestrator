@@ -1,6 +1,7 @@
 // The dashboard's state (/api/state): one section per launching session, holding its runs and every
-// session they launched as a tree, plus Claude Code sessions that started sub-agents without this
-// skill, and the headless agents that a skill's script started outside it (external.mjs). The headless
+// session they launched as a tree, plus Claude Code, Codex and Antigravity sessions that started
+// sub-agents without this skill, and the headless agents that a skill's script started outside it
+// (external.mjs). The headless
 // agents that a task's own shell started are rows under that task, except a command task's, which
 // its own row shows (foldCommandAgents). Each section also lists its
 // sessions that need attention, and flags the finished rows that the page folds away by default
@@ -9,14 +10,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { mainSession, sessionAbsence, sessionLabel } from "./addressee.mjs";
-import { CLAUDE_PROJECTS, HOME, RUNS_DIR } from "./config.mjs";
+import { HOME, RUNS_DIR } from "./config.mjs";
 import { summarizeEvents } from "./events.mjs";
 import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
 import { goalsPath, shownGoals } from "./goals.mjs";
 import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
-import { claudeNativeAgents, listNative, mainRow, mainTranscript } from "./native.mjs";
+import { claudeNativeAgents, listNative, mainRow, mainTranscript, nativeAgents, sessionsWithAgents } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
 import { DASHBOARD_CALLER, ownershipOf, resetHostView, sessionsEnded } from "./ownership.mjs";
 import { planPath, planProgress, readPlan } from "./plan.mjs";
@@ -341,48 +342,6 @@ function markOlder(rows, idleMs, now) {
   const byKey = new Map(rows.map((t) => [t.key, t]));
   for (const t of rows) if (!older.has(t)) older.set(t, older.get(byKey.get(t.parentKey)) ?? false);
   return rows.map((t) => ({ ...t, older: older.get(t) }));
-}
-
-// Claude Code sessions that started sub-agents, found from Claude Code's own files
-// (<projects>/<project>/<session>/subagents/agent-*.jsonl), so the board also shows sessions that
-// never used this skill. Rescanned at most every few seconds.
-let claudeScan = { at: 0, sessions: [] };
-function claudeSessionsWithAgents() {
-  if (Date.now() - claudeScan.at < 5000) return claudeScan.sessions;
-  const sessions = [];
-  let projects = [];
-  try {
-    projects = fs.readdirSync(CLAUDE_PROJECTS);
-  } catch {}
-  for (const project of projects) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(path.join(CLAUDE_PROJECTS, project), { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const dir = path.join(CLAUDE_PROJECTS, project, entry.name, "subagents");
-      let names = [];
-      try {
-        names = fs.readdirSync(dir).filter((n) => /^agent-.*\.jsonl$/.test(n));
-      } catch {
-        continue;
-      }
-      let firstMs = Infinity;
-      let lastMs = 0;
-      for (const n of names) {
-        const st = fileStat(path.join(dir, n));
-        if (!st) continue;
-        firstMs = Math.min(firstMs, st.birthtimeMs || st.mtimeMs);
-        lastMs = Math.max(lastMs, st.mtimeMs);
-      }
-      if (firstMs !== Infinity) sessions.push({ sessionId: entry.name, file: path.join(CLAUDE_PROJECTS, project, `${entry.name}.jsonl`), firstMs, lastMs });
-    }
-  }
-  claudeScan = { at: Date.now(), sessions };
-  return sessions;
 }
 
 // A Claude Code session's newest title (Claude Code writes `ai-title` entries) and working
@@ -873,14 +832,17 @@ export function buildDashboardState() {
       ...natives.map((t) => ({ ...t, run: run.id, attention: addressed(run, null, t, attentionOf(t, t.closed, now), now, table(), liveness) })),
     );
   }
-  // Claude Code sessions whose sub-agents ran within AGENT_ORCH_BOARD_IDLE without this skill: each
-  // gets a section of its own. Sessions already shown, as a run's main session or task, are skipped.
+  // Sessions whose sub-agents ran within AGENT_ORCH_BOARD_IDLE without this skill: each gets a
+  // section of its own. Sessions already shown, as a run's main session or task, are skipped.
   const taskSessions = new Set();
   const onBoard = new Set();
   for (const sec of sections.values()) {
     for (const t of sec.rows) {
-      if (t.session && !t.native) taskSessions.add(t.session);
-      if (!t.native) onBoard.add(`${t.run}/${t.id}`);
+      if (!t.native) {
+        if (t.session) taskSessions.add(t.session);
+        for (const a of t.attempts || []) if (a.session) taskSessions.add(a.session);
+        onBoard.add(`${t.run}/${t.id}`);
+      }
     }
   }
   const known = new Set([...runs.map((r) => r.orchestrator?.sessionId).filter(Boolean), ...taskSessions]);
@@ -907,11 +869,11 @@ export function buildDashboardState() {
     section.main = main;
     return section;
   };
-  for (const c of claudeSessionsWithAgents()) {
+  for (const c of sessionsWithAgents(idleMs, now, known)) {
     if (sections.size >= BOARD_RUNS) break;
     if (known.has(c.sessionId) || now - c.lastMs >= idleMs) continue;
-    const section = sessionSection("claude", c.sessionId, c.firstMs, true);
-    section.rows.push(...claudeNativeAgents(c.sessionId, "orchestrator").map((t) => ({ ...t, run: section.runs[0].id, attention: addressed(section.runs[0], null, t, attentionOf(t, t.closed, now), now, table(), liveness) })));
+    const section = sessionSection(c.agent, c.sessionId, c.firstMs, true);
+    section.rows.push(...nativeAgents(c.agent, c.sessionId, "orchestrator").map((t) => ({ ...t, run: section.runs[0].id, attention: addressed(section.runs[0], null, t, attentionOf(t, t.closed, now), now, table(), liveness) })));
   }
   const subAgents = (sessionId, parent, run) => claudeNativeAgents(sessionId, parent)
     .map((t) => ({ ...t, run, attention: addressed(byId.get(run), null, t, attentionOf(t, t.closed, now), now, table(), liveness) }));

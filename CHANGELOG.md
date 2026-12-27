@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Dashboard: an Antigravity or Codex session that launched no run still gets a section of its own when it starts sub-agents, as Claude Code sessions already do.
 - The dashboard and `status` list the sub-agents that a Gemini session or task starts with `invoke_subagent`, under it. The start hook for Gemini no longer tells such a sub-agent to work as a main session.
 - `tell --to` no longer says that no wait is live while that wait parks or wakes, or when the machine is too busy to list its processes.
 - `wait` no longer crashes when the folder it was started in is deleted, such as a worktree that `integrate` removes.

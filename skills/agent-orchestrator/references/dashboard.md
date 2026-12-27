@@ -233,7 +233,9 @@ So review results as `wait` returns them, and handle attention as soon as `wait`
   its lead agent's model, tokens, and event log into the task's own row; **other tasks** nest one
   row per child agent under the task (see `scripts/lib/dashboard-state.mjs` for row nesting).
 - **Native sub-agents.** Lists host sub-agents (`native`) under their parent, folding Codex
-  `guardian_review` entries into one row per parent (`references/agents.md`, "Native sub-agents").
+  `guardian_review` entries into one row per parent (`references/agents.md`, "Native sub-agents"). A
+  Claude Code, Codex or Antigravity session that launched no run still gets a section of its own
+  while its sub-agents are active within `AGENT_ORCH_BOARD_IDLE`.
 - **External agents.** Lists headless `codex exec` and `claude -p` scripts started directly from a
   session under `~/.agents/`, `~/.claude/`, or a skills folder as `external` rows under that
   session (`references/agents.md`, "Agents started outside the orchestrator"). Because external
