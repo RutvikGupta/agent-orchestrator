@@ -88,6 +88,7 @@ function readNewLines(entry, file, onLine) {
   }
   const { size, mtimeMs } = stat;
   entry.decoder ||= new StringDecoder("utf8");
+  entry.lineStart ??= entry.offset;
   try {
     const chunk = Buffer.alloc(Math.min(16 << 20, size - entry.offset));
     while (entry.offset < size) {
@@ -98,6 +99,8 @@ function readNewLines(entry, file, onLine) {
         break; // Keep complete lines and retry from this offset on the next refresh.
       }
       if (n <= 0) break;
+      const newline = chunk.subarray(0, n).lastIndexOf(10);
+      if (newline >= 0) entry.lineStart = entry.offset + newline + 1;
       entry.offset += n;
       const lines = (entry.rest + entry.decoder.write(chunk.subarray(0, n))).split("\n");
       entry.rest = lines.pop();
@@ -115,7 +118,7 @@ function readNewLines(entry, file, onLine) {
 // as long as it, and only when saved with this summary version (a summary from older code lacks
 // fields that a resumed parse would then miss).
 const PERSIST_MIN = 1 << 20;
-const SUMMARY_VERSION = 12;
+const SUMMARY_VERSION = 13;
 const summaryDir = () => path.join(STATE_ROOT, "cache", "summaries");
 const summaryPath = (file, kind) => path.join(summaryDir(), `${createHash("sha1").update(`${kind}:${file}`).digest("hex")}.json`);
 const toJson = (key, value) => (value instanceof Set ? { $set: [...value] } : value instanceof Map ? { $map: [...value] } : value);
@@ -135,7 +138,7 @@ function loadSaved(file, kind) {
 
 function maybeSave(file, kind, entry) {
   if (entry.offset < PERSIST_MIN) return;
-  const boundary = entry.offset - Buffer.byteLength(entry.rest || "");
+  const boundary = entry.lineStart ?? entry.offset; // nothing read since it was loaded: still at a line start
   if (boundary - (entry.savedOffset || 0) < 8 << 20 && Date.now() - (entry.savedAt || 0) < 60_000) return;
   if (boundary === entry.savedOffset) return;
   try {
@@ -664,14 +667,15 @@ export function summarizeRollout(file) {
 }
 
 // An Antigravity tool call in short. Its arguments are JSON-encoded strings, and a long one is cut.
+const agyArg = (args, key) => {
+  try {
+    return JSON.parse(args[key]);
+  } catch {
+    return String(args?.[key] ?? "").replace(/^"/, "");
+  }
+};
 export function agyTool({ name, args }, width = 60) {
-  const arg = (key) => {
-    try {
-      return JSON.parse(args[key]);
-    } catch {
-      return String(args?.[key] ?? "").replace(/^"/, "");
-    }
-  };
+  const arg = (key) => agyArg(args, key);
   if (name === "run_command") return `$ ${width ? shortText(arg("CommandLine"), width) : arg("CommandLine")}`;
   if (name === "call_mcp_tool") return `${arg("ServerName")}.${arg("ToolName")}`;
   return `${name} ${args?.Path ? relPath(arg("Path")) : shortText(arg("query"), 40)}`.trim();
@@ -689,11 +693,17 @@ function applyAgyStep(s, e) {
     s.tokens.output += e.output_tokens;
     s.exact = true;
   }
-  if (e.type === "USER_INPUT" || e.type === "SYSTEM_MESSAGE") s.busy = true;
-  else if (e.status === "CANCELED") s.busy = false;
+  if (e.type === "USER_INPUT" || e.type === "SYSTEM_MESSAGE") Object.assign(s, { busy: true, canceled: false });
+  else if (e.status === "CANCELED") Object.assign(s, { busy: false, canceled: true });
   else if (e.type === "ERROR_MESSAGE") {
     s.activity = `error: ${shortText(e.error, 50)}`;
     if (e.source === "SYSTEM_SDK") s.busy = false;
+  }
+  // The results of a response's calls are the steps right after it, in the order of the calls. That of
+  // `invoke_subagent` names the new sub-agent's conversation.
+  if (e.type === "GENERIC" && e.step_index in s.invoking) {
+    for (const [, id] of e.content.matchAll(/"conversationId":\s*"([0-9a-f-]{36})"/gi)) s.subAgents.push({ id, role: s.invoking[e.step_index] });
+    delete s.invoking[e.step_index];
   }
   if (e.type !== "PLANNER_RESPONSE") return;
   // Antigravity puts the effort in the model id (gemini-4-neon-xhigh).
@@ -702,6 +712,7 @@ function applyAgyStep(s, e) {
   const calls = e.tool_calls || [];
   const text = (e.content || "").trim();
   s.steps += calls.length;
+  calls.forEach((call, i) => { if (call.name === "invoke_subagent") s.invoking[e.step_index + 1 + i] = String(agyArg(call.args, "Role")); });
   if (text) s.lastMessage = text;
   if (calls.length) s.activity = agyTool(calls.at(-1));
   else if (text) s.activity = `says: ${shortText(text, 50)}`;
@@ -712,7 +723,7 @@ function applyAgyStep(s, e) {
 export function summarizeAgy(file) {
   let entry = eventCache.get(file);
   if (!entry || fileStat(file)?.size < entry.offset) {
-    entry = loadSaved(file, "agy") || { offset: 0, rest: "", summary: { ...newSummary(), busy: false, lastMessage: null, lastAt: null, effort: null } };
+    entry = loadSaved(file, "agy") || { offset: 0, rest: "", summary: { ...newSummary(), busy: false, lastMessage: null, lastAt: null, effort: null, subAgents: [], invoking: {} } };
     eventCache.set(file, entry);
   }
   readNewLines(entry, file, (line) => {

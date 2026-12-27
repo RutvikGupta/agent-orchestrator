@@ -283,6 +283,104 @@ test('an Antigravity session whose process is gone has ended, until it is resume
   assert.equal(section.tasks.find((row) => row.main).state, 'running');
 });
 
+// A conversation of its own: a sub-agent's transcript opens with its brief, a message from its parent.
+const message = (n, from, text) => step(n, 'SYSTEM_MESSAGE', { source: 'SYSTEM', content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T00:00:00Z sender=${from} priority=MESSAGE_PRIORITY_HIGH content=${text}\n</SYSTEM_MESSAGE>` });
+const invoke = (...roles) => ({ tool_calls: roles.map((role) => (role ? { name: 'invoke_subagent', args: { Prompt: '"Look"', Role: JSON.stringify(role), TypeName: '"research"' } } : { name: 'run_command', args: { CommandLine: '"ls"' } })) });
+const created = (n, id) => output(n, `Created the following subagent:\n{\n  "conversationId":  "${id}",\n  "logAbsoluteUri":  "file:///logs/${id}"\n}\nThe subagent will send you a message.`);
+
+test("a Gemini session's own sub-agents are listed under it, and theirs under them", async (t) => {
+  const f = await fixture(t);
+  const { run, id, env, home, file } = await agySession(f);
+  const [docs, api, nested, stray, late] = Array.from({ length: 5 }, () => randomUUID());
+  const of = (child) => path.join(home, 'brain', child, '.system_generated', 'logs', 'transcript.jsonl');
+  jsonl(of(docs), [message(0, id, 'Read the docs\nand report'), respond(1, runCommand('ls docs'))]);
+  jsonl(of(api), [message(0, id, 'Check the API'), respond(1, invoke('Schema reader')), created(2, nested), respond(3, { content: 'The API is fine.' })]);
+  jsonl(of(nested), [message(0, api, 'Read the schema'), respond(1, { status: 'CANCELED' })]);
+  jsonl(of(stray), [message(0, id, 'Not started by this session')]);
+  // Three calls in one response, the second an ordinary command. That command prints what looks like
+  // the result of a start, which starts nothing. The last start has no transcript yet.
+  jsonl(file, [ask(0, 'Plan it'), respond(1, invoke('Docs reader', null, 'API checker', 'Late one')), created(2, docs), created(3, stray), created(4, api), created(5, late)]);
+
+  const board = await f.dashboard();
+  const rows = async () => (await board.json('/api/state'))[0].tasks.filter((row) => row.native);
+  const first = await rows();
+  assert.deepEqual(first.map((row) => [row.id, row.agent, row.state, row.modelLabel, row.steps]).sort(), [
+    ['api-checker', 'gemini', 'completed', '4-neon xhigh', 1],
+    ['docs-reader', 'gemini', 'running', '4-neon xhigh', 1],
+    ['schema-reader', 'gemini', 'stopped', '4-neon xhigh', 0],
+  ]);
+  const by = (list, name) => list.find((row) => row.id === name);
+  assert.equal(by(first, 'schema-reader').parentKey, by(first, 'api-checker').key);
+  assert.match(by(first, 'docs-reader').why, /Gemini's invoke_subagent, not orch\.mjs: Docs reader/);
+  assert.equal(by(first, 'docs-reader').now, '$ ls docs');
+
+  // Its log opens with its brief.
+  assert.deepEqual((await board.json(transcriptRoute(of(docs)))).events,
+    [{ kind: 'message', text: 'Read the docs\nand report' }, { kind: 'tool', text: '$ ls docs' }]);
+
+  // It ends, and the one without a transcript appears once it writes one.
+  fs.appendFileSync(of(docs), line(output(2, 'a.md')) + line(respond(3, { content: 'Two pages.' })));
+  jsonl(of(late), [message(0, id, 'Start late')]);
+  const then = await eventually(async () => { const list = await rows(); return by(list, 'late-one') && by(list, 'docs-reader').state === 'completed' && list; });
+  assert.equal(by(then, 'docs-reader').finalMessage, 'Two pages.');
+  assert.equal(by(then, 'late-one').state, 'running');
+
+  await f.start(run, 'work', { env });
+  await f.finished(run, 'work');
+  assert.match((await f.command(['status', run.id])).stdout, /docs-reader\s+gemini\s.*Two pages/);
+});
+
+test('sub-agents that share a name, with each other or with their task, keep their place', async (t) => {
+  const { treeOrder } = await import('../scripts/lib/views.mjs');
+  const f = await fixture(t);
+  const { id, home, file } = await agySession(f);
+  const kids = Array.from({ length: 4 }, () => randomUUID());
+  const of = (child) => path.join(home, 'brain', child, '.system_generated', 'logs', 'transcript.jsonl');
+  jsonl(file, [ask(0, 'Go'), respond(1, invoke('Review', 'Review', 'Audit')), created(2, kids[0]), created(3, kids[1]), created(4, kids[2])]);
+  jsonl(of(kids[0]), [message(0, id, 'One')]);
+  jsonl(of(kids[1]), [message(0, id, 'Two'), respond(1, invoke('Review')), created(2, kids[3])]);
+  jsonl(of(kids[2]), [message(0, id, 'Three')]);
+  jsonl(of(kids[3]), [message(0, kids[1], 'Four')]);
+  const shown = (await (await f.dashboard()).json('/api/state'))[0].tasks.filter((row) => row.native);
+  assert.equal(new Set(shown.map((row) => row.key)).size, 4);
+  const nested = shown.find((row) => row.session === kids[3]);
+  assert.equal(nested.parentKey, shown.find((row) => row.session === kids[1]).key);
+
+  // Under a task named like them, with a host whose sub-agents keep equal names.
+  const row = (extra) => ({ run: 'r', native: true, parent: 'review', state: 'running', ...extra });
+  const tasks = treeOrder([{ run: 'r', id: 'main', main: true }, { run: 'r', id: 'review', state: 'running' },
+    row({ id: 'review', session: 'a' }), row({ id: 'review', session: 'b' }), row({ id: 'audit', session: 'c' }), row({ id: 'deep', session: 'd', nested: true })]);
+  const task = tasks.find((x) => !x.native && !x.main).key;
+  assert.deepEqual(tasks.filter((x) => 'abc'.includes(x.session)).map((x) => x.parentKey), [task, task, task]);
+  assert.equal(tasks.find((x) => x.session === 'd').parentKey, tasks.find((x) => x.session === 'a').key);
+});
+
+test('a summary saved while a line was half written, inside a character, loses nothing', async (t) => {
+  const f = await fixture(t);
+  const { run, id, home, file } = await agySession(f);
+  const child = randomUUID();
+  jsonl(path.join(home, 'brain', child, '.system_generated', 'logs', 'transcript.jsonl'), [message(0, id, 'Go')]);
+  // Over 1 MB, so each `status` saves the summary for the next process.
+  jsonl(file, [ask(0, 'x'.repeat(1_200_000))]);
+  const call = Buffer.from(line(respond(1, invoke('Café reader'))));
+  const cut = call.indexOf(0xc3) + 1;
+  fs.appendFileSync(file, call.subarray(0, cut));
+  assert.doesNotMatch((await f.command(['status', run.id])).stdout, /native sub-agents/);
+  fs.appendFileSync(file, Buffer.concat([call.subarray(cut), Buffer.from(line(created(2, child)))]));
+  assert.match((await f.command(['status', run.id])).stdout, /\ncaf\S*reader\s+gemini\s/);
+});
+
+test('a long message in a transcript is shown at once', async (t) => {
+  const { transcriptLog } = await import('../scripts/lib/event-log.mjs');
+  const f = await fixture(t);
+  const body = `A${' '.repeat(300_000)}B`;
+  const file = jsonl(path.join(f.root, 'long.jsonl'), [message(0, randomUUID(), body)]);
+  const started = performance.now();
+  const [entry] = transcriptLog(file, false, 10, true);
+  assert.ok(performance.now() - started < 1000);
+  assert.deepEqual([entry.kind, entry.text[0]], ['message', 'A']);
+});
+
 test('the dashboard serves only the transcript from the Antigravity folder', async (t) => {
   const f = await fixture(t);
   const { file, home } = await agySession(f);
