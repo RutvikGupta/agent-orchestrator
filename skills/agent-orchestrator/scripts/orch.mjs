@@ -95,8 +95,8 @@ Usage: node orch.mjs <command> [args] [--json]
                                   post-run (reported as a scope violation by result/accept).
                                   --verify-on-stop CMD installs an opt-in per-task Stop hook that
                                   runs CMD on turn end and sends failures back up to 3 times (Claude
-                                  unsandboxed; skipped under --sandbox, refused for unsandboxed Codex
-                                  and Gemini). Sandboxed/untrusted tasks cannot record park-until
+                                  and Gemini unsandboxed; skipped under --sandbox, refused for
+                                  unsandboxed Codex). Sandboxed/untrusted tasks cannot record park-until
                                   external wake commands, and untrusted worktrees skip recipe setup.
                                   --auto (Claude write or --no-edit only; refused for other agents,
                                   --read-only, and --dangerously-skip-permissions) opts into Claude
