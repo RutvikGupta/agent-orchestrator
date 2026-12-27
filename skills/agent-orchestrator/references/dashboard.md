@@ -131,7 +131,8 @@ goals are recorded by hand (`references/plan.md`, "Recording goals").
   - **solid green** only when the goal is recorded as met;
   - **striped** only while an agent works on a task that serves it, as far as its tasks are, and at most
     90% full. The stripes move to the right, except when the system asks for reduced motion;
-  - **dashed with a question mark** when its agents are done and nobody has checked it yet;
+  - **solid blue, with the word "check"** where it fits, when its agents are done and the goal waits for
+    its proof;
   - **an empty outline** when it is not reached yet, also between two of its tasks, while its task is
     parked, and after its only task failed.
 - Hover or focus on a block shows the goal's text and its proof. A dropped goal has no block; the

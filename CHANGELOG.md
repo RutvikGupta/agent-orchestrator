@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Dashboard: the stripes of a goal in work move from left to right.
+- Dashboard: the stripes of a goal in work move from left to right. A goal whose agents are done is a full blue block that says "check", until its proof is recorded.
 - `tell --to <session>`: a main session can message another main session that launched a run, in Claude Code, Codex or Antigravity. Its live `wait` ends with the message once (exit 6), and its commands show it until it answers or runs `tell --read <id>`.
 - An Antigravity session resumed with `agy --conversation <id>` no longer counts as ended: it takes messages, and the dashboard shows its state.
 - The dashboard's bar for a run shows its goals, not its agents:
