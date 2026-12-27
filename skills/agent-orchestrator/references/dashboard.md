@@ -120,12 +120,12 @@ Items belonging to an agent stay in the attention lane, not in the inbox.
 - **API shape (`/api/state`).** See `scripts/lib/dashboard-state.mjs` for exact JSON fields
   (`inbox`, `inboxAnswered`, `digest`, `remote`, and header attention badge counts).
 
-## Progress and the work board
+## Progress
 
-Both come from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Only the
+It comes from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Only the
 goals are recorded by hand (`references/plan.md`, "Recording goals").
 
-- **The bar** in a run's header and on its card has one block per goal, in order. Beside it:
+- **The bar** in a run's header has one block per goal, in order. Beside it:
   `2 of 4 goals met`, with the number of dropped ones. There is no percentage for a run, because
   finished tasks do not say how far the goal is. A block is:
   - **solid green** only when the goal is recorded as met;
@@ -160,12 +160,6 @@ goals are recorded by hand (`references/plan.md`, "Recording goals").
   in the background when it starts, and then every hour. Its first board waits for them, at most 3
   seconds; after that it uses the fixed times until they are read.
 - **A running row** has a small bar under its elapsed time: about how far that task is.
-- **The Work section**, under the inbox, has one card per top-level run; a click goes to its table.
-  **Needs you**: an item waits for the user; or goals are open, no agent works, and the main session has
-  ended or waits for the user's input (also for a run started from a terminal). **Working**: goals are
-  open; or a task runs, is parked, waits for its lead, or has not started. **In review**: no work is left,
-  and a pull request linked in a write task's latest report is not recorded as merged (GitHub is not
-  asked). **Done**: the rest, the newest 4. A run with open goals is never there.
 
 ## The attention lane
 
@@ -269,4 +263,5 @@ where the script or sub-agent names that model, and change it.
 
 A run or session leaves the dashboard once nothing in it has run for `AGENT_ORCH_BOARD_IDLE`
 (default 2h); `status` and `result` still read it. Rows quiet for `AGENT_ORCH_ROW_IDLE` (default 30m)
-fold behind "show N older". Sub-agent tree auto-expansion rules live in `scripts/dashboard/app.js`.
+fold behind "show N older", as do the goals of a session's earlier runs, except while an agent works in
+one or it waits for the user. Sub-agent tree auto-expansion rules live in `scripts/dashboard/app.js`.
