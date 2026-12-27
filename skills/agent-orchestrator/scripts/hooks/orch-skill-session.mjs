@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/; // a conversation id, never a path
 const CUT = '"type":"CHECKPOINT"'; // only a step's own type matches: quotes inside its text are escaped
+const SAME_RESPONSE_MS = 30_000; // the calls of one response come together
 const MAX_READ = 8 * 1024 * 1024; // of a long transcript seen for the first time, only the end
 
 const skillFile = fileURLToPath(new URL("../../SKILL.md", import.meta.url));
@@ -42,7 +43,7 @@ function readNew(record, file) {
   const stat = fs.statSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) return;
   if (stat.size < record.offset) record.offset = 0; // the file was cut short: read it again
-  const start = Math.max(record.offset, stat.size - MAX_READ);
+  const start = record.offset || Math.max(0, stat.size - MAX_READ);
   const added = Buffer.alloc(stat.size - start);
   const fd = fs.openSync(file, "r");
   try {
@@ -87,21 +88,22 @@ async function main() {
   const saved = readJson(file);
   if (toolCall && !saved) return;
   // `reminded` and `denied` are the cut that each was last given for (0: the start of the
-  // conversation), and `denying` says that the response denied last is still the current one: its
-  // other calls are denied too, and the next model call ends it.
-  const record = { offset: 0, cut: 0, reminded: 0, denied: null, denying: false, ...saved };
+  // conversation). `deniedAt` is when the response denied last made its first call: its other calls
+  // are denied too, until the next model call, or for SAME_RESPONSE_MS if no hook reports that one.
+  const record = { offset: 0, cut: 0, reminded: 0, denied: null, deniedAt: 0, ...saved };
   try {
     readNew(record, transcriptPath);
   } catch {} // no transcript to read: no new cut
 
   // The record is written before the answer, so an answer that cannot be recorded is never repeated.
   if (toolCall) {
-    if (record.denied === record.cut && !record.denying) return;
-    writeJson(file, { ...record, denied: record.cut, denying: true });
+    const again = record.denied === record.cut;
+    if (again && Date.now() - record.deniedAt > SAME_RESPONSE_MS) return;
+    writeJson(file, { ...record, denied: record.cut, deniedAt: again ? record.deniedAt : Date.now() });
     return deny(MAIN_REASON);
   }
   fs.mkdirSync(dir, { recursive: true });
-  writeJson(file, { ...record, reminded: record.cut, denying: false });
+  writeJson(file, { ...record, reminded: record.cut, deniedAt: 0 });
   if (record.cut !== record.reminded) remind();
   if (!saved) pruneRecords(dir);
 }

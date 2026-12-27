@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixture } from './helpers.mjs';
+import { fixture, readJson, writeJson } from './helpers.mjs';
 
 const skillDir = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = path.resolve(skillDir, '../..');
@@ -408,6 +408,10 @@ test('orch-skill-session reminds a main session once after each context cut, and
   assert.deepEqual(await s.invoke(), start);
   assert.equal(await s.invoke(), null);
 
+  // A cut is found however much was written after it since the last call.
+  fs.appendFileSync(s.transcriptPath, agySteps(6, 'CHECKPOINT') + `${JSON.stringify({ step_index: 7, type: 'GENERIC', content: 'x'.repeat(9 << 20) })}\n`);
+  assert.deepEqual(await s.invoke(), start);
+
   // A sub-agent and a delegated task get none.
   for (const [id, options] of [
     ['conv-cut-sub', { extra: { rootConversationId: 'conv-cut-1' } }],
@@ -466,6 +470,14 @@ test('orch-skill-session denies the first response with invoke_subagent, again a
   await deniedBatch(10);
   assert.ok((await s.invoke()).injectSteps, 'the reminder still comes');
   assert.equal(await s.spawn(14), null);
+
+  // With no hook to report the next model call (it was taken out), a denial ends by itself.
+  const alone = agySession(f, 'conv-spawn-alone');
+  await alone.invoke();
+  assert.equal((await alone.spawn(2)).decision, 'deny');
+  const record = path.join(f.state, 'session-hook', 'conv-spawn-alone.json');
+  writeJson(record, { ...readJson(record), deniedAt: Date.now() - 60_000 });
+  assert.equal(await alone.spawn(6), null);
 
   // Never in a sub-agent; always in a delegated task, whose brief rules the tool out.
   const sub = agySession(f, 'conv-spawn-sub', { extra: { rootConversationId: 'conv-spawn-1' } });
