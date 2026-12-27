@@ -24,6 +24,7 @@ import { spawnSync } from "node:child_process";
 import { mainSession, unreadMail } from "./addressee.mjs";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, RUNS_DIR } from "./config.mjs";
 import { agentOfCommand, detectOrchestrator, exists, interruptHeld, isCoordinatorCaller, isHandoverCoordinator, isParked, listRuns, loadTask, processInfo, processStarted, relayAlive, relayOf } from "./runs.mjs";
+import { bareId } from "./session-guard.mjs";
 import { die, parseDuration, readJson, writeJson } from "./util.mjs";
 import { SendError, deliverMessage } from "./commands/inbox.mjs";
 
@@ -383,16 +384,18 @@ function codexSessionLive(id, root, recorded) {
   return state;
 }
 
-// Whether an Antigravity process resumed conversation `id`, as its command says (`agy --conversation
-// <id>`). Antigravity keeps no list of live sessions, and one resumed from its own menu names no id,
-// so no match proves nothing: unknown.
-function agySessionLive(id) {
-  for (const row of processTable()?.values() || []) {
+// The process that resumed Antigravity conversation `id` (with or without its dashes), as its command
+// says (`agy --conversation <id>`): { sessionId, name: null, pid }, or null. Antigravity keeps no list
+// of live sessions, and one resumed from its own menu names no id, so null proves nothing.
+export function liveAgySession(id) {
+  const same = (word) => word !== undefined && bareId(word) === bareId(id);
+  for (const [pid, row] of processTable() || []) {
     if (row.state.startsWith("Z") || agentOfCommand(row.command) !== "agy") continue;
     const args = row.command.split(/\s+/);
-    if (args.some((a, i) => /^(--?conversation|--?resume|-r)$/.test(a) ? args[i + 1] === id : /^--?(conversation|resume|r)=/.test(a) && a.endsWith(`=${id}`))) return "alive";
+    const named = args.map((a, i) => (/^(--?conversation|--?resume|-r)$/.test(a) ? args[i + 1] : /^--?(?:conversation|resume|r)=(.*)$/.exec(a)?.[1])).find(same);
+    if (named) return { sessionId: named, name: null, pid };
   }
-  return "unknown";
+  return null;
 }
 
 // A session launcher: alive while its recorded process runs, or while the host reports its session
@@ -410,7 +413,7 @@ function sessionLiveness(o) {
   if (!o.sessionId) return { state: "ended", why };
   const recorded = typeof o.hostRoot === "string" && o.hostRoot ? o.hostRoot : null;
   const root = recorded || hostRootOf(o.agent);
-  const live = o.agent === "agy" ? agySessionLive(o.sessionId)
+  const live = o.agent === "agy" ? (liveAgySession(o.sessionId) ? "alive" : "unknown")
     : !root ? "unknown"
     : o.agent === "claude" ? claudeSessionLive(o.sessionId, root, Boolean(recorded))
       : o.agent === "codex" ? codexSessionLive(o.sessionId, root, Boolean(recorded))

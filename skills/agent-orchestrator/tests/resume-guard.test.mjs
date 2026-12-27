@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixture, readJson, writeJson } from './helpers.mjs';
+import { fixture, readJson, sessionHost, writeJson } from './helpers.mjs';
 
 // The resume guard (scripts/hooks/orch-resume-guard.mjs) runs as Claude Code runs a hook: a child
 // process that gets the PreToolUse event on stdin. `claude` is a fake that prints the rows of a
@@ -250,6 +250,29 @@ test('allows a codex resume of a session no live process runs', async (t) => {
   const tail = spawn('tail', ['-f', rollout], { stdio: 'ignore' });
   t.after(() => tail.kill('SIGKILL'));
   assert.equal(await refused(f, `codex resume ${ID}`), null, 'a tail of its rollout file');
+});
+
+test('a Gemini conversation that a live agy process resumed is refused to the hook and to start --session', async (t) => {
+  const f = await fixture(t);
+  // Ids of this test run alone: the check reads every process on the machine.
+  const [live, equals, other] = [1, 2, 3].map((n) => `${String(process.pid).padStart(8, '0')}-0000-4000-8000-00000000000${n}`);
+  const host = sessionHost(t, f, 'agy', {}, ['--conversation', live]);
+  const second = sessionHost(t, f, 'agy', {}, [`--conversation=${equals}`]);
+  const reason = (id, pid) => `Session ${id} is still running (pid ${pid}). Starting a second process on it makes two processes write one session. Message it instead: if it is an orch task, use orch.mjs send; otherwise ask the user, or message it from the terminal it runs in.`;
+  for (const command of [`agy --conversation ${live}`, `agy -p "carry on" --conversation=${live}`, `tmux new-session -d 'agy -r ${live}'`]) {
+    assert.equal(await refused(f, command), reason(live, host.pid), command);
+  }
+  assert.equal(await refused(f, `agy --conversation ${equals}`), reason(equals, second.pid));
+  assert.equal(await refused(f, `agy --conversation ${other}`), null, 'no process runs it');
+  assert.equal(await refused(f, 'agy --continue'), null, 'no id');
+
+  const run = await f.newRun();
+  const start = (id, session, code) => f.command(['start', run.id, id, '--agent', 'gemini', '--tier', 'standard',
+    '--why', 'Exercises the session guard with a local fake relay', '--brief', f.brief(id), '--', '--session', session], { code });
+  assert.equal((await start('copy', live, 1)).stderr, `orch: cannot start copy: ${reason(live, host.pid)}\n`);
+  assert.ok(!fs.existsSync(f.taskFile(run, 'copy')), 'no task was started');
+  await start('fresh', other, 0);
+  await f.finished(run, 'fresh');
 });
 
 test('start --session refuses a Claude session a process runs', async (t) => {

@@ -19,7 +19,7 @@ import { resumeLock } from "../steer.mjs";
 import { phaseMap, reviewRoundsOf } from "../lifecycle.mjs";
 import { escalationFor, failureHint } from "../escalation.mjs";
 import { readPlan, runningConflicts, typeProblem } from "../plan.mjs";
-import { guard, recordChange, returnReclaimed } from "../ownership.mjs";
+import { guard, liveAgySession, recordChange, returnReclaimed } from "../ownership.mjs";
 import { briefModeWarnings, readOnlyDescription } from "../mode-warnings.mjs";
 import { goalsOf, servesProblem } from "../goals.mjs";
 import { areaProblem, claudeAreaWarning, validArea } from "../safeguards.mjs";
@@ -685,7 +685,7 @@ function prepareStart(args, extra = {}) {
   const ownRelayRuns = relayAlive(prev.pid, null, prev.outDir);
   if (!args.check && ownRelayRuns) refuse(`task ${id} is already running (pid ${prev.pid})`);
   if (!ownRelayRuns) {
-    if (key === "claude") refuseRunningSession(id, "claude", sessionOf(passthrough) || returned?.session);
+    if (key === "claude" || key === "gemini") refuseRunningSession(id, key, sessionOf(passthrough) || returned?.session);
     else if (key === "codex" && returned?.session) refuseRunningSession(id, "codex", returned.session);
   }
   const cd = path.resolve(args.cd || prev.cd || run.repo);
@@ -1332,18 +1332,18 @@ function returnSession(run, id, prev, previousRow, key) {
   return { attempt: prior.n, session: prior.session, endedMs, windowMs };
 }
 
-// Refuses a start whose `--session` is a Claude session that a process still runs: a second process
+// Refuses a start whose `--session` is a session that a process still runs: a second process
 // on it makes two processes write one session. The caller skips this while the task's own relay
 // runs: the process on the session may be that relay's, and a start then is refused as "already
-// running" anyway (a `--check` passes). It asks `claude agents --json`, and any
-// failure of that, or an id that is not a session id (a name, a path), lets the start go on. A
-// process that was told to end a moment ago, as an interrupt does, gets two seconds to go.
+// running" anyway (a `--check` passes). It asks `claude agents --json`, or reads the process list for
+// Codex and Gemini, and any failure of that, or an id that is not a session id (a name, a path), lets
+// the start go on. A process that was told to end a moment ago, as an interrupt does, gets two seconds to go.
 function refuseRunningSession(id, key, session) {
   const wanted = sessionIdPrefix(session);
   if (!wanted) return;
   let live = null;
   try {
-    live = key === "codex" ? liveCodexSession(wanted, { timeoutMs: 1900 }) : liveClaudeSession(wanted, { timeoutMs: 1900 });
+    live = key === "gemini" ? liveAgySession(wanted) : key === "codex" ? liveCodexSession(wanted, { timeoutMs: 1900 }) : liveClaudeSession(wanted, { timeoutMs: 1900 });
     for (let waited = 0; live && waited < 2000 && processExists(live.pid); waited += 200) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
     if (live && !processExists(live.pid)) live = null;
   } catch {

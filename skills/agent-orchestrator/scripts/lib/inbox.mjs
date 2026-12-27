@@ -269,6 +269,8 @@ export function inboxNote(run, id, agent, { readOnly = false, shell = true, canW
   const claude = agent === "claude";
   const background = claude
     ? "the Bash tool's `run_in_background: true`"
+    : agent === "gemini"
+      ? "`run_command` with a short `WaitMsBeforeAsync`, such as `500`, and no `&` or `nohup`: Antigravity moves it to the background by itself and sends you a notice when it ends; read its output or stop it with `manage_task`, and stop it before you finish"
     : (readOnly ? "" : "send its output to a file, ") + "start it with `&`, note its PID, and stop it before you finish";
   const how = claude
     ? `They may appear as context after a tool call. At each gate run, also run ${command} and follow any new message.`

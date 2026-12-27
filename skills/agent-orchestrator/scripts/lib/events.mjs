@@ -118,7 +118,7 @@ function readNewLines(entry, file, onLine) {
 // as long as it, and only when saved with this summary version (a summary from older code lacks
 // fields that a resumed parse would then miss).
 const PERSIST_MIN = 1 << 20;
-const SUMMARY_VERSION = 13;
+const SUMMARY_VERSION = 14;
 const summaryDir = () => path.join(STATE_ROOT, "cache", "summaries");
 const summaryPath = (file, kind) => path.join(summaryDir(), `${createHash("sha1").update(`${kind}:${file}`).digest("hex")}.json`);
 const toJson = (key, value) => (value instanceof Set ? { $set: [...value] } : value instanceof Map ? { $map: [...value] } : value);
@@ -705,6 +705,9 @@ function applyAgyStep(s, e) {
     for (const [, id] of e.content.matchAll(/"conversationId":\s*"([0-9a-f-]{36})"/gi)) s.subAgents.push({ id, role: s.invoking[e.step_index] });
     delete s.invoking[e.step_index];
   }
+  // The user answered or dismissed the dialog, or went on without it. The results of calls made before
+  // it leave it open.
+  if (e.step_index >= s.asking || e.status === "CANCELED") s.asking = null;
   if (e.type !== "PLANNER_RESPONSE") return;
   // Antigravity puts the effort in the model id (gemini-4-neon-xhigh).
   const [, model, effort] = /^(.+?)(?:-(low|medium|high|xhigh|max))?$/.exec(e.model || "") || [];
@@ -716,14 +719,18 @@ function applyAgyStep(s, e) {
   if (text) s.lastMessage = text;
   if (calls.length) s.activity = agyTool(calls.at(-1));
   else if (text) s.activity = `says: ${shortText(text, 50)}`;
-  if (e.status === "DONE") s.busy = calls.length > 0;
+  if (e.status !== "DONE") return;
+  s.busy = calls.length > 0;
+  // The step that will hold the user's answer: a question dialog is open until it is there.
+  const question = calls.findLastIndex((call) => call.name === "ask_question");
+  if (question >= 0) s.asking = e.step_index + 1 + question;
 }
 
 // Incremental parse of an Antigravity transcript, like summarizeRollout. A file that was cut is read again.
 export function summarizeAgy(file) {
   let entry = eventCache.get(file);
   if (!entry || fileStat(file)?.size < entry.offset) {
-    entry = loadSaved(file, "agy") || { offset: 0, rest: "", summary: { ...newSummary(), busy: false, lastMessage: null, lastAt: null, effort: null, subAgents: [], invoking: {} } };
+    entry = loadSaved(file, "agy") || { offset: 0, rest: "", summary: { ...newSummary(), busy: false, lastMessage: null, lastAt: null, effort: null, subAgents: [], invoking: {}, asking: null } };
     eventCache.set(file, entry);
   }
   readNewLines(entry, file, (line) => {

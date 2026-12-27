@@ -330,6 +330,44 @@ test("a Gemini session's own sub-agents are listed under it, and theirs under th
   assert.match((await f.command(['status', run.id])).stdout, /docs-reader\s+gemini\s.*Two pages/);
 });
 
+test('a Gemini session or sub-agent with an open question dialog waits for an answer, until it has one or has ended', async (t) => {
+  const f = await fixture(t);
+  const { run, id, home, file } = await agySession(f);
+  const child = randomUUID();
+  const childFile = path.join(home, 'brain', child, '.system_generated', 'logs', 'transcript.jsonl');
+  const question = { name: 'ask_question', args: { questions: '[{"question":"Which color?"}]' } };
+  // The child asked an hour ago.
+  jsonl(childFile, [message(0, id, 'Pick'), respond(1, { tool_calls: [question] })]);
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(childFile, hourAgo, hourAgo);
+  // A command and a question in one response: the command's result leaves the question open.
+  jsonl(file, [ask(0, 'Plan it'), respond(1, invoke('Picker')), created(2, child),
+    respond(3, { tool_calls: [...runCommand('ls').tool_calls, question] }), output(4, 'a.md')]);
+
+  const board = await f.dashboard();
+  const rows = async () => {
+    const { tasks } = (await board.json('/api/state'))[0];
+    return [tasks.find((row) => row.main), tasks.find((row) => row.native)];
+  };
+  const shown = (row) => [row.state, row.waiting, row.now, row.closed];
+  const waiting = ['needs-decision', true, 'waiting for input', false];
+  assert.deepEqual((await rows()).map(shown), [waiting, waiting]);
+
+  fs.appendFileSync(file, line(output(5, 'Blue')));
+  const [main] = await eventually(async () => { const both = await rows(); return both[0].state === 'running' && both; });
+  assert.equal(main.waiting, false);
+
+  // Nobody can answer the child once the session's process is gone.
+  const gone = spawn(process.execPath, ['-e', '']);
+  await once(gone, 'exit');
+  const runFile = path.join(run.dir, 'run.json');
+  const saved = readJson(runFile);
+  writeJson(runFile, { ...saved, orchestrator: { ...saved.orchestrator, pid: gone.pid } });
+  const [ended, stopped] = await eventually(async () => { const both = await rows(); return both[0].state === 'ended' && both; });
+  assert.equal(ended.waiting, false);
+  assert.deepEqual([stopped.state, stopped.waiting, stopped.closed, stopped.attention ?? null], ['stopped', false, true, null]);
+});
+
 test('sub-agents that share a name, with each other or with their task, keep their place', async (t) => {
   const { treeOrder } = await import('../scripts/lib/views.mjs');
   const f = await fixture(t);
