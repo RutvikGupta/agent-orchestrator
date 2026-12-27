@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Gemini leads (`--coordinator`) now get the `orch-stop.mjs` Stop hook through the Antigravity relay's `--add-dir` folder, holding them back once while worker results or questions wait, as Claude leads do.
+- Delegated Gemini tasks now register `orch-deny.mjs` as a per-run `PreToolUse` hook on `run_command` in every mode (including `--read-only`), matching Claude's shell guard for destructive commands, publishes, PR merges and `denyEnv` shell reads.
+- `start --verify-on-stop` and plan `verifyOnStop` now work on unsandboxed Gemini tasks (through the Antigravity relay's new `--stop-hook` flag), skipped under `--sandbox` as on Claude.
+- `slow` now reports shell command times for Gemini tasks: `antigravity-delegate`'s relay stamps each event in `events.jsonl` with an ISO `timestamp`.
 - The dashboard and `status` list the sub-agents that a Gemini session or task starts with `invoke_subagent`, under it. The start hook for Gemini no longer tells such a sub-agent to work as a main session.
 - `tell --to` no longer says that no wait is live while that wait parks or wakes, or when the machine is too busy to list its processes.
 - `wait` no longer crashes when the folder it was started in is deleted, such as a worktree that `integrate` removes.

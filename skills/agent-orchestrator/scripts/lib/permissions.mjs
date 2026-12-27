@@ -58,6 +58,10 @@ export function relayHasHardenedSandbox(relay) {
   return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--strict-allowlist"'));
 }
 
+export function relayHasStopHook(relay) {
+  return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--stop-hook"'));
+}
+
 export function relayHasApiKeyHome(relay) {
   return Boolean(relay && fs.readFileSync(relay, "utf8").includes('"--api-key-home"'));
 }
@@ -761,10 +765,7 @@ export function unsupportedMode({
     if (!String(verifyOnStop).trim()) return "--verify-on-stop requires a non-empty command";
     if (readOnly) return "cannot combine --verify-on-stop and --read-only";
     if (key === "codex" && !effectiveSandbox && !offline) {
-      return "--verify-on-stop is not supported for codex: codex exec requires --dangerously-bypass-hook-trust to run unapproved inline hooks, which would also bypass trust for repository hooks; use --agent claude for --verify-on-stop or run checks after the turn";
-    }
-    if (key === "gemini" && !effectiveSandbox && !offline) {
-      return "--verify-on-stop is not supported for gemini: agy ignores hooks in --settings and orch.mjs never modifies ~/.gemini or workspace .agents/hooks.json";
+      return "--verify-on-stop is not supported for codex: codex exec requires --dangerously-bypass-hook-trust to run unapproved inline hooks, which would also bypass trust for repository hooks; use --agent claude or gemini for --verify-on-stop or run checks after the turn";
     }
   }
   const conflict = passthroughConflict({
@@ -784,6 +785,9 @@ export function unsupportedMode({
   }
   if (key === "claude" && relay && (strictAllowlist || untrusted || (verifyOnStop && !effectiveSandbox && !offline)) && !relayHasHardenedSandbox(relay)) {
     return "the installed claude-delegate relay lacks hardened sandbox/hook options (--strict-allowlist, --untrusted, --stop-hook); update claude-delegate";
+  }
+  if (key === "gemini" && relay && verifyOnStop && !effectiveSandbox && !offline && !relayHasStopHook(relay)) {
+    return "the installed antigravity-delegate relay lacks --stop-hook; update antigravity-delegate";
   }
   if (key !== "gemini") return null;
   if (offline) return "--offline is not supported for gemini: Antigravity only sandboxes terminal commands. Use --agent claude or codex for an offline task";

@@ -39,7 +39,7 @@ export const waitingWhy = (why) => WAITING_WHY.test(String(why ?? ""));
 export const waitingNote = (runId, taskId) => `note: this --why describes waiting, which needs no model. A wait then fixed commands is one command task (--agent command --timeout DUR -- sh -c 'until <check>; do sleep 30; done; <commands>'); an agent that must judge after a wait parks (park-until). If that fits, stop this task: node ${CLI_PATH} stop ${runId} ${taskId}`;
 
 const COORDINATOR_AGENTS = new Set(["gemini", "claude"]);
-const GEMINI_RELAY_VALUE_FLAGS = new Set(["--session", "--allow", "--deny", "--timeout"]);
+const GEMINI_RELAY_VALUE_FLAGS = new Set(["--session", "--allow", "--deny", "--stop-hook", "--timeout"]);
 const GEMINI_RELAY_BOOL_FLAGS = new Set(["--read-only", "--no-edit", "--strict-allowlist", "--untrusted"]);
 
 function geminiLeadSpec(policy) {

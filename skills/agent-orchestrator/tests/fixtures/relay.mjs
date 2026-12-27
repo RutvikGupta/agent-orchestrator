@@ -42,7 +42,7 @@ fs.writeFileSync(path.join(out, 'invocation.json'), JSON.stringify({
   denyEnv: process.env.AGENT_ORCH_DENY_ENV ?? null,
 }));
 if (gemini) {
-  const VALUE_FLAGS = new Set(['--brief', '--cd', '--out-dir', '--model', '--effort', '--sandbox', '--deny', '--allow', '--session', '--timeout']);
+  const VALUE_FLAGS = new Set(['--brief', '--cd', '--out-dir', '--model', '--effort', '--sandbox', '--deny', '--allow', '--stop-hook', '--session', '--timeout']);
   for (let i = 0; i < argv.length; i++) {
     if (VALUE_FLAGS.has(argv[i])) { i++; continue; }
     if (['--read-only', '--no-edit', '--strict-allowlist', '--untrusted'].includes(argv[i])) continue;

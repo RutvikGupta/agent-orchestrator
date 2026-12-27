@@ -23,6 +23,7 @@ const HELP = `Usage: node relay.mjs [options]
   --untrusted                    Enable terminal sandbox, drop inherited user allow rules, and enforce strict allowlist.
   --allow RULE                   Add a permission allow rule (repeatable).
   --deny RULE                    Add a permission deny rule (repeatable).
+  --stop-hook CMD                Register a per-run Stop hook command.
   --timeout DUR                  Stop the run after a duration such as 1h30m or 45s.
   -h, --help                     Show this help.
 `;
@@ -58,6 +59,7 @@ function parseArgs(argv) {
       case "--untrusted": opts.untrusted = true; break;
       case "--allow": opts.allow.push(next()); break;
       case "--deny": opts.deny.push(next()); break;
+      case "--stop-hook": opts.stopHook = next(); break;
       case "--timeout": opts.timeout = next(); break;
       default: throw new Error(`unknown option: ${flag}`);
     }
@@ -78,6 +80,13 @@ function parseArgs(argv) {
   }
   if (opts.strictAllowlist && opts.sandbox !== "enabled") {
     throw new Error("--strict-allowlist requires --sandbox enabled");
+  }
+  if (opts.stopHook !== undefined) {
+    if (!String(opts.stopHook).trim()) throw new Error("--stop-hook requires a non-empty command");
+    if (opts.readOnly) throw new Error("--stop-hook cannot be combined with --read-only");
+    if (opts.sandbox === "enabled" || opts.untrusted) {
+      throw new Error("--stop-hook cannot be combined with --sandbox enabled or --untrusted: Antigravity Stop hooks run outside the sandbox");
+    }
   }
   if (opts.model && !/^[\w][\w.:/@,=\[\]-]*$/.test(opts.model)) throw new Error("invalid --model");
   if (opts.effort && !/^[\w][\w-]*$/.test(opts.effort)) throw new Error("invalid --effort");
@@ -424,23 +433,61 @@ function writeFileNoFollow(file, content, mode = 0o600) {
   }
 }
 
-function prepareInboxHooks(dir) {
-  if (!process.env.AGENT_ORCH_RUN || !process.env.AGENT_ORCH_TASK) return null;
-  const candidate = process.env.AGENT_ORCH_INBOX_HOOK
-    || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
-  if (!candidate || !fs.existsSync(candidate)) return null;
-  const agentsDir = ensureSafeDir(dir, [".agy-hooks", ".agents"]);
-  const hookDir = path.join(dir, ".agy-hooks");
-  const hookFile = path.join(agentsDir, "hooks.json");
+function prepareInboxHooks(dir, opts = {}) {
   const quote = (value) => (process.platform === "win32"
     ? `"${value.replaceAll('"', '\\"')}"`
     : `'${value.replaceAll("'", "'\\''")}'`);
-  const command = `${quote(process.execPath)} ${quote(candidate)} PreInvocation`;
-  writeFileNoFollow(hookFile, JSON.stringify({
-    "agent-orchestrator-relay-inbox": {
-      PreInvocation: [{ type: "command", command, timeout: 10 }],
-    },
-  }, null, 2) + "\n", 0o600);
+  const hookScript = (name) => {
+    // Prefer sibling hooks beside AGENT_ORCH_INBOX_HOOK when relocated, falling back to this repo layout.
+    const fromInbox = process.env.AGENT_ORCH_INBOX_HOOK
+      ? path.join(path.dirname(process.env.AGENT_ORCH_INBOX_HOOK), name)
+      : null;
+    if (fromInbox && fs.existsSync(fromInbox)) return fromInbox;
+    const sibling = fileURLToPath(new URL(`../../agent-orchestrator/scripts/hooks/${name}`, import.meta.url));
+    return fs.existsSync(sibling) ? sibling : null;
+  };
+  const hooks = {};
+  if (process.env.AGENT_ORCH_RUN && process.env.AGENT_ORCH_TASK) {
+    const inbox = process.env.AGENT_ORCH_INBOX_HOOK
+      || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
+    if (inbox && fs.existsSync(inbox)) {
+      hooks["agent-orchestrator-relay-inbox"] = {
+        PreInvocation: [{ type: "command", command: `${quote(process.execPath)} ${quote(inbox)} PreInvocation`, timeout: 10 }],
+      };
+    }
+    // Hold a Gemini lead back once while worker results or questions wait, as a Claude lead is.
+    if (process.env.AGENT_ORCH_COORDINATOR === "1") {
+      const stop = hookScript("orch-stop.mjs");
+      if (stop) {
+        hooks["agent-orchestrator-relay-stop"] = {
+          Stop: [{ type: "command", command: `${quote(process.execPath)} ${quote(stop)}`, timeout: 10 }],
+        };
+      }
+    }
+  }
+  // Gemini keeps run_command in every mode (including --read-only), so always guard delegated shells.
+  if (process.env.AGENT_ORCH_TASK) {
+    const deny = hookScript("orch-deny.mjs");
+    if (deny) {
+      hooks["agent-orchestrator-relay-deny"] = {
+        PreToolUse: [{
+          matcher: "run_command",
+          hooks: [{ type: "command", command: `${quote(process.execPath)} ${quote(deny)}`, timeout: 10 }],
+        }],
+      };
+    }
+  }
+  if (opts.stopHook) {
+    // Allow grace past orch-verify-stop's 120s check timeout so timeout errors are reported cleanly.
+    hooks["agent-orchestrator-relay-verify-stop"] = {
+      Stop: [{ type: "command", command: opts.stopHook, timeout: 130 }],
+    };
+  }
+  if (!Object.keys(hooks).length) return null;
+  const agentsDir = ensureSafeDir(dir, [".agy-hooks", ".agents"]);
+  const hookDir = path.join(dir, ".agy-hooks");
+  const hookFile = path.join(agentsDir, "hooks.json");
+  writeFileNoFollow(hookFile, JSON.stringify(hooks, null, 2) + "\n", 0o600);
   return { hookDir, hookFile };
 }
 
@@ -448,7 +495,7 @@ async function relay(opts, brief, gitChecked) {
   const dir = opts.outDir || fs.mkdtempSync(path.join(tmpdir(), "antigravity-relay-"));
   assertNoSymlinkDir(dir);
   fs.mkdirSync(dir, { recursive: true });
-  const inboxHooks = prepareInboxHooks(dir);
+  const inboxHooks = prepareInboxHooks(dir, opts);
   const files = {
     eventsPath: path.join(dir, "events.jsonl"),
     agyEventsPath: path.join(dir, "agy-events.jsonl"),
@@ -473,7 +520,11 @@ async function relay(opts, brief, gitChecked) {
     session: opts.session ?? null, resumed: Boolean(opts.session), sessionId: opts.session ?? null,
     agentVersion: null, finalMessage: "", usage: null, usageEstimate: null, projectConfigPaths: [], ...files,
   };
-  const appendEvent = (event) => fs.appendFileSync(files.eventsPath, JSON.stringify(event) + "\n");
+  // Stamp each normalized event so commandTimes (`slow`) and stuck detection have start/end times.
+  const appendEvent = (event) => fs.appendFileSync(
+    files.eventsPath,
+    JSON.stringify({ ...event, timestamp: new Date().toISOString() }) + "\n",
+  );
   const writeStep = stepWriter(result, appendEvent);
   let vendorResult;
   let stopChild;
