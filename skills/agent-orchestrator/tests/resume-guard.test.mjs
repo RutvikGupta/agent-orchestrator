@@ -275,6 +275,27 @@ test('a Gemini conversation that a live agy process resumed is refused to the ho
   await f.finished(run, 'fresh');
 });
 
+test('an automatic escalation of a Gemini task is refused while a live agy process runs its conversation', async (t) => {
+  const f = await fixture(t);
+  const id = `${String(process.pid).padStart(8, '0')}-0000-4000-8000-000000000004`;
+  const run = await f.newRun();
+  for (const error of ['First failure', 'Second failure']) {
+    await f.start(run, 'task', { agent: 'gemini', flags: ['--tier', 'standard', '--', '--session', id], config: { status: 'failed', error } });
+    await f.finished(run, 'task');
+  }
+  const host = sessionHost(t, f, 'agy', {}, ['--conversation', id]);
+  const retry = (code) => f.command(['start', run.id, 'task', '--agent', 'gemini', '--brief', f.brief('retry')], { code });
+  assert.match((await retry(1)).stderr, new RegExp(`cannot start task: Session ${id} is still running \\(pid ${host.pid}\\)`));
+  assert.equal(readJson(f.taskFile(run, 'task')).attempt, 2);
+
+  // Once that process has ended, the escalation resumes the conversation.
+  host.stop();
+  assert.match((await retry(0)).stdout, /escalated/);
+  await f.finished(run, 'task');
+  const { argv } = readJson(path.join(readJson(f.taskFile(run, 'task')).outDir, 'invocation.json'));
+  assert.deepEqual(argv.filter((arg, i) => argv[i - 1] === '--session'), [id]);
+});
+
 test('start --session refuses a Claude session a process runs', async (t) => {
   const f = await fixture(t);
   const claude = fakeClaude(f, [row(ID)]);

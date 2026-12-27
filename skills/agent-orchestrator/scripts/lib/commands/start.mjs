@@ -672,6 +672,9 @@ function prepareStart(args, extra = {}) {
   const candidate = callerHasSession ? null : returnSession(run, id, prev, previousRow, key);
   const freshGemini = key === "gemini" && candidate && candidate.attempt < (prev.firstAntigravityAttempt ?? Infinity);
   const returned = freshGemini ? null : candidate;
+  // The session this start resumes, for the guard below and for the relay: the one the caller names,
+  // else the task's own on an automatic escalation, else the one it returns to.
+  const resumes = (callerHasSession ? sessionOf(passthrough) : automatic?.tier ? previousRow?.session : returned?.session) || null;
   // The last relay path is overwritten when a task switches agents. Remember where
   // Antigravity history starts so even a return to Gemini cannot reuse an older id.
   if (key === "gemini" && prev.attempt) {
@@ -684,10 +687,10 @@ function prepareStart(args, extra = {}) {
   }
   const ownRelayRuns = relayAlive(prev.pid, null, prev.outDir);
   if (!args.check && ownRelayRuns) refuse(`task ${id} is already running (pid ${prev.pid})`);
-  if (!ownRelayRuns) {
-    if (key === "claude" || key === "gemini") refuseRunningSession(id, key, sessionOf(passthrough) || returned?.session);
-    else if (key === "codex" && returned?.session) refuseRunningSession(id, "codex", returned.session);
-  }
+  // An automatic escalation of a Claude or Codex task is deliberately not held back, nor is a Codex
+  // session that the caller names.
+  const guarded = key === "gemini" || returned || (key === "claude" && callerHasSession);
+  if (!ownRelayRuns && guarded) refuseRunningSession(id, key, resumes);
   const cd = path.resolve(args.cd || prev.cd || run.repo);
   if (!fs.existsSync(cd)) refuse(missingDirectory(run, id, prev, cd));
   // The orchestrator chooses the agent and tier by assessing the task; record why. A follow-up
@@ -967,12 +970,7 @@ function prepareStart(args, extra = {}) {
         !relayArgs.includes("--web-search") && !passthrough.includes("--web-search")) {
       relayArgs.push("--web-search", "live");
     }
-    if (automatic?.tier && !callerHasSession) {
-      const session = previousRow?.session;
-      if (session) relayArgs.push("--session", session);
-    } else if (returned) {
-      relayArgs.push("--session", returned.session);
-    }
+    if (resumes && !callerHasSession) relayArgs.push("--session", resumes);
     relayArgs.push(...passthrough);
     if (relayUntrusted && !relayArgs.includes("--untrusted")) relayArgs.push("--untrusted");
     // Codex does not carry the default workspace sandbox over to a resumed session.
