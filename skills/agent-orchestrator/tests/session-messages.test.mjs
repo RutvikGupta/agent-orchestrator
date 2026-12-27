@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sessionWaits } from '../scripts/lib/addressee.mjs';
 import { eventually, fixture, readJson, sessionHost, writeJson } from './helpers.mjs';
 
 // `tell --to <session>`: one main session messages another, whatever host either one is. The message
@@ -176,6 +178,16 @@ test('a live wait is named as live when the process list cannot be read', async 
   assert.match((await from.run(['tell', '--to', to.id, 'Again'])).stdout, NEXT);
   f.release(work);
   await f.finished(to.launched, 'work');
+});
+
+test('a wait that parks or wakes is live though the process list shows only its name, and another program is not', async (t) => {
+  const f = await fixture(t);
+  const run = { dir: path.join(f.root, 'waits') };
+  const live = (command, pid = process.pid) => { writeJson(path.join(run.dir, 'session-wait.json'), { pid, session: 'me' }); return sessionWaits(run, 'me', new Map(command === null ? [] : [[pid, command]])); };
+  fs.mkdirSync(run.dir);
+  const ended = spawnSync(process.execPath, ['-e', '']).pid;
+  assert.deepEqual(['sh orch.mjs wait some-run', '(sh)', '(node)', '', null].map((c) => live(c)), [true, true, true, true, true]);
+  assert.deepEqual([live('node server.mjs'), live('(sh)', ended), live(null, ended), sessionWaits(run, 'other', null)], [false, false, false, false]);
 });
 
 test('an agy session resumed by id gets a message before it runs any command', async (t) => {

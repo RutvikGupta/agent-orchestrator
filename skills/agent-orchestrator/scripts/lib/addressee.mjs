@@ -82,12 +82,14 @@ export function noteMainWait(run, now = Date.now(), session = null) {
 }
 
 // Whether session `id` itself has a `wait` live on the run, from a process table: unlike waitLive,
-// a wait that someone else runs does not count, since it takes none of the session's messages. Without a
-// table (`ps` can be too slow on a busy machine), the recorded process counts while it lives.
+// a wait that someone else runs does not count, since it takes none of the session's messages. The
+// recorded process counts while it lives when its command cannot be read: without a table (`ps` can be too
+// slow on a busy machine), or as it parks or wakes, when `ps` shows only a name such as "(sh)".
 export function sessionWaits(run, id, table) {
   const last = readJson(path.join(run.dir, SESSION_WAIT_FILE));
   if (!last?.pid || last.session !== id) return false;
-  return table ? String(table.get(last.pid) ?? "").includes("orch.mjs wait") : exists(last.pid);
+  const command = table?.get(last.pid)?.trim();
+  return command && !/^\(.*\)$/.test(command) ? command.includes("orch.mjs wait") : exists(last.pid);
 }
 
 // When a `wait` of the main session was last live on the run, in ms since the epoch, or null.
