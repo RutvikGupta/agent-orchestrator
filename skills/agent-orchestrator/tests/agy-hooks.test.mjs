@@ -339,6 +339,13 @@ test('orch-skill-session prints the load-skill reminder in injectSteps shape for
   assert.equal(byTask.code, 0);
   assert.equal(byTask.stdout, '');
 
+  // A sub-agent that the session started with invoke_subagent: the hook runs for it too, and prints nothing.
+  const sub = await runHook(sessionHook, { payload: { ...agySessionStartPayload('conv-start-5'), rootConversationId: 'conv-start-1' }, env: f.env });
+  assert.equal(sub.code, 0);
+  assert.equal(sub.stdout, '');
+  // An event that cannot be read counts as a main session's.
+  for (const payload of [null, '{"conversationId":']) assert.match((await runHook(sessionHook, { payload, env: f.env })).stdout, /SKILL\.md/);
+
   // Missing SKILL.md: prints nothing and still exits 0.
   const isolated = path.join(f.root, 'orphan-skill/scripts/hooks/orch-skill-session.mjs');
   fs.mkdirSync(path.dirname(isolated), { recursive: true });

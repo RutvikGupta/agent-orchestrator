@@ -283,6 +283,53 @@ test('an Antigravity session whose process is gone has ended, until it is resume
   assert.equal(section.tasks.find((row) => row.main).state, 'running');
 });
 
+// A conversation of its own: a sub-agent's transcript opens with its brief, a message from its parent.
+const message = (n, from, text) => step(n, 'SYSTEM_MESSAGE', { source: 'SYSTEM', content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T00:00:00Z sender=${from} priority=MESSAGE_PRIORITY_HIGH content=${text}\n</SYSTEM_MESSAGE>` });
+const invoke = (...roles) => ({ tool_calls: roles.map((role) => (role ? { name: 'invoke_subagent', args: { Prompt: '"Look"', Role: JSON.stringify(role), TypeName: '"research"' } } : { name: 'run_command', args: { CommandLine: '"ls"' } })) });
+const created = (n, id) => output(n, `Created the following subagent:\n{\n  "conversationId":  "${id}",\n  "logAbsoluteUri":  "file:///logs/${id}"\n}\nThe subagent will send you a message.`);
+
+test("a Gemini session's own sub-agents are listed under it, and theirs under them", async (t) => {
+  const f = await fixture(t);
+  const { run, id, env, home, file } = await agySession(f);
+  const [docs, api, nested, stray, late] = Array.from({ length: 5 }, () => randomUUID());
+  const of = (child) => path.join(home, 'brain', child, '.system_generated', 'logs', 'transcript.jsonl');
+  jsonl(of(docs), [message(0, id, 'Read the docs\nand report'), respond(1, runCommand('ls docs'))]);
+  jsonl(of(api), [message(0, id, 'Check the API'), respond(1, invoke('Schema reader')), created(2, nested), respond(3, { content: 'The API is fine.' })]);
+  jsonl(of(nested), [message(0, api, 'Read the schema'), respond(1, { status: 'CANCELED' })]);
+  jsonl(of(stray), [message(0, id, 'Not started by this session')]);
+  // Three calls in one response, the second an ordinary command. That command prints what looks like
+  // the result of a start, which starts nothing. The last start has no transcript yet.
+  jsonl(file, [ask(0, 'Plan it'), respond(1, invoke('Docs reader', null, 'API checker', 'Late one')), created(2, docs), created(3, stray), created(4, api), created(5, late)]);
+
+  const board = await f.dashboard();
+  const rows = async () => (await board.json('/api/state'))[0].tasks.filter((row) => row.native);
+  const first = await rows();
+  assert.deepEqual(first.map((row) => [row.id, row.agent, row.state, row.modelLabel, row.steps]).sort(), [
+    ['api-checker', 'gemini', 'completed', '4-neon xhigh', 1],
+    ['docs-reader', 'gemini', 'running', '4-neon xhigh', 1],
+    ['schema-reader', 'gemini', 'stopped', '4-neon xhigh', 0],
+  ]);
+  const by = (list, name) => list.find((row) => row.id === name);
+  assert.equal(by(first, 'schema-reader').parentKey, by(first, 'api-checker').key);
+  assert.match(by(first, 'docs-reader').why, /Gemini's invoke_subagent, not orch\.mjs: Docs reader/);
+  assert.equal(by(first, 'docs-reader').now, '$ ls docs');
+
+  // Its log opens with its brief.
+  assert.deepEqual((await board.json(transcriptRoute(of(docs)))).events,
+    [{ kind: 'message', text: 'Read the docs\nand report' }, { kind: 'tool', text: '$ ls docs' }]);
+
+  // It ends, and the one without a transcript appears once it writes one.
+  fs.appendFileSync(of(docs), line(output(2, 'a.md')) + line(respond(3, { content: 'Two pages.' })));
+  jsonl(of(late), [message(0, id, 'Start late')]);
+  const then = await eventually(async () => { const list = await rows(); return by(list, 'late-one') && by(list, 'docs-reader').state === 'completed' && list; });
+  assert.equal(by(then, 'docs-reader').finalMessage, 'Two pages.');
+  assert.equal(by(then, 'late-one').state, 'running');
+
+  await f.start(run, 'work', { env });
+  await f.finished(run, 'work');
+  assert.match((await f.command(['status', run.id])).stdout, /docs-reader\s+gemini\s.*Two pages/);
+});
+
 test('the dashboard serves only the transcript from the Antigravity folder', async (t) => {
   const f = await fixture(t);
   const { file, home } = await agySession(f);

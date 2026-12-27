@@ -27,7 +27,7 @@ const BACKGROUND_QUIET_MS = 15000;
 const HOST_TOOLS = { claude: "Claude Code's Agent tool", codex: "Codex's spawn_agent", gemini: "Gemini's invoke_subagent" };
 
 // The row of a sub-agent whose turn was cut off.
-const cutOff = (row, how) => ({ ...row, state: "stopped", now: `${how}; last: ${row.now}` });
+const cutOff = (row, how) => ({ ...row, state: "stopped", now: row.now ? `${how}; last: ${row.now}` : how });
 
 export function nativeRow({ id, agent, parent, startedMs, lastMs, running, summary, sessionId, file, description, why }) {
   let status = sessionId && (agent === "claude" ? claudeSessions() : agent === "codex" ? codexThreads() : null)?.get(sessionId);

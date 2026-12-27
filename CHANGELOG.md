@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The dashboard and `status` list the sub-agents that a Gemini session or task starts with `invoke_subagent`, under it. The start hook for Gemini no longer tells such a sub-agent to work as a main session.
 - `tell --to` no longer says that no wait is live while that wait parks or wakes, or when the machine is too busy to list its processes.
 - `wait` no longer crashes when the folder it was started in is deleted, such as a worktree that `integrate` removes.
 - Dashboard: a session shows the goals of its newest run. Those of an earlier run fold behind "show N older", unless an agent works in it or it waits for you.
