@@ -405,7 +405,20 @@ const invokeSub = (n, role, childId) => [
   respond(n, { tool_calls: [{ name: 'invoke_subagent', args: { Role: JSON.stringify(role) } }] }),
   output(n + 1, JSON.stringify({ conversationId: childId })),
 ];
-const agySubStep = (text) => step(0, 'SYSTEM_MESSAGE', { source: 'SYSTEM', content: text });
+const recordOpens = (f) => {
+  const log = path.join(f.root, 'opened.log');
+  const preload = path.join(f.root, 'record-opens.cjs');
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs');
+    const open = fs.openSync;
+    fs.openSync = function (name, ...args) {
+      if (typeof name === 'string' && name.endsWith('.jsonl')) fs.appendFileSync(${JSON.stringify(log)}, name + '\\n');
+      return open(name, ...args);
+    };
+  `);
+  f.env.NODE_OPTIONS = `--require=${JSON.stringify(preload)}`;
+  return () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+};
 
 test('an Antigravity session with sub-agents gets a section without a run, and skips old, run-owning and task sessions', async (t) => {
   const f = await fixture(t);
@@ -416,33 +429,41 @@ test('an Antigravity session with sub-agents gets a section without a run, and s
     if (mtime) fs.utimesSync(file, mtime, mtime);
     return file;
   };
+  const old = new Date(Date.now() - 3 * 3600_000);
 
-  // 1) Main session without a run, with two levels of sub-agents.
+  // 1) Main session without a run, with two levels of sub-agents (and a hook step before the sender message).
   const [soloId, sub1Id, sub2Id] = [randomUUID(), randomUUID(), randomUUID()];
-  writeAgy(sub2Id, [agySubStep('deep work'), respond(1, { model: 'gemini-4-hydrogen-low', content: 'deep done' })]);
-  writeAgy(sub1Id, [agySubStep('lead work'), ...invokeSub(1, 'Deep Helper', sub2Id), respond(3, { content: 'lead done' })]);
+  writeAgy(sub2Id, [message(0, sub1Id, 'deep work'), respond(1, { model: 'gemini-4-hydrogen-low', content: 'deep done' })]);
+  writeAgy(sub1Id, [step(0, 'SYSTEM_MESSAGE', { source: 'SYSTEM', content: 'hook notice' }), message(1, soloId, 'lead work'), ...invokeSub(2, 'Deep Helper', sub2Id), respond(4, { content: 'lead done' })]);
   writeAgy(soloId, [ask(0, 'Build it'), ...invokeSub(1, 'Lead Helper', sub1Id), respond(3, { content: 'all done' })]);
 
-  // 2) Old session beyond AGENT_ORCH_BOARD_IDLE: must not appear.
-  const [oldId, oldSubId] = [randomUUID(), randomUUID()];
-  const old = new Date(Date.now() - 3 * 3600_000);
-  writeAgy(oldSubId, [agySubStep('stale'), respond(1, { content: 'stale done' })], old);
-  writeAgy(oldId, [ask(0, 'Old work'), ...invokeSub(1, 'Old Helper', oldSubId), respond(3, { content: 'old done' })], old);
+  // 2) Quiet parent (older than AGENT_ORCH_BOARD_IDLE) with an active child: still gets its section.
+  const [quietId, activeKidId] = [randomUUID(), randomUUID()];
+  writeAgy(activeKidId, [message(0, quietId, 'active work'), respond(1, { content: 'active done' })]);
+  writeAgy(quietId, [ask(0, 'Quiet parent'), ...invokeSub(1, 'Active Helper', activeKidId)], old);
 
-  // 3) Session that launched a run, with a sub-agent: must show once.
+  // 3) Old session and a recent parent with only an old child: neither appears, and old transcripts are never opened.
+  const [oldId, oldSubId, recentParentId, staleKidId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const oldSubFile = writeAgy(oldSubId, [message(0, oldId, 'stale'), respond(1, { content: 'stale done' })], old);
+  const oldFile = writeAgy(oldId, [ask(0, 'Old work'), ...invokeSub(1, 'Old Helper', oldSubId), respond(3, { content: 'old done' })], old);
+  const staleKidFile = writeAgy(staleKidId, [message(0, recentParentId, 'stale kid'), respond(1, { content: 'stale kid done' })], old);
+  writeAgy(recentParentId, [ask(0, 'Recent parent'), ...invokeSub(1, 'Stale Helper', staleKidId), respond(3, { content: 'chatted later' })]);
+
+  // 4) Session that launched a run, with a sub-agent: must show once.
   const ownerSubId = randomUUID();
-  writeAgy(ownerSubId, [agySubStep('owner sub'), respond(1, { content: 'owner sub done' })]);
+  writeAgy(ownerSubId, [message(0, runOwnerId, 'owner sub'), respond(1, { content: 'owner sub done' })]);
   writeAgy(runOwnerId, [ask(0, 'Run work'), ...invokeSub(1, 'Owner Helper', ownerSubId), respond(3, { content: 'run done' })]);
 
-  // 4) Orchestrator task's own Gemini session, with a sub-agent: must show once (under its task).
+  // 5) Orchestrator task's own Gemini session, with a sub-agent: must show once (under its task).
   const [taskId, taskSubId] = [randomUUID(), randomUUID()];
   const started = await f.start(run, 'work', { agent: 'gemini', env, flags: ['--read-only'] });
   await f.finished(run, 'work');
   const resultFile = path.join(started.outDir, 'result.json');
   writeJson(resultFile, { ...readJson(resultFile), sessionId: taskId });
-  writeAgy(taskSubId, [agySubStep('task sub'), respond(1, { content: 'task sub done' })]);
+  writeAgy(taskSubId, [message(0, taskId, 'task sub'), respond(1, { content: 'task sub done' })]);
   writeAgy(taskId, [ask(0, 'Task brief'), ...invokeSub(1, 'Task Helper', taskSubId), respond(3, { content: 'task done' })]);
 
+  const opened = recordOpens(f);
   const state = await (await f.dashboard()).json('/api/state');
   const ids = state.map((s) => s.id);
 
@@ -457,8 +478,18 @@ test('an Antigravity session with sub-agents gets a section without a run, and s
   assert.deepEqual([deep.native, deep.agent, deep.parentKey, deep.depth], [true, 'gemini', lead.key, 2]);
   assert.ok(!ids.includes(`agy-${sub1Id}`) && !ids.includes(`agy-${sub2Id}`), 'sub-agents must not get their own sections');
 
-  // Old session is excluded.
+  // Quiet parent with an active child still gets its section.
+  const quiet = state.find((s) => s.id === `agy-${quietId}`);
+  assert.ok(quiet, `expected quiet parent section in ${ids.join(', ')}`);
+  assert.equal(quiet.tasks.find((r) => r.id === 'active-helper')?.parentKey, quiet.tasks.find((r) => r.main)?.key);
+
+  // Old session and recent parent with only an old child are excluded, and old transcripts were never opened.
   assert.ok(!ids.includes(`agy-${oldId}`), 'old session must not appear');
+  assert.ok(!ids.includes(`agy-${recentParentId}`), 'recent parent with only an old child must not appear');
+  const seenFiles = new Set(opened());
+  for (const file of [oldFile, oldSubFile, staleKidFile]) {
+    assert.ok(!seenFiles.has(file), `old transcript should not be opened: ${file}`);
+  }
 
   // Run-owning session shows once, and task session shows once (nested under the task, not as a section).
   assert.equal(state.filter((s) => s.id === `agy-${runOwnerId}`).length, 1);
@@ -471,16 +502,16 @@ test('an Antigravity session with sub-agents gets a section without a run, and s
   assert.equal(taskSub.parentKey, workRow.key);
 });
 
-test('a Codex session with sub-agents gets a section without a run, at two levels, and skips old ones', async (t) => {
+test('a Codex session with sub-agents gets a section without a run, at two levels, and skips old and historical rollouts', async (t) => {
   const f = await fixture(t);
   const now = new Date();
   const dir = path.join(
     f.codex, 'sessions',
     String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'),
   );
-  const writeRollout = (id, meta, mtime = null) => {
+  const writeRollout = (id, meta, mtime = null, folder = dir) => {
     const ts = (mtime || now).toISOString();
-    const file = path.join(dir, `rollout-${id}.jsonl`);
+    const file = path.join(folder, `rollout-${id}.jsonl`);
     jsonl(file, [
       { type: 'session_meta', timestamp: ts, payload: { id, timestamp: ts, cwd: f.repo, ...meta } },
       { type: 'turn_context', timestamp: ts, payload: { model: 'gpt-5.4', effort: 'high' } },
@@ -495,11 +526,14 @@ test('a Codex session with sub-agents gets a section without a run, at two level
   writeRollout(sub1Id, { parent_thread_id: soloId, thread_source: 'subagent', agent_path: 'lead-worker' });
   writeRollout(sub2Id, { parent_thread_id: sub1Id, thread_source: 'subagent', agent_path: 'deep-worker' });
 
-  const [oldId, oldSubId] = [randomUUID(), randomUUID()];
+  const [oldId, oldSubId, histId] = [randomUUID(), randomUUID(), randomUUID()];
   const old = new Date(Date.now() - 3 * 3600_000);
   writeRollout(oldId, {}, old);
   writeRollout(oldSubId, { parent_thread_id: oldId, thread_source: 'subagent', agent_path: 'old-worker' }, old);
+  const histDate = new Date('2025-01-01T00:00:00Z');
+  const histFile = writeRollout(histId, {}, histDate, path.join(f.codex, 'sessions', '2025', '01', '01'));
 
+  const opened = recordOpens(f);
   const state = await (await f.dashboard()).json('/api/state');
   const ids = state.map((s) => s.id);
   const solo = state.find((s) => s.id === `codex-${soloId}`);
@@ -512,4 +546,5 @@ test('a Codex session with sub-agents gets a section without a run, at two level
   assert.deepEqual([deep.native, deep.agent, deep.parentKey, deep.depth], [true, 'codex', lead.key, 2]);
   assert.ok(!ids.includes(`codex-${sub1Id}`) && !ids.includes(`codex-${sub2Id}`), 'sub-agents must not get their own sections');
   assert.ok(!ids.includes(`codex-${oldId}`), 'old codex session must not appear');
+  assert.ok(!new Set(opened()).has(histFile), `historical rollout should not be opened: ${histFile}`);
 });

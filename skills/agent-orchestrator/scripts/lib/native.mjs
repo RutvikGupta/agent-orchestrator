@@ -86,7 +86,8 @@ export function nativeRow({ id, agent, parent, nested = false, startedMs, lastMs
 // limits which direct children count (by start time); their descendants always follow them.
 // Codex's automatic approval reviews are summed into one row per parent.
 export function codexNativeAgents(rootId, parentLabel, window = [0, Infinity]) {
-  const since = Math.min(window[0], codexThreadStart(rootId) || window[0]);
+  // A sub-agent never starts before its root thread, so skip earlier days when the root's start is known.
+  const since = codexThreadStart(rootId) || window[0];
   const metas = codexRolloutsSince(since)
     .map((file) => ({ file, meta: codexMeta(file) }))
     .filter((x) => x.meta?.parent_thread_id && ["subagent", "guardian_review"].includes(x.meta.thread_source));
@@ -321,29 +322,54 @@ function agyConversationIds(now) {
   return ids;
 }
 
-// The first step's type in an Antigravity transcript: USER_INPUT for a main conversation,
-// SYSTEM_MESSAGE for a sub-agent. Cached by inode so large sub-agent logs are never read past line 1.
-const agyFirstTypeCache = new Map();
-function agyFirstType(file, stat) {
-  const hit = agyFirstTypeCache.get(file);
-  if (hit && hit.ino === stat.ino && stat.size >= hit.size) return hit.type;
+// An Antigravity sub-agent's own transcript names its parent conversation in an early
+// SYSTEM_MESSAGE (`[Message] ... sender=<uuid>`); a hook step can come before it, whereas a main
+// conversation starts with USER_INPUT. Reads only the file's head once and caches by inode.
+const AGY_SENDER = /\[Message\][^\n]*\bsender=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b/i;
+const agyParentCache = new Map();
+function agyParentOf(id, stat = null) {
+  const file = agyTranscript(id);
+  stat ||= file && fileStat(file);
+  if (!stat || !stat.size) return null;
+  const hit = agyParentCache.get(file);
+  if (hit && hit.ino === stat.ino && stat.size >= hit.size) return hit.parent;
   let fd;
   try {
     fd = fs.openSync(file, "r");
-    const chunks = [];
-    const buf = Buffer.alloc(4096);
-    for (let pos = 0, total = 0; total < 1024 * 1024; ) {
-      const n = fs.readSync(fd, buf, 0, buf.length, pos);
-      if (!n) break;
-      const nl = buf.subarray(0, n).indexOf(10);
-      chunks.push(Buffer.from(buf.subarray(0, nl === -1 ? n : nl)));
-      if (nl !== -1) break;
-      pos += n;
-      total += n;
+    const buf = Buffer.alloc(Math.min(stat.size, 65536));
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    const lines = buf.subarray(0, n).toString("utf8").split("\n");
+    let settled = false;
+    for (let i = 0; i < lines.length && i < 6; i++) {
+      if (!lines[i]) continue;
+      let step;
+      try {
+        step = JSON.parse(lines[i]);
+      } catch {
+        // A long brief can push the line past the head buffer; sender= sits before the brief.
+        if (/"type"\s*:\s*"SYSTEM_MESSAGE"/.test(lines[i])) {
+          const m = AGY_SENDER.exec(lines[i]);
+          if (m) {
+            agyParentCache.set(file, { ino: stat.ino, size: stat.size, parent: m[1] });
+            return m[1];
+          }
+        } else if (/"type"\s*:\s*"(USER_INPUT|PLANNER_RESPONSE)"/.test(lines[i])) settled = true;
+        break;
+      }
+      if (step?.type === "USER_INPUT" || step?.type === "PLANNER_RESPONSE") {
+        settled = true;
+        break;
+      }
+      if (step?.type === "SYSTEM_MESSAGE" && typeof step.content === "string") {
+        const m = AGY_SENDER.exec(step.content);
+        if (m) {
+          agyParentCache.set(file, { ino: stat.ino, size: stat.size, parent: m[1] });
+          return m[1];
+        }
+      }
     }
-    const type = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.type || null;
-    if (type) agyFirstTypeCache.set(file, { ino: stat.ino, size: stat.size, type });
-    return type;
+    if (settled) agyParentCache.set(file, { ino: stat.ino, size: stat.size, parent: null });
+    return null;
   } catch {
     return null;
   } finally {
@@ -351,70 +377,59 @@ function agyFirstType(file, stat) {
   }
 }
 
-// Antigravity main conversations that started sub-agents within `idleMs`. Checks transcript mtime
-// first so old conversations are never opened, and skips sub-agent conversations by their first step.
+// Climb from recent sub-agents to their root main session and group by root, skipping sessions
+// already shown (`known`). Shared by Gemini and Codex so neither scans or summarizes parents.
+function sessionsFromChildren(agent, children, parentOf, known) {
+  const byRoot = new Map();
+  for (const { id, parentId, startedMs, lastMs } of children) {
+    let root = parentId;
+    const seen = new Set([id, root]);
+    for (let up; (up = parentOf(root)) && !seen.has(up); ) {
+      root = up;
+      seen.add(root);
+    }
+    if (known?.has(root)) continue;
+    const cur = byRoot.get(root);
+    if (!cur) byRoot.set(root, { agent, sessionId: root, firstMs: startedMs, lastMs });
+    else {
+      cur.firstMs = Math.min(cur.firstMs, startedMs);
+      cur.lastMs = Math.max(cur.lastMs, lastMs);
+    }
+  }
+  return [...byRoot.values()];
+}
+
+// Antigravity main conversations that have sub-agents active within `idleMs`. Starts from recent
+// sub-agents (by transcript mtime) and climbs to their root without summarizing any transcript.
 function agySessionsWithAgents(idleMs, now, known) {
-  const found = [];
-  const childIds = new Set();
+  const children = [];
   for (const id of agyConversationIds(now)) {
-    if (known?.has(id)) continue;
     const file = agyTranscript(id);
     const stat = fileStat(file);
     if (!stat || now - stat.mtimeMs >= idleMs) continue;
-    if (agyFirstType(file, stat) !== "USER_INPUT") continue;
-    const summary = summarizeAgy(file);
-    if (!summary.subAgents.length) continue;
-    let firstMs = Infinity;
-    let lastMs = 0;
-    const seen = new Set([id]);
-    const walk = (subAgents) => {
-      for (const { id: kid } of subAgents) {
-        if (seen.has(kid)) continue;
-        seen.add(kid);
-        childIds.add(kid);
-        const kidFile = agyTranscript(kid);
-        const kidStat = kidFile && fileStat(kidFile);
-        if (!kidStat) continue;
-        firstMs = Math.min(firstMs, kidStat.birthtimeMs || kidStat.mtimeMs);
-        lastMs = Math.max(lastMs, kidStat.mtimeMs);
-        walk(summarizeAgy(kidFile).subAgents);
-      }
-    };
-    walk(summary.subAgents);
-    if (firstMs !== Infinity && now - lastMs < idleMs) found.push({ agent: "agy", sessionId: id, firstMs, lastMs });
+    const parentId = agyParentOf(id, stat);
+    if (parentId) children.push({ id, parentId, startedMs: stat.birthtimeMs || stat.mtimeMs, lastMs: stat.mtimeMs });
   }
-  return found.filter((s) => !childIds.has(s.sessionId));
+  return sessionsFromChildren("agy", children, agyParentOf, known);
 }
 
 // Codex main threads that started sub-agents within `idleMs`, using codexRolloutsSince and
-// codexMeta's caches. Sub-agent threads walk up to their root thread so they never get a section.
+// codexMeta's caches. Sub-agent threads climb to their root thread so they never get a section.
 function codexSessionsWithAgents(idleMs, now, known) {
-  const byRoot = new Map();
+  const children = [];
   // One extra day catches a sub-agent started yesterday and still active within `idleMs`.
   for (const file of codexRolloutsSince(now - Math.max(idleMs, 86_400_000))) {
     const stat = fileStat(file);
     if (!stat || now - stat.mtimeMs >= idleMs) continue;
     const meta = codexMeta(file);
     if (!meta?.parent_thread_id || meta.thread_source !== "subagent") continue;
-    let root = meta.parent_thread_id;
-    const seen = new Set([meta.id, root]);
-    for (;;) {
-      const parentFile = codexRolloutFor(root, 0);
-      const parentMeta = parentFile && codexMeta(parentFile);
-      if (!parentMeta?.parent_thread_id || seen.has(parentMeta.parent_thread_id)) break;
-      root = parentMeta.parent_thread_id;
-      seen.add(root);
-    }
-    if (known?.has(root)) continue;
-    const startedMs = Date.parse(meta.timestamp) || stat.birthtimeMs || stat.mtimeMs;
-    const cur = byRoot.get(root);
-    if (!cur) byRoot.set(root, { agent: "codex", sessionId: root, firstMs: startedMs, lastMs: stat.mtimeMs });
-    else {
-      cur.firstMs = Math.min(cur.firstMs, startedMs);
-      cur.lastMs = Math.max(cur.lastMs, stat.mtimeMs);
-    }
+    children.push({ id: meta.id, parentId: meta.parent_thread_id, startedMs: Date.parse(meta.timestamp) || stat.birthtimeMs || stat.mtimeMs, lastMs: stat.mtimeMs });
   }
-  return [...byRoot.values()];
+  const parentOf = (id) => {
+    const f = codexRolloutFor(id, 0);
+    return (f && codexMeta(f)?.parent_thread_id) || null;
+  };
+  return sessionsFromChildren("codex", children, parentOf, known);
 }
 
 // Recent main sessions across all supported hosts that started native sub-agents, newest first.
