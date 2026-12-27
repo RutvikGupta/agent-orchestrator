@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Dashboard: an Antigravity or Codex session that launched no run still gets a section of its own when it starts sub-agents, as Claude Code sessions already do.
 - `tell --to` no longer says that no wait is live while that wait parks or wakes, or when the machine is too busy to list its processes.
 - `wait` no longer crashes when the folder it was started in is deleted, such as a worktree that `integrate` removes.
 - Dashboard: a session shows the goals of its newest run. Those of an earlier run fold behind "show N older", unless an agent works in it or it waits for you.

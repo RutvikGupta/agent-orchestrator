@@ -302,3 +302,116 @@ test('the dashboard serves only the transcript from the Antigravity folder', asy
     put(path.join(home, 'brain', 'not-a-uuid', '.system_generated', 'logs', 'transcript.jsonl')),
   ]) assert.equal(await status(name), 403, name);
 });
+
+const invokeSub = (n, role, childId) => [
+  respond(n, { tool_calls: [{ name: 'invoke_subagent', args: { Role: JSON.stringify(role) } }] }),
+  output(n + 1, JSON.stringify({ conversationId: childId })),
+];
+const agySubStep = (text) => step(0, 'SYSTEM_MESSAGE', { source: 'SYSTEM', content: text });
+
+test('an Antigravity session with sub-agents gets a section without a run, and skips old, run-owning and task sessions', async (t) => {
+  const f = await fixture(t);
+  const { run, id: runOwnerId, env, home } = await agySession(f);
+  const writeAgy = (id, steps, mtime = null) => {
+    const file = path.join(home, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+    jsonl(file, steps);
+    if (mtime) fs.utimesSync(file, mtime, mtime);
+    return file;
+  };
+
+  // 1) Main session without a run, with two levels of sub-agents.
+  const [soloId, sub1Id, sub2Id] = [randomUUID(), randomUUID(), randomUUID()];
+  writeAgy(sub2Id, [agySubStep('deep work'), respond(1, { model: 'gemini-4-hydrogen-low', content: 'deep done' })]);
+  writeAgy(sub1Id, [agySubStep('lead work'), ...invokeSub(1, 'Deep Helper', sub2Id), respond(3, { content: 'lead done' })]);
+  writeAgy(soloId, [ask(0, 'Build it'), ...invokeSub(1, 'Lead Helper', sub1Id), respond(3, { content: 'all done' })]);
+
+  // 2) Old session beyond AGENT_ORCH_BOARD_IDLE: must not appear.
+  const [oldId, oldSubId] = [randomUUID(), randomUUID()];
+  const old = new Date(Date.now() - 3 * 3600_000);
+  writeAgy(oldSubId, [agySubStep('stale'), respond(1, { content: 'stale done' })], old);
+  writeAgy(oldId, [ask(0, 'Old work'), ...invokeSub(1, 'Old Helper', oldSubId), respond(3, { content: 'old done' })], old);
+
+  // 3) Session that launched a run, with a sub-agent: must show once.
+  const ownerSubId = randomUUID();
+  writeAgy(ownerSubId, [agySubStep('owner sub'), respond(1, { content: 'owner sub done' })]);
+  writeAgy(runOwnerId, [ask(0, 'Run work'), ...invokeSub(1, 'Owner Helper', ownerSubId), respond(3, { content: 'run done' })]);
+
+  // 4) Orchestrator task's own Gemini session, with a sub-agent: must show once (under its task).
+  const [taskId, taskSubId] = [randomUUID(), randomUUID()];
+  const started = await f.start(run, 'work', { agent: 'gemini', env, flags: ['--read-only'] });
+  await f.finished(run, 'work');
+  const resultFile = path.join(started.outDir, 'result.json');
+  writeJson(resultFile, { ...readJson(resultFile), sessionId: taskId });
+  writeAgy(taskSubId, [agySubStep('task sub'), respond(1, { content: 'task sub done' })]);
+  writeAgy(taskId, [ask(0, 'Task brief'), ...invokeSub(1, 'Task Helper', taskSubId), respond(3, { content: 'task done' })]);
+
+  const state = await (await f.dashboard()).json('/api/state');
+  const ids = state.map((s) => s.id);
+
+  // Solo session gets its own section with two levels of sub-agents nested under main.
+  const solo = state.find((s) => s.id === `agy-${soloId}`);
+  assert.ok(solo, `expected solo section in ${ids.join(', ')}`);
+  const main = solo.tasks.find((r) => r.main);
+  const lead = solo.tasks.find((r) => r.id === 'lead-helper');
+  const deep = solo.tasks.find((r) => r.id === 'deep-helper');
+  assert.ok(main && lead && deep);
+  assert.deepEqual([lead.native, lead.agent, lead.parentKey, lead.depth], [true, 'gemini', main.key, 1]);
+  assert.deepEqual([deep.native, deep.agent, deep.parentKey, deep.depth], [true, 'gemini', lead.key, 2]);
+  assert.ok(!ids.includes(`agy-${sub1Id}`) && !ids.includes(`agy-${sub2Id}`), 'sub-agents must not get their own sections');
+
+  // Old session is excluded.
+  assert.ok(!ids.includes(`agy-${oldId}`), 'old session must not appear');
+
+  // Run-owning session shows once, and task session shows once (nested under the task, not as a section).
+  assert.equal(state.filter((s) => s.id === `agy-${runOwnerId}`).length, 1);
+  assert.ok(!ids.includes(`agy-${taskId}`), 'task session must not get its own section');
+  const ownerSec = state.find((s) => s.id === `agy-${runOwnerId}`);
+  const workRow = ownerSec.tasks.find((r) => r.id === 'work' && !r.native);
+  const ownerSub = ownerSec.tasks.find((r) => r.id === 'owner-helper');
+  const taskSub = ownerSec.tasks.find((r) => r.id === 'task-helper');
+  assert.equal(ownerSub.parentKey, ownerSec.tasks.find((r) => r.main).key);
+  assert.equal(taskSub.parentKey, workRow.key);
+});
+
+test('a Codex session with sub-agents gets a section without a run, at two levels, and skips old ones', async (t) => {
+  const f = await fixture(t);
+  const now = new Date();
+  const dir = path.join(
+    f.codex, 'sessions',
+    String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'),
+  );
+  const writeRollout = (id, meta, mtime = null) => {
+    const ts = (mtime || now).toISOString();
+    const file = path.join(dir, `rollout-${id}.jsonl`);
+    jsonl(file, [
+      { type: 'session_meta', timestamp: ts, payload: { id, timestamp: ts, cwd: f.repo, ...meta } },
+      { type: 'turn_context', timestamp: ts, payload: { model: 'gpt-5.4', effort: 'high' } },
+      { type: 'event_msg', timestamp: ts, payload: { type: 'item_completed', item: { type: 'AgentMessage', content: [{ text: 'done' }] } } },
+    ]);
+    if (mtime) fs.utimesSync(file, mtime, mtime);
+    return file;
+  };
+
+  const [soloId, sub1Id, sub2Id] = [randomUUID(), randomUUID(), randomUUID()];
+  writeRollout(soloId, {});
+  writeRollout(sub1Id, { parent_thread_id: soloId, thread_source: 'subagent', agent_path: 'lead-worker' });
+  writeRollout(sub2Id, { parent_thread_id: sub1Id, thread_source: 'subagent', agent_path: 'deep-worker' });
+
+  const [oldId, oldSubId] = [randomUUID(), randomUUID()];
+  const old = new Date(Date.now() - 3 * 3600_000);
+  writeRollout(oldId, {}, old);
+  writeRollout(oldSubId, { parent_thread_id: oldId, thread_source: 'subagent', agent_path: 'old-worker' }, old);
+
+  const state = await (await f.dashboard()).json('/api/state');
+  const ids = state.map((s) => s.id);
+  const solo = state.find((s) => s.id === `codex-${soloId}`);
+  assert.ok(solo, `expected codex section in ${ids.join(', ')}`);
+  const main = solo.tasks.find((r) => r.main);
+  const lead = solo.tasks.find((r) => r.id === 'lead-worker');
+  const deep = solo.tasks.find((r) => r.id === 'deep-worker');
+  assert.ok(main && lead && deep);
+  assert.deepEqual([lead.native, lead.agent, lead.parentKey, lead.depth], [true, 'codex', main.key, 1]);
+  assert.deepEqual([deep.native, deep.agent, deep.parentKey, deep.depth], [true, 'codex', lead.key, 2]);
+  assert.ok(!ids.includes(`codex-${sub1Id}`) && !ids.includes(`codex-${sub2Id}`), 'sub-agents must not get their own sections');
+  assert.ok(!ids.includes(`codex-${oldId}`), 'old codex session must not appear');
+});

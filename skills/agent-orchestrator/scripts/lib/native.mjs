@@ -243,6 +243,182 @@ export function agyNativeAgents(conversationId, parentLabel, window = [0, Infini
 
 // By the name of a run's launcher or of a task's agent; Antigravity goes by both of its names.
 const NATIVE_AGENTS = { claude: claudeNativeAgents, codex: codexNativeAgents, agy: agyNativeAgents, gemini: agyNativeAgents };
+export const nativeAgents = (agent, sessionId, parentLabel, window = [0, Infinity]) =>
+  (NATIVE_AGENTS[agent] ? NATIVE_AGENTS[agent](sessionId, parentLabel, window) : []);
+
+// Claude Code sessions that started sub-agents, found from Claude Code's own files
+// (<projects>/<project>/<session>/subagents/agent-*.jsonl), so the board also shows sessions that
+// never used this skill. Rescanned at most every few seconds.
+let claudeScan = { at: 0, root: null, sessions: [] };
+function claudeSessionsWithAgents() {
+  if (claudeScan.root === CLAUDE_PROJECTS && Date.now() - claudeScan.at < 5000) return claudeScan.sessions;
+  const sessions = [];
+  let projects = [];
+  try {
+    projects = fs.readdirSync(CLAUDE_PROJECTS);
+  } catch {}
+  for (const project of projects) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(path.join(CLAUDE_PROJECTS, project), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(CLAUDE_PROJECTS, project, entry.name, "subagents");
+      let names = [];
+      try {
+        names = fs.readdirSync(dir).filter((n) => /^agent-.*\.jsonl$/.test(n));
+      } catch {
+        continue;
+      }
+      let firstMs = Infinity;
+      let lastMs = 0;
+      for (const n of names) {
+        const st = fileStat(path.join(dir, n));
+        if (!st) continue;
+        firstMs = Math.min(firstMs, st.birthtimeMs || st.mtimeMs);
+        lastMs = Math.max(lastMs, st.mtimeMs);
+      }
+      if (firstMs !== Infinity) sessions.push({ agent: "claude", sessionId: entry.name, firstMs, lastMs });
+    }
+  }
+  claudeScan = { at: Date.now(), root: CLAUDE_PROJECTS, sessions };
+  return sessions;
+}
+
+// Antigravity conversation ids under AGY_BRAIN. Re-listed only when the folder itself changes
+// (after a 1s floor, like sessionSubagentDirs), so a folder with hundreds of conversations mostly stats.
+let agyBrainDirs = { at: 0, root: null, mtimeMs: null, ids: [] };
+function agyConversationIds(now) {
+  if (agyBrainDirs.root === AGY_BRAIN && now - agyBrainDirs.at < SUBAGENT_DIRS_MS) return agyBrainDirs.ids;
+  let stat = null;
+  try {
+    stat = fs.statSync(AGY_BRAIN, { throwIfNoEntry: false });
+  } catch {}
+  if (!stat?.isDirectory()) {
+    agyBrainDirs = { at: now, root: AGY_BRAIN, mtimeMs: null, ids: [] };
+    return [];
+  }
+  if (agyBrainDirs.root === AGY_BRAIN && agyBrainDirs.mtimeMs === stat.mtimeMs) {
+    agyBrainDirs.at = now;
+    return agyBrainDirs.ids;
+  }
+  let ids = [];
+  try {
+    ids = fs.readdirSync(AGY_BRAIN).filter((id) => Boolean(agyTranscript(id)));
+  } catch {}
+  agyBrainDirs = { at: now, root: AGY_BRAIN, mtimeMs: stat.mtimeMs, ids };
+  return ids;
+}
+
+// The first step's type in an Antigravity transcript: USER_INPUT for a main conversation,
+// SYSTEM_MESSAGE for a sub-agent. Cached by inode so large sub-agent logs are never read past line 1.
+const agyFirstTypeCache = new Map();
+function agyFirstType(file, stat) {
+  const hit = agyFirstTypeCache.get(file);
+  if (hit && hit.ino === stat.ino && stat.size >= hit.size) return hit.type;
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const chunks = [];
+    const buf = Buffer.alloc(4096);
+    for (let pos = 0, total = 0; total < 1024 * 1024; ) {
+      const n = fs.readSync(fd, buf, 0, buf.length, pos);
+      if (!n) break;
+      const nl = buf.subarray(0, n).indexOf(10);
+      chunks.push(Buffer.from(buf.subarray(0, nl === -1 ? n : nl)));
+      if (nl !== -1) break;
+      pos += n;
+      total += n;
+    }
+    const type = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.type || null;
+    if (type) agyFirstTypeCache.set(file, { ino: stat.ino, size: stat.size, type });
+    return type;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+// Antigravity main conversations that started sub-agents within `idleMs`. Checks transcript mtime
+// first so old conversations are never opened, and skips sub-agent conversations by their first step.
+function agySessionsWithAgents(idleMs, now, known) {
+  const found = [];
+  const childIds = new Set();
+  for (const id of agyConversationIds(now)) {
+    if (known?.has(id)) continue;
+    const file = agyTranscript(id);
+    const stat = fileStat(file);
+    if (!stat || now - stat.mtimeMs >= idleMs) continue;
+    if (agyFirstType(file, stat) !== "USER_INPUT") continue;
+    const summary = summarizeAgy(file);
+    if (!summary.subAgents.length) continue;
+    let firstMs = Infinity;
+    let lastMs = 0;
+    const seen = new Set([id]);
+    const walk = (subAgents) => {
+      for (const { id: kid } of subAgents) {
+        if (seen.has(kid)) continue;
+        seen.add(kid);
+        childIds.add(kid);
+        const kidFile = agyTranscript(kid);
+        const kidStat = kidFile && fileStat(kidFile);
+        if (!kidStat) continue;
+        firstMs = Math.min(firstMs, kidStat.birthtimeMs || kidStat.mtimeMs);
+        lastMs = Math.max(lastMs, kidStat.mtimeMs);
+        walk(summarizeAgy(kidFile).subAgents);
+      }
+    };
+    walk(summary.subAgents);
+    if (firstMs !== Infinity && now - lastMs < idleMs) found.push({ agent: "agy", sessionId: id, firstMs, lastMs });
+  }
+  return found.filter((s) => !childIds.has(s.sessionId));
+}
+
+// Codex main threads that started sub-agents within `idleMs`, using codexRolloutsSince and
+// codexMeta's caches. Sub-agent threads walk up to their root thread so they never get a section.
+function codexSessionsWithAgents(idleMs, now, known) {
+  const byRoot = new Map();
+  // One extra day catches a sub-agent started yesterday and still active within `idleMs`.
+  for (const file of codexRolloutsSince(now - Math.max(idleMs, 86_400_000))) {
+    const stat = fileStat(file);
+    if (!stat || now - stat.mtimeMs >= idleMs) continue;
+    const meta = codexMeta(file);
+    if (!meta?.parent_thread_id || meta.thread_source !== "subagent") continue;
+    let root = meta.parent_thread_id;
+    const seen = new Set([meta.id, root]);
+    for (;;) {
+      const parentFile = codexRolloutFor(root, 0);
+      const parentMeta = parentFile && codexMeta(parentFile);
+      if (!parentMeta?.parent_thread_id || seen.has(parentMeta.parent_thread_id)) break;
+      root = parentMeta.parent_thread_id;
+      seen.add(root);
+    }
+    if (known?.has(root)) continue;
+    const startedMs = Date.parse(meta.timestamp) || stat.birthtimeMs || stat.mtimeMs;
+    const cur = byRoot.get(root);
+    if (!cur) byRoot.set(root, { agent: "codex", sessionId: root, firstMs: startedMs, lastMs: stat.mtimeMs });
+    else {
+      cur.firstMs = Math.min(cur.firstMs, startedMs);
+      cur.lastMs = Math.max(cur.lastMs, stat.mtimeMs);
+    }
+  }
+  return [...byRoot.values()];
+}
+
+// Recent main sessions across all supported hosts that started native sub-agents, newest first.
+export function sessionsWithAgents(idleMs, now = Date.now(), known = null) {
+  return [
+    ...claudeSessionsWithAgents(),
+    ...agySessionsWithAgents(idleMs, now, known),
+    ...codexSessionsWithAgents(idleMs, now, known),
+  ]
+    .filter((s) => now - s.lastMs < idleMs)
+    .sort((a, b) => b.lastMs - a.lastMs);
+}
 
 export function mainTranscript(run) {
   const o = run.orchestrator;
