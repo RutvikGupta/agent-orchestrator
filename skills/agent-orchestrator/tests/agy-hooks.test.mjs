@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -343,6 +344,14 @@ test('orch-skill-session prints the load-skill reminder in injectSteps shape for
   const sub = await runHook(sessionHook, { payload: { ...agySessionStartPayload('conv-start-5'), rootConversationId: 'conv-start-1' }, env: f.env });
   assert.equal(sub.code, 0);
   assert.equal(sub.stdout, '');
+  // A host that leaves the pipe open does not hold the hook.
+  const open = spawn(process.execPath, [sessionHook], { env: f.env, stdio: ['pipe', 'pipe', 'ignore'] });
+  open.stdin.write(`${JSON.stringify(agySessionStartPayload('conv-start-6'))}\n`);
+  let said = '';
+  open.stdout.setEncoding('utf8').on('data', (text) => { said += text; });
+  const [code] = await once(open, 'exit');
+  assert.equal(code, 0);
+  assert.match(said, /SKILL\.md/);
   // An event that cannot be read counts as a main session's.
   for (const payload of [null, '{"conversationId":']) assert.match((await runHook(sessionHook, { payload, env: f.env })).stdout, /SKILL\.md/);
 

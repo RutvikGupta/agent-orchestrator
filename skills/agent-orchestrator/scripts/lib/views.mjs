@@ -190,8 +190,10 @@ export function treeOrder(tasks) {
   const parentOf = (t) => {
     if (t.under && !t.native) return others.find((o) => (!o.native || o.taskAgent) && o.run === t.under.run && o.id === t.under.id) || main;
     if (!t.native || t.parent === "orchestrator" || !t.parent) return main;
+    // A sub-agent can have the name of its own task. Rows come after their parent, so the first match
+    // of the right kind never makes a circle.
     const near = others.filter((o) => o !== t && o.id === t.parent && o.run === t.run);
-    return near.find((o) => o.native) || near[0] || main;
+    return near.find((o) => Boolean(o.native && !o.external && !o.taskAgent) === Boolean(t.nested)) || near[0] || main;
   };
   const children = new Map();
   for (const t of others) {

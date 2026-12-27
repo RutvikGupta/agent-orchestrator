@@ -29,7 +29,8 @@ const HOST_TOOLS = { claude: "Claude Code's Agent tool", codex: "Codex's spawn_a
 // The row of a sub-agent whose turn was cut off.
 const cutOff = (row, how) => ({ ...row, state: "stopped", now: row.now ? `${how}; last: ${row.now}` : how });
 
-export function nativeRow({ id, agent, parent, startedMs, lastMs, running, summary, sessionId, file, description, why }) {
+// `nested`: `parent` names another sub-agent, not the task or session that all of them belong to.
+export function nativeRow({ id, agent, parent, nested = false, startedMs, lastMs, running, summary, sessionId, file, description, why }) {
   let status = sessionId && (agent === "claude" ? claudeSessions() : agent === "codex" ? codexThreads() : null)?.get(sessionId);
   // Claude Code lists a session as busy while a command it started in the background runs (a
   // `wait`, a test run), even after its turn ended. Its transcript says the turn ended: the model is
@@ -47,6 +48,7 @@ export function nativeRow({ id, agent, parent, startedMs, lastMs, running, summa
     agent,
     native: true,
     parent,
+    ...(nested ? { nested } : {}),
     mode: "native",
     state: status?.state || (running ? "running" : decisions ? "needs-decision" : agent === "codex" ? "idle" : "completed"),
     stateSource: status ? agent === "claude" ? "claude-agents" : "codex-app-server" : "transcript",
@@ -115,12 +117,12 @@ export function codexNativeAgents(rootId, parentLabel, window = [0, Infinity]) {
         continue;
       }
       const name = path.basename(meta.agent_path || meta.id);
-      rows.push(nativeRow({ id: name, agent: "codex", parent, startedMs, lastMs, running: busy, summary, sessionId: meta.id, file, description: meta.agent_nickname ? `nickname ${meta.agent_nickname}` : null }));
+      rows.push(nativeRow({ id: name, agent: "codex", parent, nested: !top, startedMs, lastMs, running: busy, summary, sessionId: meta.id, file, description: meta.agent_nickname ? `nickname ${meta.agent_nickname}` : null }));
       walk(meta.id, name, false);
     }
     if (reviews.count) {
       reviews.summary.activity = `${reviews.count} automatic approval review(s) by Codex`;
-      const row = nativeRow({ id: "approval-reviews", agent: "codex", parent, startedMs: reviews.startedMs, lastMs: reviews.lastMs, running: reviews.summary.busy, summary: reviews.summary, sessionId: null, file: reviews.file, why: `Codex started ${reviews.count} session(s) on its own to review approval requests; the transcript is the latest one` });
+      const row = nativeRow({ id: "approval-reviews", agent: "codex", parent, nested: !top, startedMs: reviews.startedMs, lastMs: reviews.lastMs, running: reviews.summary.busy, summary: reviews.summary, sessionId: null, file: reviews.file, why: `Codex started ${reviews.count} session(s) on its own to review approval requests; the transcript is the latest one` });
       rows.push({ ...row, state: reviews.summary.busy ? "running" : "completed", now: reviews.summary.activity, invokedAt: new Date(reviews.latestStartMs).toISOString() });
     }
   };
@@ -219,20 +221,26 @@ export const agyTranscript = (id, brain = AGY_BRAIN) =>
 export function agyNativeAgents(conversationId, parentLabel, window = [0, Infinity]) {
   const rows = [];
   const seen = new Set([conversationId]);
+  const taken = new Set();
   const walk = (parentId, parent, top) => {
     const own = agyTranscript(parentId);
     if (!own || !fileStat(own)) return;
     for (const { id: sessionId, role } of summarizeAgy(own).subAgents) {
+      if (seen.has(sessionId)) continue;
+      seen.add(sessionId);
+      // Sub-agents often share a role. Their order is fixed, so each keeps its number.
+      const name = slug(role || sessionId.slice(0, 8)).slice(0, 28);
+      let id = name;
+      for (let n = 2; taken.has(id); n += 1) id = `${name}-${n}`;
+      taken.add(id);
       const file = agyTranscript(sessionId);
       const stat = file && fileStat(file);
-      if (!stat || seen.has(sessionId)) continue;
-      seen.add(sessionId);
+      if (!stat) continue;
       const startedMs = stat.birthtimeMs || stat.mtimeMs;
       if (top && !(startedMs >= window[0] && startedMs < window[1])) continue;
       const summary = summarizeAgy(file);
       const silent = summary.busy && Date.now() - stat.mtimeMs > TURN_SILENT_MS;
-      const id = slug(role || sessionId.slice(0, 8)).slice(0, 28);
-      const row = nativeRow({ id, agent: "gemini", parent, startedMs, lastMs: stat.mtimeMs, running: summary.busy && !silent, summary, sessionId, file, description: role });
+      const row = nativeRow({ id, agent: "gemini", parent, nested: !top, startedMs, lastMs: stat.mtimeMs, running: summary.busy && !silent, summary, sessionId, file, description: role });
       rows.push(summary.canceled ? cutOff(row, "canceled") : silent ? cutOff(row, "stopped without finishing") : row);
       walk(sessionId, id, false);
     }

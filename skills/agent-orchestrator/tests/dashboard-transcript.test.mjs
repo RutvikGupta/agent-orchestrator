@@ -330,6 +330,57 @@ test("a Gemini session's own sub-agents are listed under it, and theirs under th
   assert.match((await f.command(['status', run.id])).stdout, /docs-reader\s+gemini\s.*Two pages/);
 });
 
+test('sub-agents that share a name, with each other or with their task, keep their place', async (t) => {
+  const { treeOrder } = await import('../scripts/lib/views.mjs');
+  const f = await fixture(t);
+  const { id, home, file } = await agySession(f);
+  const kids = Array.from({ length: 4 }, () => randomUUID());
+  const of = (child) => path.join(home, 'brain', child, '.system_generated', 'logs', 'transcript.jsonl');
+  jsonl(file, [ask(0, 'Go'), respond(1, invoke('Review', 'Review', 'Audit')), created(2, kids[0]), created(3, kids[1]), created(4, kids[2])]);
+  jsonl(of(kids[0]), [message(0, id, 'One')]);
+  jsonl(of(kids[1]), [message(0, id, 'Two'), respond(1, invoke('Review')), created(2, kids[3])]);
+  jsonl(of(kids[2]), [message(0, id, 'Three')]);
+  jsonl(of(kids[3]), [message(0, kids[1], 'Four')]);
+  const shown = (await (await f.dashboard()).json('/api/state'))[0].tasks.filter((row) => row.native);
+  assert.equal(new Set(shown.map((row) => row.key)).size, 4);
+  const nested = shown.find((row) => row.session === kids[3]);
+  assert.equal(nested.parentKey, shown.find((row) => row.session === kids[1]).key);
+
+  // Under a task named like them, with a host whose sub-agents keep equal names.
+  const row = (extra) => ({ run: 'r', native: true, parent: 'review', state: 'running', ...extra });
+  const tasks = treeOrder([{ run: 'r', id: 'main', main: true }, { run: 'r', id: 'review', state: 'running' },
+    row({ id: 'review', session: 'a' }), row({ id: 'review', session: 'b' }), row({ id: 'audit', session: 'c' }), row({ id: 'deep', session: 'd', nested: true })]);
+  const task = tasks.find((x) => !x.native && !x.main).key;
+  assert.deepEqual(tasks.filter((x) => 'abc'.includes(x.session)).map((x) => x.parentKey), [task, task, task]);
+  assert.equal(tasks.find((x) => x.session === 'd').parentKey, tasks.find((x) => x.session === 'a').key);
+});
+
+test('a summary saved while a line was half written, inside a character, loses nothing', async (t) => {
+  const f = await fixture(t);
+  const { run, id, home, file } = await agySession(f);
+  const child = randomUUID();
+  jsonl(path.join(home, 'brain', child, '.system_generated', 'logs', 'transcript.jsonl'), [message(0, id, 'Go')]);
+  // Over 1 MB, so each `status` saves the summary for the next process.
+  jsonl(file, [ask(0, 'x'.repeat(1_200_000))]);
+  const call = Buffer.from(line(respond(1, invoke('Café reader'))));
+  const cut = call.indexOf(0xc3) + 1;
+  fs.appendFileSync(file, call.subarray(0, cut));
+  assert.doesNotMatch((await f.command(['status', run.id])).stdout, /native sub-agents/);
+  fs.appendFileSync(file, Buffer.concat([call.subarray(cut), Buffer.from(line(created(2, child)))]));
+  assert.match((await f.command(['status', run.id])).stdout, /\ncaf\S*reader\s+gemini\s/);
+});
+
+test('a long message in a transcript is shown at once', async (t) => {
+  const { transcriptLog } = await import('../scripts/lib/event-log.mjs');
+  const f = await fixture(t);
+  const body = `A${' '.repeat(300_000)}B`;
+  const file = jsonl(path.join(f.root, 'long.jsonl'), [message(0, randomUUID(), body)]);
+  const started = performance.now();
+  const [entry] = transcriptLog(file, false, 10, true);
+  assert.ok(performance.now() - started < 1000);
+  assert.deepEqual([entry.kind, entry.text[0]], ['message', 'A']);
+});
+
 test('the dashboard serves only the transcript from the Antigravity folder', async (t) => {
   const f = await fixture(t);
   const { file, home } = await agySession(f);
