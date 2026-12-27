@@ -149,7 +149,6 @@ async function refresh(){
   const focus=focusedOn(root);
   root.replaceChildren();
   if(!state.length)root.append($("p",{class:"muted empty"},"No runs active recently."));
-  const work=workNode();if(work)root.append(work);
   const dig=digestNode();if(dig)root.append(dig);
   // The attention lane: what needs someone now across every section, in the server's order (most
   // urgent kind first, then the longest waiting); shown only when something does. Items addressed
@@ -218,10 +217,10 @@ function sectionView(run){
   // The run's goal as its title, with a short status after it. The heading has no tooltip.
   const tt=run.totals,ap=tt.exact?"":"~",started=clock(Date.parse(run.createdAt)),awaiting=(run.attention||[]).filter(a=>a.kind==="awaiting-review").length;
   const summary=[tt.running?tt.running+" running":null,tt.finished?tt.finished+" finished":null,awaiting?awaiting+" awaiting review":null,ap+fmt(tt.tokensIn)+" in / "+ap+fmt(tt.tokensOut)+" out","started "+started,!run.running&&run.activeMs?"last active "+clock(run.activeMs):null].filter(Boolean).join(" · ");
-  const worked=(run.runs||[]).filter(r=>r.work);
-  const toggle=older.size?$("button",{class:"older","data-run":run.id},showOlder?"hide older":"show "+older.size+" older"):null;
+  const worked=(run.runs||[]).filter(r=>r.work),current=currentRuns(worked),folded=older.size+worked.length-current.length;
+  const toggle=folded?$("button",{class:"older","data-run":run.id},showOlder?"hide older":"show "+folded+" older"):null;
   return $("div",{class:"run","data-run":run.id},$("h2",{},sectionTitle(run).length>TITLE_MAX?$("span",{class:"ttl","data-run":run.id,"data-full":sectionTitle(run)},shortTitle(sectionTitle(run))):sectionTitle(run),$("span",{class:"sub"}," · "+summary),toggle),
-    ...worked.map(r=>$("div",{class:"run-work"},worked.length>1?$("span",{},shortTitle(sectionTitle(r))):null,progressNode(r.work,r.id))),
+    ...(showOlder?worked:current).map(r=>$("div",{class:"run-work"},sectionTitle(r)!==sectionTitle(run)?$("span",{},shortTitle(sectionTitle(r))):null,progressNode(r.work,r.id))),
     $("table",{},$("thead",{},$("tr",{},$("th",{},"task"),$("th",{},"agent"),$("th",{},"model"),$("th",{},"mode"),$("th",{},"state"),$("th",{class:"num"},"elapsed"),
       $("th",{class:"num"},"steps"),$("th",{class:"num"},"tokens in"),$("th",{class:"num"},"out"),$("th",{},"session"))),...(rows.length?rows:[$("tbody",{},$("tr",{},$("td",{colspan:"10",class:"muted"},older.size?"every row is older; show them from the header":"no tasks yet")))])),
   )}
@@ -229,7 +228,7 @@ function sectionView(run){
 // an attention item, or a section's "older" toggle) is found again and focused without scrolling, so
 // Tab and Enter keep working. Focus outside the board, such as in the message box, is never taken.
 // The details panel passes its own `keys` (PANEL_FOCUS).
-const FOCUS_KEYS=[["tbody.session",["key"]],[".attn",["key"]],[".older",["run"]],[".work-fold",[]],[".run-work .pgoal",["run","goal"]],[".wcard .pgoal",["run","goal"]],[".wc-goal",["run"]],[".wc-pr",["run","pr"]]];
+const FOCUS_KEYS=[["tbody.session",["key"]],[".attn",["key"]],[".older",["run"]],[".run-work .pgoal",["run","goal"]]];
 function focusedOn(root,keys=FOCUS_KEYS){const a=document.activeElement;if(!a||a===root||!root.contains(a))return null;
   const hit=keys.find(([s])=>a.matches(s));
   return hit?hit[0]+hit[1].map(k=>"[data-"+k+'="'+CSS.escape(a.dataset[k]??"")+'"]').join(""):null}
@@ -391,6 +390,9 @@ function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(
   const time=busy?timeLeft(items.filter(e=>e.item.part&&e.item.part!=="done")):null,doing=working.length?"working on: "+namesOf(working):doingText(items);
   const line=[doing,busy?unchecked:"",total?"agents "+w.done+" of "+total+" done":"",time?.late?"agents: taking longer than usual":time?.ms?"agents: "+leftText(time.ms):"",stopped?"":MAIN_SAYS[w.main]].filter(Boolean).join(" · ");
   return{goals,said,drops,next:[missing.join("; "),who].filter(Boolean).join(": "),line,label:[said,...goals.map(e=>goalName(e.goal)+": "+GOAL_LOOKS[e.look]),...drops].join(". ")}}
+// The runs of a section, newest first, whose goals it shows: the newest one, and an earlier one only while an agent
+// works in it or it waits for the user. The others fold with the section's older rows.
+const currentRuns=worked=>worked.filter((r,n)=>!n||r.work.waits==="you"||r.work.items.some(i=>i.is==="running"));
 function progressNode(w,run=""){const p=progressAt(w,Date.now());
   return $("div",{class:"progress","data-run":run},
     p.said?$("div",{class:"pgoals"},p.goals.length?$("div",{class:"pbar",role:"group","aria-label":p.label},...p.goals.map(e=>$("span",{class:"pgoal g-"+e.look,style:"--p:"+(e.fill*100).toFixed(1)+"%",tabindex:"0",role:"img","aria-label":goalText(e),"data-full":goalText(e),"data-run":run,"data-goal":e.goal.run+"/"+e.goal.n}))):null,
@@ -404,25 +406,6 @@ function moveProgress(now){const runs=state.flatMap(sec=>(sec.runs||[]).filter(r
   for(const el of document.querySelectorAll(".progress[data-run]")){const w=works.get(el.dataset.run);if(!w)continue;
     const p=progressAt(w,now),blocks=el.querySelectorAll(".pgoal");put(el.querySelector(".pnext"),p.next);put(el.querySelector(".pdoing"),p.line);p.goals.forEach((e,i)=>blocks[i]?.style.setProperty("--p",(e.fill*100).toFixed(1)+"%"))}
   for(const el of document.querySelectorAll("td.el[data-item]")){const i=items.get(el.dataset.item);if(!i)continue;const pace=paceOf(i,now);el.setAttribute("style",pace.style);el.title=pace.title}}
-// The work board: a card per top-level run, in the column the server chose. Done shows the newest few.
-const WORK_COLUMNS=[["needs","Needs you"],["working","Working"],["review","In review"],["done","Done"]],DONE_CARDS=4;
-const workShut=()=>{try{return localStorage.getItem("orchWorkShut")==="1"}catch{return false}};
-const setWorkShut=v=>{try{v?localStorage.setItem("orchWorkShut","1"):localStorage.removeItem("orchWorkShut")}catch{}};
-function workNode(){
-  const cards=state.flatMap(sec=>(sec.runs||[]).filter(r=>r.work).map(r=>({...r,section:sec.id})));if(!cards.length)return null;
-  const shut=workShut(),columns=WORK_COLUMNS.map(([k,label])=>({k,label,cards:cards.filter(c=>c.work.column===k)}));
-  columns.find(c=>c.k==="done").cards.sort((a,b)=>b.work.activeMs-a.work.activeMs);
-  return $("section",{class:"work","aria-label":"Work"},
-    $("h2",{},$("button",{type:"button",class:"work-fold","aria-expanded":String(!shut),onclick:()=>{setWorkShut(!shut);redrawWork()}},(shut?"▶ ":"▼ ")+"Work"),
-      shut?$("span",{class:"muted"}," · "+columns.filter(c=>c.cards.length).map(c=>c.cards.length+" "+c.label.toLowerCase()).join(" · ")):null),
-    shut?null:$("div",{class:"wcols"},...columns.map(c=>{const shown=c.k==="done"?c.cards.slice(0,DONE_CARDS):c.cards,more=c.cards.length-shown.length;
-      return $("div",{class:"wcol w-"+c.k},$("h3",{},c.label,$("span",{class:"muted"}," "+c.cards.length)),...shown.map(workCard),more?$("p",{class:"muted wmore"},more+" more"):null)})))}
-function workCard(r){const w=r.work,open=()=>[...document.querySelectorAll(".run")].find(e=>e.dataset.run===r.section)?.scrollIntoView({block:"start"});
-  return $("div",{class:"wcard",onclick:e=>{if(!e.target.closest("a")&&getSelection().isCollapsed)open()}},
-    $("button",{type:"button",class:"wc-goal","data-run":r.id,title:sectionTitle(r)},sectionTitle(r)),
-    progressNode(w,r.id),
-    $("div",{class:"wc-foot muted"},...w.prs.map(url=>$("a",{class:"wc-pr","data-run":r.id,"data-pr":url,href:url,target:"_blank",rel:"noopener noreferrer"},"PR #"+url.split("/").pop())),$("span",{},"last active "+clock(w.activeMs))))}
-function redrawWork(){const old=document.querySelector("section.work"),root=document.getElementById("board")||document.getElementById("runs"),focus=focusedOn(root);old?.replaceWith(workNode());refocus(root,focus);syncPulses(root)}
 function digestNode(){
   const digests=state.flatMap(r=>(r.digest||[]).map(d=>({...d,sectionId:r.id}))).sort((a,b)=>b.latestMs-a.latestMs);
   if(!digests.length)return null;
@@ -441,9 +424,9 @@ function digestNode(){
 }
 function redrawDigest(){
   const root=document.getElementById("board")||document.getElementById("runs");if(!root)return;
-  const keep=[...(root.children||root.childNodes)].filter(c=>!c.matches?.("section.digest")),work=keep.filter(c=>c.matches?.("section.work"));
+  const keep=[...(root.children||root.childNodes)].filter(c=>!c.matches?.("section.digest"));
   const dig=digestNode();
-  root.replaceChildren(...work,...(dig?[dig]:[]),...keep.filter(c=>!work.includes(c)));syncPulses(root);
+  root.replaceChildren(...(dig?[dig]:[]),...keep);syncPulses(root);
 }
 async function answerInbox(card,{answer="",done=false}){
   if(!sendKey()){renderInbox(true);return}
@@ -912,7 +895,7 @@ new ResizeObserver(()=>{const box=document.getElementById("compose");document.do
 // that has the focus. The board rebuilds these elements whenever anything on it changes, many times a
 // minute, so a box inside one would start over at each rebuild: this one is kept by the element's
 // tipKey, and goes when the pointer or the focus is on anything else or the board scrolls.
-const TIPPED=".ttl,.pgoal",tipKey=el=>[el.className.split(" ")[0],el.closest(".wcard")?"card":"",el.dataset.run,el.dataset.goal].join(" ");
+const TIPPED=".ttl,.pgoal",tipKey=el=>[el.className.split(" ")[0],el.dataset.run,el.dataset.goal].join(" ");
 let tipFor=null,tipTimer=null;
 function hideTip(){clearTimeout(tipTimer);tipTimer=null;tipFor=null;const box=document.getElementById("title-tip");if(box)box.hidden=true}
 function showTip(){const box=document.getElementById("title-tip"),el=[...document.querySelectorAll(TIPPED)].find(x=>tipKey(x)===tipFor);if(!box||!el){hideTip();return}
