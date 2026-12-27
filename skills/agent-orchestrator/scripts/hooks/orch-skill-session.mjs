@@ -8,9 +8,16 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
-function isSubAgent() {
+async function isSubAgent() {
+  if (process.stdin.isTTY) return false;
+  const timer = setTimeout(() => process.stdin.destroy(), 1000); // a host that leaves the pipe open
+  let text = "";
   try {
-    const { conversationId, rootConversationId } = JSON.parse(fs.readFileSync(0, "utf8"));
+    for await (const chunk of process.stdin.setEncoding("utf8")) text += chunk;
+  } catch {}
+  clearTimeout(timer);
+  try {
+    const { conversationId, rootConversationId } = JSON.parse(text);
     return Boolean(rootConversationId) && rootConversationId !== conversationId;
   } catch {
     return false; // no event to read
@@ -20,7 +27,7 @@ function isSubAgent() {
 try {
   process.on("uncaughtException", () => process.exit(0));
   process.stdout.on("error", () => {});
-  if (!process.env.AGENT_ORCH_DEPTH && !process.env.AGENT_ORCH_TASK && !isSubAgent()) {
+  if (!process.env.AGENT_ORCH_DEPTH && !process.env.AGENT_ORCH_TASK && !(await isSubAgent())) {
     const skillFile = fileURLToPath(new URL("../../SKILL.md", import.meta.url));
     if (fs.existsSync(skillFile)) {
       const systemMessage =
