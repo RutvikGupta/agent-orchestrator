@@ -88,6 +88,7 @@ function readNewLines(entry, file, onLine) {
   }
   const { size, mtimeMs } = stat;
   entry.decoder ||= new StringDecoder("utf8");
+  entry.lineStart ??= entry.offset;
   try {
     const chunk = Buffer.alloc(Math.min(16 << 20, size - entry.offset));
     while (entry.offset < size) {
@@ -98,6 +99,8 @@ function readNewLines(entry, file, onLine) {
         break; // Keep complete lines and retry from this offset on the next refresh.
       }
       if (n <= 0) break;
+      const newline = chunk.subarray(0, n).lastIndexOf(10);
+      if (newline >= 0) entry.lineStart = entry.offset + newline + 1;
       entry.offset += n;
       const lines = (entry.rest + entry.decoder.write(chunk.subarray(0, n))).split("\n");
       entry.rest = lines.pop();
@@ -135,7 +138,7 @@ function loadSaved(file, kind) {
 
 function maybeSave(file, kind, entry) {
   if (entry.offset < PERSIST_MIN) return;
-  const boundary = entry.offset - Buffer.byteLength(entry.rest || "");
+  const boundary = entry.lineStart ?? entry.offset; // nothing read since it was loaded: still at a line start
   if (boundary - (entry.savedOffset || 0) < 8 << 20 && Date.now() - (entry.savedAt || 0) < 60_000) return;
   if (boundary === entry.savedOffset) return;
   try {
@@ -699,8 +702,7 @@ function applyAgyStep(s, e) {
   // The results of a response's calls are the steps right after it, in the order of the calls. That of
   // `invoke_subagent` names the new sub-agent's conversation.
   if (e.type === "GENERIC" && e.step_index in s.invoking) {
-    const id = /"conversationId":\s*"([0-9a-f-]{36})"/i.exec(e.content)?.[1];
-    if (id) s.subAgents.push({ id, role: s.invoking[e.step_index] });
+    for (const [, id] of e.content.matchAll(/"conversationId":\s*"([0-9a-f-]{36})"/gi)) s.subAgents.push({ id, role: s.invoking[e.step_index] });
     delete s.invoking[e.step_index];
   }
   if (e.type !== "PLANNER_RESPONSE") return;

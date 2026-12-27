@@ -55,8 +55,23 @@ function readNew(record, file) {
   record.offset = start + added.lastIndexOf("\n") + 1;
 }
 
+async function readEvent() {
+  if (process.stdin.isTTY) return {};
+  const timer = setTimeout(() => process.stdin.destroy(), 1000); // a host that leaves the pipe open
+  let text = "";
+  try {
+    for await (const chunk of process.stdin.setEncoding("utf8")) text += chunk;
+  } catch {}
+  clearTimeout(timer);
+  try {
+    return JSON.parse(text) || {};
+  } catch {
+    return {}; // no event to read: that of a main session's start
+  }
+}
+
 async function main() {
-  const event = JSON.parse(fs.readFileSync(0, "utf8"));
+  const event = await readEvent();
   const { conversationId: id, rootConversationId: root, toolCall, transcriptPath } = event;
   if (root && root !== id) return; // a sub-agent
   if (toolCall && toolCall.name !== "invoke_subagent") return;
