@@ -282,8 +282,8 @@ test('only a goal recorded as met is a full block, whatever its agents did', () 
   assert.deepEqual(looks(now), ['met', 'check', 'work', 'open']);
   assert.equal(now.said, '1 of 4 goals met · 1 dropped');
   assert.equal(now.next, '');
-  assert.equal(now.line, 'working on: goal 3 · goal 2 not checked yet · agents 1 of 2 done · agents: about 5 min left · main session is working');
-  assert.equal(now.label, '1 of 4 goals met · 1 dropped. goal 1: met. goal 2: agents done, not checked yet. goal 3: in work. goal 5: not reached yet. goal 4 dropped: Check 4 (Not needed)');
+  assert.equal(now.line, 'working on: goal 3 · goal 2 done, waiting for proof · agents 1 of 2 done · agents: about 5 min left · main session is working');
+  assert.equal(now.label, '1 of 4 goals met · 1 dropped. goal 1: met. goal 2: agents done, waiting for proof. goal 3: in work. goal 5: not reached yet. goal 4 dropped: Check 4 (Not needed)');
 
   // The block fills ever slower and never looks met, however long the work takes.
   let last = -1;
@@ -296,7 +296,7 @@ test('only a goal recorded as met is a full block, whatever its agents did', () 
   // Every agent is done: nothing is full but the goal that was met, and the line says who has to act.
   const over = { ...work, items: [done, { ...busy, part: 'done', is: 'done' }].map((i) => ({ run: 'r', is: i.part, ...i })), done: 2, running: 0, waits: 'the main session' };
   assert.deepEqual(looks(show(over)), ['met', 'check', 'check', 'open']);
-  assert.equal(show(over).next, 'goals 2 and 3 not checked yet, goal 5 not reached yet: the main session has to act');
+  assert.equal(show(over).next, 'goals 2 and 3 done, waiting for proof; goal 5 not reached yet: the main session has to act');
   assert.equal(show(over).line, 'agents 2 of 2 done · main session is working');
   const ended = show({ ...over, waits: 'you', main: 'ended' });
   assert.match(ended.next, /: you have to act, the main session has ended$/);

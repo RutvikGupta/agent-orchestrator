@@ -368,8 +368,8 @@ function doingText(items){const name=i=>i.name||i.id,live=items.filter(e=>e.live
   const idle=[["needs","needs someone: "],["review","ready for review: "],["running","paused: "],["waiting","not started: "]].find(([k])=>items.some(e=>e.item.part===k));
   return idle?idle[1]+list(items.filter(e=>e.item.part===idle[0]).map(e=>name(e.item))):""}
 // What a goal's block looks like: `met`, `work` (an agent works on it now), `check` (its agents are done, and
-// nobody has checked it yet) or `open`. `fill` is how far its tasks are, never full.
-const GOAL_LOOKS={met:"met",work:"in work",check:"agents done, not checked yet",open:"not reached yet"};
+// it waits for proof) or `open`. `fill` is how far its tasks are, never full.
+const GOAL_LOOKS={met:"met",work:"in work",check:"agents done, waiting for proof",open:"not reached yet"};
 function goalAt(goal,items){const serving=items.filter(({item:i})=>i.is&&i.run===goal.run&&i.serves?.includes(goal.n)),live=serving.some(e=>e.live);
   const look=goal.state==="met"?"met":live?"work":serving.length&&serving.every(e=>["done","review"].includes(e.item.is))?"check":"open";
   const usual=serving.reduce((n,e)=>n+e.usual,0);
@@ -385,12 +385,12 @@ function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(
   const met=goals.filter(e=>e.look==="met").length,left=goals.filter(e=>e.look!=="met"),check=left.filter(e=>e.look==="check"),working=left.filter(e=>e.live);
   const said=w.unrecorded?"goals not recorded":!w.goals?"":(goals.length?met+" of "+goals.length+" goal"+(goals.length===1?"":"s")+" met":"no goal left")+(dropped.length?" · "+dropped.length+" dropped":"");
   const drops=dropped.map(g=>goalName(g)+" dropped: "+g.text+" ("+g.note+")");
-  const busy=items.some(e=>e.live&&!e.item.lead),unchecked=check.length?namesOf(check)+" not checked yet":"",rest=left.filter(e=>e.look!=="check");
+  const busy=items.some(e=>e.live&&!e.item.lead),unchecked=check.length?namesOf(check)+" done, waiting for proof":"",rest=left.filter(e=>e.look!=="check");
   const missing=busy?[]:[unchecked,rest.length?namesOf(rest)+" not reached yet":""].filter(Boolean),stopped=w.waits==="you"&&left.length&&["ended","waiting"].includes(w.main);
   const who=w.waits==="you"?"you have to act"+(stopped?", the "+MAIN_SAYS[w.main]:""):!busy&&w.waits?w.waits+" has to act":"";
   const time=busy?timeLeft(items.filter(e=>e.item.part&&e.item.part!=="done")):null,doing=working.length?"working on: "+namesOf(working):doingText(items);
   const line=[doing,busy?unchecked:"",total?"agents "+w.done+" of "+total+" done":"",time?.late?"agents: taking longer than usual":time?.ms?"agents: "+leftText(time.ms):"",stopped?"":MAIN_SAYS[w.main]].filter(Boolean).join(" · ");
-  return{goals,said,drops,next:[missing.join(", "),who].filter(Boolean).join(": "),line,label:[said,...goals.map(e=>goalName(e.goal)+": "+GOAL_LOOKS[e.look]),...drops].join(". ")}}
+  return{goals,said,drops,next:[missing.join("; "),who].filter(Boolean).join(": "),line,label:[said,...goals.map(e=>goalName(e.goal)+": "+GOAL_LOOKS[e.look]),...drops].join(". ")}}
 function progressNode(w,run=""){const p=progressAt(w,Date.now());
   return $("div",{class:"progress","data-run":run},
     p.said?$("div",{class:"pgoals"},p.goals.length?$("div",{class:"pbar",role:"group","aria-label":p.label},...p.goals.map(e=>$("span",{class:"pgoal g-"+e.look,style:"--p:"+(e.fill*100).toFixed(1)+"%",tabindex:"0",role:"img","aria-label":goalText(e),"data-full":goalText(e),"data-run":run,"data-goal":e.goal.run+"/"+e.goal.n}))):null,
