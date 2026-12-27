@@ -13,8 +13,8 @@ const LIVE = /\nits wait is live: it gets this now\n$/;
 const NEXT = /\nno wait is live: it reads this with its next orch\.mjs command\n$/;
 
 // A live session of `agent`, and, unless `launch` is false, a run that it launched.
-async function session(t, f, agent, id, { launch = true, args = [] } = {}) {
-  const host = sessionHost(t, f, agent, { [VARIABLE[agent]]: id }, args);
+async function session(t, f, agent, id, { launch = true, args = [], env = {} } = {}) {
+  const host = sessionHost(t, f, agent, { [VARIABLE[agent]]: id, ...env }, args);
   const run = launch ? JSON.parse((await host.run(['new', '--repo', f.repo, '--name', id, '--json'])).stdout) : null;
   return { ...host, agent, id, launched: run };
 }
@@ -76,6 +76,7 @@ for (const [agent, other] of [['claude', 'codex'], ['codex', 'agy'], ['agy', 'cl
     const again = JSON.parse((await to.run(['wait', run.id, '--timeout', '1ms', '--json'], { code: 3 })).stdout);
     assert.deepEqual(again.sessionMessages.map((m) => m.text), ['And the schema?']);
     f.release(work);
+    await f.finished(run, 'work');
   });
 }
 
@@ -137,6 +138,7 @@ test('a wait that someone else runs on the session\'s run neither counts as its 
   await users;
   assert.deepEqual(shown((await waiting).stdout), ['For you alone.', 'And this.']);
   f.release(work);
+  await f.finished(to.launched, 'work');
 });
 
 test('a wait that ends for another reason prints the message and leaves it its own exit 6', async (t) => {
@@ -154,6 +156,26 @@ test('a wait that ends for another reason prints the message and leaves it its o
     assert.match(stdout, /To answer: node \S+orch\.mjs tell --to sender-agy-1 /);
   }
   f.release(work);
+  await f.finished(run, 'work');
+});
+
+test('a live wait is named as live when the process list cannot be read', async (t) => {
+  const f = await fixture(t);
+  const to = await session(t, f, 'claude', 'receiver-claude-1');
+  // Its `ps` fails for the list of every process alone, as it does when it takes too long.
+  const bin = path.join(f.root, 'no-list');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\n[ "$*" = "-axww -o pid=,command=" ] && exit 1\nPATH=/bin:/usr/bin exec ps "$@"\n', { mode: 0o755 });
+  const from = await session(t, f, 'codex', 'sender-codex-1', { env: { PATH: `${bin}${path.delimiter}${f.env.PATH}` } });
+  const work = JSON.parse((await to.run(['start', to.launched.id, 'work', '--agent', 'claude', '--tier', 'complex', '--why', 'fixture', '--brief', f.brief('work', { hold: true }), '--read-only', '--json'])).stdout);
+  await f.ready(work);
+  const waiting = to.run(['wait', to.launched.id, '--timeout', '0', '--json'], { code: 6 });
+  await waits(to.launched, to.id);
+  assert.match((await from.run(['tell', '--to', to.id, 'Hello'])).stdout, LIVE);
+  await waiting;
+  assert.match((await from.run(['tell', '--to', to.id, 'Again'])).stdout, NEXT);
+  f.release(work);
+  await f.finished(to.launched, 'work');
 });
 
 test('an agy session resumed by id gets a message before it runs any command', async (t) => {
