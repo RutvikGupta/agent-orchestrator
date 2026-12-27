@@ -193,7 +193,8 @@ Usage: node orch.mjs <command> [args] [--json]
                                   its exit code. Run as a command task
   status RUN                     Every task: state, steps, current activity, tokens; also
                                   the sub-agents that the launching session started with its
-                                  host's own tool (Claude Code's Agent tool, Codex's spawn_agent).
+                                  host's own tool (Claude Code's Agent tool, Codex's spawn_agent,
+                                  Gemini's invoke_subagent).
                                   With a plan, also each planned task, started or not: waiting
                                   (and on which tasks), ready, running, awaiting-review, accepted
                                   or integrated; recorded tasks outside the plan; and a warning

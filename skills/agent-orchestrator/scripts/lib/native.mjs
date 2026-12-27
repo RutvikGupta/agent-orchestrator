@@ -1,9 +1,10 @@
 // Native sub-agents: agents that a session started with its host's own tool (Claude Code's Agent
-// tool, Codex's spawn_agent) instead of `orch.mjs start`. They bypass the model policy and
+// tool, Codex's spawn_agent, Gemini's invoke_subagent) instead of `orch.mjs start`. They bypass the model policy and
 // `--why`, but the views still list them, under the run that their session launched.
 //   Claude Code: <config>/projects/<project>/<session>/subagents/agent-*.jsonl plus .meta.json
 //   Codex: <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl whose session_meta names the parent
 //   thread and has thread_source "subagent" (Codex's automatic approval reviews are skipped).
+//   Gemini: a conversation of its own (agyTranscript), named by the result of the parent's call.
 // The session that launched a run is read from its own transcript the same way (`mainRow`).
 
 import fs from "node:fs";
@@ -22,6 +23,11 @@ import { claudeSessions, codexThreads } from "./vendor-status.mjs";
 // How long a Claude session's transcript must be quiet, after its turn ended, before a busy listing
 // is read as a background command rather than a new turn.
 const BACKGROUND_QUIET_MS = 15000;
+
+const HOST_TOOLS = { claude: "Claude Code's Agent tool", codex: "Codex's spawn_agent", gemini: "Gemini's invoke_subagent" };
+
+// The row of a sub-agent whose turn was cut off.
+const cutOff = (row, how) => ({ ...row, state: "stopped", now: `${how}; last: ${row.now}` });
 
 export function nativeRow({ id, agent, parent, startedMs, lastMs, running, summary, sessionId, file, description, why }) {
   let status = sessionId && (agent === "claude" ? claudeSessions() : agent === "codex" ? codexThreads() : null)?.get(sessionId);
@@ -57,7 +63,7 @@ export function nativeRow({ id, agent, parent, startedMs, lastMs, running, summa
     tier: null,
     ...(summary.effort === "persistent" ? { persistent: true } : {}),
     modelLabel: model ? `${model.replace(/^(claude|gpt|codex|gemini)-/, "")} ${summary.effort || ""}`.trim() : "-",
-    why: why || `started with ${agent === "codex" ? "Codex's spawn_agent" : "Claude Code's Agent tool"}, not orch.mjs${description ? `: ${description}` : ""}`,
+    why: why || `started with ${HOST_TOOLS[agent]}, not orch.mjs${description ? `: ${description}` : ""}`,
     session: sessionId,
     quietMs,
     touched: "-",
@@ -169,7 +175,7 @@ export function claudeNativeAgents(sessionId, parentLabel, window = [0, Infinity
       const silent = Date.now() - stat.mtimeMs > TURN_SILENT_MS;
       const row = nativeRow({ id, agent: "claude", parent: parentLabel, startedMs, lastMs: stat.mtimeMs, running: !finished && !interrupted && !silent, summary, sessionId: agentId, file, description: meta.description || meta.agentType });
       if (row.stateSource !== "transcript" || finished || !(interrupted || silent)) rows.push(row);
-      else rows.push({ ...row, state: "stopped", now: `${interrupted ? "interrupted by the user" : "stopped without finishing"}; last: ${row.now}` });
+      else rows.push(cutOff(row, interrupted ? "interrupted by the user" : "stopped without finishing"));
     }
   }
   return rows;
@@ -207,6 +213,36 @@ export function claudeTranscript(sessionId, cwd, projects = CLAUDE_PROJECTS) {
 // not a UUID, so the path never leaves that conversation's folder.
 export const agyTranscript = (id, brain = AGY_BRAIN) =>
   (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? path.join(brain, id, ".system_generated", "logs", "transcript.jsonl") : null);
+
+// Gemini sub-agents of a conversation, directly or through other sub-agents. `window` limits which
+// direct children count (by start time); their descendants always follow them.
+export function agyNativeAgents(conversationId, parentLabel, window = [0, Infinity]) {
+  const rows = [];
+  const seen = new Set([conversationId]);
+  const walk = (parentId, parent, top) => {
+    const own = agyTranscript(parentId);
+    if (!own || !fileStat(own)) return;
+    for (const { id: sessionId, role } of summarizeAgy(own).subAgents) {
+      const file = agyTranscript(sessionId);
+      const stat = file && fileStat(file);
+      if (!stat || seen.has(sessionId)) continue;
+      seen.add(sessionId);
+      const startedMs = stat.birthtimeMs || stat.mtimeMs;
+      if (top && !(startedMs >= window[0] && startedMs < window[1])) continue;
+      const summary = summarizeAgy(file);
+      const silent = summary.busy && Date.now() - stat.mtimeMs > TURN_SILENT_MS;
+      const id = slug(role || sessionId.slice(0, 8)).slice(0, 28);
+      const row = nativeRow({ id, agent: "gemini", parent, startedMs, lastMs: stat.mtimeMs, running: summary.busy && !silent, summary, sessionId, file, description: role });
+      rows.push(summary.canceled ? cutOff(row, "canceled") : silent ? cutOff(row, "stopped without finishing") : row);
+      walk(sessionId, id, false);
+    }
+  };
+  walk(conversationId, parentLabel, true);
+  return rows;
+}
+
+// By the name of a run's launcher or of a task's agent; Antigravity goes by both of its names.
+const NATIVE_AGENTS = { claude: claudeNativeAgents, codex: codexNativeAgents, agy: agyNativeAgents, gemini: agyNativeAgents };
 
 export function mainTranscript(run) {
   const o = run.orchestrator;
@@ -287,17 +323,16 @@ export function mainRow(run, liveness = (run) => sessionsEnded(ownershipOf(run, 
 export function listNative(run, tasks, runs = null) {
   const rows = [];
   const o = run.orchestrator;
-  if (o?.sessionId && (o.agent === "claude" || o.agent === "codex")) {
+  if (o?.sessionId && NATIVE_AGENTS[o.agent]) {
     const sessionRuns = (runs || listRuns())
       .filter((r) => r.orchestrator?.sessionId === o.sessionId)
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     const i = sessionRuns.findIndex((r) => r.id === run.id);
     const window = [i <= 0 ? 0 : Date.parse(run.createdAt), i >= 0 && i + 1 < sessionRuns.length ? Date.parse(sessionRuns[i + 1].createdAt) : Infinity];
-    rows.push(...(o.agent === "codex" ? codexNativeAgents(o.sessionId, "orchestrator", window) : claudeNativeAgents(o.sessionId, "orchestrator", window)));
+    rows.push(...NATIVE_AGENTS[o.agent](o.sessionId, "orchestrator", window));
   }
   for (const t of tasks) {
-    if (t.agent === "codex" && t.session && !t.native) rows.push(...codexNativeAgents(t.session, t.id));
-    else if (t.agent === "claude" && t.session && !t.native) rows.push(...claudeNativeAgents(t.session, t.id));
+    if (t.session && !t.native && NATIVE_AGENTS[t.agent]) rows.push(...NATIVE_AGENTS[t.agent](t.session, t.id));
   }
   return rows;
 }

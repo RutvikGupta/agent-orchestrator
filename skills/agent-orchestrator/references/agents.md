@@ -432,9 +432,9 @@ command task has one.
 ## Native sub-agents
 
 `orch.mjs` discovers host sub-agents (`scripts/lib/native.mjs`) so views show everything a session
-launched: Claude Agent-tool sub-agents (approximate tokens; skips `subagents/workflows/`) and Codex
+launched: Claude Agent-tool sub-agents (approximate tokens; skips `subagents/workflows/`), Codex
 sub-agents (`spawn_agent` and `guardian_review`, shown `idle` between turns because their parent can
-message them again).
+message them again), and Gemini sub-agents (`invoke_subagent`, named by their role).
 
 ## Agents started outside the orchestrator
 

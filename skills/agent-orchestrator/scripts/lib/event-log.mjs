@@ -127,6 +127,11 @@ function agyText(e) {
   if (e.type === "GENERIC") return [e.status === "ERROR" ? "error" : "output", text.replace(/^Created At:.*\n(?:Completed At:.*\n)?/, "")];
   if (e.type === "ERROR_MESSAGE") return ["error", e.error || text];
   if (e.type === "CHECKPOINT") return ["session", "context compacted"];
+  if (e.type === "SYSTEM_MESSAGE") {
+    // Agents message each other this way: a sub-agent's brief, and its report. The host's own notices stay out.
+    const message = /^\[Message\][^\n]*? sender=[0-9a-f-]{36} [^\n]*?content=([\s\S]*?)\s*(?:<\/SYSTEM_MESSAGE>|$(?![\s\S]))/m.exec(text)?.[1];
+    return message ? ["message", message] : null;
+  }
   if (e.type !== "PLANNER_RESPONSE") return null;
   return [["thinking", e.thinking ?? ""], ["says", text], ...(e.tool_calls || []).map((call) => ["tool", agyTool(call, 0)]),
     ...(e.status === "CANCELED" ? [["error", "turn canceled"]] : [])];
