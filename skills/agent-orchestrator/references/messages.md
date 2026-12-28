@@ -236,7 +236,8 @@ a name that was reachable a minute ago may not be. When a name is unreachable, f
 id in `ListAgents` or `claude agents --json`: a session that is still listed with a live `pid` is
 running under its new name. Do not resume a session that is still running, because a second process
 writes the same transcript and leaves the first one unseen: `scripts/hooks/orch-resume-guard.mjs`
-refuses such a `claude --resume` or `codex resume`, and `start ... -- --session <id>` refuses it too.
+refuses such a `claude --resume`, `codex resume` or `agy --conversation`, and `start ... -- --session <id>`
+refuses it too. An Antigravity session is only seen as running when it was itself resumed by id.
 Resume a session only when it truly ended, the way it was started, and tell the user.
 
 ## Messages from the user

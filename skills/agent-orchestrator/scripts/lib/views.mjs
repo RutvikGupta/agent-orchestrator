@@ -187,17 +187,17 @@ function paint(text, state, tty) {
 export function treeOrder(tasks) {
   const main = tasks.find((t) => t.main) || null;
   const others = tasks.filter((t) => !t.main);
-  const parentOf = (t) => {
+  const parentOf = (t, i) => {
     if (t.under && !t.native) return others.find((o) => (!o.native || o.taskAgent) && o.run === t.under.run && o.id === t.under.id) || main;
     if (!t.native || t.parent === "orchestrator" || !t.parent) return main;
-    // A sub-agent can have the name of its own task. Rows come after their parent, so the first match
-    // of the right kind never makes a circle.
-    const near = others.filter((o) => o !== t && o.id === t.parent && o.run === t.run);
+    // Sub-agents can share a name, with each other or with their task. Each host lists them right after
+    // their parent, so the parent is the nearest match of the right kind above; that never makes a circle.
+    const near = [...others.slice(0, i).reverse(), ...others.slice(i + 1)].filter((o) => o.id === t.parent && o.run === t.run);
     return near.find((o) => Boolean(o.native && !o.external && !o.taskAgent) === Boolean(t.nested)) || near[0] || main;
   };
   const children = new Map();
-  for (const t of others) {
-    const p = parentOf(t);
+  for (const [i, t] of others.entries()) {
+    const p = parentOf(t, i);
     if (!children.has(p)) children.set(p, []);
     children.get(p).push(t);
   }
@@ -216,7 +216,16 @@ export function treeOrder(tasks) {
     const keys = new Map(list.map((n) => [n, [rank(n), rank(n) === 0 ? invoked(n) : recency(n)]]));
     list.sort((a, b) => keys.get(a)[0] - keys.get(b)[0] || keys.get(b)[1] - keys.get(a)[1]);
   }
-  const keyOf = (n) => (!n ? null : n.main ? "~main" : `${n.run ? `${n.run}~` : ""}${n.native ? `${n.parent}~` : ""}${n.id}`);
+  const keys = new Map([[null, null], [main, main && "~main"]]);
+  const used = new Set();
+  for (const n of others) {
+    const name = `${n.run ? `${n.run}~` : ""}${n.native ? `${n.parent}~` : ""}${n.id}`;
+    let key = name;
+    for (let i = 2; used.has(key); i++) key = `${name}~${i}`;
+    used.add(key);
+    keys.set(n, key);
+  }
+  const keyOf = (n) => keys.get(n);
   const descendants = (n) => (children.get(n) || []).reduce((sum, k) => sum + 1 + descendants(k), 0);
   const out = [];
   const walk = (nodes, lead, depth, parent) => {

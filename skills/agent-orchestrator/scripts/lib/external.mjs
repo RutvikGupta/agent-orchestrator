@@ -1,5 +1,5 @@
-// Agents that a command started outside the orchestrator: headless `claude -p` and `codex exec`
-// processes that neither an orch.mjs relay nor orch.mjs itself started, such as the review scripts
+// Agents that a command started outside the orchestrator: headless `claude -p`, `codex exec` and
+// `agy -p` processes that neither an orch.mjs relay nor orch.mjs itself started, such as the review scripts
 // a session runs from its shell. The dashboard finds them in the process table while they run and
 // records each in <state root>/external.jsonl, so a finished one stays on the board. Command
 // relays also record their agents, including sessions recovered after a short process exits.
@@ -13,12 +13,12 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { CLAUDE_SESSIONS, CODEX_HOME, EXTERNAL_FILE } from "./config.mjs";
+import { AGY_HOME, CLAUDE_SESSIONS, CODEX_HOME, EXTERNAL_FILE } from "./config.mjs";
 import { codexMeta } from "./codex.mjs";
-import { appendExternalRecord, compactExternalRecords, externalAgentLabel, externalLauncher, headlessKind, isOwnCodexRollout } from "./command-group.mjs";
+import { agyLockId, appendExternalRecord, compactExternalRecords, externalAgentLabel, externalLauncher, headlessKind, isOwnCodexRollout } from "./command-group.mjs";
 export { headlessKind } from "./command-group.mjs";
-import { newSummary, summarizeEvents, summarizeRollout } from "./events.mjs";
-import { claudeTranscript, codexNativeAgents, nativeRow } from "./native.mjs";
+import { newSummary, summarizeAgy, summarizeEvents, summarizeRollout } from "./events.mjs";
+import { agyTranscript, claudeTranscript, codexNativeAgents, nativeRow } from "./native.mjs";
 import { agentOfCommand, processSnapshot } from "./runs.mjs";
 import { readJson } from "./util.mjs";
 
@@ -59,14 +59,18 @@ function processEnv(pid) {
   return env;
 }
 
-// The Codex rollout file that one of `pids` holds open; Codex keeps it open while it runs. A
-// rollout outside this CODEX_HOME belongs to another Codex home (a test's, for one), so its agent
-// is not this dashboard's: "elsewhere".
-function openRollout(pids) {
+// The files that `pids` hold open.
+function openFiles(pids) {
   const r = spawnSync("lsof", ["-nP", "-Fn", "-p", pids.join(",")], { encoding: "utf8", maxBuffer: 8 << 20, timeout: 5000 });
-  // A timed-out lsof may have printed part of its list; a rollout path from that part is not trusted.
-  const out = r.error ? "" : r.stdout || "";
-  const file = out.split("\n").find((l) => l.startsWith("n") && /[/\\]rollout-[^/\\]*\.jsonl$/.test(l))?.slice(1);
+  // A timed-out lsof may have printed part of its list; a path from that part is not trusted.
+  return (r.error ? "" : r.stdout || "").split("\n").filter((l) => l.startsWith("n")).map((l) => l.slice(1));
+}
+
+// The Codex rollout among `files`; Codex keeps it open while it runs. A rollout outside this
+// CODEX_HOME belongs to another Codex home (a test's, for one), so its agent is not this
+// dashboard's: "elsewhere".
+function openRollout(files) {
+  const file = files.find((f) => /[/\\]rollout-[^/\\]*\.jsonl$/.test(f));
   if (!file) return null;
   return isOwnCodexRollout(CODEX_HOME, file) ? file : "elsewhere";
 }
@@ -82,8 +86,10 @@ function describe(pid, kind, row, table) {
     if (s.entrypoint === "cli") return null;
     ({ sessionId, cwd = null } = s);
     startedMs = Number(s.startedAt) || startedMs;
+  } else if (kind === "gemini") {
+    sessionId = openFiles([pid]).map((f) => agyLockId(AGY_HOME, f)).find(Boolean);
   } else {
-    file = openRollout([pid, ...[...table].filter(([, r]) => r.ppid === pid).map(([p]) => p)]);
+    file = openRollout(openFiles([pid, ...[...table].filter(([, r]) => r.ppid === pid).map(([p]) => p)]));
     if (file === "elsewhere") return null;
     const meta = file && codexMeta(file);
     if (!meta) return undefined;
@@ -183,8 +189,9 @@ export function scanExternalAgents(now = Date.now()) {
     const parent = table.get(row.ppid);
     const entry = seen.get(pid) || { command: row.command, tries: 0, done: false };
     seen.set(pid, entry);
-    // A wrapper's own child (`node codex` running the native `codex`) is the same agent.
-    if (parent && (OWN.test(parent.command) || headlessKind(parent.command) === kind)) {
+    // A wrapper's own child (`node codex` running the native `codex`) is the same agent. `agy` has no
+    // wrapper: a child is an agent that its shell became.
+    if (parent && (OWN.test(parent.command) || kind !== "gemini" && headlessKind(parent.command) === kind)) {
       entry.done = true;
       continue;
     }
@@ -209,7 +216,7 @@ export function externalAgents(sinceMs, keep = null) {
   for (const r of all) if (!(newest.get(r.pid)?.seenMs >= r.seenMs)) newest.set(r.pid, r);
   const out = [];
   for (const r of all) {
-    const file = r.file || claudeTranscript(r.sessionId, r.cwd);
+    const file = r.file || (r.agent === "gemini" ? agyTranscript(r.sessionId) : claudeTranscript(r.sessionId, r.cwd));
     let lastMs = r.seenMs;
     try {
       lastMs = Math.max(lastMs, fs.statSync(file).mtimeMs);
@@ -222,12 +229,14 @@ export function externalAgents(sinceMs, keep = null) {
   return out.sort((a, b) => a.startedMs - b.startedMs);
 }
 
+const KINDS = { claude: "claude -p", codex: "codex exec", gemini: "agy -p" };
+
 // The board row of an outside agent, read from its own transcript like a native sub-agent's. One that a
-// task's own shell started says so in `why`; `kind` is the command it ran ("claude -p" or "codex exec").
+// task's own shell started says so in `why`; `kind` is the command it ran.
 export function externalRow(x, id, parent) {
-  const summary = !x.file ? newSummary() : x.agent === "codex" ? summarizeRollout(x.file) : summarizeEvents("claude", x.file, x.cwd);
-  const kind = x.agent === "codex" ? "codex exec" : "claude -p";
-  const how = x.agent === "codex" ? "codex exec" : "headless claude -p";
+  const summary = !x.file ? newSummary() : x.agent === "codex" ? summarizeRollout(x.file) : x.agent === "gemini" ? summarizeAgy(x.file) : summarizeEvents("claude", x.file, x.cwd);
+  const kind = KINDS[x.agent];
+  const how = x.agent === "codex" ? kind : `headless ${kind}`;
   const why = x.parent?.run && x.parent?.task
     ? `started by the shell of task ${x.parent.task}, not by orch.mjs (${how})${x.launcher ? ` through ${x.launcher}` : ""}`
     : `started outside the orchestrator (${how})${x.launcher ? ` by ${x.launcher}` : ""}`;

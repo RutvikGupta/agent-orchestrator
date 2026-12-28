@@ -23,6 +23,8 @@ in `references/messages.md`; the dashboard is in `references/dashboard.md`.
   (`run_command`), `IsDaemon: false` (default), and a short `WaitMsBeforeAsync` (such as `500`),
   so it moves to the background at once. Keep its task id, continue working or stop calling tools
   to wait for the completion notification, handle what it reports, and start `wait` again.
+- **Other long commands** go to the background the same way: Antigravity moves a command there by
+  itself once `WaitMsBeforeAsync` is over, and sends a notice when it ends. A Gemini task's brief says so too.
 - **No sleep-polling.** Do not run `sleep` loops or background `&`/`nohup` shells to check on tasks,
   because they waste turns and never notify cleanly; when idle, stop calling tools so the background
   `wait`'s completion wakes the turn (or use a message-interruptible `schedule` timer if you need a

@@ -208,6 +208,20 @@ export function tailBytes(file, bytes) {
   }
 }
 
+// The first `bytes` of a file, or "" when it cannot be read.
+export function headText(file, bytes) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(bytes);
+    return buf.toString("utf8", 0, fs.readSync(fd, buf, 0, bytes, 0));
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 // The last `bytes` of a JSONL file, starting at a line boundary; 2 MB is enough for a live log.
 export function tailText(file, bytes = 2_000_000) {
   try {

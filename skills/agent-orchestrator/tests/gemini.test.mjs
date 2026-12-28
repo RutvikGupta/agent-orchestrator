@@ -478,7 +478,8 @@ test('a running gemini task reports honest delivery with and without its PreInvo
   await f.ready(task);
   const brief = fs.readFileSync(path.join(task.outDir, 'orch-brief.md'), 'utf8');
   assert.match(brief, /inbox \S+ worker --ack/);
-  assert.match(brief, /start it with `&`/);
+  assert.match(brief, /WaitMsBeforeAsync.*sends you a notice when it ends/);
+  assert.doesNotMatch(brief, /start it with `&`/);
   assert.doesNotMatch(brief, /run_in_background/);
   // Fake relay writes no hook file, so send tells the truth instead of promising an enforced cadence.
   const sent = await f.command(['send', run.id, 'worker', 'Use the v2 API.']);

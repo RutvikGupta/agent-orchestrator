@@ -111,6 +111,10 @@ function fixture(t, isolated = false) {
   delete env.AGENT_ORCH_RUN;
   delete env.AGENT_ORCH_TASK;
   delete env.AGENT_ORCH_INBOX_HOOK;
+  delete env.AGENT_ORCH_COORDINATOR;
+  delete env.AGENT_ORCH_COORDINATOR_ATTEMPT;
+  delete env.AGENT_ORCH_ALLOW_MERGE;
+  delete env.AGENT_ORCH_DENY_ENV;
   const relayPath = isolated ? path.join(root, "antigravity-delegate/scripts/relay.mjs") : relay;
   if (isolated) fs.cpSync(path.dirname(relay), path.dirname(relayPath), { recursive: true });
   const args = (...extra) => [relayPath,
@@ -134,7 +138,7 @@ test("help lists the flags and an unknown flag never launches agent or writes a 
   for (const helpFlag of ["--help", "-h"]) {
     const help = f.run([helpFlag]);
     assert.equal(help.status, 0);
-    for (const flag of ["--brief", "--cd", "--out-dir", "--model", "--effort", "--read-only", "--no-edit", "--sandbox", "--allow", "--deny", "--session", "--timeout", "--help", "-h"]) {
+    for (const flag of ["--brief", "--cd", "--out-dir", "--model", "--effort", "--read-only", "--no-edit", "--sandbox", "--allow", "--deny", "--stop-hook", "--session", "--timeout", "--help", "-h"]) {
       assert.ok(help.stdout.includes(flag), flag);
     }
   }
@@ -669,6 +673,10 @@ test("tool steps, shell errors, refusals and usage normalize to stream-json", (t
     const run = f.run([], { env: { FAKE_FIXTURE: "read-edit-shell", FAKE_MODE: mode } });
     assert.equal(run.status, 0);
     const events = f.events();
+    for (const event of events) {
+      assert.equal(typeof event.timestamp, "string", "every normalized event carries an ISO timestamp");
+      assert.ok(Number.isFinite(Date.parse(event.timestamp)), event.timestamp);
+    }
     const calls = events.flatMap((e) => e.message?.content || []).filter((b) => b.type === "tool_use");
     const results = events.flatMap((e) => e.message?.content || []).filter((b) => b.type === "tool_result");
     assert.deepEqual(calls.map((b) => b.name), ["Read", "Edit", "Bash"]);
@@ -809,4 +817,108 @@ test("prepareInboxHooks refuses to follow symlinks at outDir, .agy-hooks, .agent
   assert.notEqual(r4.status, 0);
   assert.match(r4.stderr, /symlink/i);
   assert.equal(fs.existsSync(path.join(outsideDir, ".agy-hooks")), false);
+});
+
+test("delegated workers get PreToolUse orch-deny on run_command (even --read-only) without Stop, while leads get orch-stop too", (t) => {
+  const f = fixture(t);
+  const workerEnv = { AGENT_ORCH_RUN: "run-1", AGENT_ORCH_TASK: "worker" };
+
+  // Worker in write, --read-only, and --sandbox enabled modes: gets inbox + deny, never orch-stop.
+  for (const [label, extraFlags] of [["write", []], ["read-only", ["--read-only"]], ["sandbox", ["--sandbox", "enabled"]]]) {
+    const out = path.join(f.root, `out-${label}`);
+    const run = f.run(["--out-dir", out, ...extraFlags], { env: workerEnv });
+    assert.equal(run.status, 0, `${label}: ${run.stderr}`);
+    const hooksFile = path.join(out, ".agy-hooks", ".agents", "hooks.json");
+    const config = JSON.parse(fs.readFileSync(hooksFile, "utf8"));
+    assert.ok(config["agent-orchestrator-relay-inbox"]?.PreInvocation?.length === 1, label);
+    assert.equal(config["agent-orchestrator-relay-stop"], undefined, `${label}: worker must not get orch-stop`);
+    const denyGroups = config["agent-orchestrator-relay-deny"]?.PreToolUse;
+    assert.ok(Array.isArray(denyGroups) && denyGroups.length === 1, label);
+    assert.equal(denyGroups[0].matcher, "run_command");
+    assert.match(denyGroups[0].hooks[0].command, /orch-deny\.mjs/);
+
+    if (label === "write") {
+      const runDeny = (cmd, extraEnv = {}) => spawnSync("/bin/sh", ["-c", denyGroups[0].hooks[0].command], {
+        env: { ...f.env, ...workerEnv, ...extraEnv },
+        input: JSON.stringify({ hookEventName: "PreToolUse", toolCall: { id: "t1", name: "run_command", args: { CommandLine: cmd } } }),
+        encoding: "utf8",
+        timeout: 10000,
+      });
+      for (const blocked of ["git reset --hard", "sh -c 'git clean -fd'", "npm --workspace=pkg publish", "gh pr merge 42"]) {
+        const res = runDeny(blocked);
+        assert.equal(res.status, 0, blocked);
+        assert.equal(JSON.parse(res.stdout).decision, "deny", blocked);
+      }
+      assert.equal(runDeny("gh pr merge 42", { AGENT_ORCH_ALLOW_MERGE: "1" }).stdout, "");
+      assert.equal(JSON.parse(runDeny("gh pr merge 42 --admin", { AGENT_ORCH_ALLOW_MERGE: "1" }).stdout).decision, "deny");
+      assert.equal(runDeny("cat .env").stdout, "");
+      assert.equal(JSON.parse(runDeny("cat .env", { AGENT_ORCH_DENY_ENV: "1" }).stdout).decision, "deny");
+      assert.equal(runDeny("git status").stdout, "");
+    }
+  }
+
+  // Gemini lead (AGENT_ORCH_COORDINATOR=1): gets inbox + deny + orch-stop.
+  const leadOut = path.join(f.root, "out-lead");
+  const leadRun = f.run(["--out-dir", leadOut], { env: { ...workerEnv, AGENT_ORCH_COORDINATOR: "1", AGENT_ORCH_COORDINATOR_ATTEMPT: "1" } });
+  assert.equal(leadRun.status, 0, leadRun.stderr);
+  const leadHooks = JSON.parse(fs.readFileSync(path.join(leadOut, ".agy-hooks", ".agents", "hooks.json"), "utf8"));
+  assert.ok(leadHooks["agent-orchestrator-relay-inbox"]?.PreInvocation?.length === 1);
+  assert.ok(leadHooks["agent-orchestrator-relay-deny"]?.PreToolUse?.length === 1);
+  const stopHandlers = leadHooks["agent-orchestrator-relay-stop"]?.Stop;
+  assert.ok(Array.isArray(stopHandlers) && stopHandlers.length === 1);
+  assert.equal(stopHandlers[0].type, "command");
+  assert.match(stopHandlers[0].command, /orch-stop\.mjs/);
+});
+
+test("--stop-hook registers a per-run Stop hook via --add-dir and refuses read-only, sandbox, untrusted, or empty values", (t) => {
+  const f = fixture(t);
+  for (const bad of [
+    ["--stop-hook", "   "],
+    ["--read-only", "--stop-hook", "true"],
+    ["--sandbox", "enabled", "--stop-hook", "true"],
+    ["--untrusted", "--stop-hook", "true"],
+  ]) {
+    const res = f.run(bad);
+    assert.equal(res.status, 2, bad.join(" "));
+    assert.equal(fs.existsSync(f.invocation), false, bad.join(" "));
+  }
+
+  // Works standalone (even without AGENT_ORCH_TASK) and protects .agy-hooks.
+  const standaloneOut = path.join(f.root, "out-stop-standalone");
+  const standalone = f.run(["--out-dir", standaloneOut, "--stop-hook", "node verify.mjs"], {});
+  assert.equal(standalone.status, 0, standalone.stderr);
+  const inv = f.invocationData();
+  const hookDir = path.join(standaloneOut, ".agy-hooks");
+  assert.equal(inv.args[inv.args.indexOf("--add-dir") + 1], hookDir);
+  assert.ok(inv.settings.permissions.deny.includes(`write_file(${hookDir})`));
+  const standaloneHooks = JSON.parse(fs.readFileSync(path.join(hookDir, ".agents", "hooks.json"), "utf8"));
+  assert.deepEqual(Object.keys(standaloneHooks), ["agent-orchestrator-relay-verify-stop"]);
+  assert.equal(standaloneHooks["agent-orchestrator-relay-verify-stop"].Stop[0].command, "node verify.mjs");
+
+  // Coexists with lead Stop, inbox, and deny hooks when all are active.
+  const leadOut = path.join(f.root, "out-stop-lead");
+  const lead = f.run(["--out-dir", leadOut, "--stop-hook", "node verify.mjs"], {
+    env: { AGENT_ORCH_RUN: "run-1", AGENT_ORCH_TASK: "lead", AGENT_ORCH_COORDINATOR: "1" },
+  });
+  assert.equal(lead.status, 0, lead.stderr);
+  const leadHooks = JSON.parse(fs.readFileSync(path.join(leadOut, ".agy-hooks", ".agents", "hooks.json"), "utf8"));
+  assert.deepEqual(Object.keys(leadHooks).sort(), [
+    "agent-orchestrator-relay-deny",
+    "agent-orchestrator-relay-inbox",
+    "agent-orchestrator-relay-stop",
+    "agent-orchestrator-relay-verify-stop",
+  ]);
+});
+
+test("normalized events carry timestamps that commandTimes reads for Gemini slow metrics", async (t) => {
+  const f = fixture(t);
+  const run = f.run([], { env: { FAKE_FIXTURE: "read-edit-shell" } });
+  assert.equal(run.status, 0, run.stderr);
+  const { commandTimes } = await import("../../agent-orchestrator/scripts/lib/events.mjs");
+  const times = commandTimes("gemini", path.join(f.out, "events.jsonl"));
+  assert.equal(times.length, 1);
+  assert.equal(times[0].cmd, "echo done");
+  assert.equal(typeof times[0].atMs, "number");
+  assert.equal(typeof times[0].endMs, "number");
+  assert.ok(times[0].endMs >= times[0].atMs);
 });

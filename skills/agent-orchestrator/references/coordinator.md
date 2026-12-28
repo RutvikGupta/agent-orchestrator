@@ -111,7 +111,7 @@ Inside the coordinator, `start` and `dispatch` work as in a main session:
 - By default, while its attempt runs, a coordinator owns only the tasks it starts (`startedBy`,
   in its containing run or in runs it creates) and the runs below those tasks. `start --coordinator`
   prints one line naming its ownership scope. There, `close --all` closes only its own tasks, its
-  `wait` (and, on a Claude lead, its Stop hook) tracks only its own tasks, and the launching
+  `wait` and Stop hook track only its own tasks, and the launching
   session's `wait` and Stop hook still track the launcher's own tasks alongside the coordinator.
 - Pass `--handover` (`start <run> <task> --coordinator --handover`) to hand the whole containing run
   and its descendants over to the coordinator while it runs: it can rework, start, accept, integrate
@@ -147,10 +147,9 @@ beside it, and the tasks it starts.
   finished when it started, with its result unread, gets its finish notice sent to it once, then.
 - Its `wait <run>` wakes for their unread results, and for their open questions to it or to you,
   every time until it answers them with `send`, however long ago they were asked.
-- On a Claude lead, its own Stop hook blocks its turn once for the same items, as yours does: an
-  unread result, an open question, a decision it read and has not resolved. A headless Gemini lead
-  has no Stop hook: it reads messages through its `PreInvocation` hook and waits on workers by
-  parking.
+- Its own Stop hook (`orch-stop.mjs`) blocks its turn once for the same items, as yours does: an
+  unread result, an open question, a decision it read and has not resolved (on both Claude and
+  Gemini leads).
 - Your Stop hook and your `wait <run>` count only the coordinator: its result, its questions to you,
   and attention on it. `wait <run> <task>` still watches a task you name.
 - The notes the tasks sent you before it started stay yours: your next `wait` prints them.
