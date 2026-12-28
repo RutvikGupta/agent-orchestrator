@@ -43,7 +43,7 @@ The attention lane: decisions, failures, results awaiting review and silent task
 - **Nested delegation**: agents can start their own agents through the same CLI, up to four levels deep, with fewer slots at each level and never a stronger tier than their own. A coordinator counts as depth 0 for its own starts.
 - **Landing work**: `integrate` merges an accepted branch with `--no-ff`. `integrate --already-merged` records a branch that landed some other way, such as a squash-merged pull request; with `--pr N` it also works on a run started on a detached HEAD, with no base branch.
 - **Dashboard**: inbox, task tree, attention lane with notifications, stuck-loop and held-task detection, and a message box.
-- **Outside agents**: headless `codex exec` and `claude -p` agents started by skill scripts appear on the board too.
+- **Outside agents**: headless `codex exec`, `claude -p` and `agy -p` agents started by skill scripts appear on the board too.
 - **Agents outlive the terminal**: on macOS, relays start through launchd, so quitting the terminal does not end them.
 - **Long jobs**: an optional `vm-work` skill moves overnight or multi-hour work to a VM.
 - **Safety**: tasks run outside the agents' sandboxes, with your network and logins. Permission rules deny force pushes, admin merges, secrets, and creating or deleting repositories. `--sandbox`, `--offline` and `--no-publish` confine a task, a kill guard blocks pattern kills, and steering never stops a commit or push.
@@ -395,7 +395,7 @@ flowchart TD
     D2 -->|"starts"| D3["Depth 3<br/>starts up to 2 at once"]
     D3 -->|"starts"| D4["Depth 4<br/>cannot start agents"]
     D1 -.->|"command task"| CT["Command task, no model<br/>ceiling: own tier, --max-tier or inherited cap, lowest wins"]
-    CT -->|"environment limits"| SA["Agents its command starts<br/>claude -p or codex exec"]
+    CT -->|"environment limits"| SA["Agents its command starts<br/>claude -p, codex exec or agy -p"]
 ```
 
 Each level gets fewer slots, since every level multiplies the agents: 10 for the user's session
