@@ -500,7 +500,7 @@ Merge the example entries into your settings, keeping existing entries:
 
 - `integrations/claude/settings.example.json` into `~/.claude/settings.json`;
 - `integrations/codex/hooks.example.json` into `~/.codex/hooks.json`;
-- `integrations/agy/hooks.example.json` into `<workspace>/.agents/hooks.json` (each top-level key is a hook name).
+- `integrations/agy/hooks.example.json` into `~/.gemini/config/hooks.json`, or into `<workspace>/.agents/hooks.json` for one workspace (each top-level key is a hook name).
 
 In the interactive Codex CLI, open `/hooks` and review and trust the process-kill and
 visible-browser entries after merging them. Codex skips new or changed hook definitions
@@ -522,7 +522,7 @@ Leave out any you do not want. The Claude example also sets `AGENT_ORCH_CODEX_AP
 
 ### Antigravity (`agy`) as the main session
 
-Antigravity reads skills from `~/.agents/skills/`, so `install.sh` needs no extra link. Merge `integrations/agy/hooks.example.json` into `.agents/hooks.json` in your workspace (see `integrations/agy/README.md`). Run `orch.mjs` commands outside Antigravity's terminal sandbox with a scoped allow rule (`command(node /abs/path/to/orch.mjs)`), keep one background `wait <run> --timeout 0` per run through `run_command` (short `WaitMsBeforeAsync`), read its output with `manage_task`, and re-arm when it reports. What is not verified: maximum shell command lifetime, global hook placement under `~/.gemini/`, interactive (non-headless) sessions, cancelling during a `Stop` hook, and waking an exited `agy` CLI.
+Antigravity reads skills from `~/.agents/skills/`, so `install.sh` needs no extra link. Merge `integrations/agy/hooks.example.json` into `~/.gemini/config/hooks.json`, or into `.agents/hooks.json` in one workspace (see `integrations/agy/README.md`). Run `orch.mjs` commands outside Antigravity's terminal sandbox with a scoped allow rule (`command(node /abs/path/to/orch.mjs)`), keep one background `wait <run> --timeout 0` per run through `run_command` (short `WaitMsBeforeAsync`), read its output with `manage_task`, and re-arm when it reports. What is not verified: maximum shell command lifetime, interactive (non-headless) sessions, cancelling during a `Stop` hook, and waking an exited `agy` CLI.
 
 ### Known limits of Gemini tasks on Antigravity
 
