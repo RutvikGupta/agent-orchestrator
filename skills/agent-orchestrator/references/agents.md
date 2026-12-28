@@ -333,7 +333,7 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
   with `-- env VAR=value <command> ...`, and shell syntax with `-- sh -c '...'`. It runs detached, in
   `--cd`, in its own process group, with the environment a relay's agent gets (`AGENT_ORCH_RUN`,
   `AGENT_ORCH_TASK`, `AGENT_ORCH_DEPTH`, and `agent-env.json`). So an agent it starts, such as a
-  review script's `claude -p` or `codex exec`, is linked to the task, and the board shows it in the
+  review script's `claude -p`, `codex exec` or `agy -p`, is linked to the task, and the board shows it in the
   task's own row (`references/dashboard.md`, "Agents it finds on its own").
 - **Wait, then act.** A wait followed by fixed commands is one command task, never an agent of any
   tier: an agent spends tokens on every check while it waits. The script waits, then runs the
@@ -378,9 +378,9 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
   persisting the offset across restarts, so `log` and the dashboard's event log show the remote
   agent's thinking, text and tool calls marked with `<where>`.
 - **Its agents are recorded.** `scripts/command-relay.mjs` tracks headless Claude (`claude -p` /
-  `--print`) and Codex (`codex exec`) children started by the command with or without a dashboard
-  running (via process-group tracking plus session-file checks under `--cd`). It skips interactive
-  sessions, other CLIs, and still-running processes that left the process group; folder-and-time
+  `--print`), Codex (`codex exec`) and Gemini (`agy -p`) children started by the command with or without
+  a dashboard running (via process-group tracking plus, for Claude and Codex, session-file checks under
+  `--cd`; a Gemini child that ends between two checks is missed). It skips interactive sessions, other CLIs, and still-running processes that left the process group; folder-and-time
   matching for exited children is heuristic, and recording failures log `command-relay:` in
   `relay.log` without failing the task.
 - **Its process group.** The command leads its own process group, recorded in the attempt's
@@ -439,7 +439,7 @@ message them again), and Gemini sub-agents (`invoke_subagent`, named by their ro
 
 ## Agents started outside the orchestrator
 
-Headless `claude -p` and `codex exec` processes launched outside `orch.mjs` (such as review scripts)
+Headless `claude -p`, `codex exec` and `agy -p` processes launched outside `orch.mjs` (such as review scripts)
 are tracked by the dashboard server while running and by command tasks' relays (`scripts/lib/external.mjs`),
 attributed via inherited `AGENT_ORCH_*` or host session env vars (interactive sessions skipped).
 Non-command headless agents that start and exit while no dashboard runs are missed. Display rules

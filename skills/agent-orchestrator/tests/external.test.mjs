@@ -285,6 +285,8 @@ async function setup(t) {
     }, kids),
     // `codex exec <sub> …`, holding `rollout` open as Codex does while it runs.
     codex: (name, rollout, { sub = 'review', env = {} } = {}) => spec('codex', ['exec', sub, 'fixture-prompt'], name, { FAKE_ROLLOUT: rollout, ...env }),
+    // `agy -p`, holding its conversation's lock open as Antigravity does while it runs.
+    gemini: (name, lock, env = {}) => spec('antigravity', ['-p', LOAD], name, { FAKE_ROLLOUT: lock, ...env }),
     // An interactive session whose shell started `kids`.
     session: (name, kind, kids) => spec(kind, ['-e', LOAD], name, {}, kids),
     // A Node script, such as a stub relay, that starts `kids`.
@@ -407,7 +409,7 @@ async function recorded(board, f, keys) {
   }, `outside agents were not recorded: ${keys.join(', ')}`, 15_000);
 }
 
-test('headlessKind tells headless Claude Code and codex exec processes from interactive ones', async () => {
+test('headlessKind tells headless Claude Code, codex exec and agy -p processes from interactive ones', async () => {
   const { headlessKind } = await import('../scripts/lib/external.mjs');
   for (const [command, kind] of [
     ['claude -p x', 'claude'],
@@ -421,6 +423,12 @@ test('headlessKind tells headless Claude Code and codex exec processes from inte
     ['codex mcp-server exec', null],
     ['codex please exec this', null],
     ['/x/codex-code-mode-host', null],
+    ['agy -p x', 'gemini'],
+    ['/opt/agy/1.0/antigravity --model m --print=x', 'gemini'],
+    ['antigravity --conversation abc --prompt x', 'gemini'],
+    ['antigravity --conversation abc', null],
+    ['antigravity -i explain the -p flag', null],
+    ['agy models', null],
   ]) assert.equal(headlessKind(command), kind, command);
 });
 
@@ -608,6 +616,54 @@ test('an Antigravity session that launched no run heads the section of the agent
   assert.equal(row.section, `agy-${conversation}`);
   const main = rows.find((r) => r.section === row.section && r.main);
   assert.deepEqual([main.agent, main.state, main.outDir, row.parentKey], ['agy', 'running', file, main.key]);
+});
+
+// An Antigravity conversation: its transcript of `steps`, and the lock its process holds open.
+function conversation(f, ...steps) {
+  const home = f.env.AGENT_ORCH_AGY_HOME = path.join(f.root, 'agy');
+  const id = randomUUID();
+  const file = jsonl(path.join(home, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl'),
+    [{ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Review the change.' }, { type: 'PLANNER_RESPONSE', source: 'MODEL', model: 'gemini-4-neon-high', input_tokens: 100, cache_read_tokens: 900, output_tokens: 10 }, ...steps]
+      .map((step, i) => ({ step_index: i, status: 'DONE', created_at: new Date().toISOString(), content: 'No findings.', ...step })));
+  fs.mkdirSync(path.join(home, 'presence'), { recursive: true });
+  return { id, file, lock: path.join(home, 'presence', `${id}.lock`) };
+}
+
+test('a headless Gemini agent shows with its own transcript under the session or task whose shell runs it, and stays after it exits', async (t) => {
+  const { f, fakes } = await setup(t);
+  const run = await launchedRun(f);
+  const child = conversation(f);
+  const [review, relayed] = [conversation(f), conversation(f)];
+  const inner = conversation(f,
+    { type: 'PLANNER_RESPONSE', source: 'MODEL', content: '', tool_calls: [{ name: 'invoke_subagent', args: { Subagents: JSON.stringify([{ Role: 'checker', Prompt: 'Check it.' }]) } }] },
+    { type: 'GENERIC', source: 'MODEL', content: `"conversationId": "${child.id}"` },
+    { type: 'PLANNER_RESPONSE', source: 'MODEL' });
+  // The orchestrator's own Gemini tasks run under a relay: they are tasks already.
+  const relay = path.join(f.root, 'home', '.agents', 'skills', 'fixture-delegate', 'scripts', 'relay.mjs');
+  fs.mkdirSync(path.dirname(relay), { recursive: true });
+  fs.writeFileSync(relay, "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)(process.env.FAKE_AGENT);\n");
+  fakes.start(fakes.node('relay', relay, [fakes.gemini('relayed', relayed.lock)]));
+  await f.start(run, 'work', { config: { hold: true } });
+  fakes.start(fakes.session('shell', 'claude', [
+    fakes.script(`${SKILL}/gemini_review.sh`, fakes.gemini('review', review.lock, { CLAUDE_CODE_SESSION_ID: 'launching-session' })),
+    fakes.shell(fakes.gemini('inner', inner.lock, innerEnv(run, 'work'))),
+  ]));
+  const { review: pid } = await fakes.ready('relayed', 'review', 'inner');
+  const board = await f.dashboard();
+
+  const rows = await listed(board, [review.id, inner.id]);
+  const row = rows.find((r) => r.session === review.id);
+  assert.deepEqual([row.id, row.agent, row.kind, row.state, row.section], ['gemini-review', 'gemini', 'agy -p', 'running', 'claude-launching-session']);
+  assert.deepEqual([row.modelLabel, row.steps, row.tokensIn, row.tokensCached, row.tokensOut, row.outDir], ['4-neon high', 0, 1000, 900, 10, review.file]);
+  assert.equal(records(f).find((r) => r.key === `gemini:${review.id}`).pid, pid);
+  assert.ok(!records(f).some((r) => r.sessionId === relayed.id), 'a relay\'s agent is a task already');
+  const task = rows.find((r) => r.id === 'work' && r.run === run.id);
+  const under = rows.find((r) => r.session === inner.id);
+  assert.deepEqual([under.parentKey, rows.find((r) => r.session === child.id)?.parentKey], [task.key, under.key]);
+
+  await fakes.stop('review');
+  const { row: done } = await outside(board, review.id, (r) => r.state !== 'running');
+  assert.deepEqual([done.state, done.finalMessage], ['completed', 'No findings.']);
 });
 
 test('a Codex agent\'s row adds its sub-threads\' tokens and steps, and takes their model when it has none', async (t) => {

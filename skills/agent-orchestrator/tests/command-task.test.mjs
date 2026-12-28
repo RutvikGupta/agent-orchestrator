@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { eventually, fixture, readJson } from './helpers.mjs';
 
 // Command tasks: `start --agent command -- COMMAND...` runs a command with no model, through
@@ -822,6 +823,26 @@ test('the relay ignores a codex or claude process whose session files belong to 
   const section = state.find((s) => s.id === run.id);
   const rows = section.tasks.filter((r) => !r.main);
   assert.deepEqual(rows.map((r) => [r.id, r.model, r.modelLabel]), [['suite', null, '-']]);
+});
+
+test('the relay records the agy -p its command runs by the lock it holds, not one of another Antigravity home', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  const home = path.join(f.root, 'agy');
+  const [own, other] = [randomUUID(), randomUUID()];
+  const locks = [path.join(home, 'presence', `${own}.lock`), path.join(f.root, 'other-agy', 'presence', `${other}.lock`)];
+  for (const lock of locks) fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const agy = path.join(f.root, 'agy.js');
+  fs.writeFileSync(path.join(f.root, 'antigravity'), `require('node:fs').openSync(process.env.LOCK, 'a');
+    setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(path.join(f.root, 'release'))})) process.exit(0); }, 20);\n`);
+  fs.writeFileSync(agy, `for (const LOCK of ${JSON.stringify(locks)}) require('node:child_process').spawn(process.execPath,
+    [${JSON.stringify(path.join(f.root, 'antigravity'))}, '-p', 'review'], { env: { ...process.env, LOCK }, stdio: 'inherit' });\n`);
+  await startCommand(f, run, 'review', [process.execPath, agy], { env: { AGENT_ORCH_AGY_HOME: home } });
+  const file = path.join(f.state, 'external.jsonl');
+  await eventually(() => fs.existsSync(file) && lines(file).length > 0, 'the relay recorded no agent', 15_000);
+  fs.writeFileSync(path.join(f.root, 'release'), '');
+  await f.finished(run, 'review');
+  assert.deepEqual(lines(file).map((r) => [r.key, r.agent, r.name, r.parent.task]), [[`gemini:${own}`, 'gemini', 'agy-headless', 'review']]);
 });
 
 test('the relay ignores a nested codex home under CODEX_HOME/sessions and symlinked date dirs in recovery', async (t) => {

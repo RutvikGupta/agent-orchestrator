@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The dashboard lists headless `agy -p` agents that a script, a command task or a task's shell starts, as it does `claude -p` and `codex exec`.
 - Dashboard: an Antigravity or Codex session that launched no run still gets a section of its own when it starts sub-agents, as Claude Code sessions already do.
 - The dashboard and `status` show that a Gemini session or sub-agent waits for an answer while its question dialog is open, instead of "running" or "idle".
 - The resume guard and `start ... -- --session <id>` refuse a second process on a Gemini conversation that a live `agy --conversation <id>` runs.

@@ -19,9 +19,10 @@ import { shortText, slug } from "./format.mjs";
 
 const words = (command) => String(command || "").trim().split(/\s+/);
 const base = (word) => path.basename(word || "");
-const isAgent = (command) => words(command).slice(0, 2).map(base).some((n) => /^(claude|codex)(\.js)?$/.test(n));
+const isAgent = (command) => words(command).slice(0, 2).map(base).some((n) => /^(claude|codex|agy|antigravity)(\.js)?$/.test(n));
 
-// "claude" for a headless Claude Code process, "codex" for `codex exec`, otherwise null. A Node
+// "claude" for a headless Claude Code process, "codex" for `codex exec`, "gemini" for `agy -p` (which
+// `ps` shows as `antigravity`), otherwise null. A Node
 // launcher (`node .../bin/codex exec ...`) counts as the script it runs. For Codex, `exec` must be
 // its first word that is neither an option nor an option's value, so a prompt that merely
 // contains "exec" does not count.
@@ -30,6 +31,11 @@ export function headlessKind(command) {
   if (["node", "bun"].includes(base(w[0]))) w = w.slice(1);
   const name = base(w[0]);
   if (name === "claude") return w.includes("-p") || w.includes("--print") ? "claude" : null;
+  if (name === "agy" || name === "antigravity") {
+    // `-i "<prompt>"` starts an interactive session, whatever its prompt says after it.
+    const flag = w.find((x) => /^--?(p|print|prompt|i|prompt-interactive)(=|$)/.test(x));
+    return flag && !/^--?(i|prompt-interactive)(=|$)/.test(flag) ? "gemini" : null;
+  }
   if (!/^codex(\.js|-(aarch64|x86_64|arm64)\S*)?$/.test(name)) return null;
   for (let i = 1; i < Math.min(w.length, 60); i++) {
     if (w[i] === "exec") return "codex";
@@ -60,7 +66,7 @@ export function externalLauncher(pid, table) {
 export function externalAgentLabel(agent, command, via) {
   const w = words(command);
   const sub = agent === "codex" ? w[w.indexOf("exec") + 1] : null;
-  const fallback = agent === "codex" ? `codex-exec${["review", "resume"].includes(sub) ? `-${sub}` : ""}` : "claude-headless";
+  const fallback = agent === "codex" ? `codex-exec${["review", "resume"].includes(sub) ? `-${sub}` : ""}` : agent === "gemini" ? "agy-headless" : "claude-headless";
   return { name: slug(via?.name || fallback).slice(0, 28), launcher: via ? shortText(via.command, 160) : null };
 }
 
@@ -79,6 +85,18 @@ export function isOwnCodexRollout(codexHome, file) {
     return false;
   }
   return CODEX_ROLLOUT_REL.test(path.relative(root, target));
+}
+
+// The conversation that an open file of an `agy` process names: the process keeps
+// <its home>/presence/<conversation>.lock open while it runs. Null for any other file or home.
+export function agyLockId(agyHome, file) {
+  const id = /[/\\]presence[/\\]([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.lock$/i.exec(file || "")?.[1];
+  if (!id) return null;
+  try {
+    return fs.realpathSync(path.dirname(file)) === fs.realpathSync(path.join(agyHome, "presence")) ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 export const GROUP_FILE = "command-group.json";

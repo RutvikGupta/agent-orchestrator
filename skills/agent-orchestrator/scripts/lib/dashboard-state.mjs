@@ -17,7 +17,7 @@ import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
 import { goalsPath, shownGoals } from "./goals.mjs";
 import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
-import { claudeNativeAgents, listNative, mainRow, mainTranscript, nativeAgents, sessionsWithAgents } from "./native.mjs";
+import { listNative, mainRow, mainTranscript, nativeAgents, sessionsWithAgents } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
 import { DASHBOARD_CALLER, ownershipOf, resetHostView, sessionsEnded } from "./ownership.mjs";
 import { planPath, planProgress, readPlan } from "./plan.mjs";
@@ -412,8 +412,8 @@ const startedByTask = (x) => Boolean(x.parent?.run && x.parent?.task);
 // A script of the user's skills or agent tooling, such as ~/.agents/code-review/codex_review.sh.
 const skillScript = (command) => Boolean(command) && (command.includes(`${HOME}/.agents/`) || command.includes(`${HOME}/.claude/`) || /[/\\]\.(claude|agents)[/\\]skills[/\\]/.test(command));
 
-// Headless agents that a command started outside the orchestrator (external.mjs). Only Codex and
-// Claude Opus agents that a skill's script started from a session are listed, as rows of their own. One
+// Headless agents that a command started outside the orchestrator (external.mjs). Only Codex, Gemini
+// and Claude Opus agents that a skill's script started from a session are listed, as rows of their own. One
 // started from a task's shell (AGENT_ORCH_RUN and AGENT_ORCH_TASK) is listed whatever its script or
 // model, as a row under that task, for as long as the task shows; `onBoard` holds the "run/task" keys
 // of the tasks that show. The board row of a listed agent, or null.
@@ -429,8 +429,8 @@ function listedExternal(x, onBoard) {
 // shell it was (by the nearest session's variable); else the task named by AGENT_ORCH_RUN and
 // AGENT_ORCH_TASK; else the row of the other session variable; else that session's section,
 // created if needed; else one shared section. An agent that a task's shell started always goes under
-// that task, and is marked with the task's attempt that started it (`taskAttempt`). A Claude agent of
-// that kind also takes its own Agent-tool sub-agents as rows under it (`subAgents(session, id, run)`).
+// that task, and is marked with the task's attempt that started it (`taskAttempt`). A Claude or Gemini
+// agent of that kind also takes its own sub-agents as rows under it (`subAgents(agent, session, id, run)`).
 // Returns those agents' rows by session id, so the runs they launched can hang under them.
 function placeExternal(externals, sections, sectionOf, sessionSection, subAgents) {
   const placedAgents = new Map();
@@ -493,7 +493,7 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
     section.rows.push(placed);
     if (ofTask) {
       placedAgents.set(x.sessionId, placed);
-      if (x.agent === "claude") section.rows.push(...subAgents(x.sessionId, id, run));
+      if (x.agent !== "codex") section.rows.push(...subAgents(x.agent, x.sessionId, id, run)); // externalRow counts Codex's
     }
     // An agent that this one's shell starts goes under it (they come oldest first).
     hostsFor(x.agent).set(x.sessionId, [section, placed]);
@@ -875,7 +875,7 @@ export function buildDashboardState() {
     const section = sessionSection(c.agent, c.sessionId, c.firstMs, true);
     section.rows.push(...nativeAgents(c.agent, c.sessionId, "orchestrator").map((t) => ({ ...t, run: section.runs[0].id, attention: addressed(section.runs[0], null, t, attentionOf(t, t.closed, now), now, table(), liveness) })));
   }
-  const subAgents = (sessionId, parent, run) => claudeNativeAgents(sessionId, parent)
+  const subAgents = (agent, sessionId, parent, run) => nativeAgents(agent, sessionId, parent)
     .map((t) => ({ ...t, run, attention: addressed(byId.get(run), null, t, attentionOf(t, t.closed, now), now, table(), liveness) }));
   const agentRows = placeExternal(externals, sections, sectionOf, sessionSection, subAgents);
   // A run that such an agent launched hangs under the agent's row; if the row is not on the board, under its task.
