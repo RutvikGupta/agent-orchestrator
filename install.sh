@@ -35,4 +35,4 @@ link "$repo/integrations/claude/mcp/chrome-devtools.json" "$HOME/.claude/mcp/chr
 echo "done; merge the example settings under integrations/ for each host you use:"
 echo "  Claude Code: integrations/claude/settings.example.json -> ~/.claude/settings.json"
 echo "  Codex:       integrations/codex/hooks.example.json -> ~/.codex/hooks.json"
-echo "  Antigravity: integrations/agy/hooks.example.json -> <workspace>/.agents/hooks.json (agy reads ~/.agents/skills/ directly)"
+echo "  Antigravity: integrations/agy/hooks.example.json -> ~/.gemini/config/hooks.json, or <workspace>/.agents/hooks.json (agy reads ~/.agents/skills/ directly)"

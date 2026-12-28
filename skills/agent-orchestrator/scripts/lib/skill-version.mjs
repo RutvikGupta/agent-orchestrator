@@ -20,11 +20,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { CACHE_PATH, CLI_PATH, SKILL_DIR, STATE_ROOT } from "./config.mjs";
 import { callerIdentity } from "./ownership.mjs";
-import { readJson, writeJson } from "./util.mjs";
+import { pruneRecords, readJson, writeJson } from "./util.mjs";
 
 const RECORD_VERSION = 1;
 export const RECORDS_DIR = path.join(STATE_ROOT, "skill-seen");
-export const RECORD_MAX_AGE_MS = 30 * 24 * 3600 * 1000; // a record unused for this long is removed
 const REFRESH_AFTER_MS = 24 * 3600 * 1000; // a record in use is touched when it is this old, so it survives
 const MAX_COMMITS = 5;
 const MAX_FILES_SHOWN = 10;
@@ -205,17 +204,6 @@ export function commitsSince(since, dir = SKILL_DIR) {
   return { subjects: subjects.slice(0, MAX_COMMITS), more: subjects.length > MAX_COMMITS };
 }
 
-function pruneRecords(now = Date.now()) {
-  try {
-    for (const name of fs.readdirSync(RECORDS_DIR)) {
-      const file = path.join(RECORDS_DIR, name);
-      try {
-        if (now - fs.statSync(file).mtimeMs > RECORD_MAX_AGE_MS) fs.rmSync(file, { force: true });
-      } catch {}
-    }
-  } catch {}
-}
-
 // Write the caller's record for what `scanned` found, and drop records unused for 30 days.
 function saveRecord(caller, scanned, dir) {
   const record = {
@@ -224,7 +212,7 @@ function saveRecord(caller, scanned, dir) {
   };
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
   writeJson(recordFile(caller, dir), record);
-  pruneRecords();
+  pruneRecords(RECORDS_DIR);
   return record;
 }
 

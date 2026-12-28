@@ -32,8 +32,15 @@ in `references/messages.md`; the dashboard is in `references/dashboard.md`.
 - **Read and stop background commands through `manage_task`.** Read a background command's output
   with `manage_task` (`Action: "status"`, `TaskId: "<id>"`), and end a `wait` you no longer need
   with `manage_task` (`Action: "kill"`, `TaskId: "<id>"`).
-- **Scope of what is verified.** This flow is verified in headless `agy` runs with workspace hooks
-  (`.agents/hooks.json`). Longest shell command lifetime, global hook placement under `~/.gemini/`,
+- **Start agents with `$ORCH start`, also after a context cut.** The hook `orch-skill-session.mjs`
+  reminds you of this skill at the start and once after each cut. It denies the first response that
+  calls `invoke_subagent` (again after each cut); repeat the call only when that tool is really what
+  you need, for instance because the user asked for it. In a delegated task it always denies.
+- **Where the hooks go.** Merge `integrations/agy/hooks.example.json` into
+  `~/.gemini/config/hooks.json`, which works for every folder, or into a workspace's
+  `.agents/hooks.json`.
+- **Scope of what is verified.** This flow is verified in headless `agy` runs with workspace hooks,
+  and the global file with `SessionStart` and `Stop` on `agy` 1.6.4. Longest shell command lifetime,
   interactive (non-headless) sessions, cancelling a turn during a `Stop` hook, and waking an exited
   `agy` CLI are not verified.
 
@@ -202,7 +209,7 @@ Codex is unchanged.
 
 The `Stop` hook `scripts/hooks/orch-stop.mjs` (set up in `integrations/claude/settings.example.json`,
 `integrations/codex/hooks.example.json` for Codex 0.166 and later, and `integrations/agy/hooks.example.json`
-for Antigravity workspace `.agents/hooks.json`) blocks ending your turn, once per set of items, while any of these
+for Antigravity) blocks ending your turn, once per set of items, while any of these
 holds:
 
 - a question, an unread result or an open decision waits on you (a closed task never does, nor

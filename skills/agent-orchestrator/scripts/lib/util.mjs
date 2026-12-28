@@ -33,6 +33,20 @@ export function writeJson(file, value) {
   fs.renameSync(tmp, file);
 }
 
+export const RECORD_MAX_AGE_MS = 30 * 24 * 3600 * 1000; // a record unused for this long is removed
+
+// Removes the files of a folder of per-session records that nobody used for 30 days.
+export function pruneRecords(dir, now = Date.now()) {
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name);
+      try {
+        if (now - fs.statSync(file).mtimeMs > RECORD_MAX_AGE_MS) fs.rmSync(file, { force: true });
+      } catch {}
+    }
+  } catch {}
+}
+
 export function which(bin, env = process.env) {
   const r = spawnSync("sh", ["-c", 'command -v "$1"', "sh", bin], { encoding: "utf8", env });
   return r.status === 0 ? r.stdout.trim() : null;
