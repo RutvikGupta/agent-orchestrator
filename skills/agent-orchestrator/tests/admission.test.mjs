@@ -93,7 +93,7 @@ test('start --wait times out with 7 and no task, or starts when another run rele
   const gate = pollGate(f, 'start');
   const pending = child(t, f, [...argsFor(f, b, 'later', ['--wait']), '--json'], gate.env);
   await gate.ready();
-  assert.match(pending.output(), /waiting:.*limit is 1/);
+  await eventually(() => /waiting:.*limit is 1/.test(pending.output()), 'the command did not say why it waits');
   f.release(held); await f.finished(a, 'held'); gate.release();
   const result = await pending.done; assert.equal(result.code, 0, result.stderr);
   const task = JSON.parse(result.stdout); await f.ready(task);
@@ -483,7 +483,7 @@ test('review: a waiting start checks the plan again before each try', async (t) 
     { AGENT_ORCH_MIN_FREE_AGENT: '1.5GB', NODE_OPTIONS: `${gate.env.NODE_OPTIONS} ${memory.NODE_OPTIONS}` });
   await gate.ready();
   try {
-    assert.match(sitter.output(), /waiting:.*available memory/);
+    await eventually(() => /waiting:.*available memory/.test(sitter.output()), 'the command did not say why it waits');
     // Meanwhile the dependency is resumed, so it is no longer integrated.
     const resumed = await f.json(['start', run.id, 'dep', '--agent', 'codex', '--read-only', '--no-escalate', '--why', 'Rework', '--brief', f.brief('dep-again', { hold: true })]);
     await f.ready(resumed);
