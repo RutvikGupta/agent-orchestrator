@@ -13,7 +13,7 @@
 
 Copy or merge `hooks.example.json` into `~/.gemini/config/hooks.json`, which works for every folder, or into `.agents/hooks.json` in one workspace. Each top-level key is a hook name, so you can merge these six entries alongside your own hooks without replacing them.
 
-The global file is verified on `agy` 1.6.4 (`SessionStart` and `Stop`), and the workspace file on `agy` 1.5.30. `install.sh` does not write to `~/.gemini/`, so merge the entries yourself.
+The global file is verified on `agy` 1.6.4 (`SessionStart`, `PreInvocation`, `PreToolUse` and `Stop`), and the workspace file on `agy` 1.5.30. `install.sh` does not write to `~/.gemini/`, so merge the entries yourself.
 
 ## Permissions
 
