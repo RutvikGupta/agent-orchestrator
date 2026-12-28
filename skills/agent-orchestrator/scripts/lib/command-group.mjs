@@ -19,7 +19,7 @@ import { shortText, slug } from "./format.mjs";
 
 const words = (command) => String(command || "").trim().split(/\s+/);
 const base = (word) => path.basename(word || "");
-const isAgent = (command) => words(command).slice(0, 2).map(base).some((n) => /^(claude|codex|agy|antigravity)(\.js)?$/.test(n));
+const isAgent = (command) => words(command).slice(0, 2).map(base).some((n) => /^((claude|codex)(\.js)?|agy|antigravity)$/.test(n));
 
 // "claude" for a headless Claude Code process, "codex" for `codex exec`, "gemini" for `agy -p` (which
 // `ps` shows as `antigravity`), otherwise null. A Node

@@ -429,8 +429,8 @@ function listedExternal(x, onBoard) {
 // shell it was (by the nearest session's variable); else the task named by AGENT_ORCH_RUN and
 // AGENT_ORCH_TASK; else the row of the other session variable; else that session's section,
 // created if needed; else one shared section. An agent that a task's shell started always goes under
-// that task, and is marked with the task's attempt that started it (`taskAttempt`). A Claude or Gemini
-// agent of that kind also takes its own sub-agents as rows under it (`subAgents(agent, session, id, run)`).
+// that task, and is marked with the task's attempt that started it (`taskAttempt`). A Claude agent of
+// that kind, and any Gemini agent, also takes its own sub-agents as rows under it (`subAgents(agent, session, id, run)`).
 // Returns those agents' rows by session id, so the runs they launched can hang under them.
 function placeExternal(externals, sections, sectionOf, sessionSection, subAgents) {
   const placedAgents = new Map();
@@ -493,8 +493,9 @@ function placeExternal(externals, sections, sectionOf, sessionSection, subAgents
     section.rows.push(placed);
     if (ofTask) {
       placedAgents.set(x.sessionId, placed);
-      if (x.agent !== "codex") section.rows.push(...subAgents(x.agent, x.sessionId, id, run)); // externalRow counts Codex's
+      if (x.agent === "claude") section.rows.push(...subAgents(x.agent, x.sessionId, id, run));
     }
+    if (x.agent === "gemini") section.rows.push(...subAgents(x.agent, x.sessionId, id, run));
     // An agent that this one's shell starts goes under it (they come oldest first).
     hostsFor(x.agent).set(x.sessionId, [section, placed]);
   }

@@ -387,10 +387,13 @@ test('sub-agents that share a name, with each other or with their task, keep the
   // Under a task named like them, with a host whose sub-agents keep equal names.
   const row = (extra) => ({ run: 'r', native: true, parent: 'review', state: 'running', ...extra });
   const tasks = treeOrder([{ run: 'r', id: 'main', main: true }, { run: 'r', id: 'review', state: 'running' },
-    row({ id: 'review', session: 'a' }), row({ id: 'review', session: 'b' }), row({ id: 'audit', session: 'c' }), row({ id: 'deep', session: 'd', nested: true })]);
+    row({ id: 'review', session: 'a' }), row({ id: 'deep', session: 'd', nested: true }),
+    row({ id: 'review', session: 'b' }), row({ id: 'deep', session: 'e', nested: true }), row({ id: 'audit', session: 'c' })]);
   const task = tasks.find((x) => !x.native && !x.main).key;
   assert.deepEqual(tasks.filter((x) => 'abc'.includes(x.session)).map((x) => x.parentKey), [task, task, task]);
-  assert.equal(tasks.find((x) => x.session === 'd').parentKey, tasks.find((x) => x.session === 'a').key);
+  const [a, b, d, e] = ['a', 'b', 'd', 'e'].map((session) => tasks.find((x) => x.session === session));
+  assert.deepEqual([d.parentKey, e.parentKey], [a.key, b.key]);
+  assert.equal(new Set(tasks.map((x) => x.key)).size, tasks.length);
 });
 
 test('a summary saved while a line was half written, inside a character, loses nothing', async (t) => {
@@ -543,10 +546,7 @@ test('an Antigravity session with sub-agents gets a section without a run, and s
 test('a Codex session with sub-agents gets a section without a run, at two levels, and skips old and historical rollouts', async (t) => {
   const f = await fixture(t);
   const now = new Date();
-  const dir = path.join(
-    f.codex, 'sessions',
-    String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'),
-  );
+  const dir = path.join(f.codex, 'sessions', ...now.toISOString().slice(0, 10).split('-')); // the fixture's zone is UTC
   const writeRollout = (id, meta, mtime = null, folder = dir) => {
     const ts = (mtime || now).toISOString();
     const file = path.join(folder, `rollout-${id}.jsonl`);

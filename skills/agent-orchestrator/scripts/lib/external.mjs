@@ -59,9 +59,8 @@ function processEnv(pid) {
   return env;
 }
 
-// The files that `pid` and its children hold open.
-function openFiles(pid, table) {
-  const pids = [pid, ...[...table].filter(([, r]) => r.ppid === pid).map(([p]) => p)];
+// The files that `pids` hold open.
+function openFiles(pids) {
   const r = spawnSync("lsof", ["-nP", "-Fn", "-p", pids.join(",")], { encoding: "utf8", maxBuffer: 8 << 20, timeout: 5000 });
   // A timed-out lsof may have printed part of its list; a path from that part is not trusted.
   return (r.error ? "" : r.stdout || "").split("\n").filter((l) => l.startsWith("n")).map((l) => l.slice(1));
@@ -88,9 +87,9 @@ function describe(pid, kind, row, table) {
     ({ sessionId, cwd = null } = s);
     startedMs = Number(s.startedAt) || startedMs;
   } else if (kind === "gemini") {
-    sessionId = openFiles(pid, table).map((f) => agyLockId(AGY_HOME, f)).find(Boolean);
+    sessionId = openFiles([pid]).map((f) => agyLockId(AGY_HOME, f)).find(Boolean);
   } else {
-    file = openRollout(openFiles(pid, table));
+    file = openRollout(openFiles([pid, ...[...table].filter(([, r]) => r.ppid === pid).map(([p]) => p)]));
     if (file === "elsewhere") return null;
     const meta = file && codexMeta(file);
     if (!meta) return undefined;
@@ -190,8 +189,9 @@ export function scanExternalAgents(now = Date.now()) {
     const parent = table.get(row.ppid);
     const entry = seen.get(pid) || { command: row.command, tries: 0, done: false };
     seen.set(pid, entry);
-    // A wrapper's own child (`node codex` running the native `codex`) is the same agent.
-    if (parent && (OWN.test(parent.command) || headlessKind(parent.command) === kind)) {
+    // A wrapper's own child (`node codex` running the native `codex`) is the same agent. `agy` has no
+    // wrapper: a child is an agent that its shell became.
+    if (parent && (OWN.test(parent.command) || kind !== "gemini" && headlessKind(parent.command) === kind)) {
       entry.done = true;
       continue;
     }

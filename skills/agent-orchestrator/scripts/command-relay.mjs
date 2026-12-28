@@ -277,7 +277,7 @@ function commandAgents() {
         continue;
       }
       addDirectory(row.cwd);
-      if (headlessKind(live.get(row.ppid)?.command || "") === agent) continue;
+      if (agent !== "gemini" && headlessKind(live.get(row.ppid)?.command || "") === agent) continue; // a wrapper's child
       known.set(pid, { ...known.get(pid), ...row, agent, via: externalLauncher(pid, group), firstMs: known.get(pid)?.firstMs || Date.now() });
     }
     return true;
@@ -298,7 +298,7 @@ function commandAgents() {
       }
       for (const { s, pid } of sessions) {
         const observed = known.get(pid);
-        if (observed) {
+        if (observed?.agent === "claude") { // not a PID file left by a session whose PID another agent got
           excluded.delete(`claude:${s.sessionId}`);
           record("claude", s.sessionId, s, null, observed);
         }

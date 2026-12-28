@@ -286,7 +286,7 @@ async function setup(t) {
     // `codex exec <sub> …`, holding `rollout` open as Codex does while it runs.
     codex: (name, rollout, { sub = 'review', env = {} } = {}) => spec('codex', ['exec', sub, 'fixture-prompt'], name, { FAKE_ROLLOUT: rollout, ...env }),
     // `agy -p`, holding its conversation's lock open as Antigravity does while it runs.
-    gemini: (name, lock, env = {}) => spec('antigravity', ['-p', LOAD], name, { FAKE_ROLLOUT: lock, ...env }),
+    gemini: (name, lock, env = {}, kids = []) => spec('antigravity', ['-p', LOAD], name, { FAKE_ROLLOUT: lock, ...env }, kids),
     // An interactive session whose shell started `kids`.
     session: (name, kind, kids) => spec(kind, ['-e', LOAD], name, {}, kids),
     // A Node script, such as a stub relay, that starts `kids`.
@@ -629,15 +629,18 @@ function conversation(f, ...steps) {
   return { id, file, lock: path.join(home, 'presence', `${id}.lock`) };
 }
 
+// The steps of an `invoke_subagent` call that started conversation `id`.
+const invoked = (id) => [
+  { type: 'PLANNER_RESPONSE', source: 'MODEL', content: '', tool_calls: [{ name: 'invoke_subagent', args: { Subagents: JSON.stringify([{ Role: 'checker', Prompt: 'Check it.' }]) } }] },
+  { type: 'GENERIC', source: 'MODEL', content: `"conversationId": "${id}"` },
+  { type: 'PLANNER_RESPONSE', source: 'MODEL' },
+];
+
 test('a headless Gemini agent shows with its own transcript under the session or task whose shell runs it, and stays after it exits', async (t) => {
   const { f, fakes } = await setup(t);
   const run = await launchedRun(f);
-  const child = conversation(f);
-  const [review, relayed] = [conversation(f), conversation(f)];
-  const inner = conversation(f,
-    { type: 'PLANNER_RESPONSE', source: 'MODEL', content: '', tool_calls: [{ name: 'invoke_subagent', args: { Subagents: JSON.stringify([{ Role: 'checker', Prompt: 'Check it.' }]) } }] },
-    { type: 'GENERIC', source: 'MODEL', content: `"conversationId": "${child.id}"` },
-    { type: 'PLANNER_RESPONSE', source: 'MODEL' });
+  const [relayed, nested, ...checkers] = Array.from({ length: 4 }, () => conversation(f));
+  const [review, inner] = checkers.map((c) => conversation(f, ...invoked(c.id)));
   // The orchestrator's own Gemini tasks run under a relay: they are tasks already.
   const relay = path.join(f.root, 'home', '.agents', 'skills', 'fixture-delegate', 'scripts', 'relay.mjs');
   fs.mkdirSync(path.dirname(relay), { recursive: true });
@@ -646,20 +649,22 @@ test('a headless Gemini agent shows with its own transcript under the session or
   await f.start(run, 'work', { config: { hold: true } });
   fakes.start(fakes.session('shell', 'claude', [
     fakes.script(`${SKILL}/gemini_review.sh`, fakes.gemini('review', review.lock, { CLAUDE_CODE_SESSION_ID: 'launching-session' })),
-    fakes.shell(fakes.gemini('inner', inner.lock, innerEnv(run, 'work'))),
+    // Its shell became the agent that it runs, so that one is its direct child.
+    fakes.shell(fakes.gemini('inner', inner.lock, innerEnv(run, 'work'), [fakes.gemini('nested', nested.lock, innerEnv(run, 'work'))])),
   ]));
-  const { review: pid } = await fakes.ready('relayed', 'review', 'inner');
+  const pids = await fakes.ready('relayed', 'review', 'nested', 'inner');
   const board = await f.dashboard();
 
-  const rows = await listed(board, [review.id, inner.id]);
+  const rows = await listed(board, [review.id, nested.id, inner.id]);
   const row = rows.find((r) => r.session === review.id);
   assert.deepEqual([row.id, row.agent, row.kind, row.state, row.section], ['gemini-review', 'gemini', 'agy -p', 'running', 'claude-launching-session']);
-  assert.deepEqual([row.modelLabel, row.steps, row.tokensIn, row.tokensCached, row.tokensOut, row.outDir], ['4-neon high', 0, 1000, 900, 10, review.file]);
-  assert.equal(records(f).find((r) => r.key === `gemini:${review.id}`).pid, pid);
+  assert.deepEqual([row.modelLabel, row.tokensIn, row.tokensCached, row.tokensOut, row.outDir], ['4-neon high', 1000, 900, 10, review.file]);
+  for (const [name, c] of Object.entries({ review, inner, nested })) assert.equal(records(f).find((r) => r.key === `gemini:${c.id}`).pid, pids[name], name);
   assert.ok(!records(f).some((r) => r.sessionId === relayed.id), 'a relay\'s agent is a task already');
   const task = rows.find((r) => r.id === 'work' && r.run === run.id);
   const under = rows.find((r) => r.session === inner.id);
-  assert.deepEqual([under.parentKey, rows.find((r) => r.session === child.id)?.parentKey], [task.key, under.key]);
+  assert.deepEqual([under, rows.find((r) => r.session === nested.id)].map((r) => r.parentKey), [task.key, task.key]);
+  assert.deepEqual(checkers.map((c) => rows.find((r) => r.session === c.id)?.parentKey), [row.key, under.key]);
 
   await fakes.stop('review');
   const { row: done } = await outside(board, review.id, (r) => r.state !== 'running');
