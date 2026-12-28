@@ -40,7 +40,7 @@ in `references/messages.md`; the dashboard is in `references/dashboard.md`.
   `~/.gemini/config/hooks.json`, which works for every folder, or into a workspace's
   `.agents/hooks.json`.
 - **Scope of what is verified.** This flow is verified in headless `agy` runs with workspace hooks,
-  and the global file with `SessionStart` and `Stop` on `agy` 1.6.4. Longest shell command lifetime,
+  and the global file with the same hooks on `agy` 1.6.4. Longest shell command lifetime,
   interactive (non-headless) sessions, cancelling a turn during a `Stop` hook, and waking an exited
   `agy` CLI are not verified.
 
