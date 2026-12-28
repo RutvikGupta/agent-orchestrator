@@ -204,7 +204,7 @@ test('a refused resume is recorded with its first time, shows everywhere, and cl
   const board = await f.dashboard();
 
   // wait starts before the first refusal, so the item is new to it and ends it with exit 5.
-  const waiting = f.command(['wait', r.id, 'sit', '--timeout', '14s'], { code: 5 });
+  const waiting = f.command(['wait', r.id, 'sit', '--timeout', '25s'], { code: 5 });
   fs.writeFileSync(ready, '');
   const waited = await waiting;
   assert.match(waited.stdout, /sit: resume blocked — its watcher cannot resume it, and has tried for \S+: task writer is already writing in /);

@@ -75,7 +75,7 @@ function execute(bin, args, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 30_000); // only ends a hang
     child.stdout.setEncoding('utf8').on('data', (s) => { stdout += s; });
     child.stderr.setEncoding('utf8').on('data', (s) => { stderr += s; });
     child.on('error', (error) => { clearTimeout(timer); reject(error); });

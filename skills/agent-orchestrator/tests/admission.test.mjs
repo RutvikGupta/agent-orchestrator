@@ -191,6 +191,8 @@ test('interrupt resumes at the count limit and counts only its replacement relay
 test('park watcher resumes at a full machine; the parked watcher itself holds no place', async (t) => {
   const f = await fixture(t), a = await f.newRun('a'), b = await f.newRun('b');
   f.env.AGENT_ORCH_MAX_TOTAL = '1';
+  // Before `sit` starts: its relay may start the watcher, whose environment the resumed relay gets.
+  f.env.FAKE_RELAY_CONFIG = JSON.stringify({ hold: true });
   const sit = await f.start(a, 'sit', { config: { hold: true, finalMessage: 'PARKED: waits for the deploy\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```' } });
   await f.ready(sit);
   await f.command(['park-until', '--every', '30s', '--why', 'the deploy', '--', process.execPath, '-e', 'process.exit(1)'], {
@@ -198,7 +200,6 @@ test('park watcher resumes at a full machine; the parked watcher itself holds no
   });
   const condFile = path.join(sit.outDir, 'park-until.json');
   writeJson(condFile, { ...readJson(condFile), every: 1000 });
-  f.env.FAKE_RELAY_CONFIG = JSON.stringify({ hold: true });
   f.release(sit);
   await eventually(async () => (await f.json(['status', a.id])).tasks.find((task) => task.id === 'sit')?.phase === 'parked', 'did not park');
   assert.equal((await f.json(['agents'])).machine.running, 0);
