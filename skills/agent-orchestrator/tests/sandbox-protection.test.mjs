@@ -428,27 +428,32 @@ test('orch start wires --sandbox, --allow-domain, --strict-allowlist, --scrub-en
   assert.ok(prGmDenies.some((r) => r === `Write(${f.repo}/tests/acceptance/**)`));
   assert.ok(prGmDenies.some((r) => r === `Write(${f.repo}/yarn.lock)`));
 
-  // 5. --verify-on-stop: installed unsandboxed on Claude, skipped under --sandbox (with clear note), refused on unsandboxed Codex & Gemini
-  const vsCl = await f.start(run, 'vs-cl', { agent: 'claude', flags: ['--verify-on-stop', 'npm test'] });
-  await f.finished(run, 'vs-cl');
-  assert.equal(flagValues(invocationOf(vsCl).argv, '--stop-hook').length, 1);
-  assert.equal(readJson(path.join(vsCl.outDir, 'verify-on-stop.json')).cmd, 'npm test');
-  // Resume carries over --verify-on-stop with a fresh attempt-2 config path
-  const vsCl2 = await f.start(run, 'vs-cl', { agent: 'claude' });
-  await f.finished(run, 'vs-cl');
-  assert.equal(flagValues(invocationOf(vsCl2).argv, '--stop-hook').length, 1);
-  assert.ok(flagValues(invocationOf(vsCl2).argv, '--stop-hook')[0].includes('attempt-2'));
-  assert.equal(readJson(path.join(vsCl2.outDir, 'verify-on-stop.json')).cmd, 'npm test');
+  // 5. --verify-on-stop: installed unsandboxed on Claude and Gemini, skipped under --sandbox (with clear note), refused on unsandboxed Codex
+  for (const [prefix, agent] of [['vs-cl', 'claude'], ['vs-gm', 'gemini']]) {
+    const vs = await f.start(run, prefix, { agent, flags: ['--verify-on-stop', 'npm test'] });
+    await f.finished(run, prefix);
+    assert.equal(flagValues(invocationOf(vs).argv, '--stop-hook').length, 1, agent);
+    const cfg1 = readJson(path.join(vs.outDir, 'verify-on-stop.json'));
+    assert.deepEqual([cfg1.cmd, cfg1.agent], ['npm test', agent]);
+    // Resume carries over --verify-on-stop with a fresh attempt-2 config path
+    const vs2 = await f.start(run, prefix, { agent });
+    await f.finished(run, prefix);
+    assert.equal(flagValues(invocationOf(vs2).argv, '--stop-hook').length, 1, agent);
+    assert.ok(flagValues(invocationOf(vs2).argv, '--stop-hook')[0].includes('attempt-2'), agent);
+    assert.equal(readJson(path.join(vs2.outDir, 'verify-on-stop.json')).cmd, 'npm test');
 
-  const vsSbText = (await f.command(['start', run.id, 'vs-sb', '--agent', 'claude', '--tier', 'complex', '--why', 'Sandbox skip check', '--brief', f.brief('vs-sb'), '--sandbox', '--verify-on-stop', 'npm test'])).stdout;
-  assert.match(vsSbText, /note: --verify-on-stop skipped under --sandbox/);
-  const vsSbTask = readJson(f.taskFile(run, 'vs-sb'));
-  await f.finished(run, 'vs-sb');
-  assert.equal(flagValues(invocationOf(vsSbTask).argv, '--stop-hook').length, 0);
-  assert.match(vsSbTask.verifyOnStopSkipped, /skipped under --sandbox/);
-  assert.match(fs.readFileSync(path.join(vsSbTask.outDir, 'orch-brief.md'), 'utf8'), /skipped under --sandbox/);
-  const vsSbResult = (await f.command(['result', run.id, 'vs-sb'])).stdout;
-  assert.match(vsSbResult, /verify-on-stop: skipped under --sandbox/);
+    const sbId = `${prefix}-sb`;
+    const tier = agent === 'claude' ? 'complex' : 'standard';
+    const vsSbText = (await f.command(['start', run.id, sbId, '--agent', agent, '--tier', tier, '--why', 'Sandbox skip check', '--brief', f.brief(sbId), '--sandbox', '--verify-on-stop', 'npm test'])).stdout;
+    assert.match(vsSbText, /note: --verify-on-stop skipped under --sandbox/);
+    const vsSbTask = readJson(f.taskFile(run, sbId));
+    await f.finished(run, sbId);
+    assert.equal(flagValues(invocationOf(vsSbTask).argv, '--stop-hook').length, 0);
+    assert.match(vsSbTask.verifyOnStopSkipped, /skipped under --sandbox/);
+    assert.match(fs.readFileSync(path.join(vsSbTask.outDir, 'orch-brief.md'), 'utf8'), /skipped under --sandbox/);
+    const vsSbResult = (await f.command(['result', run.id, sbId])).stdout;
+    assert.match(vsSbResult, /verify-on-stop: skipped under --sandbox/);
+  }
 
   // 6. Refusals (exit 2)
   const refused = async (agent, flags, pattern) => {
@@ -470,8 +475,8 @@ test('orch start wires --sandbox, --allow-domain, --strict-allowlist, --scrub-en
   await refused('claude', ['--protect', '/etc/hosts'], /repository-relative/);
   await refused('claude', ['--verify-on-stop', '   '], /non-empty command/);
   await refused('claude', ['--read-only', '--verify-on-stop', 'true'], /cannot combine --verify-on-stop and --read-only/);
+  await refused('gemini', ['--read-only', '--verify-on-stop', 'true'], /cannot combine --verify-on-stop and --read-only/);
   await refused('codex', ['--verify-on-stop', 'true'], /not supported for codex.*--dangerously-bypass-hook-trust/);
-  await refused('gemini', ['--verify-on-stop', 'true'], /not supported for gemini/);
   await refused('command', ['--untrusted', '--', 'true'], /drop --untrusted/);
   await refused('command', ['--protect', 'a.js', '--', 'true'], /drop --protect/);
   await refused('command', ['--verify-on-stop', 'true', '--', 'true'], /drop --verify-on-stop/);
@@ -895,6 +900,8 @@ test('Finding 4: start refuses passthrough relay options that contradict task re
   await refused('p9', 'claude', ['--no-publish', '--', '--allow-publish'], /cannot pass --allow-publish/);
   await refused('p10', 'claude', ['--sandbox', '--', '--stop-hook', 'true'], /cannot pass --stop-hook/);
   await refused('p11', 'claude', ['--verify-on-stop', 'true', '--', '--stop-hook', 'false'], /cannot pass --stop-hook/);
+  await refused('p11g', 'gemini', ['--sandbox', '--', '--stop-hook', 'true'], /cannot pass --stop-hook/);
+  await refused('p11g2', 'gemini', ['--verify-on-stop', 'true', '--', '--stop-hook', 'false'], /cannot pass --stop-hook/);
   await refused('p12', 'gemini', ['--untrusted', '--', '--allow', 'Shell(*)'], /cannot pass --allow/);
   await refused('p13', 'gemini', ['--untrusted', '--', '--sandbox', 'disabled'], /a gemini task's sandbox mode comes from start/);
   await refused('p14', 'codex', ['--sandbox', '--allow-domain', 'api.example.com', '--', '--web-search', 'live'], /cannot pass --web-search live/);
@@ -924,6 +931,25 @@ test('Finding 4: start refuses passthrough relay options that contradict task re
   });
   const badPlanRes = await f.command(['plan', run.id, badCodexPlan, '--check'], { code: 1 });
   assert.match(badPlanRes.stderr, /verifyOnStop is not supported for codex/);
+
+  // plan --check accepts unsandboxed Gemini verifyOnStop
+  const goodGeminiPlan = path.join(f.root, 'gemini-stop-plan.json');
+  writeJson(goodGeminiPlan, {
+    goal: 'Allow Gemini verifyOnStop without sandbox',
+    tasks: [{
+      id: 'gm',
+      goal: 'Test',
+      type: 'implement',
+      owns: ['a.txt'],
+      agent: 'gemini',
+      tier: 'standard',
+      why: 'Test',
+      verifyOnStop: 'npm test',
+      brief: 'briefs/gm.md',
+      files: 1,
+    }],
+  });
+  await f.command(['plan', run.id, goodGeminiPlan, '--check']);
 });
 
 test('Finding 5: accept --commit SHA checks the exact commit being accepted against the task base', async (t) => {

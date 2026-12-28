@@ -31,7 +31,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { appendExternalRecord, headlessKind, externalLauncher, externalAgentLabel, isOwnCodexRollout, GRACE_MS, endGroup, processStart, readGroup, writeGroup } from "./lib/command-group.mjs";
+import { agyLockId, appendExternalRecord, headlessKind, externalLauncher, externalAgentLabel, isOwnCodexRollout, GRACE_MS, endGroup, processStart, readGroup, writeGroup } from "./lib/command-group.mjs";
 import { MAX_REMOTE_EVENT_LINE, REMOTE_EVENT_PREFIX, parseRemoteEvent, parseRemoteMarker, writeRemote } from "./lib/remote.mjs";
 
 const SCHEMA = "orch-command.result.v1";
@@ -99,6 +99,7 @@ const startedAt = new Date().toISOString();
 function commandAgents() {
   const claude = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
   const codex = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+  const agy = process.env.AGENT_ORCH_AGY_HOME || path.join(os.homedir(), ".gemini", "antigravity-cli");
   const state = process.env.AGENT_ORCH_HOME || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "agent-orchestrator");
   const file = path.join(state, "external.jsonl");
   const since = Date.parse(startedAt);
@@ -249,6 +250,7 @@ function commandAgents() {
           else if (line[0] === "n" && row && pids.has(row.pid)) {
             if (descriptor === "cwd") row.cwd = line.slice(1);
             else if (/[/\\]rollout-[^/\\]*\.jsonl$/.test(line)) row.rollout = line.slice(1);
+            else row.conversation ||= agyLockId(agy, line.slice(1));
           }
         }
       }
@@ -275,8 +277,8 @@ function commandAgents() {
         continue;
       }
       addDirectory(row.cwd);
-      if (headlessKind(live.get(row.ppid)?.command || "") === agent) continue;
-      known.set(pid, { ...known.get(pid), ...row, agent, via: externalLauncher(pid, group) });
+      if (agent !== "gemini" && headlessKind(live.get(row.ppid)?.command || "") === agent) continue; // a wrapper's child
+      known.set(pid, { ...known.get(pid), ...row, agent, via: externalLauncher(pid, group), firstMs: known.get(pid)?.firstMs || Date.now() });
     }
     return true;
   }
@@ -296,7 +298,7 @@ function commandAgents() {
       }
       for (const { s, pid } of sessions) {
         const observed = known.get(pid);
-        if (observed) {
+        if (observed?.agent === "claude") { // not a PID file left by a session whose PID another agent got
           excluded.delete(`claude:${s.sessionId}`);
           record("claude", s.sessionId, s, null, observed);
         }
@@ -304,6 +306,9 @@ function commandAgents() {
       for (const row of known.values()) if (row.agent === "codex" && inCodexHome(row.rollout)) {
         const m = header(row.rollout, "codex");
         if (m?.id) { excluded.delete(`codex:${m.id}`); record("codex", m.id, m, row.rollout, row); }
+      }
+      for (const row of known.values()) if (row.agent === "gemini") {
+        record("gemini", row.conversation, { startedAt: row.firstMs, cwd: row.cwd }, null, row);
       }
       if (!final && Date.now() - lastFiles < 2000) return;
       lastFiles = Date.now();

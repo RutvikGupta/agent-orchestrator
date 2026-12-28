@@ -157,6 +157,57 @@ test('orch-stop handles Antigravity Stop payloads with strict continue shape, ha
   f.release(claudeLive);
 });
 
+test('orch-stop holds a Gemini lead back once per item set, so a duplicate global Stop hook stays silent', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('agy-lead-stop');
+  const lead = await f.json([
+    'start', run.id, 'lead', '--coordinator', '--agent', 'gemini',
+    '--why', 'Gemini lead Stop hook test',
+    '--brief', f.brief('lead', { hold: true }),
+  ]);
+  await f.ready(lead);
+
+  const leadEnv = {
+    ...f.env,
+    AGENT_ORCH_DEPTH: '1',
+    AGENT_ORCH_RUN: run.id,
+    AGENT_ORCH_TASK: 'lead',
+    AGENT_ORCH_COORDINATOR: '1',
+    AGENT_ORCH_COORDINATOR_ATTEMPT: String(lead.attempt),
+  };
+  await f.start(run, 'worker-1', { agent: 'codex', flags: ['--read-only'], env: leadEnv });
+  await f.finished(run, 'worker-1');
+
+  const convId = 'conv-gem-lead-1';
+  // First invocation (e.g. relay .agy-hooks) blocks once with continue.
+  const first = await runHook(stopHook, { payload: agyStopPayload(convId), env: leadEnv });
+  assert.equal(first.code, 0);
+  const out = JSON.parse(first.stdout);
+  assert.deepEqual(Object.keys(out).sort(), ['decision', 'reason']);
+  assert.equal(out.decision, 'continue');
+  assert.match(out.reason, /worker-1.*nobody has read its result/);
+
+  // Second immediate invocation (simulating global ~/.gemini/config/hooks.json running too) is silent.
+  const duplicate = await runHook(stopHook, { payload: agyStopPayload(convId), env: leadEnv });
+  assert.equal(duplicate.code, 0);
+  assert.equal(duplicate.stdout, '');
+
+  // A new worker result changes the item set: blocks once again, and its duplicate is silent.
+  await f.start(run, 'worker-2', { agent: 'codex', flags: ['--read-only'], env: leadEnv });
+  await f.finished(run, 'worker-2');
+  const next = await runHook(stopHook, { payload: agyStopPayload(convId, { continuationActive: true }), env: leadEnv });
+  assert.equal(next.code, 0);
+  const nextOut = JSON.parse(next.stdout);
+  assert.equal(nextOut.decision, 'continue');
+  assert.match(nextOut.reason, /worker-2/);
+  const nextDup = await runHook(stopHook, { payload: agyStopPayload(convId, { continuationActive: true }), env: leadEnv });
+  assert.equal(nextDup.code, 0);
+  assert.equal(nextDup.stdout, '');
+
+  f.release(lead);
+  await f.finished(run, 'lead');
+});
+
 test('orch-ask handles Antigravity PreToolUse payloads for ask_question with strict deny shape and ignores env', async (t) => {
   const f = await fixture(t);
   const convId = 'conv-ask-22222222';

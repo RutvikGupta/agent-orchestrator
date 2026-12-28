@@ -60,7 +60,8 @@ act on. `SKILL.md` step 5 says when to open it.
   (`AGENT_ORCH_AGY_HOME` replaces `~/.gemini/antigravity-cli`). Antigravity keeps no list of live
   sessions, so the row shows `ended` once the recorded process is gone, unless another process
   resumed it by id (`agy --conversation <id>`). One resumed from Antigravity's own menu shows its
-  state again after its first `$ORCH` command on the run.
+  state again after its first `$ORCH` command on the run. While a question dialog (`ask_question`) is
+  open in it or in one of its sub-agents, that row shows `needs-decision`, "waiting for input".
 
 ## Messages to a task
 
@@ -227,14 +228,16 @@ So review results as `wait` returns them, and handle attention as soon as `wait`
 
 ## Agents it finds on its own
 
-- **Agents a task's shell starts.** Headless `claude -p` and `codex exec` agents started by a task's
-  shell stay listed while the task shows (headless `agy -p` outside the orchestrator is not listed;
-  see `references/agents.md`, "Agents started outside the orchestrator"). A **command task** merges
+- **Agents a task's shell starts.** Headless `claude -p`, `codex exec` and `agy -p` agents started by a
+  task's shell stay listed while the task shows (`references/agents.md`, "Agents started outside the
+  orchestrator"). A **command task** merges
   its lead agent's model, tokens, and event log into the task's own row; **other tasks** nest one
   row per child agent under the task (see `scripts/lib/dashboard-state.mjs` for row nesting).
 - **Native sub-agents.** Lists host sub-agents (`native`) under their parent, folding Codex
-  `guardian_review` entries into one row per parent (`references/agents.md`, "Native sub-agents").
-- **External agents.** Lists headless `codex exec` and `claude -p` scripts started directly from a
+  `guardian_review` entries into one row per parent (`references/agents.md`, "Native sub-agents"). A
+  Claude Code, Codex or Antigravity session that launched no run still gets a section of its own
+  while its sub-agents are active within `AGENT_ORCH_BOARD_IDLE`.
+- **External agents.** Lists headless `codex exec`, `claude -p` and `agy -p` scripts started directly from a
   session under `~/.agents/`, `~/.claude/`, or a skills folder as `external` rows under that
   session (`references/agents.md`, "Agents started outside the orchestrator"). Because external
   agents take no messages and skip the model policy, start agents through `$ORCH start` when they

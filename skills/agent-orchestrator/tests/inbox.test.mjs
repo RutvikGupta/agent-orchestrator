@@ -229,7 +229,7 @@ test('every brief tells its agent how to read its messages', async (t) => {
     assert.match(note, new RegExp(`${cli.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} inbox ${run.id} ${agent} --ack`));
     assert.match(note, /reply .* "<your answer>"/);
     assert.match(note, /in the background/);
-    assert.match(note, agent === 'claude' ? /run_in_background: true/ : /start it with `&`/);
+    assert.match(note, agent === 'claude' ? /run_in_background: true/ : agent === 'gemini' ? /WaitMsBeforeAsync/ : /start it with `&`/);
     assert.match(note, /nap <duration>/);
     assert.match(note, /exit code 143/);
     await f.finished(run, agent);

@@ -113,7 +113,7 @@ for (const agent of ['claude', 'codex', 'gemini']) test(`${agent} failures that 
   const command = 'npm test | tail -10';
   const events = [1, 2, 3].flatMap((i) => {
     if (agent === 'codex') return [{ type: 'item.completed', item: { type: 'command_execution', id: `x${i}`, command, exit_code: 0, status: 'completed', aggregated_output: 'FAIL suite' } }];
-    const pair = claudeCommand(command, 40 - i * 5, 2, { timed: agent === 'claude' });
+    const pair = claudeCommand(command, 40 - i * 5, 2);
     pair[1].message.content[0].content = 'FAIL suite';
     return pair;
   });
@@ -168,17 +168,29 @@ test('waiting, rework and failed attempts are ranked with their time', async (t)
   assert.deepEqual(entries.map((e) => e.ms), entries.map((e) => e.ms).sort((a, b) => b - a));
 });
 
-for (const agent of ['codex', 'gemini']) test(`${agent} commands without times are counted and named in a note`, async (t) => {
+test('codex commands without times are counted and named in a note', async (t) => {
   const f = await fixture(t), run = await f.newRun();
-  const events = agent === 'gemini' ? claudeCommand('npm test', 5, 1, { code: 1, timed: false })
-    : [{ type: 'item.completed', item: { type: 'command_execution', id: 'x', command: "/bin/zsh -lc 'npm test'", exit_code: 1, aggregated_output: 'PRIVATE OUTPUT' } }];
-  await finished(f, run, 'quiet', events, agent);
+  const events = [{ type: 'item.completed', item: { type: 'command_execution', id: 'x', command: "/bin/zsh -lc 'npm test'", exit_code: 1, aggregated_output: 'PRIVATE OUTPUT' } }];
+  await finished(f, run, 'quiet', events, 'codex');
   const json = await f.json(['slow', run.id]);
-  assert.deepEqual(json.logs, { [agent]: { commands: 1, untimed: 1 } });
+  assert.deepEqual(json.logs, { codex: { commands: 1, untimed: 1 } });
   const entry = json.entries.find((e) => e.kind === 'command');
   assert.deepEqual([entry.what, entry.ms, entry.count, entry.failed], ['npm test', null, 1, 1]);
   const { stdout } = await f.command(['slow', run.id]);
-  assert.match(stdout, new RegExp(`${agent}: 1 of 1 commands have no times`));
+  assert.match(stdout, /codex: 1 of 1 commands have no times/);
+  assert.doesNotMatch(stdout, /PRIVATE OUTPUT/);
+});
+
+test('gemini commands with relay timestamps are timed and ranked by slow', async (t) => {
+  const f = await fixture(t), run = await f.newRun();
+  await finished(f, run, 'timed', claudeCommand('npm test', 10, 3, { code: 1 }), 'gemini');
+  const json = await f.json(['slow', run.id]);
+  assert.deepEqual(json.logs, { gemini: { commands: 1, untimed: 0 } });
+  const entry = json.entries.find((e) => e.kind === 'command');
+  assert.deepEqual([entry.what, entry.count, entry.failed], ['npm test', 1, 1]);
+  about(entry.ms, 3);
+  const { stdout } = await f.command(['slow', run.id]);
+  assert.doesNotMatch(stdout, /have no times/);
   assert.doesNotMatch(stdout, /PRIVATE OUTPUT/);
 });
 

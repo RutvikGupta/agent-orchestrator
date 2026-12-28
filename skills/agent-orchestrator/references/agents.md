@@ -226,7 +226,7 @@ Default runs stay unsandboxed. Every option below is opt-in (per-run profiles on
 | `--scrub-env` / `--no-scrub-env` | On by default under `--sandbox`/`--offline`/`--untrusted` (`--no-scrub-env` opts out except under `--untrusted`). Removes secret-looking vars from child env; keeps Claude's own API auth vars only for the outer CLI and strips them from sandboxed Bash via `sandbox.credentials.envVars`. | On by default under `--sandbox`/`--offline`/`--untrusted`. Removes secret-looking vars from child env; keeps `OPENAI_API_KEY` only for outer CLI and strips `*KEY*`/`*SECRET*`/`*TOKEN*` + secret patterns from shell subprocesses via `shell_environment_policy`. | On by default under `--sandbox`/`--offline`. Removes secret-looking vars from `agy`'s child env. **Not enforced:** `agy` has no subprocess env filter, so `GEMINI_API_KEY`/`GOOGLE_API_KEY` (if used instead of `agy login`/ADC) stay visible to `agy` subprocesses. |
 | `--untrusted` | Shorthand for `--sandbox --strict-allowlist --scrub-env --no-publish` plus `--setting-sources user` (skips repo `.claude/settings*.json` and repo hooks even in `--read-only`; omits host cache `--allow-write` dirs). Refused with `--no-scrub-env`, `--allow-domain '*'`, or contradicting passthrough flags. | Same four flags plus `--ignore-user-config`, `--ignore-rules`, `-c projects.<cd>.trust_level="untrusted"` (skips project `.codex/` config, rules, and hooks), and `web_search=disabled`. | Same four flags plus drops all inherited user `allow` rules from `~/.gemini/antigravity-cli/settings.json`. **Not enforced:** `agy --settings` cannot disable workspace `.agents/hooks.json` or saved Project/Shared rules. |
 | `--protect GLOB` / `plan.protect` | Per-run `Edit`/`Write`/`NotebookEdit` deny rules on both resolved and realpath roots; when sandboxed, also `sandbox.filesystem.denyWrite`. **Always checked post-run** across `report.changed`, `touchedFiles`, `git status`, and committed diff (`result`/`accept` report as scope violation; `accept` checks the exact accepted commit against task base and refuses exit 1 without `--unverified`). | OS-level `"read"` rules under `permissions.<profile>.filesystem[":workspace_roots"]` for exact paths, trailing `/**` subtrees, and existing files matching other globs (works sandboxed and unsandboxed). Newly created files matching non-trailing globs are caught by the post-run check. | Per-run `Write(...)` deny rules for exact paths, trailing `/**`, and existing files matching other globs (covers file tools unsandboxed, and terminal sandbox when `--sandbox` is on). Shell writes unsandboxed and newly created glob matches are caught by the post-run check. |
-| `--verify-on-stop CMD` | Registers per-run `hooks.Stop` in `profile.json` (`orch-verify-stop.mjs`), running `CMD` on turn end and sending failures back up to 3 times (`<outDir>/verify-stop-tries.json`). **Skipped under `--sandbox`** (with a note in `start`/`result` and brief) because Claude hooks run outside the sandbox. | **Refused outside `--sandbox` (exit 2):** `codex exec` requires `--dangerously-bypass-hook-trust` to run unapproved inline hooks, which would also bypass trust for repository hooks. **Skipped under `--sandbox`** with a note. | **Refused outside `--sandbox` (exit 2):** `agy` ignores `hooks` in `--settings` and `orch.mjs` never modifies `~/.gemini` or workspace `.agents/hooks.json`. **Skipped under `--sandbox`** with a note. |
+| `--verify-on-stop CMD` | Registers per-run `hooks.Stop` in `profile.json` (`orch-verify-stop.mjs`), running `CMD` on turn end and sending failures back up to 3 times (`<outDir>/verify-stop-tries.json`). **Skipped under `--sandbox`** (with a note in `start`/`result` and brief) because Claude hooks run outside the sandbox. | **Refused outside `--sandbox` (exit 2):** `codex exec` requires `--dangerously-bypass-hook-trust` to run unapproved inline hooks, which would also bypass trust for repository hooks. **Skipped under `--sandbox`** with a note. | Registers a per-run `Stop` hook (`orch-verify-stop.mjs`) in the relay's `--add-dir` folder (`.agy-hooks/.agents/hooks.json`), running `CMD` on turn end and sending failures back up to 3 times (`<outDir>/verify-stop-tries.json`). **Skipped under `--sandbox`** (with a note in `start`/`result` and brief) because Antigravity Stop hooks run outside the sandbox. |
 
 Cross-cutting guarantees:
 - **External wake commands (`park-until`):** refused (exit 2) and ignored by the park watcher for sandboxed, offline, or untrusted tasks, because the park watcher executes commands outside the sandbox.
@@ -250,10 +250,11 @@ Delegated tasks deny commands that cannot be undone by default, and repositories
   - **Claude** uses per-run shell and file rules. The relay also adds the shared `orch-deny.mjs`
     hook to the delegated Bash profile. Claude's `*` can match spaces, so the hook handles commands
     with variable arguments such as `npm --workspace pkg publish` and `git -C repo checkout -f main`.
-  - **Gemini** matches command prefixes one word at a time. Its file rules cover repository-root
-    secret names and matching files found during the startup scan. They do not cover new nested
-    files or shell reads. Register `scripts/hooks/orch-deny.mjs` as an Antigravity `PreToolUse`
-    hook for shell parsing.
+  - **Gemini** matches command prefixes one word at a time. The relay also adds the shared
+    `orch-deny.mjs` hook as a per-run `PreToolUse` hook on `run_command` for delegated tasks,
+    covering chained commands, option variations and shell secret reads under `denyEnv`. Its file
+    rules cover repository-root secret names and matching files found during the startup scan; they
+    do not cover new nested files.
 - **Known gaps** — Static rules cover common spellings. Multiple global options, attached global
   values such as `npm --workspace=pkg publish`, unusual flag orders and API field layouts can
   require the hook. A matching prefix can still block a later override such as `git clean -f -n`.
@@ -332,7 +333,7 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
   with `-- env VAR=value <command> ...`, and shell syntax with `-- sh -c '...'`. It runs detached, in
   `--cd`, in its own process group, with the environment a relay's agent gets (`AGENT_ORCH_RUN`,
   `AGENT_ORCH_TASK`, `AGENT_ORCH_DEPTH`, and `agent-env.json`). So an agent it starts, such as a
-  review script's `claude -p` or `codex exec`, is linked to the task, and the board shows it in the
+  review script's `claude -p`, `codex exec` or `agy -p`, is linked to the task, and the board shows it in the
   task's own row (`references/dashboard.md`, "Agents it finds on its own").
 - **Wait, then act.** A wait followed by fixed commands is one command task, never an agent of any
   tier: an agent spends tokens on every check while it waits. The script waits, then runs the
@@ -377,9 +378,9 @@ brief. Work that only runs a command and waits belongs here, not in an agent's s
   persisting the offset across restarts, so `log` and the dashboard's event log show the remote
   agent's thinking, text and tool calls marked with `<where>`.
 - **Its agents are recorded.** `scripts/command-relay.mjs` tracks headless Claude (`claude -p` /
-  `--print`) and Codex (`codex exec`) children started by the command with or without a dashboard
-  running (via process-group tracking plus session-file checks under `--cd`). It skips interactive
-  sessions, other CLIs, and still-running processes that left the process group; folder-and-time
+  `--print`), Codex (`codex exec`) and Gemini (`agy -p`) children started by the command with or without
+  a dashboard running (via process-group tracking plus, for Claude and Codex, session-file checks under
+  `--cd`; a Gemini child that ends between two checks is missed). It skips interactive sessions, other CLIs, and still-running processes that left the process group; folder-and-time
   matching for exited children is heuristic, and recording failures log `command-relay:` in
   `relay.log` without failing the task.
 - **Its process group.** The command leads its own process group, recorded in the attempt's
@@ -438,7 +439,7 @@ message them again), and Gemini sub-agents (`invoke_subagent`, named by their ro
 
 ## Agents started outside the orchestrator
 
-Headless `claude -p` and `codex exec` processes launched outside `orch.mjs` (such as review scripts)
+Headless `claude -p`, `codex exec` and `agy -p` processes launched outside `orch.mjs` (such as review scripts)
 are tracked by the dashboard server while running and by command tasks' relays (`scripts/lib/external.mjs`),
 attributed via inherited `AGENT_ORCH_*` or host session env vars (interactive sessions skipped).
 Non-command headless agents that start and exit while no dashboard runs are missed. Display rules

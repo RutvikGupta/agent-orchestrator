@@ -135,14 +135,18 @@ fs.writeFileSync(process.env.CAPTURE, args[args.indexOf("--settings") + 1]);
 console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", text: "ok", session_id: "s1" } }));
 `, { mode: 0o755 });
   const out = path.join(root, "out");
+  const env = { ...process.env, AGENT_ORCH_RUN: "run-demo", AGENT_ORCH_TASK: "impl", PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CAPTURE: capture };
+  delete env.AGENT_ORCH_COORDINATOR;
+  delete env.AGENT_ORCH_COORDINATOR_ATTEMPT;
   const res = spawnSync(process.execPath, [AGY_RELAY, "--cd", cd, "--out-dir", out, ...safetyArgs], {
     input: "ok\n",
     encoding: "utf8",
     timeout: 20_000,
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, CAPTURE: capture },
+    env,
   });
   assert.equal(res.status, 0, res.stderr);
-  return readJson(capture);
+  const hooksFile = path.join(out, ".agy-hooks", ".agents", "hooks.json");
+  return { ...readJson(capture), hooks: fs.existsSync(hooksFile) ? readJson(hooksFile) : null };
 }
 
 // Representative command per D2 rule, plus safe counterparts that must stay allowed.
@@ -229,9 +233,29 @@ test("D2 generated rules/profile deny every irreversible rule and lift only non-
     }
   }
 
-  // 2. Gemini real Antigravity settings.permissions.deny (default write vs allowMerge).
+  // 2. Gemini real Antigravity settings.permissions.deny + per-run PreToolUse orch-deny hook (default write vs allowMerge).
   const agyDefault = buildAgySettings(t, relaySafetyArgs({ key: "gemini", cd: repo, repo, publish: true, allowMerge: false }).args, { cd: repo, home });
   const agyMerge = buildAgySettings(t, relaySafetyArgs({ key: "gemini", cd: repo, repo, publish: true, allowMerge: true }).args, { cd: repo, home });
+  for (const { hooks } of [agyDefault, agyMerge]) {
+    const denyGroup = hooks?.["agent-orchestrator-relay-deny"]?.PreToolUse?.[0];
+    assert.equal(denyGroup?.matcher, "run_command");
+    assert.match(denyGroup?.hooks?.[0]?.command || "", /orch-deny\.mjs/);
+  }
+  const agyHookCmd = agyDefault.hooks["agent-orchestrator-relay-deny"].PreToolUse[0].hooks[0].command;
+  const runAgyDenyHook = (cmd, extraEnv = {}) => runHook(agyHookCmd, [], {
+    shell: true,
+    input: JSON.stringify({ hookEventName: "PreToolUse", toolCall: { id: "t1", name: "run_command", args: { CommandLine: cmd } } }),
+    env: { ...process.env, AGENT_ORCH_TASK: "impl", ...extraEnv },
+  });
+  for (const cmd of ["sh -c 'git reset --hard'", "npm --workspace=pkg publish", "gh pr merge 42"]) {
+    const r = await runAgyDenyHook(cmd);
+    assert.equal(r.status, 0, cmd);
+    assert.equal(JSON.parse(r.stdout).decision, "deny", cmd);
+  }
+  assert.equal((await runAgyDenyHook("gh pr merge 42", { AGENT_ORCH_ALLOW_MERGE: "1" })).stdout, "");
+  assert.equal(JSON.parse((await runAgyDenyHook("gh pr merge 42 --admin", { AGENT_ORCH_ALLOW_MERGE: "1" })).stdout).decision, "deny");
+  assert.equal(JSON.parse((await runAgyDenyHook("cat .env", { AGENT_ORCH_DENY_ENV: "1" })).stdout).decision, "deny");
+  assert.equal((await runAgyDenyHook("git status")).stdout, "");
 
   for (const cmd of ["git checkout -f main", "git restore .", "git clean -fd", "git stash drop", "git reset --hard", "git push -f", "npm publish", "gh pr merge 42"]) {
     assert.ok(claudeBashDenied(claudeDefault.permissions.deny, cmd), `Claude static deny: ${cmd}`);
