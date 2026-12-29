@@ -482,6 +482,8 @@ usage. `RUN` is a run id, a run directory, or `latest`.
 | `reclaim` | Stop orphan build daemons |
 | `skill` | Show whether the skill's instructions changed since this session read them |
 
+To test an edit to the skill's own instructions, `tools/skill-eval/run.mjs` gives agents the same small jobs with the old and the new text and compares what they do ([how](tools/skill-eval/README.md)).
+
 ## Install
 
 Requires Node.js 18 or newer (22 for the tests and the `antigravity-delegate` relay), git, `jq`, and at least one of Claude Code, Codex CLI or Antigravity’s `agy` logged in;
