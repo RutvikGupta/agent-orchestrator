@@ -8,6 +8,7 @@ import { fixture, writeJson } from './helpers.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/orch.mjs', import.meta.url));
 const hook = fileURLToPath(new URL('../scripts/hooks/orch-inbox.mjs', import.meta.url));
+const hookSh = fileURLToPath(new URL('../../../integrations/claude/hooks/orch-inbox.sh', import.meta.url));
 const hookInput = JSON.stringify({ session_id: 'agent-session', hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: { stdout: '' } });
 
 // Runs a Node script the way an agent or Claude Code would: its own working directory and
@@ -27,8 +28,23 @@ function node(args, { cwd, env, input = hookInput }) {
 }
 
 // What `start` puts in an agent's environment.
-const agentEnv = (f, run, id) => ({ ...f.env, AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: id });
+const agentEnv = (f, run, id) => {
+  const env = { ...f.env, AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: id };
+  delete env.AGENT_ORCH_INBOX_HOOK;
+  return env;
+};
 const runHook = (f, env) => node([hook], { cwd: f.repo, env });
+const runShellHook = (f, env, args = []) => new Promise((resolve, reject) => {
+  const child = spawn('/bin/bash', [hookSh, ...args], { cwd: f.repo, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+  child.stdin.on('error', () => {});
+  child.stdin.end(hookInput);
+  child.stdout.setEncoding('utf8').on('data', (s) => { stdout += s; });
+  child.stderr.setEncoding('utf8').on('data', (s) => { stderr += s; });
+  child.on('error', (error) => { clearTimeout(timer); reject(error); });
+  child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr }); });
+});
 const inboxFile = (run, id) => path.join(run.dir, 'tasks', id, 'inbox.jsonl');
 const readFile = (run, id) => path.join(run.dir, 'tasks', id, 'inbox-read.jsonl');
 const lines = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
@@ -278,4 +294,45 @@ test('send notes earlier unread messages: new independent work is a new task, no
   assert.equal(third.unreadBefore, 2);
   assert.equal(third.unreadEarlier.length, 2);
   assert.ok(third.unreadEarlier.every((m) => Number.isFinite(m.waitedMs) && m.waitedMs >= 0));
+});
+
+test('orch-inbox.sh skips Node when empty or acked, delivers new messages even in the same millisecond, and falls back when inbox-read.jsonl is gone', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await running(f, run, 'fast');
+  const env = agentEnv(f, run, 'fast');
+
+  // Recognized as registered in Claude settings.json.
+  writeJson(path.join(f.claude, 'settings.json'), { hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: `bash ${hookSh}` }] }] } });
+  const sent = await f.json(['send', run.id, 'fast', 'first via sh']);
+  assert.equal(sent.delivery, "the orch-inbox hook adds it to Claude's context after its next tool call");
+
+  // Delivers unread message and writes inbox-acked.
+  const first = await runShellHook(f, env);
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, `Message from your orchestrator (${sent.time}): first via sh`);
+  assert.equal(fs.existsSync(path.join(run.dir, 'tasks', 'fast', 'inbox-acked')), true);
+
+  // When all read, exits 0 with empty output even with no node on PATH (proving fast path ran).
+  const emptyBin = path.join(f.root, 'no-node');
+  fs.mkdirSync(emptyBin);
+  const cached = await runShellHook(f, { ...env, PATH: emptyBin });
+  assert.deepEqual([cached.code, cached.stdout, cached.stderr], [0, '', '']);
+
+  // Immediately appending a new message (same second/ms) invalidates the length marker and delivers.
+  const second = await f.json(['send', run.id, 'fast', 'second right away']);
+  const delivered = await runShellHook(f, env, ['PostToolUseFailure']);
+  assert.equal(delivered.code, 0, delivered.stderr);
+  assert.deepEqual(JSON.parse(delivered.stdout), {
+    hookSpecificOutput: {
+      hookEventName: 'PostToolUseFailure',
+      additionalContext: `Message from your orchestrator (${second.time}): second right away`,
+    },
+  });
+
+  // If inbox-read.jsonl is deleted while inbox-acked remains, falls back to Node and re-delivers.
+  fs.rmSync(readFile(run, 'fast'));
+  const fallback = await runShellHook(f, env);
+  assert.equal(fallback.code, 0, fallback.stderr);
+  assert.match(JSON.parse(fallback.stdout).hookSpecificOutput.additionalContext, /second right away/);
 });

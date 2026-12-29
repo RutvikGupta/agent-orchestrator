@@ -763,12 +763,22 @@ function mcpGuard(allowed) {
 
 function inboxHooks() {
   if (!process.env.AGENT_ORCH_RUN || !process.env.AGENT_ORCH_TASK) return null;
-  const candidate = process.env.AGENT_ORCH_INBOX_HOOK
-    || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
-  if (!candidate || !existsSync(candidate)) return null;
   const quote = (value) => (process.platform === "win32"
     ? `"${value.replaceAll('"', '\\"')}"`
     : `'${value.replaceAll("'", "'\\''")}'`);
+  if (process.platform !== "win32") {
+    const sh = process.env.AGENT_ORCH_INBOX_HOOK?.endsWith(".sh")
+      ? process.env.AGENT_ORCH_INBOX_HOOK
+      : fileURLToPath(new URL("../../../integrations/claude/hooks/orch-inbox.sh", import.meta.url));
+    if (sh && existsSync(sh)) {
+      const base = `bash ${quote(sh)}`;
+      const entry = (suffix = "") => [{ matcher: "*", hooks: [{ type: "command", command: `${base}${suffix}`, timeout: 10 }] }];
+      return { PostToolUse: entry(), PostToolUseFailure: entry(" PostToolUseFailure") };
+    }
+  }
+  const candidate = process.env.AGENT_ORCH_INBOX_HOOK
+    || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
+  if (!candidate || !existsSync(candidate)) return null;
   const base = `${quote(process.execPath)} ${quote(candidate)}`;
   const entry = (suffix = "") => [{ matcher: "*", hooks: [{ type: "command", command: `${base}${suffix}`, timeout: 10 }] }];
   return { PostToolUse: entry(), PostToolUseFailure: entry(" PostToolUseFailure") };
@@ -815,6 +825,35 @@ function autoModeRetainsDefaults() {
   return !sawAllow;
 }
 
+// Read only plugin names that user or project settings enable, so workers can turn them off in
+// profile.json (workers have no terminal and no slash commands).
+function disabledPlugins(opts) {
+  const userDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const files = [
+    join(userDir, "settings.json"),
+    join(userDir, "settings.local.json"),
+    ...(opts.untrusted ? [] : [
+      join(opts.cd, ".claude", "settings.json"),
+      join(opts.cd, ".claude", "settings.local.json"),
+    ]),
+  ];
+  const disabled = {};
+  for (const file of files) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    const plugins = parsed?.enabledPlugins;
+    if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) continue;
+    for (const [name, enabled] of Object.entries(plugins)) {
+      if (enabled) disabled[name] = false;
+    }
+  }
+  return Object.keys(disabled).length ? disabled : null;
+}
+
 function profileSettings(opts, mcp, settingsPath = null) {
   const shell = shellTool();
   const shellSandboxEnabled = !opts.readOnly && process.platform !== "win32" && !opts.noSandbox;
@@ -852,10 +891,12 @@ function profileSettings(opts, mcp, settingsPath = null) {
     const norm = `//${p.replaceAll("\\", "/").replace(/^\/+/, "")}`;
     return ["Read", "Edit", "Write"].map((tool) => `${tool}(${norm})`);
   });
+  const enabledPlugins = disabledPlugins(opts);
   const sandboxDenyRead = [...new Set([...(mcp ? mcp.dirs : []), ...apiKeyPaths])];
   const sandboxDenyWrite = [...new Set([...(mcp ? mcp.dirs : []), ...profilePaths, ...opts.denyWrite])];
   return {
     disableClaudeAiConnectors: true,
+    ...(enabledPlugins ? { enabledPlugins } : {}),
     ...(opts.apiKeyHome ? { apiKeyHelper: apiKeyHelperCommand(opts.apiKeyHome) } : {}),
     ...(Object.keys(hooks).length ? { hooks } : {}),
     ...(process.platform === "win32"

@@ -245,3 +245,27 @@ test('heredocs honor documentation paths and descriptor redirects do not write f
     "echo 'avoid headless: false' >&2",
   ]) assertAllowed(run(claude('Bash', { command })), command);
 });
+
+test('refuses JSON unicode-escaped and shell-split visible browser commands', () => {
+  for (const command of [
+    'o""pen https://example.com',
+    "o'p'en https://example.com",
+    String.raw`o\pen https://example.com`,
+    'o\\\npen https://example.com',
+    'npx playwright test --h""eaded',
+    "chromium --remote-debugging-p'o'rt=9222",
+    'node -e "chromium.launch({head""less: false})"',
+  ]) {
+    assert.equal(run(claude('Bash', { command })).status, 2, command);
+  }
+  for (const raw of [
+    '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"\\u006fpen https://example.com"}}',
+    '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"node -e \\"chromium.launch({\\u0068eadless: false})\\""}}',
+  ]) {
+    assert.equal(run(raw).status, 2, raw);
+  }
+  // Fast-path allow still returns {} for legacy beforeShellExecution.
+  const legacyFast = run(beforeShellExecution('ls -la && git status --short'));
+  assertAllowed(legacyFast);
+  assert.equal(legacyFast.stdout, '{}\n');
+});

@@ -8,6 +8,28 @@ allow() {
 }
 [[ -n "${AGENT_ORCH_TASK:-}" ]] && command -v node >/dev/null 2>&1 || allow
 
+# Fast path: only start Node when the input can match a visible-browser trigger.
+# Superset derived from visibleCode, frontmost, visibleCommand, and writesVisibleCode below.
+# \u catches JSON unicode escapes; \\\n catches JSON-encoded shell line continuations.
+# Stripping quotes and backslashes catches shell-split words (e.g. o""pen, o\pen).
+visible_re='connectovercdp|connect_over_cdp|bringtofront|bring_to_front|puppeteer|headless|frontmost|open|remote-debugging-port|--headed'
+shopt -s nocasematch
+case "$input" in
+  *'\u'*|*'\\\n'*) ;;
+  *)
+    if ! [[ $input =~ $visible_re ]]; then
+      case "$input" in
+        *"'"*|*'\"'*|*'\\'*)
+          norm=${input//[\'\"\\]/}
+          [[ $norm =~ $visible_re ]] || allow
+          ;;
+        *) allow ;;
+      esac
+    fi
+    ;;
+esac
+shopt -u nocasematch
+
 # Pass tool text as data on fd 3.
 check() {
   node - 3<<< "$input" 2>/dev/null <<'NODE'

@@ -8,7 +8,19 @@
 # Claude Code and Codex use exit 2 and stderr. beforeShellExecution uses a JSON permission decision.
 # Anything unparsable is allowed.
 
-INPUT=$(cat)
+IFS= read -r -d '' INPUT || :
+legacy_event='"hook_event_name"[[:space:]]*:[[:space:]]*"beforeShellExecution"'
+allow() {
+  if [[ $INPUT =~ $legacy_event ]]; then printf '{}\n'; fi
+  exit 0
+}
+# Fast path: only run jq/grep when the raw JSON can decode to pkill, killall, or pgrep.
+# \u is included so JSON unicode escapes like \u0070kill still reach jq.
+case "$INPUT" in
+  *pkill*|*killall*|*pgrep*|*'\u'*) ;;
+  *) allow ;;
+esac
+
 BEFORE_SHELL_EXECUTION=$(printf '%s' "$INPUT" | jq -r 'select(.hook_event_name == "beforeShellExecution") | "yes"' 2>/dev/null)
 CMD=$(printf '%s' "$INPUT" | jq -r '
   if .hook_event_name == "beforeShellExecution" then .command

@@ -738,7 +738,7 @@ test("orchestrated runs pass a per-run PreInvocation orch-inbox hook via --add-d
   const handlers = config["agent-orchestrator-relay-inbox"]?.PreInvocation;
   assert.ok(Array.isArray(handlers) && handlers.length === 1);
   assert.equal(handlers[0].type, "command");
-  assert.ok(handlers[0].command.includes("orch-inbox.mjs"));
+  assert.ok(handlers[0].command.includes("orch-inbox.sh"));
   assert.ok(handlers[0].command.includes("PreInvocation"));
 
   // Execute the generated hook command against a real unread message in the isolated state root.
