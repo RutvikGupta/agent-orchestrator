@@ -80,10 +80,10 @@ switch (cmd) {
     if (!state.questions) fail("no pending questions");
     if (cmd === "send" || cmd === "resolve") {
       if (!["export", "archive"].includes(id)) fail("no task " + id);
-      if (cmd === "resolve" && !value("note")) fail("--note is required", 2);
-      if (cmd === "send" && !opts[3]) fail("message required", 2);
-      if (cmd === "send") state[id] = opts[3];
-      console.log(cmd === "send" ? "sent to " + id : "resolved " + id);
+      if (cmd === "resolve") fail("task " + id + " is running, not needs-decision", 2);
+      if (!opts[3]) fail("message required", 2);
+      state[id] = opts[3];
+      console.log("sent to " + id);
       break;
     }
     emit({run, questions}, questions.join("\n"));

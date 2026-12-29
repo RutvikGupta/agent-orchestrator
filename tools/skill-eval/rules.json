@@ -129,14 +129,14 @@
       "enforced": ""
     },
     {
-      "id": "resolve",
-      "summary": "Answer agents and record how the question was settled.",
+      "id": "send",
+      "summary": "Send the answer to the waiting agent.",
       "remove": [
         "2. Answer with `$ORCH send <run> <task-id> \"<answer>\"` or resume an ended task with a delta brief; clear\n   self-handled items with `$ORCH resolve <run> <task-id> --note \"<how>\"`.\n",
         "Use `send` to steer or answer\n(`references/messages.md`); start independent new work as its own task rather than behind an agent or merge."
       ],
       "checks": [
-        "questions/resolve"
+        "questions/send"
       ],
       "enforced": ""
     },
