@@ -825,30 +825,22 @@ function autoModeRetainsDefaults() {
   return !sawAllow;
 }
 
-// Read only plugin names that the user's own settings enable, so workers can turn them off in
-// profile.json (workers have no terminal and no slash commands). Project .claude/settings*.json
-// plugins are left enabled because a repository may rely on their hooks.
-function disabledPlugins() {
-  const userDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-  const files = [
-    join(userDir, "settings.json"),
-    join(userDir, "settings.local.json"),
-  ];
-  const disabled = {};
-  for (const file of files) {
-    let parsed;
+// Plugins that only the user's own settings enable, so workers can turn them off in profile.json
+// (workers have no terminal and no slash commands). A plugin the repository enables stays on,
+// because the repository may rely on its hooks; an untrusted run does not load repository settings.
+function disabledPlugins(opts) {
+  const enabledIn = (dir) => ["settings.json", "settings.local.json"].flatMap((name) => {
     try {
-      parsed = JSON.parse(readFileSync(file, "utf8"));
+      const plugins = JSON.parse(readFileSync(join(dir, name), "utf8"))?.enabledPlugins;
+      return Object.entries(plugins ?? {}).filter(([, on]) => on).map(([plugin]) => plugin);
     } catch {
-      continue;
+      return [];
     }
-    const plugins = parsed?.enabledPlugins;
-    if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) continue;
-    for (const [name, enabled] of Object.entries(plugins)) {
-      if (enabled) disabled[name] = false;
-    }
-  }
-  return Object.keys(disabled).length ? disabled : null;
+  });
+  const repo = new Set(opts.untrusted ? [] : enabledIn(join(opts.cd, ".claude")));
+  const user = enabledIn(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
+  const off = user.filter((plugin) => !repo.has(plugin));
+  return off.length ? Object.fromEntries(off.map((plugin) => [plugin, false])) : null;
 }
 
 function profileSettings(opts, mcp, settingsPath = null) {
@@ -888,7 +880,7 @@ function profileSettings(opts, mcp, settingsPath = null) {
     const norm = `//${p.replaceAll("\\", "/").replace(/^\/+/, "")}`;
     return ["Read", "Edit", "Write"].map((tool) => `${tool}(${norm})`);
   });
-  const enabledPlugins = disabledPlugins();
+  const enabledPlugins = disabledPlugins(opts);
   const sandboxDenyRead = [...new Set([...(mcp ? mcp.dirs : []), ...apiKeyPaths])];
   const sandboxDenyWrite = [...new Set([...(mcp ? mcp.dirs : []), ...profilePaths, ...opts.denyWrite])];
   return {

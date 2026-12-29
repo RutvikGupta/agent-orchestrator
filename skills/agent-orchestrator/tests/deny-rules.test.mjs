@@ -912,16 +912,16 @@ test("claude-delegate disables user enabledPlugins while leaving project plugins
     enabledPlugins: { "notifier@example": true, "already-off@example": false },
   });
   writeJson(path.join(home, ".claude", "settings.local.json"), {
-    enabledPlugins: { "local-user@example": true },
+    enabledPlugins: { "local-user@example": true, "both@example": true },
   });
   writeJson(path.join(repo, ".claude", "settings.json"), {
-    enabledPlugins: { "proj-plugin@example": true },
+    enabledPlugins: { "proj-plugin@example": true, "both@example": true },
   });
   writeJson(path.join(repo, ".claude", "settings.local.json"), {
     enabledPlugins: { "proj-local@example": true },
   });
 
-  // Only user-level enabledPlugins are turned off; project plugins stay enabled for repo guards.
+  // Only plugins the user alone enables are turned off; the repository's own stay on for its guards.
   const normal = buildClaudeProfile(t, [], { cd: repo, home, tmp });
   assert.deepEqual(normal.enabledPlugins, {
     "notifier@example": false,
@@ -932,5 +932,6 @@ test("claude-delegate disables user enabledPlugins while leaving project plugins
   assert.deepEqual(untrusted.enabledPlugins, {
     "notifier@example": false,
     "local-user@example": false,
+    "both@example": false,
   });
 });
