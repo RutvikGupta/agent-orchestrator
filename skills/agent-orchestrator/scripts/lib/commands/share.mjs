@@ -10,9 +10,9 @@ import { withFileLock } from "../command-group.mjs";
 import { CLI_PATH } from "../config.mjs";
 import { callerTask, runById } from "../finish-notice.mjs";
 import { shortText } from "../format.mjs";
-import { appendMessage } from "../inbox.mjs";
+import { SHARED_KIND, appendMessage } from "../inbox.mjs";
 import { describe, listTaskRecords, loadRun, loadTask, shownName, taskDir } from "../runs.mjs";
-import { NOTES_PER_TASK, NOTE_MAX_CHARS, SHARED_KIND, sharedNotes, sharedNotesPath, takesPart } from "../shared-notes.mjs";
+import { NOTES_PER_TASK, NOTE_MAX_CHARS, sharedNotes, sharedNotesPath, takesPart } from "../shared-notes.mjs";
 import { die, emit } from "../util.mjs";
 
 const LINE_BREAK = /[\r\n\u2028\u2029]/;

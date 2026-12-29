@@ -19,7 +19,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { awakeSinceMs } from "./awake-clock.mjs";
 import { CLAUDE_PROJECTS, CLI_PATH, CODEX_HOME, HOME, RUNS_DIR, napBudgetMs, unreadAfterMs } from "./config.mjs";
-import { SHARED_KIND } from "./shared-notes.mjs";
 import { heldBy } from "./steer.mjs";
 
 export const INBOX_FILE = "inbox.jsonl";
@@ -111,6 +110,8 @@ export function appendMessage(dir, attempt, text, { id = randomUUID().slice(0, 8
 // shared note, another worker of its run.
 export const fromAgent = (message) => typeof message?.from === "string" && message.from.startsWith("agent:");
 
+// The `kind` of the message that carries a shared note to a running task.
+export const SHARED_KIND = "shared";
 // Whether a message is a note that another worker of the run shared (shared-notes.mjs). It is quiet:
 // it waits for the agent's next tool call or resume, and on its own it wakes, resumes, interrupts and
 // alerts nobody. Whatever acts on an unread message leaves these out.

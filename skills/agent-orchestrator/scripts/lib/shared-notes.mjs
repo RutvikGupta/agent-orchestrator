@@ -15,8 +15,6 @@ import { untrustedTask } from "./api-billing.mjs";
 
 export const SHARED_NOTES_FILE = "shared-notes.jsonl";
 export const sharedNotesPath = (runDir) => path.join(runDir, SHARED_NOTES_FILE);
-// The `kind` of the inbox message that carries a note to a running task.
-export const SHARED_KIND = "shared";
 export const NOTE_MAX_CHARS = 400;
 export const NOTES_PER_TASK = 10;
 
