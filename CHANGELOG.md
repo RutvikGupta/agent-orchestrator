@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `tools/skill-eval/run.mjs` tests an edit to `SKILL.md` before it ships: `compare` gives agents the same jobs with the old and the new text, and `rules` shows which rules make no difference.
 - Antigravity main sessions keep using the skill: new hooks repeat the reminder to read it once after each context cut, and deny the first `invoke_subagent` calls with how to use `orch.mjs start` instead (repeating the call goes through). Merge the new entries of `integrations/agy/hooks.example.json`.
 - The dashboard lists headless `agy -p` agents that a script, a command task or a task's shell starts, as it does `claude -p` and `codex exec`.
 - Sub-agents that share a name under different agents of one run each show under their own parent.
