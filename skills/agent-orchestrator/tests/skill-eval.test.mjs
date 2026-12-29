@@ -302,6 +302,7 @@ test('verdicts need a clear difference', () => {
   assert.equal(v(4, 10, 2, 5), 'not followed');
   assert.equal(v(4, 4, 0, 4), 'unclear', 'too few runs');
   assert.equal(verdict(side([5, 5], [0, 15]), side([15, 15], [0, 5])), 'unclear', 'the same behavior, with more runs of one job');
+  assert.equal(verdict(side([29, 29], [28, 29], [21, 23]), side([9, 9], [3, 9], [5, 5])), 'keep', 'one check falls, though the mean stays high');
 });
 
 test('reading the CLI excludes the whole job and hides its validity grader', (t) => {
