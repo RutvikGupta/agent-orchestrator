@@ -10,9 +10,10 @@
 // seconds it compares the size of the task's inbox with the last size it saw; when the inbox grows,
 // and otherwise once per interval (AGENT_ORCH_PARK_INTERVAL, default 60s), it runs this file's
 // `check`, a short Node process (about 50 MB for a second or two) that checks the wake condition,
-// reads the unread messages, and resumes the task when either has something. The messages go, whole,
-// into park-messages.md in the new attempt's folder (the brief quotes short ones), and only those
-// are marked read.
+// reads the unread messages, and resumes the task when either has something; a note that another
+// worker shared (inbox.mjs, isShared) is no reason on its own. The messages go, whole, into
+// park-messages.md in the new attempt's folder (the brief quotes short ones), and only those are
+// marked read.
 //
 // The finish watcher that runs beside a delegated task's relay, and beside the relay of a task that
 // recorded a wake condition or started tasks (finish-notice.mjs), starts the first watcher once the
@@ -41,7 +42,7 @@ import { fileURLToPath } from "node:url";
 import { CLI_PATH, NODE_FALLBACK, nodeBin } from "./config.mjs";
 import { startDetached } from "./detach.mjs";
 import { durationText, shortText } from "./format.mjs";
-import { INBOX_FILE, fromAgent, markRead, readInbox, replyHint, senderLabel } from "./inbox.mjs";
+import { INBOX_FILE, fromAgent, isShared, markRead, readInbox, replyHint, senderLabel } from "./inbox.mjs";
 import { sendFinishNotice, watchForFinish } from "./finish-notice.mjs";
 import { lowerCeiling, lowerEffort, readPolicy, resolveRetiredEnv } from "./policy.mjs";
 import { CHILDREN_FILE, PARK_CHECK_FILE, PARK_UNTIL_FILE, attemptAgent, commandText, exists, isParked, lateNotices, loadTask, parkClaim, parkClaimFile, parkProcessTable, parkWatcher, parkWatcherAlive, parkWatcherFile, parkedOf, processStarted, relayAlive, saveTask, taskDir } from "./runs.mjs";
@@ -727,7 +728,8 @@ export async function checkPark(dir, generation) {
     const { output: shown, ...kept } = latest;
     record.condition = { ...kept, ...(wake.met ? { met: true } : {}), ...(wake.error ? { error: wake.error } : {}), ...(wake.pidsGone ? { pidsGone: wake.pidsGone } : {}) };
   }
-  record.events = [...conditionEvents, ...messages.map((m) => `message ${m.id}`)];
+  // A note that another worker shared wakes nobody: it goes along with a resume that has a reason.
+  record.events = [...conditionEvents, ...messages.filter((m) => !isShared(m)).map((m) => `message ${m.id}`)];
   if (!record.events.length) {
     writeJson(file, record);
     return 0;

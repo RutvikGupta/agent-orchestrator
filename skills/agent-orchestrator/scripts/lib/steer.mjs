@@ -20,7 +20,7 @@ import { startDetached } from "./detach.mjs";
 import { claudeTurnEnded, subagentEvent } from "./claude.mjs";
 import { commandRuns, eventShape, openToolNow, summarizeEvents } from "./events.mjs";
 import { underLiveCoordinator, watchForFinish } from "./finish-notice.mjs";
-import { markRead, markSteered, readInbox, replyHint, senderLabel } from "./inbox.mjs";
+import { isShared, markRead, markSteered, readInbox, replyHint, senderLabel } from "./inbox.mjs";
 import { parkEnv } from "./park.mjs";
 import { COMMAND_AGENT } from "./policy.mjs";
 import { attemptAgent, describe, exists, loadTask, processStarted, relayAlive, resumeClaim, resumeFile, resumeHandoffFile, saveTask, shownName, taskDir, waitForExit } from "./runs.mjs";
@@ -654,7 +654,7 @@ export async function runInterrupt(runDir, id, n, generation) {
   if (!now.resume) {
     fs.rmSync(notice, { force: true }); // the attempt runs on: its finish notice goes out as usual
     if (!now.stop) return fail(now.wait, { stopped: false });
-    markSteered(taskDir(run, id), readInbox(taskDir(run, id)).filter((m) => !m.read).map((m) => m.id), now.stop.command, first.by || null);
+    markSteered(taskDir(run, id), readInbox(taskDir(run, id)).filter((m) => !m.read && !isShared(m)).map((m) => m.id), now.stop.command, first.by || null);
     stopCommand(now);
     claim.save({ released: true, releasedAt: new Date().toISOString(), stopped: false, command: shorten(now.stop.command), seconds: now.stop.seconds ?? null });
     return claim.record;

@@ -6,7 +6,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { claudeTool, subagentEvent } from "./claude.mjs";
 import { agyTool, eventShape } from "./events.mjs";
-import { REPLY_PREFIX, readInbox, readReplies } from "./inbox.mjs";
+import { REPLY_PREFIX, isShared, readInbox, readReplies, senderName } from "./inbox.mjs";
 import { compact, formatElapsed, relPath, shortText, unwrapShell } from "./format.mjs";
 import { REMOTE_WHERE, readRemote } from "./remote.mjs";
 import { attemptAgent, taskDir } from "./runs.mjs";
@@ -280,11 +280,12 @@ export function eventLog(run, task, attempt, limit) {
   const marks = [];
   for (const m of readInbox(taskDir(run, task.id))) {
     if ((m.attempt || 1) !== attempt) continue;
-    const who = m.from === "user" ? "You" : "Orchestrator";
+    const shared = isShared(m);
+    const who = m.from === "user" ? "You" : shared ? `Note shared by ${senderName(run, m)}` : "Orchestrator";
     const said = String(m.body ?? m.text);
     const images = m.images?.length ? `\n(${m.images.length === 1 ? "1 image" : `${m.images.length} images`} attached)` : "";
     if (Number.isInteger(m.logOffset)) marks.push({ at: m.logOffset, order: 0, kind: "sent", text: `${who}: ${said}${images}`.slice(0, 4000) });
-    if (Number.isInteger(m.readOffset)) marks.push({ at: m.readOffset, order: 1, kind: "received", text: `The agent received ${m.from === "user" ? "your" : "the orchestrator's"} message: ${shortText(said, 160)}` });
+    if (Number.isInteger(m.readOffset)) marks.push({ at: m.readOffset, order: 1, kind: "received", text: `The agent received ${m.from === "user" ? "your message" : shared ? "a shared note" : "the orchestrator's message"}: ${shortText(said, 160)}` });
   }
   for (const r of readReplies(taskDir(run, task.id))) {
     if ((r.attempt || 1) === attempt && Number.isInteger(r.logOffset)) marks.push({ at: r.logOffset, order: 2, kind: "reply", text: r.text.slice(0, 4000) });
