@@ -1012,3 +1012,29 @@ test('a board read that never answers is given up, and the page reads again', as
   await page.choose('alpha');
   assert.ok(page.thread().some(([, , text]) => text === 'arrived while the read hung'), 'the board on the page is still the old one');
 });
+
+test('shared notes stay quiet, render as text and keep their fold across board reads', async () => {
+  const text = '<img src=x>', run = { id: RUN };
+  const page = await ready({ setup(board) {
+    const snapshot = board.snapshot.bind(board);
+    board.snapshot = () => [{ ...snapshot()[0], runs: [run] }];
+    const msg = board.add('alpha', { text, from: 'agent:run-a/beta', read: true });
+    msg.kind = 'shared';
+  } });
+  const fold = () => page.el('runs').querySelector('.shared-notes');
+  assert.ok(!fold());
+  assert.deepEqual(page.thread(), [['note from beta', undefined, text]]);
+  assert.equal(page.queue().rows.length, 0);
+  assert.ok(!page.el('runs').querySelector('.mail'));
+  run.notes = [{ name: '<b>beta</b>', time: new Date(page.clock.now).toISOString(), text, files: ['<file>'] }];
+  await page.poll();
+  assert.ok(!fold().matches('[open]'));
+  assert.equal(fold().querySelector('summary').textContent, '1 shared note');
+  fold().open = true;
+  await fold().dispatch('toggle', { currentTarget: fold() });
+  run.notes.push({ name: 'beta', text: 'ready' });
+  await page.poll();
+  assert.ok(fold().matches('[open]'));
+  assert.match(fold().textContent, /<b>beta<\/b>.*<img src=x>.*<file>/);
+  assert.ok(!fold().querySelector('img'));
+});

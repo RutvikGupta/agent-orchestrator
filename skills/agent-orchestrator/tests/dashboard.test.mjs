@@ -244,3 +244,23 @@ test('a finished run with an unclosed task stays on the board past the cap; a cl
   assert.ok(shown.has(waiting.id), 'the run whose task awaits review is on the board');
   assert.ok(!shown.has(done.id), 'a run with every task closed stays capped');
 });
+
+test('dashboard refreshes a run after a shared note and keeps its newest 20', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun('notes');
+  const board = await f.dashboard();
+  const current = async () => (await board.json('/api/state'))[0].runs[0].notes;
+  assert.equal(await current(), undefined);
+  const note = (i) => ({ id: String(i), time: new Date().toISOString(), task: 'worker-' + i % 3, attempt: 1, text: '<b>ready</b>', to: ['reader'] });
+  const file = jsonl(path.join(run.dir, 'shared-notes.jsonl'), Array.from({ length: 20 }, (_, i) => note(i)));
+  await eventually(async () => (await current())?.length === 20);
+  const last = { ...note(20), files: ['src/a.js'] };
+  fs.appendFileSync(file, JSON.stringify(last) + '\n');
+  const notes = await eventually(async () => {
+    const list = await current();
+    return list?.[0].id === last.id && list;
+  });
+  assert.deepEqual(notes[0], { id: '20', time: last.time, task: last.task, name: last.task, text: last.text, files: last.files, readers: 1 });
+  assert.equal(notes.length, 20);
+  assert.equal(notes.at(-1).id, '1');
+});

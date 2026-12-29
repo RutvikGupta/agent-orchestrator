@@ -11,6 +11,7 @@ import { phaseOf } from "./lifecycle.mjs";
 import { TASK_TYPES } from "./plan.mjs";
 import { COMMAND_AGENT, EFFORT_LEVELS, POLICY_AGENTS, baseModelId, loadPolicy, modelLabel, readPolicy, scoresLabel, tierForScores, validScores, variantOf } from "./policy.mjs";
 import { parseReport, reportFields } from "./report.mjs";
+import { sharedNotes, takesPart } from "./shared-notes.mjs";
 import { apiBilled, attemptAgent, describe, relayAlive } from "./runs.mjs";
 import { die, readJson, writeJson } from "./util.mjs";
 
@@ -221,7 +222,7 @@ function taskItems(runs, policy = null) {
     const finished = !["running", "prepared"].includes(row.state);
     const failed = Number(!["completed", "needs-decision", "running", "prepared"].includes(row.state));
     const autoRecord = taskAutoRecord(task, dir, results, finished, failed);
-    items.push({ ...baseItem(task, Object.values(results)), finished,
+    items.push({ ...baseItem(task, Object.values(results)), finished, workerRun: takesPart(task) ? run.dir : null,
       startedMs: Number.isFinite(startedMs) ? startedMs : 0,
       modelLabel: modelLabel(task),
       currentTier: task.coordinator ? "coordinator" : task.tier || "unknown",
@@ -242,6 +243,24 @@ function taskItems(runs, policy = null) {
       billedUsd: row.billedUsd || 0 });
   }
   return items;
+}
+
+function noteStats(items) {
+  const workers = new Map();
+  for (const { workerRun } of items) {
+    if (workerRun) workers.set(workerRun, (workers.get(workerRun) || 0) + 1);
+  }
+  let runs = 0, runsWithNotes = 0, notes = 0, readers = 0;
+  for (const [dir, count] of workers) {
+    if (count < 2) continue;
+    runs++;
+    const entries = sharedNotes(dir);
+    if (entries.length) runsWithNotes++;
+    notes += entries.length;
+    // Only delivery to running workers is recorded. Later briefs can also include the note.
+    for (const note of entries) readers += Array.isArray(note.to) ? note.to.length : 0;
+  }
+  return runs ? { sharedNotes: { notes, runsWithNotes, runs, readersPerNote: notes ? readers / notes : 0 } } : {};
 }
 
 export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false } = {}) {
@@ -322,7 +341,7 @@ export function taskStats(runs, { policy = loadPolicy(), currentTierOnly = false
     byType: group(items, ({ type }) => ({ type })), byAgentTierType,
     ...(byScores.length ? { byScores } : {}),
     ...(byAuto.length ? { byAuto } : {}),
-    ...(currentTierOnly ? { tasks } : {}) };
+    ...(currentTierOnly ? { tasks } : noteStats(items)) };
 }
 
 // How each tier has done on this machine, which is what an orchestrator weighs when it picks one.

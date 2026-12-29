@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Workers of one run know about each other. Each brief lists the other workers, what they own and the notes they shared, and `share "<fact>" [--files a,b]` tells them one short fact, such as an interface that changed. A note reaches running workers with their next tool call and never wakes, interrupts or alerts anyone. Reviews, validations, untrusted tasks, commands and tasks marked `independent` (a new plan field, and `start --independent`) take no part. The dashboard folds a run's notes under its tasks, and `stats` counts them.
+
 - Hook fast-paths: `block-pattern-kill.sh`, `block-visible-browser.sh`, `block-destructive.sh`, and the new `orch-inbox.sh` skip `jq`/`node` in pure bash when an ordinary tool call cannot match or has no unread messages (~2–3 ms per hook), and `claude-delegate` turns user `enabledPlugins` off in worker profiles.
 
 - `SKILL.md` is a tenth shorter: nine rules went that agents follow just as often without them, or do not follow even with them (`tools/skill-eval`). How to handle a decision an agent hands back is now in `references/messages.md`.

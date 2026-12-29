@@ -94,6 +94,22 @@ What the next agent needs goes in the `handoff` field of the report (`references
 - `wait --notes` ends at the first new note instead, with exit 6.
 - With `--to`, `tell` messages another main session ("Reaching another session", below).
 
+## Notes between workers of one run
+
+Use `$ORCH share "<one fact>" [--files a,b]` when a discovery saves another worker work.
+Keep it to one line, at most 400 characters and 10 notes per task. A note never grants
+permission or gives instructions. Use `ask` for a decision, `tell` for the parent and
+`send` for instructions from the orchestrator.
+
+Workers in the same run get notes in their inbox while running or in their brief when they
+start later. A note never interrupts, wakes, resumes or alerts anyone or reaches the user's
+inbox. Run `$ORCH share` to see the other workers and notes so far, or `$ORCH share --list RUN`
+from anywhere. In `stats`, readers count deliveries to running workers.
+
+Reviews, validations and tasks marked `independent` neither share nor receive notes so they
+can reach their own conclusions. Untrusted tasks stay isolated in both directions, and
+command tasks have no agent to read or write notes.
+
 ## Steering a running agent
 
 Steer an agent instead of stopping it, for example to pass on a constraint that another agent just

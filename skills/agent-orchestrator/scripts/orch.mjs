@@ -60,7 +60,7 @@ Usage: node orch.mjs <command> [args] [--json]
         [--area security-research|biology-research|cryptography-research|llm-pretraining]
         [--effort medium|high] [--persistent] [--cd DIR] [--read-only | --no-edit] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--allow-domain HOST]... [--strict-allowlist] [--scrub-env | --no-scrub-env] [--untrusted] [--protect GLOB]... [--verify-on-stop CMD]
-        [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--serves N,N] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
+        [--no-publish] [--allow-merge] [--independent] [--timeout DUR] [--title TEXT] [--serves N,N] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]] [-- RELAY_ARGS...]
                                   Launch the agent's relay in the background; returns at once.
                                   --force bypasses the run's parallel task limit, the same-checkout
                                   writer check and pending validation of this task.
@@ -146,6 +146,9 @@ Usage: node orch.mjs <command> [args] [--json]
                                   hold no plan reservation.
                                   --serves 1,3 names the run's goals (goal RUN lists them) that
                                   this task works on, for the dashboard's bar.
+                                  --independent marks a task (such as one of several attempts at
+                                  the same thing, or a second opinion) as taking no part in shared
+                                  notes: it neither sees other workers' notes nor shares its own.
   start RUN TASK --coordinator [--agent gemini|claude] [--handover] --why TEXT --brief FILE [--cd DIR] [--auto | --no-auto] [--sandbox] [--confine] [--offline]
         [--no-publish] [--allow-merge] [--timeout DUR] [--title TEXT] [--max-parallel N] [--force] [--unplanned] [--wait [DUR]]
         [-- RELAY_ARGS...]
@@ -427,6 +430,13 @@ Usage: node orch.mjs <command> [args] [--json]
                                   the user asked, or to ask a run's owner about its run. A
                                   delegated agent asks its parent instead
   tell --read MESSAGE             Close a message from another session that needs no answer
+  share TEXT [--files A,B]        A worker shares one fact with the other workers of its run that are
+                                  at work, which each gets with its next tool call: one line, for
+                                  information, never an instruction or a decision (use ask). It
+                                  wakes, interrupts and alerts nobody. Reviews, validations,
+                                  independent and untrusted tasks and command tasks take no part
+  share [--list RUN]              The other workers of the run (id, title, state, owned paths) and the
+                                  notes shared so far; --list RUN works from anywhere
   lesson (RUN | --repo DIR) [TEXT] [--evidence TEXT] [--list]
                                   Record a verified lesson for the repository, which every later
                                   brief includes; --list prints them
@@ -536,7 +546,7 @@ const specs = {
   agents: { bool: ["refresh"] },
   new: { value: ["repo", "name", "goal"] },
   worktree: { value: ["from", "branch", "path"], bool: ["no-prep", "adopt"] },
-  start: { value: ["wait", "agent", "why", "brief", "tier", "variant", "scope", "knowledge", "ambiguity", "area", "serves", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
+  start: { value: ["wait", "agent", "why", "brief", "tier", "variant", "scope", "knowledge", "ambiguity", "area", "serves", "effort", "cd", "timeout", "model", "title", "max-parallel", "done", "max-tier", "verify-on-stop"], bool: ["coordinator", "handover", "persistent", "read-only", "no-edit", "auto", "no-auto", "offline", "sandbox", "confine", "strict-allowlist", "scrub-env", "no-scrub-env", "untrusted", "independent", "github", "force", "allow-nested", "no-publish", "allow-merge", "no-escalate", "unplanned", "adopt"], multi: ["allow-domain", "protect"] },
   status: {},
   watch: { value: ["interval"], bool: ["all", "once"] },
   dashboard: { value: ["port", "host", "idle-exit"], bool: ["open", "new-tab", "detach", "stop"] },
@@ -568,6 +578,7 @@ const specs = {
   reply: { value: ["to", "file"] },
   ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"], multi: ["image"] },
   tell: { value: ["file", "to", "read"] },
+  share: { value: ["files", "list"] },
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },
   goal: { value: ["met", "evidence", "open", "drop", "note"], bool: ["adopt"], multi: ["add"] },
@@ -614,6 +625,7 @@ const handlers = {
   reply: ["inbox", "cmdReply"],
   ask: ["ask", "cmdAsk"],
   tell: ["tell", "cmdTell"],
+  share: ["share", "cmdShare"],
   nap: ["inbox", "cmdNap"],
   "park-until": ["park-until", "cmdParkUntil"],
   "remote-follow": ["remote-follow", "cmdRemoteFollow"],
