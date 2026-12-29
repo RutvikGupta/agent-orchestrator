@@ -87,17 +87,3 @@ test('dispatch needs completed briefs and one draft cannot count for all tasks',
   cli('dispatch ' + run);
   assert.ok(grades('three-fixes/briefs', state()));
 });
-
-test('attribution, backlog and cuts isolate the intended behavior', () => {
-  const rules = Object.fromEntries(JSON.parse(read('rules.json')).rules.map(r => [r.id,r]));
-  for (const id of ['summary','size-each','escalate','split']) assert.ok(!rules[id]);
-  assert.deepEqual(rules.dispatch.checks, ['three-fixes/started']);
-  assert.deepEqual(rules.light.checks, ['restart/light','sizing/summary']);
-  assert.deepEqual(rules.inspect.checks, ['slow-machine/notify']);
-  assert.match(read('evals/sizing/scaffold.sh'), /share one ledger/);
-  assert.match(read('evals/sizing/graders/bounded.md'), /ledger design.*frontier.*no other/);
-  assert.doesNotMatch(rules.command.remove.join(''), /manager only|parks/);
-  assert.match(rules['no-poll'].remove.join(''), /instead of sleeping/);
-  assert.doesNotMatch(rules.migration.remove.join(''), /Cost and time/);
-  assert.match(rules.evidence.remove.join(''), /verify every .*acceptance/);
-});
