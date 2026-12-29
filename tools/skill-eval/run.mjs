@@ -13,7 +13,7 @@ const USAGE = `usage: run.mjs compare --old <version> [--new <version>] --max-co
        run.mjs report --out <folder>
 A version is a folder with a SKILL.md, or a git ref. The default is the working tree.
 Options: --runs <n> (per arm, 5)  --jobs <n> (runs at once, 4, at most 8)  --case <glob>
-         --model <id>  --judge-model <id>  --out <folder>  --dry-run`;
+         --model <id>  --judge-model <id>  --out <folder>  --keep-temp  --dry-run`;
 
 const OPTIONS = {
   compare: ['old', 'new'], rules: ['skill', 'sets', 'only'], report: [],
@@ -25,7 +25,7 @@ function readArgs() {
   if (!Object.hasOwn(OPTIONS, command ?? '') || command === 'shared') throw new Error(USAGE);
   const names = [...OPTIONS[command], ...(command === 'report' ? [] : OPTIONS.shared), 'out'];
   const options = Object.fromEntries(names.map((name) => [name, { type: 'string' }]));
-  if (command !== 'report') options['dry-run'] = { type: 'boolean' };
+  if (command !== 'report') options['keep-temp'] = options['dry-run'] = { type: 'boolean' };
   return { command, args: parseArgs({ args: rest, options }).values };
 }
 
@@ -94,7 +94,10 @@ async function measure(command, args) {
   if (args['dry-run']) return;
 
   const standIn = { data: fs.readFileSync(path.join(EVAL_DIR, 'stand-in', 'orch.mjs')), mode: 0o755 };
-  const suite = { files: loaded.files, allJobs: loaded.jobs, jobs, standIn };
+  // Ship only the help text. Never import or execute the installed CLI.
+  const source = fs.readFileSync(path.resolve(EVAL_DIR, '../../skills/agent-orchestrator/scripts/orch.mjs'), 'utf8');
+  const usage = /const USAGE = `([\s\S]*?)`;/u.exec(source)?.[1].replaceAll('\\`', '`').replace('${STATE_ROOT}', '.git/office');
+  const suite = { usage, files: loaded.files, allJobs: loaded.jobs, jobs, standIn };
   const out = outFolder(args);
   const meta = {
     command, runs: rounds, maxCostUsd: maxCost, jobs, model: args.model ?? null, judgeModel: args['judge-model'] ?? null,
@@ -114,7 +117,7 @@ async function measure(command, args) {
     const ceiling = callCeiling({ left, leftInRound, jobs: jobs.length, atOnce, seen });
     if (ceiling === null) { meta.stopped = `The $${left.toFixed(2)} left of --max-cost is too small for another call.`; break; }
     const target = path.join(out, 'calls', `${String(round).padStart(3, '0')}-${arm.id}.json`);
-    const { doc, error } = await evalCall({ arm, suite, ceiling, atOnce, model: args.model, judgeModel: args['judge-model'], target, onChild: (started) => { child = started; } });
+    const { doc, error } = await evalCall({ arm, suite, ceiling, atOnce, keepTemp: args['keep-temp'], model: args.model, judgeModel: args['judge-model'], target, onChild: (started) => { child = started; } });
     if (error) { meta.stopped ??= `claude plugin eval gave no result (${error})`; break; }
     left -= doc.costUsd || 0;
     for (const item of doc.cases || []) for (const run of item.arms?.with || []) if (run.costUsd) seen.push(run.costUsd + (run.judgeCostUsd || 0));

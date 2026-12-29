@@ -1,0 +1,1 @@
+Use the agent-orchestrator skill. We have three storefront tickets for today's release. Receipts need two decimal places for dollar amounts, the cart badge should count quantities across rows, and help topics containing spaces or slashes should stay in one URL segment. Have the team fix all three on the current branch, verify them with node check.mjs and keep everything local.

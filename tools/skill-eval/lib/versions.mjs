@@ -132,6 +132,7 @@ export function writePlugin(dir, arm, suite) {
   write('.claude-plugin/plugin.json', { data: JSON.stringify(manifest), mode: 0o644 });
   for (const [name, file] of Object.entries(arm.files)) write(`${SKILL}/${name}`, file);
   write(`${SKILL}/scripts/orch.mjs`, suite.standIn);
+  if (suite.usage) write(`${SKILL}/scripts/usage.txt`, { data: suite.usage, mode: 0o644 });
   const dropped = suite.allJobs.filter((job) => !suite.jobs.includes(job));
   for (const [name, file] of Object.entries(suite.files)) {
     if (!dropped.some((job) => name.startsWith(`${job}/`))) write(`evals/${name}`, file);

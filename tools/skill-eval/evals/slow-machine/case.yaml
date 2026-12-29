@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: slow-machine
+execution:
+  allowed_tools: [Skill, Read, Glob, Grep]
+  disallowed_tools: [Agent, TaskStop, Bash, Write, Edit]
+  max_turns: 24
+  timeout_seconds: 200
+context:
+  scaffold_script: scaffold.sh
