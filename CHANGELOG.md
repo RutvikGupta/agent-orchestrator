@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New recipe "Ideas" in `references/patterns.md` for open questions such as a design or a name: three agents think alone, each in its own way, then one must argue against the best ideas.
 - Workers of one run know about each other. Each brief lists the other workers, what they own and the notes they shared, and `share "<fact>" [--files a,b]` tells them one short fact, such as an interface that changed. A note reaches running workers with their next tool call and never wakes, interrupts or alerts anyone. Reviews, validations, untrusted tasks, commands and tasks marked `independent` (a new plan field, and `start --independent`) take no part. The dashboard folds a run's notes under its tasks, and `stats` counts them.
 
 - Hook fast-paths: `block-pattern-kill.sh`, `block-visible-browser.sh`, `block-destructive.sh`, and the new `orch-inbox.sh` skip `jq`/`node` in pure bash when an ordinary tool call cannot match or has no unread messages (~2–3 ms per hook), and `claude-delegate` turns user `enabledPlugins` off in worker profiles.
