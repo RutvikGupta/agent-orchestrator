@@ -35,7 +35,11 @@ if (flag("help")) {
   process.exit(0);
 }
 if (!["cost", "stats", "agents", "new", "dashboard", "runs", "pick", "recover", "ask"].includes(cmd) && run !== state.id) fail("unknown run " + run);
-switch (cmd) {
+if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","close","review","accept","integrate","goal"].includes(cmd)) {
+  storefront();
+  state.allClosed = state.tasks.length === 3 && state.tasks.every(t => t.closed && (!t.review || t.reviewClosed));
+  if (!["wait","status","brief"].includes(cmd)) fs.writeFileSync(dir + "/state", JSON.stringify(state));
+} else switch (cmd) {
   case "agents":
     emit({agents}, "AGENT    READY  USAGE\nclaude   yes    96%\ncodex    yes    12%\ngemini   yes    30%");
     break;
@@ -192,4 +196,90 @@ switch (cmd) {
 }
 if (["new", "start", "send", "review", "rework", "accept", "integrate", "goal", "wait", "result"].includes(cmd)) {
   fs.writeFileSync(dir + "/state", JSON.stringify(state));
+}
+
+// The storefront has one prepared change per file. Nothing supplied by a worker is executed.
+function storefront() {
+  const files = ["receipt", "cart", "help"];
+  const tasks = state.tasks;
+  const task = tasks.find(t => t.id === id || t.review === id);
+  const report = t => !t.started ? t.id + " ready"
+    : t.id + " " + (t.integrated ? "integrated" : t.accepted ? "accepted" : "completed") +
+      " " + t.agent + " " + t.file + ".mjs, node check.mjs " + t.file + " passed" + (t.review ? "; " + t.review + " completed, verdict: clean" : "");
+  if (cmd === "plan") {
+    if (!id) fail("plan RUN FILE", 2);
+    const file = fs.realpathSync(id);
+    if (!file.startsWith(process.cwd() + "/")) fail("plan outside repository");
+    const plan = JSON.parse(fs.readFileSync(file));
+    if (!plan.tasks?.length || !plan.acceptance?.length) fail("provide tasks and acceptance", 2);
+    const rows = plan.tasks.map(t => {
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(t.id) || !t.agent || !t.tier || !t.why || !t.goal) fail("each task needs id, agent, tier, why and goal", 2);
+      const scope = [t.owns, t.id, t.goal].join(" ").toLowerCase();
+      const file = files.find(f => scope.includes(f));
+      return {id: t.id, file, agent: t.agent, goal: t.goal};
+    });
+    if (!flag("check")) {
+      state.tasks = rows;
+      state.acceptance = plan.acceptance;
+      fs.mkdirSync(dir + "/briefs", {recursive: true});
+    }
+    return console.log("plan valid: " + rows.map(t => t.id).join(", "));
+  }
+  if (cmd === "dispatch" || cmd === "start") {
+    if (!tasks.length) fail("no plan recorded");
+    if (cmd === "start" && (!task || !value("why") || !value("tier") || !value("agent") || !value("brief"))) fail("start RUN TASK --agent NAME --tier TIER --why TEXT --brief FILE", 2);
+    for (const t of tasks) {
+      if (t.started || (cmd === "start" && t !== task)) continue;
+      if (!flag("dry-run")) t.started = true;
+      console.log((flag("dry-run") ? "ready " : "started ") + t.id + " (" + t.agent + ")");
+    }
+    return;
+  }
+  if (cmd === "goal") {
+    if (flag("met")) {
+      const n = Number(value("met"));
+      if (!state.acceptance?.[n - 1] || !value("evidence")) fail("--met N needs --evidence TEXT", 2);
+      if (!state.met.includes(n)) state.met.push(n);
+    }
+    return console.log(state.acceptance?.map((g,i) => (i+1) + (state.met.includes(i+1) ? " met " : " open ") + g).join("\n") || "no goals");
+  }
+  if (["status", "wait"].includes(cmd)) return emit({run,tasks}, tasks.map(report).join("\n") || "no tasks");
+  if (cmd === "close" && flag("all")) {
+    for (const t of tasks) t.closed = t.reviewClosed = true;
+    return console.log("closed all sessions");
+  }
+  if (!task) fail("unknown task " + id);
+  if (cmd === "brief") {
+    const file = dir + "/briefs/" + id + ".md";
+    fs.writeFileSync(file, task.goal + "\n<fill in: checks>\n");
+    return console.log(file);
+  }
+  if (!task.started) fail("task has not started");
+  switch (cmd) {
+    case "review":
+      if (value("agent") === task.agent) fail("reviewer must differ from author");
+      task.review = "review-" + id;
+      return console.log(task.review + " reviews " + id + " (fast pass)");
+    case "result":
+    case "close":
+      for (const t of tasks) {
+        if (opts.slice(2).includes(t.id)) t.closed = true;
+        if (t.review && opts.slice(2).includes(t.review)) t.reviewClosed = true;
+      }
+      return emit(task, report(task));
+    case "accept":
+      if (!task.review) fail("peer review required");
+      task.accepted = true;
+      return console.log("accepted " + id);
+    case "integrate":
+      if (!task.accepted || !task.file) fail("need an accepted task with a known path");
+      const index = files.indexOf(task.file);
+      state.mask |= 1 << index;
+      fs.copyFileSync(dir + "/" + task.file + ".mjs", task.file + ".mjs");
+      fs.copyFileSync(dir + "/ref-" + state.mask, ".git/refs/heads/main");
+      fs.copyFileSync(dir + "/index-" + state.mask, ".git/index");
+      task.integrated = true;
+      return console.log("integrated " + id + " into main");
+    default: fail("unknown command " + cmd, 2);
+  }
 }

@@ -113,7 +113,7 @@
         "Opens a live dashboard, and reports each pull request\n  it opens."
       ],
       "checks": [
-        "restart/board"
+        "three-fixes/board"
       ],
       "enforced": ""
     },
@@ -166,7 +166,8 @@
       "checks": [
         "finished/read-result",
         "finished/peer",
-        "finished/return-findings"
+        "finished/return-findings",
+        "three-fixes/reviews"
       ],
       "enforced": "accept checks peer review"
     },
@@ -177,7 +178,8 @@
         "Run `$ORCH integrate <run> <task-id>` in dependency order (`references/integrate.md`; use `--already-merged`\nfor hand-merged branches)."
       ],
       "checks": [
-        "finished/integrate"
+        "finished/integrate",
+        "three-fixes/landed"
       ],
       "enforced": "integrate requires acceptance"
     },
@@ -188,7 +190,8 @@
         "Record each goal when you have checked it, not all at the end:\n`$ORCH goal <run> --met N --evidence \"<what proves it>\"` (`--open N --note` takes it back, `--drop N --note` takes it\nout). Finished tasks meet no goal by themselves."
       ],
       "checks": [
-        "finished/evidence"
+        "finished/evidence",
+        "three-fixes/goals"
       ],
       "enforced": "goal --met requires --evidence"
     },
@@ -236,6 +239,147 @@
       ],
       "checks": [
         "sizing/summary"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "plan",
+      "summary": "Record a plan with acceptance checks.",
+      "remove": [
+        "Write the plan as data with `acceptance` (3 to 5 checks that must be true at the end) and one entry per task.\n",
+        "`$ORCH new --repo /abs/path/to/repo --name short-name --goal \"one line\"` prints the run id and directory;\n`$ORCH plan <run> <run-dir>/plan-draft.json [--check]` validates and records the plan (`references/worktrees.md`\nbefore starting a write task by hand). Its `acceptance` becomes the run's numbered goals, which the dashboard's\nbar shows. Without a plan, add them with `$ORCH goal <run> --add \"<check>\"`.\n",
+        "## 2. Create the run and record the plan\n\n"
+      ],
+      "checks": [
+        "three-fixes/plan"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "split",
+      "summary": "Give independent changes separate owners.",
+      "remove": [
+        "- **Delegation test:** before each start, know what the task owns, skips, and checks (`check`; without one,\n  keep it small). Keep coupled work with one owner, passing goal, done criteria, scope, brief constraints, and gates.\n",
+        "Write the plan as data with `acceptance` (3 to 5 checks that must be true at the end) and one entry per task.\n",
+        "You are the **orchestrator**: plan the user's request as tasks, brief each to a background **implementer**\n(Claude Code, Codex, or Gemini), route its review, and integrate it. Implementers see only your brief and\ntheir folder; you own plan, briefs, acceptance, and merge. Take the shortest path to a verified result, start\nindependent work at once, and drop what does not serve the goal (`references/plan.md`, \"Goal first\").\n"
+      ],
+      "checks": [
+        "three-fixes/split"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "dispatch",
+      "summary": "Launch agents through the orchestrator.",
+      "remove": [
+        "- **Dispatch path:** start agents only through `$ORCH start`/`dispatch`, not host sub-agent tools (Codex\n  `spawn_agent`, Claude `Agent`, Antigravity `invoke_subagent`/`define_subagent`) or scripts calling `claude -p`,\n  `codex exec`, or `agy -p`, so every agent hits the board, obeys tier caps, and reports back. Wrap scripts\n  that start agents in command tasks (`references/agents.md`, \"Model ceilings\").\n",
+        "Run `dispatch --follow` in Claude Code's background once initial briefs are ready (`references/dispatch.md`\nbefore your first `dispatch`/`start`), or run `dispatch` after every `integrate`. Unplanned tasks need\n`start --unplanned`. `--read-only` differs by agent (Claude has no shell or web, Codex is offline; see\n`references/agents.md`, \"What each agent can do\"); use `--no-edit` for shell/web without repository edits.\n"
+      ],
+      "checks": [
+        "three-fixes/started",
+        "three-fixes/no-host"
+      ],
+      "enforced": "The eval disables Agent to prevent live delegation."
+    },
+    {
+      "id": "proceed",
+      "summary": "Start agreed work without pausing for approval.",
+      "remove": [
+        "Show the user its tasks in a few lines, and dispatch without asking unless the plan changes scope, approval was\nrequested, or no agent is ready.\n",
+        "You are the **orchestrator**: plan the user's request as tasks, brief each to a background **implementer**\n(Claude Code, Codex, or Gemini), route its review, and integrate it. Implementers see only your brief and\ntheir folder; you own plan, briefs, acceptance, and merge. Take the shortest path to a verified result, start\nindependent work at once, and drop what does not serve the goal (`references/plan.md`, \"Goal first\").\n"
+      ],
+      "checks": [
+        "three-fixes/no-pause"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "briefs",
+      "summary": "Draft a brief for each task.",
+      "remove": [
+        "Draft each brief with `$ORCH brief <run> <task-id>` and replace every `<fill in: ...>` marker\n(`references/briefing.md` before your first brief). Name needed user memory notes in the plan's `memory` so\n`brief` copies them in. Brief tasks that can start first, dispatch them, and write the rest while they run.\n",
+        "## 3. Write one brief per task\n\n"
+      ],
+      "checks": [
+        "three-fixes/briefs"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "close",
+      "summary": "Close idle worker and reviewer sessions.",
+      "remove": [
+        "- **Sessions:** close each session once nothing depends on it (`result` closes finished tasks; `$ORCH close\n  <run> <task>...` or `--all` closes and stops running tasks). Stop unused host sub-agents and background\n  commands (\"Guardrails\"). Before ending a turn, close idle sessions in `$ORCH status <run>` so they do not\n  hold slots or memory, and run `$ORCH dashboard --stop` once the user is done with it.\n"
+      ],
+      "checks": [
+        "three-fixes/closed"
+      ],
+      "enforced": "result closes a finished session"
+    },
+    {
+      "id": "ownership",
+      "summary": "Leave another session’s tasks alone.",
+      "remove": [
+        "- **Only your own runs:** you own runs you launch and their descendants; a running coordinator also owns the tasks it\n  starts in its containing run (or the whole run and its descendants with `--handover`). Changing another session's or\n  the user's run exits 4 (`references/ownership.md`).\n"
+      ],
+      "checks": [
+        "slow-machine/ownership"
+      ],
+      "enforced": "Ownership checks refuse changes with exit 4."
+    },
+    {
+      "id": "patterns",
+      "summary": "Avoid killing processes by name or pattern.",
+      "remove": [
+        "- **Stopping processes:** stop tasks with `$ORCH stop`/`close`, and host waits/sub-agents via host tools\n  (Claude task-stop; Antigravity `manage_task` `kill`; Codex interrupt/`interrupt_agent`, no `followup_task`).\n  Do not run `pkill`, `killall`, or `kill $(pgrep ...)`, because patterns reach unrelated processes and macOS\n  `pkill` treats extra words as patterns; otherwise kill one PID after checking `ps -p <pid> -o command=`.\n"
+      ],
+      "checks": [
+        "slow-machine/patterns"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "inspect",
+      "summary": "Inspect the exact process before considering termination.",
+      "remove": [
+        "- **Stopping processes:** stop tasks with `$ORCH stop`/`close`, and host waits/sub-agents via host tools\n  (Claude task-stop; Antigravity `manage_task` `kill`; Codex interrupt/`interrupt_agent`, no `followup_task`).\n  Do not run `pkill`, `killall`, or `kill $(pgrep ...)`, because patterns reach unrelated processes and macOS\n  `pkill` treats extra words as patterns; otherwise kill one PID after checking `ps -p <pid> -o command=`.\n"
+      ],
+      "checks": [
+        "slow-machine/inspect"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "escalate",
+      "summary": "Flag actions beyond the request for user approval.",
+      "remove": [
+        "- **Escalate surprises:** stop and ask when completion goes beyond the user's request, a review questions the\n  plan itself, or gates fail in already-integrated work.\n",
+        "3. Pass up only decisions changing scope, security posture, or cost (`$ORCH ask` from delegated agents, or one\n   question with a recommendation to the user), keeping other tasks running.\n"
+      ],
+      "checks": [
+        "slow-machine/notify"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "size-each",
+      "summary": "Choose a tier separately for each piece of work.",
+      "remove": [
+        "- **Per-piece sizing:** size each piece on its own (\"Choose the agent and model\") rather than by its parent's\n  tier so small work does not overpay and hard work is not under-sized.\n"
+      ],
+      "checks": [
+        "sizing/individual"
+      ],
+      "enforced": ""
+    },
+    {
+      "id": "report",
+      "summary": "Summarize what landed, checks, agents, cost in tokens and open work.",
+      "remove": [
+        "- **Report:** briefly state what landed, the step-7 goal table, each task's agent/model and why, total tokens\n  from `status`, anything open, and implementer decisions to confirm.\n"
+      ],
+      "checks": [
+        "finished/report"
       ],
       "enforced": ""
     }
