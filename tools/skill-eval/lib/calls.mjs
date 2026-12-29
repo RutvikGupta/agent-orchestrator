@@ -28,14 +28,16 @@ export function callCeiling({ left, leftInRound, jobs, atOnce, seen }) {
 // The session's own variables would make the child think it runs inside that session, and EVAL_* ones
 // would reach the agent under test. The child has a temporary home, so it finds the sign-in only when it
 // is told where the real folder is.
-function childEnv(root) {
+function childEnv(plugin) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE_CODE_.*|CLAUDECODE|EVAL_.*)$/.test(key)));
   env.ANTHROPIC_CONFIG_DIR ||= path.join(os.homedir(), '.config', 'anthropic');
   if (process.platform === 'darwin') {
     // The system shim needs developer files the sandbox cannot see.
     const git = execFileSync('/usr/bin/xcrun', ['-f', 'git'], { encoding: 'utf8' }).trim();
-    fs.copyFileSync(git, path.join(root, 'git'));
-    env.PATH = root + path.delimiter + env.PATH;
+    const bin = path.join(plugin, 'bin');
+    fs.mkdirSync(bin);
+    fs.copyFileSync(git, path.join(bin, 'git'));
+    env.PATH = bin + path.delimiter + env.PATH;
   }
   return env;
 }
@@ -52,7 +54,7 @@ export async function evalCall({ arm, suite, ceiling, atOnce, keepTemp, model, j
       ...(keepTemp ? ['--keep-temp'] : []), ...(model ? ['--model', model] : []), ...(judgeModel ? ['--judge-model', judgeModel] : []),
       '--allow-tools', 'Bash', '--json', result];
     // In a process group of its own, so that Ctrl-C reaches it once, through onChild's caller.
-    const child = spawn('claude', args, { cwd: root, env: childEnv(root), stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+    const child = spawn('claude', args, { cwd: root, env: childEnv(plugin), stdio: ['ignore', 'ignore', 'pipe'], detached: true });
     onChild(child);
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-2000); });

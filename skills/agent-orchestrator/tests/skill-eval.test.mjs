@@ -31,7 +31,7 @@ const root = args[2], value = (name) => args[args.indexOf(name) + 1];
 const files = {};
 const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
   const p = path.join(dir, e.name);
-  if (e.isDirectory()) walk(p); else files[path.relative(root, p)] = fs.readFileSync(p, 'utf8');
+  if (e.isDirectory()) walk(p); else files[path.relative(root, p)] = e.name === 'git' ? fs.statSync(p).size : fs.readFileSync(p, 'utf8');
 } };
 walk(root);
 const log = process.env.FAKE_LOG;
@@ -125,7 +125,11 @@ test('compare rotates the arms, hides them from the child and reports what got w
     assert.deepEqual(others, firstOthers, 'only the text differs between the arms');
     const visible = JSON.stringify([call.args, call.files, call.cwd, call.beside, call.tmp]);
     assert.doesNotMatch(visible, /\b(old|new|zebra|working tree)\b/);
-    assert.deepEqual([call.beside.filter((name) => name !== 'git').length, call.tmp.length], [1, 1], 'nothing of another arm lies around');
+    assert.deepEqual([call.beside.length, call.tmp.length], [1, 1], 'nothing of another arm lies around');
+    if (process.platform === 'darwin') {
+      assert.equal(call.env.PATH.split(':')[0], path.join(call.args[2], 'bin'));
+      assert.ok(call.files['bin/git'] > 0);
+    } else assert.equal(call.env.PATH, f.env.PATH);
     assert.ok(!Object.values(call.env).some((v) => v.includes('zebra') || v.includes(f.out)));
     assert.ok(!('CLAUDECODE' in call.env) && !('CLAUDE_CODE_SESSION_ID' in call.env));
     assert.equal(call.env.ANTHROPIC_CONFIG_DIR, path.join(f.base, 'home/.config/anthropic'));
