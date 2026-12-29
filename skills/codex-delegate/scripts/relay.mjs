@@ -903,7 +903,9 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null, outsideGit = null,
   // A user's `shell_environment_policy.inherit = "core"` keeps the orchestrator's variables out of
   // the agent's shells, and orch.mjs then refuses its `ask`, `inbox` and `start` as a stranger's.
   // They hold a task's name, depth and ceilings, no secret, so set them whatever the policy says.
-  for (const key of Object.keys(env).filter((name) => /^AGENT_ORCH_[A-Z0-9_]+$/.test(name)).sort()) {
+  // Not on Windows, where cmd.exe strips the quotes and Codex refuses `DEPTH=1` as a number.
+  const named = (name) => /^AGENT_ORCH_[A-Z0-9_]+$/.test(name) && !/TOKEN|SECRET|PASS|KEY|CREDENTIAL|URL/.test(name);
+  for (const key of process.platform === "win32" ? [] : Object.keys(env).filter(named).sort()) {
     argv.push("-c", `shell_environment_policy.set.${key}=${JSON.stringify(env[key])}`);
   }
   if (opts.untrusted) {
