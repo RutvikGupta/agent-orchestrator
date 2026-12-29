@@ -435,6 +435,15 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, 
 
   const plan = relay('plan', []);
   assert.equal(plan.mock.gotKey, false);
+  // The task's name reaches Codex's shells under `inherit = "core"` too; the key goes in no argument.
+  Object.assign(env, { AGENT_ORCH_RUN: 'demo-run', AGENT_ORCH_TASK: 'demo "task"', AGENT_ORCH_DEPTH: '1' });
+  for (const [name, extra] of [['named', []], ['named-clean', ['--clean-env', '--keep-env', 'MOCK_OUT']], ['named-resumed', ['--session', 'cx-thread-1']]]) {
+    const { args } = relay(name, extra).mock;
+    for (const setting of ['RUN="demo-run"', 'TASK="demo \\"task\\""', 'DEPTH="1"']) {
+      const at = args.indexOf(`shell_environment_policy.set.AGENT_ORCH_${setting}`);
+      assert.ok(at > args.indexOf('resume') && args[at - 1] === '-c', `${name}: ${args.join(' ')}`);
+    }
+  }
   assert.equal(readJson(path.join(plan.out, 'result.json')).billing, undefined);
 
   // Refused cleanly, before Codex starts: an untrusted run, and a folder with no API-key login.

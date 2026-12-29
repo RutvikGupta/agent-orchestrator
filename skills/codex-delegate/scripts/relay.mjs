@@ -900,6 +900,12 @@ function buildArgv(opts, finalPath, outDir, noEditGit = null, outsideGit = null,
   // Codex passes its own environment to the shell commands it runs; keep the billing key out of
   // them, so an `env` an agent runs never copies it into a log. After the table above, so it adds to it.
   if (opts.apiKeyHome) argv.push("-c", 'shell_environment_policy.filters.CODEX_API_KEY="exclude"');
+  // A user's `shell_environment_policy.inherit = "core"` keeps the orchestrator's variables out of
+  // the agent's shells, and orch.mjs then refuses its `ask`, `inbox` and `start` as a stranger's.
+  // They hold a task's name, depth and ceilings, no secret, so set them whatever the policy says.
+  for (const key of Object.keys(env).filter((name) => /^AGENT_ORCH_[A-Z0-9_]+$/.test(name)).sort()) {
+    argv.push("-c", `shell_environment_policy.set.${key}=${JSON.stringify(env[key])}`);
+  }
   if (opts.untrusted) {
     argv.push("-c", `projects.${JSON.stringify(safeRealpath(opts.cd))}.trust_level="untrusted"`);
   }

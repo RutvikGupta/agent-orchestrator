@@ -63,6 +63,10 @@ OS-backed auth and normal configuration still load, but direct environment-backe
 MCP settings that reference any stripped variable likewise need it named with `--keep-env`. The same
 filtered environment is used for preflight and dispatch.
 
+The relay passes each `AGENT_ORCH_*` variable to the shells with `-c shell_environment_policy.set`, so
+a `shell_environment_policy.inherit = "core"` in the user's Codex config does not cut a worker off
+from its orchestrator.
+
 ### API billing
 
 `--api-key-home <dir>` runs Codex on an API key instead of the login in `CODEX_HOME`, such as a
