@@ -676,6 +676,7 @@ const mainState = (main) => (!main ? null : main.state === "ended" ? "ended" : m
 // on each refresh so a rename shows up without another note.
 const notesByRun = new Map();
 function runNotes(run, records) {
+  if (!run.dir) return []; // the section of a session that launched no run
   const stat = fileStat(sharedNotesPath(run.dir));
   if (!stat) {
     notesByRun.delete(run.dir);
