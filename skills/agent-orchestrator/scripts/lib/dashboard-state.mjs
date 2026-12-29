@@ -15,6 +15,7 @@ import { summarizeEvents } from "./events.mjs";
 import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
+import { sharedNotes, sharedNotesPath } from "./shared-notes.mjs";
 import { goalsPath, shownGoals } from "./goals.mjs";
 import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
 import { listNative, mainRow, mainTranscript, nativeAgents, sessionsWithAgents } from "./native.mjs";
@@ -265,6 +266,7 @@ function runStamp(run, ownsMain) {
   };
   stamp(path.join(run.dir, "run.json"));
   stamp(goalsPath(run.dir));
+  stamp(sharedNotesPath(run.dir));
   stamp(path.join(run.dir, QUESTIONS_FILE));
   stamp(path.join(run.dir, ANSWERS_FILE));
   stamp(path.join(run.dir, INBOX_HANDLED_FILE));
@@ -318,7 +320,8 @@ function boardIdle(run, tasks, ownsMain, idleMs) {
   if (hasOpenSessionInbox(run)) return false;
   const counted = tasks.filter((t) => !t.main || ownsMain);
   if (counted.some((t) => t.state === "running")) return false;
-  const last = Math.max(Date.parse(run.createdAt) || 0, fileStat(goalsPath(run.dir))?.mtimeMs || 0, ...counted.map((t) => t.lastActiveMs || 0));
+  const last = Math.max(Date.parse(run.createdAt) || 0, fileStat(goalsPath(run.dir))?.mtimeMs || 0,
+    fileStat(sharedNotesPath(run.dir))?.mtimeMs || 0, ...counted.map((t) => t.lastActiveMs || 0));
   return Date.now() - last >= idleMs;
 }
 
@@ -669,6 +672,27 @@ export function waitsForUser(runs) {
 // or "ended"; null for a run started from a terminal, which has no session.
 const mainState = (main) => (!main ? null : main.state === "ended" ? "ended" : main.waiting || main.state === "needs-decision" ? "waiting" : main.state === "running" ? "working" : "idle");
 
+// The board refreshes even when no notes arrived. Cache the last page, but look up names
+// on each refresh so a rename shows up without another note.
+const notesByRun = new Map();
+function runNotes(run, records) {
+  const stat = fileStat(sharedNotesPath(run.dir));
+  if (!stat) {
+    notesByRun.delete(run.dir);
+    return [];
+  }
+  const stamp = `${stat.mtimeMs}:${stat.size}`;
+  let page = notesByRun.get(run.dir);
+  if (page?.stamp !== stamp) {
+    page = { stamp, notes: sharedNotes(run.dir).slice(-20).reverse() };
+    notesByRun.set(run.dir, page);
+  }
+  return page.notes.map(({ id, time, task, text, files, to }) => ({
+    id, time, task, name: records.get(`${run.id}/${task}`)?.name || task, text,
+    files: Array.isArray(files) ? files : [], readers: Array.isArray(to) ? to.length : 0,
+  }));
+}
+
 // A top-level run's goals (shownGoals in goals.mjs), its agents' work and who must act, over
 // `runs`: the run and every run started inside it that is on the board (`top` is the run itself, `all`
 // every run there is, `main` its session's row). Counts the plan's
@@ -909,8 +933,8 @@ export function buildDashboardState() {
       createdAt: secRuns[secRuns.length - 1].createdAt, // when the section's first run started
       // `work`, on a top-level run: its goals, its progress and who must act (runWork).
       runs: secRuns.map((r) => {
-        const work = workOf(r);
-        return { id: r.id, goal: r.goal || null, createdAt: r.createdAt, parent: parentOf(r), ...(work ? { work } : {}) };
+        const work = workOf(r), notes = runNotes(r, records);
+        return { id: r.id, goal: r.goal || null, createdAt: r.createdAt, parent: parentOf(r), ...(work ? { work } : {}), ...(notes.length ? { notes } : {}) };
       }),
       startedMs: Date.parse(main?.startedAt) || Date.parse(secRuns[secRuns.length - 1].createdAt) || 0,
       running: tasks.some((t) => t.state === "running"),

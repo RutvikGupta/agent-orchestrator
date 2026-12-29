@@ -227,6 +227,11 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 @container (max-width:28px){.g-check::before{content:""}}
 .pdone{font-variant-numeric:tabular-nums}.pline{color:var(--muted);overflow-wrap:anywhere}
 .pnext{color:var(--fg);font-weight:600}.pnext:not(:empty)+.pdoing:not(:empty)::before{content:" · "}
+.shared-notes{font-size:12px;overflow-wrap:anywhere;border-top:1px solid var(--line)}
+.shared-notes summary{cursor:pointer;padding:6px 12px;color:var(--muted)}
+.shared-notes summary:hover{background:var(--sel);color:var(--fg)}
+.shared-note{padding:0 12px 9px 26px;line-height:1.5}
+.shared-note small{display:block;font-size:11px}
 .run-work{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 12px;padding:0 12px 8px;font-size:12px}
 .run-work .progress{flex-direction:row;flex-wrap:wrap;align-items:center;gap:3px 10px}.run-work .pbar{flex:0 0 220px}
 /* A small bar for one running task, under its elapsed time: about how far it is. */

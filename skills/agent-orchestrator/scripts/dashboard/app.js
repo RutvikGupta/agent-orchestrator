@@ -185,6 +185,17 @@ function staleNote(r,body){const age=r.headers.get("x-orch-stale"),head=r.header
   why=why.split("\n")[0].trim()||(refused?"HTTP "+r.status:"cached board");
   const n=age==null||age===""?NaN:Number(age);return{why,age:Number.isFinite(n)?n:null,failed:refused}}
 const clock=ms=>{const d=new Date(ms),t=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return d.toDateString()===new Date().toDateString()?t:d.toLocaleDateString([],{month:"short",day:"numeric"})+" "+t};
+const notesOpen=new Set();
+function notesView(r,multiple){
+  const n=r.notes.length;
+  return $("details",{class:"shared-notes",...(notesOpen.has(r.id)?{open:""}:{}),ontoggle:e=>{
+    if(e.currentTarget.open)notesOpen.add(r.id);else notesOpen.delete(r.id)}},
+    $("summary",{"data-run":r.id},n+" shared note"+(n===1?"":"s")+(multiple?" · "+shortTitle(sectionTitle(r)):"")),
+    ...r.notes.map(note=>{
+      const since=Date.parse(note.time);
+      return $("div",{class:"shared-note"},
+        $("div",{class:"muted"},note.name||note.task,Number.isFinite(since)?[" · ",$("span",{class:"note-age","data-since":String(since)},dur(Date.now()-since))," ago"]:null),
+        note.text,note.files?.length?$("small",{class:"muted"},note.files.join(", ")):null)}))}
 // One section of the board: its header and its session tree. A task that `rename` named shows its name,
 // with its id in the tooltip; the id stays the row's key. Only orch.mjs tasks have names.
 function sectionView(run){
@@ -223,12 +234,13 @@ function sectionView(run){
     ...(showOlder?worked:current).map(r=>$("div",{class:"run-work"},sectionTitle(r)!==sectionTitle(run)?$("span",{},shortTitle(sectionTitle(r))):null,progressNode(r.work,r.id))),
     $("table",{},$("thead",{},$("tr",{},$("th",{},"task"),$("th",{},"agent"),$("th",{},"model"),$("th",{},"mode"),$("th",{},"state"),$("th",{class:"num"},"elapsed"),
       $("th",{class:"num"},"steps"),$("th",{class:"num"},"tokens in"),$("th",{class:"num"},"out"),$("th",{},"session"))),...(rows.length?rows:[$("tbody",{},$("tr",{},$("td",{colspan:"10",class:"muted"},older.size?"every row is older; show them from the header":"no tasks yet")))])),
+    ...(run.runs||[]).filter(r=>r.notes?.length).map(r=>notesView(r,run.runs.length>1)),
   )}
 // A redraw replaces every element of the board. The one that had focus (a tree row by its task key,
 // an attention item, or a section's "older" toggle) is found again and focused without scrolling, so
 // Tab and Enter keep working. Focus outside the board, such as in the message box, is never taken.
 // The details panel passes its own `keys` (PANEL_FOCUS).
-const FOCUS_KEYS=[["tbody.session",["key"]],[".attn",["key"]],[".older",["run"]],[".run-work .pgoal",["run","goal"]]];
+const FOCUS_KEYS=[["tbody.session",["key"]],[".attn",["key"]],[".older",["run"]],[".shared-notes summary",["run"]],[".run-work .pgoal",["run","goal"]]];
 function focusedOn(root,keys=FOCUS_KEYS){const a=document.activeElement;if(!a||a===root||!root.contains(a))return null;
   const hit=keys.find(([s])=>a.matches(s));
   return hit?hit[0]+hit[1].map(k=>"[data-"+k+'="'+CSS.escape(a.dataset[k]??"")+'"]').join(""):null}
@@ -717,7 +729,7 @@ function messagesView(key,t,prompts){const sent=serverMessages(t),mine=shownLoca
       $("span",{class:"k"},arrow(i),"you"+(i.p.time?" · "+timeText(i.p.time):"")),$("pre",{},i.text))))];
   return[heading,
     ...items.map(i=>i.m?$("div",{class:"msg"+(i.m.from==="user"?" you":"")+(open(i)?"":" shut")+(longText(i.text)?" fold":""),...(longText(i.text)?{onclick:foldClick(()=>flip([i],!open(i)))}:{})},
-      $("span",{class:"k"},arrow(i),(i.m.from==="user"?"you":"orchestrator")+" · "+hhmm(i.m.time)+" · "+(i.m.read?"read":"queued")+(!open(i)&&i.m.replies?.length?" · "+i.m.replies.length+(i.m.replies.length===1?" reply":" replies"):"")),$("pre",{},i.text),
+      $("span",{class:"k"},arrow(i),i.m.kind==="shared"?"note from "+i.m.from.split("/").at(-1)+" · "+hhmm(i.m.time):(i.m.from==="user"?"you":"orchestrator")+" · "+hhmm(i.m.time)+" · "+(i.m.read?"read":"queued")+(!open(i)&&i.m.replies?.length?" · "+i.m.replies.length+(i.m.replies.length===1?" reply":" replies"):"")),$("pre",{},i.text),
       ...(i.m.replies||[]).map(r=>$("div",{class:"r"},$("span",{class:"k"},"reply · "+hhmm(r.time)),rich(r.text))))
     :$("div",{class:"msg you "+i.e.status+(open(i)?"":" shut")+(longText(i.text)?" fold":""),"data-lid":String(i.e.lid),...(longText(i.text)?{onclick:foldClick(()=>flip([i],!open(i)))}:{})},$("span",{class:"k"},arrow(i),"you · "+hhmm(i.e.at)+" · "+word[i.e.status]),$("pre",{},i.text),
       i.e.status==="failed"?$("div",{style:"grid-column:2"},$("span",{class:"state s-bad"},"Not sent: "+i.e.error+" "),
@@ -907,7 +919,7 @@ document.addEventListener("focusin",e=>{if(!e.target?.matches?.(".pgoal"))return
 document.addEventListener("focusout",e=>{if(e.target?.matches?.(".pgoal"))hideTip()});
 document.getElementById("runs").addEventListener("scroll",()=>{if(tipFor)hideTip()},{passive:true});
 function dur(ms){const t=Math.max(0,Math.floor(ms/1000)),d=Math.floor(t/86400),h=Math.floor(t%86400/3600),m=Math.floor(t%3600/60),x=t%60,p=n=>String(n).padStart(2,"0");if(d>=365)return Math.floor(d/365)+"y "+Math.floor(d%365/30)+"mo";if(d>=30)return Math.floor(d/30)+"mo "+d%30+"d";if(d)return d+"d "+h+"h";return h?h+"h "+p(m)+"m":m?m+"m "+p(x)+"s":x+"s"}
-function tick(){const now=Date.now();for(const el of document.querySelectorAll("td.el[data-start]"))el.textContent=elapsedText(now-Number(el.dataset.start));for(const el of document.querySelectorAll(".tick[data-since],.waited[data-since]"))el.textContent=(el.classList.contains("waited")?"waited ":"")+dur(now-Number(el.dataset.since));
+function tick(){const now=Date.now();for(const el of document.querySelectorAll("td.el[data-start]"))el.textContent=elapsedText(now-Number(el.dataset.start));for(const el of document.querySelectorAll(".tick[data-since],.waited[data-since],.note-age[data-since]"))el.textContent=(el.classList.contains("waited")?"waited ":"")+dur(now-Number(el.dataset.since));
   moveProgress(now);
   if(hintDue!=null&&now>=hintDue)compose()}
 setTimeout(()=>{tick();setInterval(tick,1000)},1000-Date.now()%1000);
