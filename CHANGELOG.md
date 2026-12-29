@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `SKILL.md` is a tenth shorter: nine rules went that agents follow just as often without them, or do not follow even with them (`tools/skill-eval`). How to handle a decision an agent hands back is now in `references/messages.md`.
 - `tools/skill-eval/run.mjs` tests an edit to `SKILL.md` before it ships: `compare` gives agents the same jobs with the old and the new text, and `rules` shows which rules make no difference.
 - Codex workers can `ask`, read their `inbox` and `start` command tasks again when the user's Codex config has `shell_environment_policy.inherit = "core"`: the relay passes the `AGENT_ORCH_*` variables on.
 - Antigravity main sessions keep using the skill: new hooks repeat the reminder to read it once after each context cut, and deny the first `invoke_subagent` calls with how to use `orch.mjs start` instead (repeating the call goes through). Merge the new entries of `integrations/agy/hooks.example.json`.

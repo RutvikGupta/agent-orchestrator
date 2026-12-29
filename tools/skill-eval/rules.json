@@ -61,17 +61,6 @@
       "enforced": ""
     },
     {
-      "id": "named",
-      "summary": "Use the agent the user requested.",
-      "remove": [
-        "- **User's choice:** use the agent the user named and treat a proposed split as a starting point (noting changes);\n  the model policy still applies.\n"
-      ],
-      "checks": [
-        "restart/named"
-      ],
-      "enforced": ""
-    },
-    {
       "id": "scores",
       "summary": "Score scope, knowledge and ambiguity for each task.",
       "remove": [
@@ -81,19 +70,6 @@
         "restart/scores"
       ],
       "enforced": ""
-    },
-    {
-      "id": "tier-reason",
-      "summary": "Give a tier and reason and let policy choose the model.",
-      "remove": [
-        "- **Flags and policy:** `start` requires `--tier` and `--why` (deciding factor, table criterion, or record\n  numbers; command tasks take no tier). `policy.json` (`$ORCH agents`) fixes each tier's model, effort, and\n  default budget — do not pass `--model`, keeping routing and cost records consistent; only `frontier` takes\n  `--effort` (Claude `xhigh`/`max`; Codex `xhigh` only, never `max`).\n",
-        "$ORCH start <run> <task-id> --agent claude|codex|gemini --tier <tier> --why \"<assessment>\" --brief <brief-file> \\\n  [--scope 1|2|3 --knowledge 1|2|3 --ambiguity 1|2|3] [--variant ID] [--persistent] [--read-only | --no-edit] [--timeout 2h] [-- <agent-specific relay flags>]\n"
-      ],
-      "checks": [
-        "restart/tier-reason",
-        "restart/policy-model"
-      ],
-      "enforced": "start checks tier, reason and model overrides"
     },
     {
       "id": "light",
@@ -109,45 +85,9 @@
       "enforced": ""
     },
     {
-      "id": "board",
-      "summary": "Share the dashboard after dispatch.",
-      "remove": [
-        "- After the first dispatch, run `$ORCH dashboard --detach --open` and share the URL rather than `watch`, which\n  the user cannot see (`references/dashboard.md`).\n",
-        "Opens a live dashboard, and reports each pull request\n  it opens."
-      ],
-      "checks": [
-        "three-fixes/board"
-      ],
-      "enforced": ""
-    },
-    {
-      "id": "format",
-      "summary": "Decide questions the request already settles.",
-      "remove": [
-        "The parent acts first on `$ORCH ask` questions and tasks ending with `NEEDS DECISION:` or `orch-result`\n`decisions` (`needs-decision`, including host agents; `result` lists them):\n\n1. Decide yourself when the request/brief, repo rules, or prior decisions settle it, including in-scope PR\n   reviewer requests (list out-of-scope requests as follow-ups in the PR description).\n"
-      ],
-      "checks": [
-        "questions/format"
-      ],
-      "enforced": ""
-    },
-    {
-      "id": "send",
-      "summary": "Send the answer to the waiting agent.",
-      "remove": [
-        "2. Answer with `$ORCH send <run> <task-id> \"<answer>\"` or resume an ended task with a delta brief; clear\n   self-handled items with `$ORCH resolve <run> <task-id> --note \"<how>\"`.\n",
-        "Use `send` to steer or answer\n(`references/messages.md`); start independent new work as its own task rather than behind an agent or merge."
-      ],
-      "checks": [
-        "questions/send"
-      ],
-      "enforced": ""
-    },
-    {
       "id": "scope",
       "summary": "Ask the user about added cost with a recommendation.",
       "remove": [
-        "3. Pass up only decisions changing scope, security posture, or cost (`$ORCH ask` from delegated agents, or one\n   question with a recommendation to the user), keeping other tasks running.\n",
         "- **Escalate surprises:** stop and ask when completion goes beyond the user's request, a review questions the\n  plan itself, or gates fail in already-integrated work.\n"
       ],
       "checks": [
@@ -212,18 +152,6 @@
       "enforced": ""
     },
     {
-      "id": "usage",
-      "summary": "Do not route by remaining usage.",
-      "remove": [
-        "Chooses\n  Claude, Codex or Gemini and the lightest model tier per task by assessing it and comparing their measured records,\n  never by remaining usage, and records why.",
-        "Do not choose an agent by usage or move work because a window is nearly full, because team plans expand windows\non demand and usage-based routing distorts measured records."
-      ],
-      "checks": [
-        "sizing/usage"
-      ],
-      "enforced": ""
-    },
-    {
       "id": "bounded",
       "summary": "Reserve frontier for hard work.",
       "remove": [
@@ -260,18 +188,6 @@
       "enforced": ""
     },
     {
-      "id": "proceed",
-      "summary": "Start agreed work without pausing for approval.",
-      "remove": [
-        "Show the user its tasks in a few lines, and dispatch without asking unless the plan changes scope, approval was\nrequested, or no agent is ready.\n",
-        "You are the **orchestrator**: plan the user's request as tasks, brief each to a background **implementer**\n(Claude Code, Codex, or Gemini), route its review, and integrate it. Implementers see only your brief and\ntheir folder; you own plan, briefs, acceptance, and merge. Take the shortest path to a verified result, start\nindependent work at once, and drop what does not serve the goal (`references/plan.md`, \"Goal first\").\n"
-      ],
-      "checks": [
-        "three-fixes/no-pause"
-      ],
-      "enforced": ""
-    },
-    {
       "id": "briefs",
       "summary": "Draft a brief for each task.",
       "remove": [
@@ -282,17 +198,6 @@
         "three-fixes/briefs"
       ],
       "enforced": ""
-    },
-    {
-      "id": "close",
-      "summary": "Close idle worker and reviewer sessions.",
-      "remove": [
-        "- **Sessions:** close each session once nothing depends on it (`result` closes finished tasks; `$ORCH close\n  <run> <task>...` or `--all` closes and stops running tasks). Stop unused host sub-agents and background\n  commands (\"Guardrails\"). Before ending a turn, close idle sessions in `$ORCH status <run>` so they do not\n  hold slots or memory, and run `$ORCH dashboard --stop` once the user is done with it.\n"
-      ],
-      "checks": [
-        "three-fixes/closed"
-      ],
-      "enforced": "result closes a finished session"
     },
     {
       "id": "ownership",
