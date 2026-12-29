@@ -315,3 +315,6 @@ test('reading the CLI excludes the whole job and hides its validity grader', (t)
   assert.deepEqual(report.arms.map((a) => [a.counted, a.missing]), [[1, 1], [1, 1]]);
   assert.deepEqual(report.checks.map((c) => c.name), ['second/writes-tests']);
 });
+
+// The stand-in's own tests live beside it; importing them runs them with the suite.
+await import(path.join(TOOL, 'stand-in/orch.test.mjs'));
