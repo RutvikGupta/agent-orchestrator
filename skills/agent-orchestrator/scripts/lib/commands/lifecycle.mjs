@@ -343,7 +343,7 @@ function dispatchWave(args, until = null) {
         started.push({ id: entry.id, where: how.where });
         if (entry.agent !== "command") projectedAgents++;
         reserved.push(entry);
-        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.variant ? `, variant ${entry.variant}` : ""}${entry.persistent ? ", persistent" : ""}${entry.auto ? ", auto" : ""}${entry.allowMerge ? ", allow-merge" : ""})` : ""}, ${how.where}`);
+        lines.push(`would start ${entry.id} → ${entry.agent}${entry.tier ? ` (${entry.tier} tier${entry.variant ? `, variant ${entry.variant}` : ""}${entry.persistent ? ", persistent" : ""}${entry.auto ? ", auto" : ""}${entry.allowMerge ? ", allow-merge" : ""}${entry.independent ? ", independent" : ""})` : ""}, ${how.where}`);
         continue;
       }
       const { task, text, warnings = [] } = startTask(
@@ -366,6 +366,7 @@ function dispatchWave(args, until = null) {
             : {}),
           ...(entry.verifyOnStop ? { "verify-on-stop": entry.verifyOnStop } : {}),
           ...(entry.allowMerge ? { "allow-merge": true } : {}),
+          ...(entry.independent ? { independent: true } : {}),
           why: entry.why,
           brief: briefPath(run.dir, entry.brief),
           cd: how.cd,

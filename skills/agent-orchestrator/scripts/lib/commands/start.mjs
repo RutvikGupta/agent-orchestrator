@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { AGENTS, CLI_PATH, COORDINATOR, DEPTH, MAX_NEST_DEPTH, SKILL_DIR, SKILL_ROOTS, agentName, claudeApiHome, codexApiHome, nodeBin, parallelAt, relayFolder } from "../config.mjs";
-import { prefersFirecrawl, webNote, browserNote, coordinatorNote, costNote, decisionNote, nestingNote, noEditNote, publishHoldNote, repositoryNote, waitingChildrenNote } from "../briefs.mjs";
+import { prefersFirecrawl, webNote, browserNote, coordinatorNote, costNote, decisionNote, nestingNote, noEditNote, otherWorkersNote, publishHoldNote, repositoryNote, waitingChildrenNote } from "../briefs.mjs";
 import { priceOf } from "../cost.mjs";
 import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
@@ -703,6 +703,7 @@ function prepareStart(args, extra = {}) {
   const planDoc = readPlan(run.dir);
   const planEntry = extra.plan || planDoc?.tasks?.find((t) => t.id === id) || null;
   const hasPrev = Boolean(prev.attempt);
+  const independent = Boolean(args.independent || (hasPrev && prev.independent) || (!hasPrev && planEntry?.independent));
   const offline = Boolean(args.offline || (hasPrev && prev.offline));
   const untrusted = Boolean(args.untrusted || (hasPrev && prev.untrusted));
   const sandbox = Boolean(args.sandbox || untrusted || (hasPrev && prev.sandboxRequested));
@@ -941,8 +942,22 @@ function prepareStart(args, extra = {}) {
       const protectionText = protectionBriefNote({
         protect, untrusted, strictAllowlist, allowDomains, scrubEnv, verifyOnStop, verifyOnStopSkipped,
       });
+      const sharedText = otherWorkersNote(
+        run,
+        {
+          id,
+          agent: key,
+          coordinator: isCoordinator,
+          reviews: fields.reviews ?? prev.reviews,
+          validates: fields.validates ?? prev.validates,
+          independent,
+          untrusted,
+          relayUntrusted,
+        },
+        { canWriteState, shell },
+      );
       // The inbox note stays last: agents and tests find it at the end of the brief.
-      fs.appendFileSync(brief, decisions + network + web + (shell ? browserNote() : "") + repoNote.text + protectionText + costText + children + inboxNote(run, id, key, { readOnly, shell, canWriteState }));
+      fs.appendFileSync(brief, decisions + network + web + (shell ? browserNote() : "") + repoNote.text + protectionText + costText + children + sharedText + inboxNote(run, id, key, { readOnly, shell, canWriteState }));
       // Files the brief points to, such as the messages a parked task's watcher delivers in full.
       for (const [name, text] of Object.entries(args.attemptFiles || {})) fs.writeFileSync(path.join(outDir, path.basename(name)), text);
     } catch (error) {
@@ -1089,6 +1104,7 @@ function prepareStart(args, extra = {}) {
       noEdit,
       offline,
       sandboxRequested: sandbox,
+      ...(independent ? { independent: true } : {}),
       ...(untrusted ? { untrusted: true } : prev.untrusted ? { untrusted: false } : {}),
       ...(relayUntrusted ? { relayUntrusted: true } : prev.relayUntrusted ? { relayUntrusted: false } : {}),
       ...(strictAllowlist ? { strictAllowlist: true } : prev.strictAllowlist ? { strictAllowlist: false } : {}),
