@@ -168,13 +168,15 @@ test('excluded tasks get nothing, and workers without shell or state write get n
   const run = await f.newRun('exclusions');
   writeJson(path.join(run.dir, 'plan.json'), {
     goal: 'Exclusions',
-    tasks: [planEntry('peer', { goal: 'Peer task', owns: ['src/peer.mjs'] })],
+    tasks: [planEntry('peer', { goal: 'Peer task', owns: ['src/peer.mjs'] }), planEntry('second-look', { type: 'review' })],
   });
-  appendNote(run.dir, { task: 'peer', text: 'shared fact' });
+  const longest = `shared fact ${'x'.repeat(380)} ends here`; // a note is never cut
+  appendNote(run.dir, { task: 'peer', text: longest });
 
   // Review, validation, independent, untrusted, command, and coordinator all get "".
   for (const excluded of [
     { id: 'rev', agent: 'codex', reviews: { task: 'peer', attempt: 1, round: 1 } },
+    { id: 'planned-rev', agent: 'codex', plan: planEntry('planned-rev', { type: 'review' }) },
     { id: 'val', agent: 'claude', validates: { reviewer: 'rev', attempt: 1 } },
     { id: 'ind', agent: 'claude', independent: true },
     { id: 'unt', agent: 'claude', untrusted: true },
@@ -188,7 +190,8 @@ test('excluded tasks get nothing, and workers without shell or state write get n
   // Worker without a shell (Claude --read-only) gets peers and notes, without the share command.
   const noShell = otherWorkersNote(run, { id: 'reader', agent: 'claude' }, { shell: false, canWriteState: false });
   assert.match(noShell, /- `peer` \(not started\): Peer task\. Owns src\/peer\.mjs/);
-  assert.match(noShell, /- peer: shared fact/);
+  assert.ok(noShell.includes(`- peer: ${longest}`));
+  assert.doesNotMatch(noShell, /second-look/);
   assert.doesNotMatch(noShell, /orch\.mjs share/);
 
   // End-to-end via start --read-only on Claude (no shell) and --untrusted and --independent.

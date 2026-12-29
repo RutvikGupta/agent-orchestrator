@@ -948,6 +948,7 @@ function prepareStart(args, extra = {}) {
           id,
           agent: key,
           coordinator: isCoordinator,
+          plan: planEntry,
           reviews: fields.reviews ?? prev.reviews,
           validates: fields.validates ?? prev.validates,
           independent,
