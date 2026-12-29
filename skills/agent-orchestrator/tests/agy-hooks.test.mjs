@@ -12,6 +12,7 @@ const repoRoot = path.resolve(skillDir, '../..');
 const stopHook = path.join(skillDir, 'scripts/hooks/orch-stop.mjs');
 const askHook = path.join(skillDir, 'scripts/hooks/orch-ask.mjs');
 const inboxHook = path.join(skillDir, 'scripts/hooks/orch-inbox.mjs');
+const inboxHookSh = path.join(repoRoot, 'integrations/claude/hooks/orch-inbox.sh');
 const sessionHook = path.join(skillDir, 'scripts/hooks/orch-skill-session.mjs');
 const exampleFile = path.join(repoRoot, 'integrations/agy/hooks.example.json');
 
@@ -364,6 +365,28 @@ test('orch-inbox delivers unread messages in Antigravity PreInvocation injectSte
   assert.equal(claudeOut.hookSpecificOutput.hookEventName, 'PostToolUse');
   assert.match(claudeOut.hookSpecificOutput.additionalContext, /Claude format check\./);
 
+  // Also verify through integrations/claude/hooks/orch-inbox.sh (fast-path when all read, delivers when new message arrives).
+  const shEnv = { ...taskEnv };
+  delete shEnv.AGENT_ORCH_INBOX_HOOK;
+  const runSh = (args, payload) => new Promise((resolve, reject) => {
+    const child = spawn('/bin/bash', [inboxHookSh, ...args], { cwd: f.repo, env: shEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(payload));
+    child.stdout.setEncoding('utf8').on('data', (s) => { stdout += s; });
+    child.stderr.setEncoding('utf8').on('data', (s) => { stderr += s; });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+  const shEmpty = await runSh(['PreInvocation'], agyPreInvocationPayload('conv-gem', 5));
+  assert.deepEqual([shEmpty.code, shEmpty.stdout, shEmpty.stderr], [0, '', '']);
+  await f.command(['send', run.id, 'gem', 'Via shell wrapper.']);
+  const shDelivered = await runSh(['PreInvocation'], agyPreInvocationPayload('conv-gem', 6));
+  assert.equal(shDelivered.code, 0, shDelivered.stderr);
+  assert.match(JSON.parse(shDelivered.stdout).injectSteps[0].systemMessage.systemMessage, /Via shell wrapper\./);
+  const shAgain = await runSh(['PreInvocation'], agyPreInvocationPayload('conv-gem', 7));
+  assert.deepEqual([shAgain.code, shAgain.stdout, shAgain.stderr], [0, '', '']);
+
   f.release(task);
 });
 
@@ -554,17 +577,17 @@ test('integrations/agy/hooks.example.json registers the six named hooks in Antig
     'agent-orchestrator-stop',
   ]);
   // SessionStart, PreInvocation, Stop use flat handler arrays.
-  for (const [name, event, script] of [
-    ['agent-orchestrator-session', 'SessionStart', 'orch-skill-session.mjs'],
-    ['agent-orchestrator-reminder', 'PreInvocation', 'orch-skill-session.mjs'],
-    ['agent-orchestrator-inbox', 'PreInvocation', 'orch-inbox.mjs'],
-    ['agent-orchestrator-stop', 'Stop', 'orch-stop.mjs'],
+  for (const [name, event, script, dir] of [
+    ['agent-orchestrator-session', 'SessionStart', 'orch-skill-session.mjs', path.join(skillDir, 'scripts/hooks')],
+    ['agent-orchestrator-reminder', 'PreInvocation', 'orch-skill-session.mjs', path.join(skillDir, 'scripts/hooks')],
+    ['agent-orchestrator-inbox', 'PreInvocation', 'orch-inbox.sh', path.join(repoRoot, 'integrations/claude/hooks')],
+    ['agent-orchestrator-stop', 'Stop', 'orch-stop.mjs', path.join(skillDir, 'scripts/hooks')],
   ]) {
     const handlers = config[name][event];
     assert.ok(Array.isArray(handlers) && handlers.length === 1, `${name}.${event} must be a flat array`);
     assert.equal(handlers[0].type, 'command');
     assert.ok(handlers[0].command.includes(script));
-    assert.ok(fs.existsSync(path.join(skillDir, 'scripts/hooks', script)));
+    assert.ok(fs.existsSync(path.join(dir, script)));
   }
   // PreToolUse uses a grouped matcher array.
   for (const [name, matcher, script] of [

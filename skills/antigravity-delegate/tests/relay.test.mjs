@@ -738,15 +738,16 @@ test("orchestrated runs pass a per-run PreInvocation orch-inbox hook via --add-d
   const handlers = config["agent-orchestrator-relay-inbox"]?.PreInvocation;
   assert.ok(Array.isArray(handlers) && handlers.length === 1);
   assert.equal(handlers[0].type, "command");
-  assert.ok(handlers[0].command.includes("orch-inbox.mjs"));
+  assert.ok(handlers[0].command.includes("orch-inbox.sh"));
   assert.ok(handlers[0].command.includes("PreInvocation"));
 
-  // Execute the generated hook command against a real unread message in the isolated state root.
+  // Execute the generated hook command against a real unread message in the isolated state root,
+  // even with a minimal PATH that lacks node (AGENT_ORCH_NODE is passed by the relay).
   const taskDir = path.join(f.env.AGENT_ORCH_HOME, "runs", "run-1", "tasks", "worker");
   fs.mkdirSync(taskDir, { recursive: true });
   fs.writeFileSync(path.join(taskDir, "inbox.jsonl"), `${JSON.stringify({ id: "aaaa1111", time: new Date().toISOString(), attempt: 1, text: "Stop editing that file.", logOffset: 0 })}\n`);
   const exec = spawnSync("/bin/sh", ["-c", handlers[0].command], {
-    env: { ...f.env, ...taskEnv },
+    env: { ...f.env, ...taskEnv, PATH: "/usr/bin:/bin" },
     input: JSON.stringify({ hookEventName: "PreInvocation", invocationNum: 2 }),
     encoding: "utf8",
     timeout: 10000,

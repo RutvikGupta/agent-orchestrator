@@ -448,12 +448,23 @@ function prepareInboxHooks(dir, opts = {}) {
   };
   const hooks = {};
   if (process.env.AGENT_ORCH_RUN && process.env.AGENT_ORCH_TASK) {
-    const inbox = process.env.AGENT_ORCH_INBOX_HOOK
-      || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
-    if (inbox && fs.existsSync(inbox)) {
+    const sh = process.platform !== "win32"
+      ? (process.env.AGENT_ORCH_INBOX_HOOK?.endsWith(".sh")
+        ? process.env.AGENT_ORCH_INBOX_HOOK
+        : fileURLToPath(new URL("../../../integrations/claude/hooks/orch-inbox.sh", import.meta.url)))
+      : null;
+    if (sh && fs.existsSync(sh)) {
       hooks["agent-orchestrator-relay-inbox"] = {
-        PreInvocation: [{ type: "command", command: `${quote(process.execPath)} ${quote(inbox)} PreInvocation`, timeout: 10 }],
+        PreInvocation: [{ type: "command", command: `AGENT_ORCH_NODE=${quote(process.execPath)} bash ${quote(sh)} PreInvocation`, timeout: 10 }],
       };
+    } else {
+      const inbox = process.env.AGENT_ORCH_INBOX_HOOK
+        || fileURLToPath(new URL("../../agent-orchestrator/scripts/hooks/orch-inbox.mjs", import.meta.url));
+      if (inbox && fs.existsSync(inbox)) {
+        hooks["agent-orchestrator-relay-inbox"] = {
+          PreInvocation: [{ type: "command", command: `${quote(process.execPath)} ${quote(inbox)} PreInvocation`, timeout: 10 }],
+        };
+      }
     }
     // Hold a Gemini lead back once while worker results or questions wait, as a Claude lead is.
     if (process.env.AGENT_ORCH_COORDINATOR === "1") {

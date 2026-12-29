@@ -229,7 +229,7 @@ test("D2 generated rules/profile deny every irreversible rule and lift only non-
     const bash = hooks.PreToolUse.find((entry) => new RegExp(entry.matcher).test("Bash"));
     assert.match(bash.hooks[0].command, /orch-deny\.mjs/);
     for (const event of ["PostToolUse", "PostToolUseFailure"]) {
-      assert.match(hooks[event][0].hooks[0].command, /orch-inbox\.mjs/);
+      assert.match(hooks[event][0].hooks[0].command, /orch-inbox\.sh/);
     }
   }
 
@@ -288,7 +288,7 @@ test("D2 generated rules/profile deny every irreversible rule and lift only non-
   await inParallel(checks);
 });
 
-test("hook decision function handles quoting, &&/||/; chains, subshells, wrappers, comments, heredocs, and argv arrays", () => {
+test("hook decision function handles quoting, &&/||/; chains, subshells, wrappers, comments, heredocs, and argv arrays", async () => {
   const denied = [
     ["&& chain", "git status && git reset --hard HEAD~1", "git-reset-hard", /manager/],
     ["|| chain", "false || git clean -fd", "git-clean-force", /manager/],
@@ -324,6 +324,76 @@ test("hook decision function handles quoting, &&/||/; chains, subshells, wrapper
     assert.equal(res.rule, expectedRule, `${label}: rule`);
     assert.match(res.reason, reasonRe, `${label}: reason`);
   }
+  // Every refusal above must also be refused through block-destructive.sh (fast-path superset).
+  await inParallel(denied.map(([label, cmd, , reasonRe]) => async () => {
+    const res = await runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl" });
+    assert.equal(res.status, 2, `block-destructive.sh [${label}]: ${JSON.stringify(cmd)}`);
+    assert.match(res.stderr, reasonRe, `block-destructive.sh [${label}] reason`);
+  }));
+
+  // Escaped and shell-split commands (quotes, backslashes, line continuations, ANSI-C, JSON \u).
+  await inParallel([
+    ...([
+      'git pu""sh -f',
+      "git 'r'e's'e't' --ha\"\"rd",
+      String.raw`git \checkout -f main`,
+      "git p$'u'sh -f",
+      'git pu\\\nsh -f',
+      "np\"\"m pub'l'ish",
+      'gh pr me""rge 42',
+    ].map((cmd) => async () => {
+      const res = await runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl" });
+      assert.equal(res.status, 2, `block-destructive.sh split: ${JSON.stringify(cmd)}`);
+    })),
+    ...([
+      '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git \\u0070ush -f"}}',
+      '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"gh pr \\u006derge 42"}}',
+    ].map((raw) => async () => {
+      const res = await runShellHook(raw, { AGENT_ORCH_TASK: "impl" });
+      assert.equal(res.status, 2, `block-destructive.sh unicode: ${raw}`);
+    })),
+    ...([
+      'cat .e""nv',
+      String.raw`cat .e\nv`,
+      "cat .n'p'mrc",
+      "cat .$'e'nv",
+      'cat .e\\\nnv',
+    ].map((cmd) => async () => {
+      const res = await runShellHook(preToolBash(cmd), { AGENT_ORCH_TASK: "impl", AGENT_ORCH_DENY_ENV: "1" });
+      assert.equal(res.status, 2, `block-destructive.sh denyEnv split: ${JSON.stringify(cmd)}`);
+    })),
+    async () => {
+      const raw = '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat \\u002eenv"}}';
+      const res = await runShellHook(raw, { AGENT_ORCH_TASK: "impl", AGENT_ORCH_DENY_ENV: "1" });
+      assert.equal(res.status, 2, `block-destructive.sh denyEnv unicode: ${raw}`);
+    },
+    async () => {
+      // Non-ASCII Kelvin sign (U+212A) lowercases to 'k' in JS (.key); must reach Node.
+      const res = await runShellHook(preToolBash("cat certs/server.\u212aey"), { AGENT_ORCH_TASK: "impl", AGENT_ORCH_DENY_ENV: "1" });
+      assert.equal(res.status, 2, "block-destructive.sh denyEnv Kelvin sign .key");
+    },
+    async () => {
+      // Modern PreToolUse ordinary command must emit empty stdout, never legacy {}.
+      const modernFast = await runShellHook(preToolBash("ls -la && git status --short"), { AGENT_ORCH_TASK: "impl" });
+      assert.equal(modernFast.status, 0);
+      assert.equal(modernFast.stdout, "");
+      assert.equal(modernFast.stderr, "");
+    },
+    async () => {
+      // Large quoted payload skips bash 3.2 quote stripping and stays well under timeout.
+      const t0 = Date.now();
+      const large = await runShellHook(preToolBash("echo '[" + '"demo",'.repeat(500) + "\"end\"]'"), { AGENT_ORCH_TASK: "impl" });
+      const elapsed = Date.now() - t0;
+      assert.equal(large.status, 0);
+      assert.equal(large.stdout, "");
+      assert.ok(elapsed < 2000, `large quoted command took ${elapsed}ms`);
+    },
+    async () => {
+      const legacyFast = await runShellHook({ hook_event_name: "beforeShellExecution", command: "ls -la && git status --short" }, { AGENT_ORCH_TASK: "impl" });
+      assert.equal(legacyFast.status, 0);
+      assert.equal(legacyFast.stdout, "{}\n");
+    },
+  ]);
 
   for (const cmd of [
     "git clean -fe.env", "git clean -e -n -fd", "git restore -s --staged .",
@@ -828,4 +898,40 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, o
   assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("gh pr merge 42")), encoding: "utf8", env: env2 }).status, 0);
   assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("gh pr merge 42 --admin=true")), encoding: "utf8", env: env2 }).status, 2);
   assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("git reset --hard")), encoding: "utf8", env: env2 }).status, 2);
+});
+
+test("claude-delegate disables user enabledPlugins while leaving project plugins enabled", (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "claude-plugins-off-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  const home = path.join(root, "home");
+  const tmp = path.join(root, "tmp");
+  for (const d of [path.join(repo, ".claude"), path.join(home, ".claude"), tmp]) fs.mkdirSync(d, { recursive: true });
+  execFileSync("git", ["init", "-q", repo]);
+  writeJson(path.join(home, ".claude", "settings.json"), {
+    enabledPlugins: { "notifier@example": true, "already-off@example": false },
+  });
+  writeJson(path.join(home, ".claude", "settings.local.json"), {
+    enabledPlugins: { "local-user@example": true, "both@example": true },
+  });
+  writeJson(path.join(repo, ".claude", "settings.json"), {
+    enabledPlugins: { "proj-plugin@example": true, "both@example": true },
+  });
+  writeJson(path.join(repo, ".claude", "settings.local.json"), {
+    enabledPlugins: { "proj-local@example": true },
+  });
+
+  // Only plugins the user alone enables are turned off; the repository's own stay on for its guards.
+  const normal = buildClaudeProfile(t, [], { cd: repo, home, tmp });
+  assert.deepEqual(normal.enabledPlugins, {
+    "notifier@example": false,
+    "local-user@example": false,
+  });
+
+  const untrusted = buildClaudeProfile(t, ["--untrusted"], { cd: repo, home, tmp });
+  assert.deepEqual(untrusted.enabledPlugins, {
+    "notifier@example": false,
+    "local-user@example": false,
+    "both@example": false,
+  });
 });

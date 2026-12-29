@@ -245,3 +245,39 @@ test('heredocs honor documentation paths and descriptor redirects do not write f
     "echo 'avoid headless: false' >&2",
   ]) assertAllowed(run(claude('Bash', { command })), command);
 });
+
+test('refuses JSON unicode-escaped and shell-split visible browser commands', () => {
+  for (const command of [
+    'o""pen https://example.com',
+    "o'p'en https://example.com",
+    String.raw`o\pen https://example.com`,
+    'o\\\npen https://example.com',
+    'npx playwright test --h""eaded',
+    "chromium --remote-debugging-p'o'rt=9222",
+    'node -e "chromium.launch({head""less: false})"',
+  ]) {
+    assert.equal(run(claude('Bash', { command })).status, 2, command);
+  }
+  for (const raw of [
+    '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"\\u006fpen https://example.com"}}',
+    '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"node -e \\"chromium.launch({\\u0068eadless: false})\\""}}',
+  ]) {
+    assert.equal(run(raw).status, 2, raw);
+  }
+  // Fast-path allow emits empty stdout for modern PreToolUse (never legacy {}) and {} for legacy beforeShellExecution.
+  const modernFast = run(claude('Bash', { command: 'ls -la && git status --short' }));
+  assertAllowed(modernFast);
+  assert.equal(modernFast.stdout, '');
+  const legacyFast = run(beforeShellExecution('ls -la && git status --short'));
+  assertAllowed(legacyFast);
+  assert.equal(legacyFast.stdout, '{}\n');
+
+  // Large quoted Write payload stays fast on macOS bash 3.2 (skips global quote stripping).
+  const largeWrite = claude('Write', { file_path: 'data.json', content: '[' + '"demo",'.repeat(500) + '"end"]' });
+  const t0 = Date.now();
+  const largeRes = run(largeWrite);
+  const elapsed = Date.now() - t0;
+  assertAllowed(largeRes);
+  assert.equal(largeRes.stdout, '');
+  assert.ok(elapsed < 2000, `large quoted Write took ${elapsed}ms`);
+});

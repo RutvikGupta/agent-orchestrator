@@ -22,6 +22,7 @@ import { heldBy } from "./steer.mjs";
 
 export const INBOX_FILE = "inbox.jsonl";
 export const READ_FILE = "inbox-read.jsonl";
+export const ACKED_FILE = "inbox-acked";
 // The agent's answers to the user's messages, one {id, time, attempt, to, text, logOffset} per line.
 export const REPLY_FILE = "replies.jsonl";
 // Queued messages that "Send now" pushed through by stopping the agent's command: {id, command, time}.
@@ -237,12 +238,42 @@ export function appendReply(dir, attempt, text, to) {
   return reply;
 }
 
+// Record the byte lengths of inbox.jsonl and inbox-read.jsonl plus the last message id once every
+// valid message in inbox.jsonl is marked read, so orch-inbox.sh can skip starting Node when neither
+// file has changed.
+export function syncInboxAcked(dir) {
+  try {
+    const inboxBuf = fs.readFileSync(path.join(dir, INBOX_FILE));
+    const readBuf = fs.readFileSync(path.join(dir, READ_FILE));
+    const readIds = new Set();
+    for (const line of readBuf.toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const r = JSON.parse(line);
+        if (typeof r?.id === "string") readIds.add(r.id);
+      } catch {}
+    }
+    let lastId = "";
+    for (const line of inboxBuf.toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      let m;
+      try { m = JSON.parse(line); } catch { continue; }
+      if (typeof m?.id !== "string" || typeof m.text !== "string") continue;
+      if (!readIds.has(m.id)) return;
+      lastId = m.id;
+    }
+    if (!lastId) return;
+    fs.writeFileSync(path.join(dir, ACKED_FILE), `${inboxBuf.length} ${readBuf.length} ${lastId}\n`);
+  } catch {}
+}
+
 // `attempt` is the attempt reading them, so the log can show where each one reached the agent.
 export function markRead(dir, ids, { attempt = null } = {}) {
   if (!ids.length) return;
   const time = new Date().toISOString();
   const at = attempt ? { logOffset: logSize(dir, attempt) } : {};
   fs.appendFileSync(path.join(dir, READ_FILE), ids.map((id) => `${JSON.stringify({ id, time, ...at })}\n`).join(""));
+  syncInboxAcked(dir);
 }
 
 // How long an unread message sent at ISO timestamp `isoTime` has waited, excluding detected
@@ -320,18 +351,19 @@ function memoText(file) {
 
 // Whether the orch-inbox hook is registered in Claude's user settings, and whether an attempt's
 // brief has the inbox note (an attempt started before messages existed has none).
-export const inboxHookRegistered = () => memoText(CLAUDE_SETTINGS).includes("orch-inbox.mjs");
+const hasInboxHook = (text) => text.includes("orch-inbox.mjs") || text.includes("orch-inbox.sh");
+export const inboxHookRegistered = () => hasInboxHook(memoText(CLAUDE_SETTINGS));
 export const briefNoted = (outDir) => memoText(path.join(outDir || "", "orch-brief.md")).includes(INBOX_HEADING);
 
 function agyHooksHasInbox(file) {
   const raw = memoText(file);
-  if (!raw.includes("orch-inbox.mjs")) return false;
+  if (!hasInboxHook(raw)) return false;
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
     return Object.values(parsed).some((hook) =>
       hook && typeof hook === "object" && hook.enabled !== false && Array.isArray(hook.PreInvocation)
-      && hook.PreInvocation.some((h) => typeof h?.command === "string" && h.command.includes("orch-inbox.mjs")),
+      && hook.PreInvocation.some((h) => typeof h?.command === "string" && hasInboxHook(h.command)),
     );
   } catch {
     return false;
@@ -420,7 +452,7 @@ function codexInboxHook(task) {
   if (missingEnv.length) return { active: false, via: "clean-env", missing: missingEnv };
   const hooksFile = path.join(CODEX_HOME, "hooks.json");
   const raw = memoText(hooksFile);
-  if (!raw.includes("orch-inbox.mjs")) return { active: false, via: null };
+  if (!hasInboxHook(raw)) return { active: false, via: null };
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -439,7 +471,7 @@ function codexInboxHook(task) {
       const cmd = process.platform === "win32" && typeof (handler.commandWindows ?? handler.command_windows) === "string"
         ? (handler.commandWindows ?? handler.command_windows)
         : handler.command;
-      if (typeof cmd === "string" && cmd.trim() && cmd.includes("orch-inbox.mjs")) {
+      if (typeof cmd === "string" && cmd.trim() && hasInboxHook(cmd)) {
         matches.push({ g, h, expectedHash: codexHookHash(group, handler) });
       }
     }
@@ -475,7 +507,7 @@ function codexInboxHook(task) {
 // configuration: { active, via }.
 export function inboxHookFor(task, run = null) {
   if (task?.agent === "claude") {
-    if (task.outDir && memoText(path.join(task.outDir, "profile.json")).includes("orch-inbox.mjs")) return { active: true, via: "relay" };
+    if (task.outDir && hasInboxHook(memoText(path.join(task.outDir, "profile.json")))) return { active: true, via: "relay" };
     if (inboxHookRegistered()) return { active: true, via: "settings" };
     return { active: false, via: null };
   }

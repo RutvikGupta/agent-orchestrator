@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hook fast-paths: `block-pattern-kill.sh`, `block-visible-browser.sh`, `block-destructive.sh`, and the new `orch-inbox.sh` skip `jq`/`node` in pure bash when an ordinary tool call cannot match or has no unread messages (~2–3 ms per hook), and `claude-delegate` turns user `enabledPlugins` off in worker profiles.
+
 - `SKILL.md` is a tenth shorter: nine rules went that agents follow just as often without them, or do not follow even with them (`tools/skill-eval`). How to handle a decision an agent hands back is now in `references/messages.md`.
 - `tools/skill-eval/run.mjs` tests an edit to `SKILL.md` before it ships: `compare` gives agents the same jobs with the old and the new text, and `rules` shows which rules make no difference.
 - Codex workers can `ask`, read their `inbox` and `start` command tasks again when the user's Codex config has `shell_environment_policy.inherit = "core"`: the relay passes the `AGENT_ORCH_*` variables on.

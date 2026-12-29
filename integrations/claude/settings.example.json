@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$AGENT_ORCH_TASK\" ] && node $HOME/.agents/skills/agent-orchestrator/scripts/hooks/orch-inbox.mjs || true",
+            "command": "bash \"$HOME/.claude/hooks/orch-inbox.sh\"",
             "timeout": 10
           }
         ]
@@ -108,7 +108,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$AGENT_ORCH_TASK\" ] && node $HOME/.agents/skills/agent-orchestrator/scripts/hooks/orch-inbox.mjs PostToolUseFailure || true",
+            "command": "bash \"$HOME/.claude/hooks/orch-inbox.sh\" PostToolUseFailure",
             "timeout": 10
           }
         ]

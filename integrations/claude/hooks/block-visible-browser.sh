@@ -3,10 +3,36 @@
 IFS= read -r -d '' input || :
 legacy_event='"hook_event_name"[[:space:]]*:[[:space:]]*"(beforeShellExecution|preToolUse)"'
 allow() {
+  shopt -u nocasematch
   if [[ $input =~ $legacy_event ]]; then printf '{}\n'; fi
   exit 0
 }
 [[ -n "${AGENT_ORCH_TASK:-}" ]] && command -v node >/dev/null 2>&1 || allow
+
+# Fast path: only start Node when the input can match a visible-browser trigger.
+# Superset derived from visibleCode, frontmost, visibleCommand, and writesVisibleCode below.
+# \u, non-ASCII bytes, and \\\n (line continuation) go straight to Node.
+# Short quoted/escaped inputs are normalized in bash; larger ones go straight to Node to stay fast on bash 3.2.
+visible_re='connectovercdp|connect_over_cdp|bringtofront|bring_to_front|puppeteer|headless|frontmost|open|remote-debugging-port|--headed'
+LC_ALL=C
+if (( ${#input} <= 2000 )); then
+  shopt -s nocasematch
+  case "$input" in
+    *'\u'*|*'\\\n'*|*[![:ascii:]]*) ;;
+    *)
+      if ! [[ $input =~ $visible_re ]]; then
+        case "$input" in
+          *"'"*|*'\"'*|*'\\'*)
+            norm=${input//[\'\"\\]/}
+            [[ $norm =~ $visible_re ]] || allow
+            ;;
+          *) allow ;;
+        esac
+      fi
+      ;;
+  esac
+  shopt -u nocasematch
+fi
 
 # Pass tool text as data on fd 3.
 check() {
