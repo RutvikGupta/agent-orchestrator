@@ -26,5 +26,9 @@ symlinks into this checkout (`~/agent-orchestrator`), so a change here reaches e
   `bash tools/test.sh` for the full suite, `bash tools/test.sh --quick` for the quick lane, or
   `bash tools/test.sh <file>...` for selected files. Override worker concurrency with
   `AGENT_ORCH_TEST_CONCURRENCY`.
+- Before you land a change to `skills/agent-orchestrator/SKILL.md` that is meant to change what agents
+  do, run `node tools/skill-eval/run.mjs compare --old origin/main --max-cost <usd>` on it
+  (`tools/skill-eval/README.md`), because the test suite checks only its length and links. Skip it for
+  typos, links and moved text.
 - Use only Node's standard library (no third-party dependencies), so the skills and relays run
   anywhere Node 18+ is installed without `npm install`.

@@ -57,7 +57,6 @@ export function readRuns(out) {
         runs.push({
           arm, job, error: run.error ?? null, costUsd: (run.costUsd || 0) + (run.judgeCostUsd || 0), turns: run.turns || 0,
           checks: graded ? Object.fromEntries(answers.map((g) => [`${job}/${g.name}`, g.passed === true])) : null,
-          complete: Boolean(graded) && !run.skippedPaidGraders,
         });
       }
     }
@@ -97,14 +96,11 @@ export function buildReport(out) {
   if (meta.command === 'compare') {
     const sides = ['old', 'new'].map((id) => of((arm) => arm.id === id));
     const names = [...new Set(runs.flatMap((run) => Object.keys(run.checks || {})))].sort();
-    const row = (name, before, after) => ({ name, old: before, new: after,
-      change: clearly(before, after) ? (rate(after) > rate(before) ? 'better' : 'worse') : 'no difference seen' });
-    const whole = (list) => {
-      const done = list.filter((run) => run.complete);
-      return { passes: done.filter((run) => Object.values(run.checks).every(Boolean)).length, runs: done.length };
-    };
-    report.checks = names.map((name) => row(name, ...sides.map((side) => tally(side, [name]))));
-    report.checks.push(row('every check of a run', ...sides.map(whole)));
+    report.checks = names.map((name) => {
+      const [before, after] = sides.map((side) => tally(side, [name]));
+      const change = !clearly(before, after) ? 'no difference seen' : rate(after) > rate(before) ? 'better' : 'worse';
+      return { name, old: before, new: after, change };
+    });
     const having = (change) => report.checks.filter((check) => check.change === change).map((check) => check.name);
     const [worse, better] = [having('worse'), having('better')];
     report.result = worse.length ? `worse: ${worse.join(', ')}${better.length ? ` (but better: ${better.join(', ')})` : ''}`

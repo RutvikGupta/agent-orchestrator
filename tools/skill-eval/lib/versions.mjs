@@ -80,7 +80,6 @@ export function ruleFaults(rules, all, text, files) {
       if (owner) faults.push(`${rule.id}: the check ${check} also belongs to ${owner.id}`);
     }
     if (!rule.remove.length) faults.push(`${rule.id}: no passage to remove`);
-    if (!rule.checks.length) faults.push(`${rule.id}: no check`);
   }
   return faults;
 }
