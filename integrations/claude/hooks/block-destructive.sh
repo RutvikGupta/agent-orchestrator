@@ -10,6 +10,7 @@
 IFS= read -r -d '' input || :
 legacy_event='"hook_event_name"[[:space:]]*:[[:space:]]*"(beforeShellExecution|preToolUse)"'
 allow() {
+  shopt -u nocasematch
   if [[ $input =~ $legacy_event ]]; then printf '{}\n'; fi
   exit 0
 }
@@ -18,28 +19,31 @@ allow() {
 # Fast path: only start Node when the input can match a deny-guard.mjs rule.
 # Superset derived from checkGit, checkPackagePublish, checkGh, and (when AGENT_ORCH_DENY_ENV=1)
 # isSecretFilePath in skills/agent-orchestrator/scripts/lib/deny-guard.mjs.
-# \u catches JSON unicode escapes; \\\n catches line continuations; $' catches ANSI-C splits.
-# Stripping quotes and backslashes catches shell-split words (e.g. pu""sh, \push, .e""nv).
+# \u, non-ASCII bytes (e.g. Kelvin sign lowercased to k in JS), \\\n, and $' go straight to Node.
+# Short quoted/escaped inputs are normalized in bash; larger ones go straight to Node to stay fast on bash 3.2.
 deny_re='--hard|checkout|restore|clean|stash|push|publish|upload|merge'
 if [[ "${AGENT_ORCH_DENY_ENV:-}" == "1" ]]; then
   deny_re="${deny_re}|\.env|\.npmrc|\.pypirc|\.netrc|\.secrets|secrets\.(json|ya?ml)|credentials\.json|id_rsa|id_ed25519|\.(pem|key|p12|pfx)"
 fi
-shopt -s nocasematch
-case "$input" in
-  *'\u'*|*'\\\n'*|*"\$'"*) ;;
-  *)
-    if ! [[ $input =~ $deny_re ]]; then
-      case "$input" in
-        *"'"*|*'\"'*|*'\\'*)
-          norm=${input//[\'\"\\]/}
-          [[ $norm =~ $deny_re ]] || allow
-          ;;
-        *) allow ;;
-      esac
-    fi
-    ;;
-esac
-shopt -u nocasematch
+LC_ALL=C
+if (( ${#input} <= 2000 )); then
+  shopt -s nocasematch
+  case "$input" in
+    *'\u'*|*'\\\n'*|*"\$'"*|*[![:ascii:]]*) ;;
+    *)
+      if ! [[ $input =~ $deny_re ]]; then
+        case "$input" in
+          *"'"*|*'\"'*|*'\\'*)
+            norm=${input//[\'\"\\]/}
+            [[ $norm =~ $deny_re ]] || allow
+            ;;
+          *) allow ;;
+        esac
+      fi
+      ;;
+  esac
+  shopt -u nocasematch
+fi
 
 # Resolve through symlinks (install.sh links ~/.claude/hooks/block-destructive.sh -> repo) so the
 # checkout's own orch-deny.mjs runs, falling back to the installed skill directory.

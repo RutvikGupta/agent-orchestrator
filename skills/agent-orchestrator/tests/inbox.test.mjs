@@ -335,4 +335,32 @@ test('orch-inbox.sh skips Node when empty or acked, delivers new messages even i
   const fallback = await runShellHook(f, env);
   assert.equal(fallback.code, 0, fallback.stderr);
   assert.match(JSON.parse(fallback.stdout).hookSpecificOutput.additionalContext, /second right away/);
+
+  // Equal-length rewrite (trim oldest A, append equal-sized unread C) still delivers C because
+  // last_line no longer carries B's id.
+  const inPath = inboxFile(run, 'fast');
+  const rdPath = readFile(run, 'fast');
+  const beforeLines = fs.readFileSync(inPath, 'utf8').trimEnd().split('\n');
+  assert.equal(beforeLines.length, 2);
+  const msgA = JSON.parse(beforeLines[0]);
+  const msgC = { ...msgA, id: 'cccc3333', text: 'x'.repeat(msgA.text.length) };
+  const rewritten = `${beforeLines[1]}\n${JSON.stringify(msgC)}\n`;
+  assert.equal(Buffer.byteLength(rewritten), Buffer.byteLength(fs.readFileSync(inPath)));
+  fs.writeFileSync(inPath, rewritten);
+  const afterRewrite = await runShellHook(f, env);
+  assert.equal(afterRewrite.code, 0, afterRewrite.stderr);
+  assert.match(JSON.parse(afterRewrite.stdout).hookSpecificOutput.additionalContext, new RegExp(msgC.text));
+
+  // Trimming a receipt line from inbox-read.jsonl invalidates the read-file byte length and re-delivers.
+  const rdLines = fs.readFileSync(rdPath, 'utf8').trimEnd().split('\n');
+  fs.writeFileSync(rdPath, `${rdLines.slice(0, -1).join('\n')}\n`);
+  const afterTrim = await runShellHook(f, env);
+  assert.equal(afterTrim.code, 0, afterTrim.stderr);
+  assert.match(JSON.parse(afterTrim.stdout).hookSpecificOutput.additionalContext, new RegExp(msgC.text));
+
+  // Works even when `node` is absent from PATH as long as AGENT_ORCH_NODE is set.
+  const third = await f.json(['send', run.id, 'fast', 'delivered with minimal PATH']);
+  const minPath = await runShellHook(f, { ...env, PATH: '/usr/bin:/bin', AGENT_ORCH_NODE: process.execPath });
+  assert.equal(minPath.code, 0, minPath.stderr);
+  assert.match(JSON.parse(minPath.stdout).hookSpecificOutput.additionalContext, new RegExp(third.text));
 });

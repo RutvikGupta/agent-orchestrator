@@ -238,15 +238,23 @@ export function appendReply(dir, attempt, text, to) {
   return reply;
 }
 
-// Record the byte length and last message id of inbox.jsonl once every valid message in it is
-// marked read, so orch-inbox.sh can skip starting Node when nothing new was appended.
+// Record the byte lengths of inbox.jsonl and inbox-read.jsonl plus the last message id once every
+// valid message in inbox.jsonl is marked read, so orch-inbox.sh can skip starting Node when neither
+// file has changed.
 export function syncInboxAcked(dir) {
   try {
-    const buf = fs.readFileSync(path.join(dir, INBOX_FILE));
+    const inboxBuf = fs.readFileSync(path.join(dir, INBOX_FILE));
+    const readBuf = fs.readFileSync(path.join(dir, READ_FILE));
     const readIds = new Set();
-    for (const r of readLines(path.join(dir, READ_FILE))) if (typeof r?.id === "string") readIds.add(r.id);
+    for (const line of readBuf.toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const r = JSON.parse(line);
+        if (typeof r?.id === "string") readIds.add(r.id);
+      } catch {}
+    }
     let lastId = "";
-    for (const line of buf.toString("utf8").split("\n")) {
+    for (const line of inboxBuf.toString("utf8").split("\n")) {
       if (!line.trim()) continue;
       let m;
       try { m = JSON.parse(line); } catch { continue; }
@@ -254,7 +262,8 @@ export function syncInboxAcked(dir) {
       if (!readIds.has(m.id)) return;
       lastId = m.id;
     }
-    fs.writeFileSync(path.join(dir, ACKED_FILE), `${buf.length} ${lastId}\n`);
+    if (!lastId) return;
+    fs.writeFileSync(path.join(dir, ACKED_FILE), `${inboxBuf.length} ${readBuf.length} ${lastId}\n`);
   } catch {}
 }
 

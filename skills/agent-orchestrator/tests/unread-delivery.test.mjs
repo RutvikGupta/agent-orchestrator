@@ -61,7 +61,10 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', session_id: 'fa
   assert.ok(profile.permissions.deny.some((rule) => rule.startsWith('Edit(//') && rule.endsWith('/profile.json)')));
   assert.ok(profile.permissions.deny.some((rule) => rule.includes('profile.json') && /^(Bash|PowerShell)\(/.test(rule)));
   const cmd = profile.hooks.PostToolUse[0].hooks[0].command;
-  assert.ok(cmd.includes('orch-inbox.mjs'));
+  const failCmd = profile.hooks.PostToolUseFailure[0].hooks[0].command;
+  assert.ok(cmd.includes('orch-inbox.sh'));
+  assert.ok(failCmd.includes('orch-inbox.sh'));
+  assert.ok(failCmd.includes('PostToolUseFailure'));
 
   // Refuses to follow a pre-existing symlink at outDir or profile.json.
   const outsideFile = path.join(root, 'outside-profile.json');
@@ -91,13 +94,23 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', session_id: 'fa
   const taskDir = path.join(state, 'runs', 'run-demo', 'tasks', 'reader');
   fs.mkdirSync(taskDir, { recursive: true });
   jsonl(path.join(taskDir, 'inbox.jsonl'), [{ id: '11223344', time: new Date().toISOString(), attempt: 1, text: 'Avoid touching api.ts.', logOffset: 0 }]);
+  // Works even with a minimal PATH without node because the relay passes AGENT_ORCH_NODE.
   const hookRun = spawnSync('/bin/sh', ['-c', cmd], {
-    env, input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read' }), encoding: 'utf8', timeout: 10_000,
+    env: { ...env, PATH: '/usr/bin:/bin' }, input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read' }), encoding: 'utf8', timeout: 10_000,
   });
   assert.equal(hookRun.status, 0, hookRun.stderr);
   const outJson = JSON.parse(hookRun.stdout);
   assert.equal(outJson.hookSpecificOutput.hookEventName, 'PostToolUse');
   assert.match(outJson.hookSpecificOutput.additionalContext, /Avoid touching api\.ts\./);
+
+  jsonl(path.join(taskDir, 'inbox.jsonl'), [{ id: '55667788', time: new Date().toISOString(), attempt: 1, text: 'Retry with --quick.', logOffset: 0 }]);
+  const failRun = spawnSync('/bin/sh', ['-c', failCmd], {
+    env: { ...env, PATH: '/usr/bin:/bin' }, input: JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash' }), encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(failRun.status, 0, failRun.stderr);
+  const failJson = JSON.parse(failRun.stdout);
+  assert.equal(failJson.hookSpecificOutput.hookEventName, 'PostToolUseFailure');
+  assert.match(failJson.hookSpecificOutput.additionalContext, /Retry with --quick\./);
 
   // Standalone runs (without AGENT_ORCH_RUN/TASK) do not add inbox hooks.
   const outStandalone = path.join(root, 'out-standalone');

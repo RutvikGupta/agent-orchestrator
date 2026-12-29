@@ -58,6 +58,7 @@ test('refuses JSON unicode-escaped pattern-kill commands', () => {
 test('allows ordinary commands and non-command mentions, and fails open on malformed input', () => {
   for (const command of [
     'ls -la && git status --short',
+    'echo "café"',
     'kill 12345',
     'ps -p 12345 -o command=',
     'rg pkill .',

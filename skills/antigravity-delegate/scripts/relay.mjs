@@ -455,7 +455,7 @@ function prepareInboxHooks(dir, opts = {}) {
       : null;
     if (sh && fs.existsSync(sh)) {
       hooks["agent-orchestrator-relay-inbox"] = {
-        PreInvocation: [{ type: "command", command: `bash ${quote(sh)} PreInvocation`, timeout: 10 }],
+        PreInvocation: [{ type: "command", command: `AGENT_ORCH_NODE=${quote(process.execPath)} bash ${quote(sh)} PreInvocation`, timeout: 10 }],
       };
     } else {
       const inbox = process.env.AGENT_ORCH_INBOX_HOOK

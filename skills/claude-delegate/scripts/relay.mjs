@@ -771,7 +771,7 @@ function inboxHooks() {
       ? process.env.AGENT_ORCH_INBOX_HOOK
       : fileURLToPath(new URL("../../../integrations/claude/hooks/orch-inbox.sh", import.meta.url));
     if (sh && existsSync(sh)) {
-      const base = `bash ${quote(sh)}`;
+      const base = `AGENT_ORCH_NODE=${quote(process.execPath)} bash ${quote(sh)}`;
       const entry = (suffix = "") => [{ matcher: "*", hooks: [{ type: "command", command: `${base}${suffix}`, timeout: 10 }] }];
       return { PostToolUse: entry(), PostToolUseFailure: entry(" PostToolUseFailure") };
     }
@@ -825,17 +825,14 @@ function autoModeRetainsDefaults() {
   return !sawAllow;
 }
 
-// Read only plugin names that user or project settings enable, so workers can turn them off in
-// profile.json (workers have no terminal and no slash commands).
-function disabledPlugins(opts) {
+// Read only plugin names that the user's own settings enable, so workers can turn them off in
+// profile.json (workers have no terminal and no slash commands). Project .claude/settings*.json
+// plugins are left enabled because a repository may rely on their hooks.
+function disabledPlugins() {
   const userDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
   const files = [
     join(userDir, "settings.json"),
     join(userDir, "settings.local.json"),
-    ...(opts.untrusted ? [] : [
-      join(opts.cd, ".claude", "settings.json"),
-      join(opts.cd, ".claude", "settings.local.json"),
-    ]),
   ];
   const disabled = {};
   for (const file of files) {
@@ -891,7 +888,7 @@ function profileSettings(opts, mcp, settingsPath = null) {
     const norm = `//${p.replaceAll("\\", "/").replace(/^\/+/, "")}`;
     return ["Read", "Edit", "Write"].map((tool) => `${tool}(${norm})`);
   });
-  const enabledPlugins = disabledPlugins(opts);
+  const enabledPlugins = disabledPlugins();
   const sandboxDenyRead = [...new Set([...(mcp ? mcp.dirs : []), ...apiKeyPaths])];
   const sandboxDenyWrite = [...new Set([...(mcp ? mcp.dirs : []), ...profilePaths, ...opts.denyWrite])];
   return {

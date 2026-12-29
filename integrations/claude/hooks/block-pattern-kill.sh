@@ -15,9 +15,10 @@ allow() {
   exit 0
 }
 # Fast path: only run jq/grep when the raw JSON can decode to pkill, killall, or pgrep.
-# \u is included so JSON unicode escapes like \u0070kill still reach jq.
+# \u and non-ASCII bytes go through jq so unicode escapes and non-ASCII text are never missed.
+LC_ALL=C
 case "$INPUT" in
-  *pkill*|*killall*|*pgrep*|*'\u'*) ;;
+  *pkill*|*killall*|*pgrep*|*'\u'*|*[![:ascii:]]*) ;;
   *) allow ;;
 esac
 

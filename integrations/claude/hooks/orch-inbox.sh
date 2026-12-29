@@ -21,14 +21,20 @@ dir="$state_root/runs/$run_id/tasks/$task_id"
 inbox="$dir/inbox.jsonl"
 [[ -f "$inbox" && -s "$inbox" ]] || exit 0
 
-# When inbox-acked records the exact byte length and last message id of inbox.jsonl after all
-# messages were marked read (and inbox-read.jsonl is still present), nothing new has arrived.
+# When inbox-acked matches the exact byte lengths of both inbox.jsonl and inbox-read.jsonl and
+# the last line of inbox.jsonl still carries the acked id, nothing has changed.
 acked="$dir/inbox-acked"
-if [[ -f "$acked" && -f "$dir/inbox-read.jsonl" && -s "$dir/inbox-read.jsonl" ]]; then
+read_file="$dir/inbox-read.jsonl"
+if [[ -f "$acked" && -f "$read_file" && -s "$read_file" ]]; then
   LC_ALL=C
-  IFS=' ' read -r ack_len ack_id < "$acked" || :
-  IFS= read -r -d '' data < "$inbox" || :
-  if [[ -n "$ack_len" && "$ack_len" == "${#data}" && ( -z "$ack_id" || "$data" == *"$ack_id"* ) ]]; then
+  IFS=' ' read -r ack_in ack_rd ack_id < "$acked" || :
+  IFS= read -r -d '' in_data < "$inbox" || :
+  IFS= read -r -d '' rd_data < "$read_file" || :
+  tail_in="${in_data%$'\n'}"
+  last_line="${tail_in##*$'\n'}"
+  if [[ -n "$ack_in" && -n "$ack_rd" && -n "$ack_id" \
+     && "$ack_in" == "${#in_data}" && "$ack_rd" == "${#rd_data}" \
+     && "$last_line" == *"\"id\":\"$ack_id\""* ]]; then
     exit 0
   fi
 fi
@@ -48,5 +54,9 @@ else
   [[ -f "$hook" ]] || hook="$HOME/.agents/skills/agent-orchestrator/scripts/hooks/orch-inbox.mjs"
 fi
 
-[[ -f "$hook" ]] && command -v node >/dev/null 2>&1 || exit 0
-exec node "$hook" "$@"
+node_bin="${AGENT_ORCH_NODE:-}"
+if [[ -z "$node_bin" || ! -x "$node_bin" ]]; then
+  node_bin=$(command -v node 2>/dev/null || :)
+fi
+[[ -f "$hook" && -n "$node_bin" && -x "$node_bin" ]] || exit 0
+exec "$node_bin" "$hook" "$@"

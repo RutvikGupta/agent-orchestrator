@@ -368,6 +368,27 @@ test("hook decision function handles quoting, &&/||/; chains, subshells, wrapper
       assert.equal(res.status, 2, `block-destructive.sh denyEnv unicode: ${raw}`);
     },
     async () => {
+      // Non-ASCII Kelvin sign (U+212A) lowercases to 'k' in JS (.key); must reach Node.
+      const res = await runShellHook(preToolBash("cat certs/server.\u212aey"), { AGENT_ORCH_TASK: "impl", AGENT_ORCH_DENY_ENV: "1" });
+      assert.equal(res.status, 2, "block-destructive.sh denyEnv Kelvin sign .key");
+    },
+    async () => {
+      // Modern PreToolUse ordinary command must emit empty stdout, never legacy {}.
+      const modernFast = await runShellHook(preToolBash("ls -la && git status --short"), { AGENT_ORCH_TASK: "impl" });
+      assert.equal(modernFast.status, 0);
+      assert.equal(modernFast.stdout, "");
+      assert.equal(modernFast.stderr, "");
+    },
+    async () => {
+      // Large quoted payload skips bash 3.2 quote stripping and stays well under timeout.
+      const t0 = Date.now();
+      const large = await runShellHook(preToolBash("echo '[" + '"demo",'.repeat(500) + "\"end\"]'"), { AGENT_ORCH_TASK: "impl" });
+      const elapsed = Date.now() - t0;
+      assert.equal(large.status, 0);
+      assert.equal(large.stdout, "");
+      assert.ok(elapsed < 2000, `large quoted command took ${elapsed}ms`);
+    },
+    async () => {
       const legacyFast = await runShellHook({ hook_event_name: "beforeShellExecution", command: "ls -la && git status --short" }, { AGENT_ORCH_TASK: "impl" });
       assert.equal(legacyFast.status, 0);
       assert.equal(legacyFast.stdout, "{}\n");
@@ -879,7 +900,7 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, o
   assert.equal(spawnSync("bash", [HOOK_SH], { input: JSON.stringify(preToolBash("git reset --hard")), encoding: "utf8", env: env2 }).status, 2);
 });
 
-test("claude-delegate disables user and project enabledPlugins in worker profile.json", (t) => {
+test("claude-delegate disables user enabledPlugins while leaving project plugins enabled", (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "claude-plugins-off-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, "repo");
@@ -900,15 +921,13 @@ test("claude-delegate disables user and project enabledPlugins in worker profile
     enabledPlugins: { "proj-local@example": true },
   });
 
+  // Only user-level enabledPlugins are turned off; project plugins stay enabled for repo guards.
   const normal = buildClaudeProfile(t, [], { cd: repo, home, tmp });
   assert.deepEqual(normal.enabledPlugins, {
     "notifier@example": false,
     "local-user@example": false,
-    "proj-plugin@example": false,
-    "proj-local@example": false,
   });
 
-  // Under --untrusted, project .claude/settings*.json are not read.
   const untrusted = buildClaudeProfile(t, ["--untrusted"], { cd: repo, home, tmp });
   assert.deepEqual(untrusted.enabledPlugins, {
     "notifier@example": false,

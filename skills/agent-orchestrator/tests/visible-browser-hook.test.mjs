@@ -264,8 +264,20 @@ test('refuses JSON unicode-escaped and shell-split visible browser commands', ()
   ]) {
     assert.equal(run(raw).status, 2, raw);
   }
-  // Fast-path allow still returns {} for legacy beforeShellExecution.
+  // Fast-path allow emits empty stdout for modern PreToolUse (never legacy {}) and {} for legacy beforeShellExecution.
+  const modernFast = run(claude('Bash', { command: 'ls -la && git status --short' }));
+  assertAllowed(modernFast);
+  assert.equal(modernFast.stdout, '');
   const legacyFast = run(beforeShellExecution('ls -la && git status --short'));
   assertAllowed(legacyFast);
   assert.equal(legacyFast.stdout, '{}\n');
+
+  // Large quoted Write payload stays fast on macOS bash 3.2 (skips global quote stripping).
+  const largeWrite = claude('Write', { file_path: 'data.json', content: '[' + '"demo",'.repeat(500) + '"end"]' });
+  const t0 = Date.now();
+  const largeRes = run(largeWrite);
+  const elapsed = Date.now() - t0;
+  assertAllowed(largeRes);
+  assert.equal(largeRes.stdout, '');
+  assert.ok(elapsed < 2000, `large quoted Write took ${elapsed}ms`);
 });
