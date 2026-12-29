@@ -1,7 +1,7 @@
 # The dashboard
 
 Read this when the user asks about the dashboard, or when it shows or escalates something you must
-act on. `SKILL.md` step 5 says when to open it.
+act on. After the first dispatch, run `$ORCH dashboard --detach --open` and share the URL.
 
 ## The server
 

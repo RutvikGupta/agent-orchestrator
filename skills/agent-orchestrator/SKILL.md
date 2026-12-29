@@ -108,6 +108,7 @@ $ORCH agents --refresh                        # which agents are ready (READY ye
 
 Read `AGENTS.md`, `CLAUDE.md`, test docs, touched code, and `references/plan.md`, "How to split the work".
 Write the plan as data with `acceptance` (3 to 5 checks that must be true at the end) and one entry per task.
+Show the user its tasks in a few lines, then dispatch.
 
 ### Choose the agent and model
 
