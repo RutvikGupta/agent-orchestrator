@@ -84,8 +84,20 @@ export function ruleFaults(rules, all, text, files) {
   return faults;
 }
 
+// Rules whose passages overlap cannot be taken out one without the other, so they form one group.
+export function ruleGroups(rules, text) {
+  const spans = (rule) => rule.remove.map((passage) => [text.indexOf(passage), text.indexOf(passage) + passage.length]);
+  const overlap = (a, b) => spans(a).some(([start, end]) => spans(b).some(([from, to]) => start < to && from < end));
+  let groups = [];
+  for (const rule of rules) {
+    const joined = groups.filter((group) => group.some((other) => overlap(rule, other)));
+    groups = [...groups.filter((group) => !joined.includes(group)), [...joined.flat(), rule]];
+  }
+  return groups;
+}
+
 // Takes the passages out, with the line break or space that would be left over. The places are looked
-// up in the full text first, so passages of two rules may touch or overlap.
+// up in the full text first, so passages may touch or overlap.
 export function removePassages(text, passages) {
   const ranges = passages.map((passage) => {
     let start = text.indexOf(passage);

@@ -25,10 +25,11 @@ export function callCeiling({ left, leftInRound, jobs, atOnce, seen }) {
   return ceiling >= jobs * usual ? ceiling : null;
 }
 
-// The session's own variables would make the child think it runs inside that session. The child has a
-// temporary home, so it finds the sign-in only when it is told where the real folder is.
+// The session's own variables would make the child think it runs inside that session, and EVAL_* ones
+// would reach the agent under test. The child has a temporary home, so it finds the sign-in only when it
+// is told where the real folder is.
 function childEnv() {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE_CODE_.*|CLAUDECODE)$/.test(key)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE_CODE_.*|CLAUDECODE|EVAL_.*)$/.test(key)));
   env.ANTHROPIC_CONFIG_DIR ||= path.join(os.homedir(), '.config', 'anthropic');
   return env;
 }

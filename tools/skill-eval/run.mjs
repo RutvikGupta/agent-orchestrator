@@ -6,7 +6,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { USUAL_RUN, callCeiling, evalCall, planCalls } from './lib/calls.mjs';
 import { markdown, writeReport } from './lib/report.mjs';
-import { EVAL_DIR, loadJobs, loadVersion, matchJobs, removePassages, ruleFaults, skillText } from './lib/versions.mjs';
+import { EVAL_DIR, loadJobs, loadVersion, matchJobs, removePassages, ruleFaults, ruleGroups, skillText } from './lib/versions.mjs';
 
 const USAGE = `usage: run.mjs compare --old <version> [--new <version>] --max-cost <usd> [options]
        run.mjs rules [--skill <version>] [--sets 3] [--only <id,id>] --max-cost <usd> [options]
@@ -52,14 +52,15 @@ function ruleArms(args, suite) {
   const text = skillText(full);
   const faults = ruleFaults(rules, all, text, suite.files);
   if (faults.length) throw new Error(`rules.json does not fit the skill text:\n${faults.map((fault) => `- ${fault}`).join('\n')}`);
-  const sets = Math.min(whole(args, 'sets', 3), rules.length);
+  const groups = ruleGroups(rules, text);
+  const sets = Math.min(whole(args, 'sets', 3), groups.length);
   const lacking = Array.from({ length: sets }, (_, set) => {
-    const mine = rules.filter((_, i) => i % sets === set);
+    const mine = groups.filter((_, i) => i % sets === set).flat();
     const cut = Buffer.from(removePassages(text, mine.flatMap((rule) => rule.remove)));
     return { id: `cut-${set + 1}`, label: full.label, removed: mine.map((rule) => rule.id),
       files: { ...full.files, 'SKILL.md': { data: cut, mode: 0o644 } } };
   });
-  return { arms: [{ id: 'full', removed: [], ...full }, ...lacking], rules };
+  return { arms: [{ id: 'full', removed: [], ...full }, ...lacking], rules, together: groups.filter((group) => group.length > 1).map((group) => group.map((rule) => rule.id)) };
 }
 
 // The agent can read temporary folders but not the user's home, so the folder that says which arm is
@@ -81,7 +82,7 @@ async function measure(command, args) {
   const maxCost = Number(args['max-cost']);
   if (!args['dry-run'] && !(maxCost > 0 && Number.isFinite(maxCost))) throw new Error('--max-cost <usd> is required: the most this command may spend');
   const loaded = loadJobs();
-  const { arms, rules } = command === 'rules' ? ruleArms(args, loaded) : { arms: compareArms(args) };
+  const { arms, rules, together } = command === 'rules' ? ruleArms(args, loaded) : { arms: compareArms(args) };
   // `rules` reports only the checks of its rules, so jobs without one would cost money for nothing.
   const useful = rules ? loaded.jobs.filter((job) => rules.some((rule) => rule.checks.some((check) => path.posix.dirname(check) === job))) : loaded.jobs;
   const jobs = matchJobs(useful, args.case);
@@ -98,7 +99,7 @@ async function measure(command, args) {
   const meta = {
     command, runs: rounds, maxCostUsd: maxCost, jobs, model: args.model ?? null, judgeModel: args['judge-model'] ?? null,
     arms: arms.map(({ id, label, removed }) => ({ id, label, removed })),
-    ...(rules ? { rules: rules.map(({ id, summary, remove, checks, enforced }) => ({ id, summary, checks, enforced, words: remove.join(' ').split(/\s+/).filter(Boolean).length })) } : {}),
+    ...(rules ? { together, rules: rules.map(({ id, summary, remove, checks, enforced }) => ({ id, summary, checks, enforced, words: remove.join(' ').split(/\s+/).filter(Boolean).length })) } : {}),
   };
   const save = () => fs.writeFileSync(path.join(out, 'run.json'), `${JSON.stringify(meta, null, 1)}\n`);
   save();
@@ -133,7 +134,7 @@ try {
   if (out) {
     const report = writeReport(out);
     console.log(`\n${markdown(report)}\nSaved in ${out}`);
-    if (report.partial) process.exitCode = 2;
+    if (report.partial || report.empty) process.exitCode = 2;
   }
 } catch (error) {
   console.error(error.message);

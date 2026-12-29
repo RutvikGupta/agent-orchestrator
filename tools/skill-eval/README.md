@@ -24,7 +24,7 @@ node tools/skill-eval/run.mjs report --out <folder>
   arguments for the other options.
 
 Results go to `tools/skill-eval/results/<time>/`: `report.md`, `report.json`, `run.json` (which arm is
-which) and the result of each call. Exit code 2 means a partial result.
+which) and the result of each call. Exit code 2 means a partial result, or nothing to compare.
 
 ## Cost
 
@@ -37,7 +37,10 @@ a little early. A single run that costs far more than those before it can still 
 - `keep`: clearly followed less often without the text (Fisher's exact test, p < 0.05).
 - `could cut`: without the text, followed in at least 80% of runs and at most 10 points less often.
 - `not followed`: followed in under half of the runs even with the text. Reword it or enforce it in code.
-- `unclear`: anything else, or fewer than 5 runs on a side. Take a larger sample with `--only`.
+- `unclear`: anything else, or a check with fewer than 5 runs on a side. Take a larger sample with `--only`.
+
+A rule with several checks counts by the mean of their rates. Rules whose passages overlap are taken
+out together, and the report names them.
 
 The result covers Claude only, on these jobs, with the files under `references/` still present. A few
 runs show only large differences. Test a cut again with `rules --only <id>` before you make it.

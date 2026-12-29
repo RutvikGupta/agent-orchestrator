@@ -23,7 +23,7 @@ Delta rule. Epsilon rule. Zeta rule.
 `;
 
 // A grader passes when the skill text holds the words after "needs:". FAKE_MODES names what goes wrong
-// in which call, as in {"2":"api"}.
+// in which call, as in {"2":"api"}, or in one job of it, as in {"2":"timeout:second"}.
 const FAKE_CLAUDE = `#!${process.execPath}
 const fs = require('fs'), path = require('path');
 const args = process.argv.slice(2);
@@ -37,11 +37,13 @@ walk(root);
 const log = process.env.FAKE_LOG;
 const number = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\\n').length + 1 : 1;
 fs.appendFileSync(log, JSON.stringify({ args, files, env: process.env, cwd: process.cwd(), beside: fs.readdirSync(path.dirname(root)), tmp: fs.readdirSync(process.env.TMPDIR) }) + '\\n');
-const mode = JSON.parse(process.env.FAKE_MODES || '{}')[number];
+const [callMode, badJob] = (JSON.parse(process.env.FAKE_MODES || '{}')[number] || '').split(':');
+let mode = callMode;
 const cost = mode === 'auth' ? 0 : Number(process.env.FAKE_COST || 0.1);
 const skill = files['skills/agent-orchestrator/SKILL.md'];
 const jobs = Object.keys(files).filter((f) => f.endsWith('/prompt.md')).map((f) => path.dirname(f));
 const cases = mode === 'auth' ? [] : jobs.map((dir) => {
+  mode = !badJob || dir === 'evals/' + badJob ? callMode : '';
   const graders = Object.keys(files).filter((f) => f.startsWith(dir + '/graders/')).map((f) => ({
     name: path.basename(f, '.md'), type: /type: (\\w+)/.exec(files[f])[1], passed: mode !== 'timeout' && skill.includes(/needs: (.*)/.exec(files[f])[1]) }));
   const run = { score: 0, passed: false, turns: mode === 'timeout' ? 0 : 6, costUsd: cost, judgeCostUsd: 0,
@@ -88,11 +90,11 @@ function fixture(t) {
   setRules([rule('alpha', ['- Alpha rule: ask for a review.'], ['first/asks-review'], 'a hook'), rule('beta', ['- Beta rule: write tests.'], ['second/writes-tests'])]);
   const log = path.join(base, 'home', 'log');
   const env = { ...process.env, HOME: path.join(base, 'home'), TMPDIR: path.join(base, 'tmp'), PATH: `${path.join(base, 'bin')}:${process.env.PATH}`,
-    FAKE_LOG: log, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'mine' };
+    FAKE_LOG: log, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'mine', EVAL_NOTE: 'zebra' };
   delete env.ANTHROPIC_CONFIG_DIR;
   const out = path.join(base, 'home', 'out');
   return {
-    base, repo, skill, out, env, log, tool, rule, setRules, put,
+    base, repo, skill, out, env, log, tool, rule, setRules, grader, put,
     git: (...args) => assert.equal(spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args]).status, 0),
     run: (args, extra = {}) => spawnSync(process.execPath, [path.join(tool, 'run.mjs'), ...args], { env: { ...env, ...extra }, encoding: 'utf8' }),
     calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
@@ -100,6 +102,8 @@ function fixture(t) {
   };
 }
 
+// One side of a rule: [passes, runs] for each of its checks, one job per check.
+const side = (...checks) => ({ runs: checks.reduce((sum, [, runs]) => sum + runs, 0), checks: checks.map(([passes, runs]) => ({ passes, runs })) });
 const textOf = (call) => call.files['skills/agent-orchestrator/SKILL.md'];
 
 test('compare rotates the arms, hides them from the child and reports what got worse', (t) => {
@@ -158,8 +162,8 @@ test('rules takes each rule out of one arm only and gives a verdict', (t) => {
   assert.deepEqual(f.calls().slice(0, 3).map(textOf), [SKILL, SKILL.replace('- Alpha rule: ask for a review.\n', ''), SKILL.replace('- Beta rule: write tests.\n', '')]);
   const rows = f.report().rules.map((rule) => [rule.id, rule.with, rule.without, rule.verdict, rule.words, rule.enforced]);
   assert.deepEqual(rows, [
-    ['alpha', { passes: 10, runs: 10 }, { passes: 0, runs: 5 }, 'keep', 7, 'a hook'],
-    ['beta', { passes: 10, runs: 10 }, { passes: 5, runs: 5 }, 'could cut', 5, ''],
+    ['alpha', side([10, 10]), side([0, 5]), 'keep', 7, 'a hook'],
+    ['beta', side([10, 10]), side([5, 5]), 'could cut', 5, ''],
   ]);
   assert.match(done.stdout, /covers Claude only/);
 
@@ -167,6 +171,29 @@ test('rules takes each rule out of one arm only and gives a verdict', (t) => {
   assert.equal(f.run(['rules', '--only', 'beta', '--runs', '1', '--max-cost', '5', '--out', `${f.out}-2`]).status, 0);
   assert.equal(f.calls().length, 2);
   assert.ok(f.calls().every((call) => !('evals/first/prompt.md' in call.files)), 'only the jobs of the rule run');
+});
+
+test('a rule gets no verdict when one of its jobs has too few runs on a side', (t) => {
+  const f = fixture(t);
+  f.grader('second/hard', 'never there');
+  f.setRules([f.rule('both', ['- Gamma rule: be brief.'], ['first/works', 'second/hard'])]);
+  // The harder job times out in each call without the text.
+  const modes = JSON.stringify(Object.fromEntries([2, 3, 6, 7, 10].map((n) => [n, 'timeout:second'])));
+  const done = f.run(['rules', '--max-cost', '20', '--out', f.out], { FAKE_MODES: modes });
+  assert.equal(done.status, 0, done.stderr);
+  const [rule] = f.report().rules;
+  assert.deepEqual([rule.with, rule.without, rule.verdict], [side([5, 5], [0, 5]), side([5, 5], [0, 0]), 'unclear']);
+  assert.match(done.stdout, /\| 5\/5, 0\/5 \| 5\/5, 0\/0 \| unclear \|/);
+});
+
+test('rules whose passages overlap are taken out together', (t) => {
+  const f = fixture(t);
+  f.setRules([f.rule('bullet', ['- Alpha rule: ask for a review.'], ['first/asks-review']), f.rule('part', ['ask for a review.'], ['first/works']),
+    f.rule('beta', ['- Beta rule: write tests.'], ['second/writes-tests'])]);
+  const done = f.run(['rules', '--runs', '1', '--max-cost', '20', '--out', f.out]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(f.report().arms.map((arm) => arm.removed), [[], ['bullet', 'part'], ['beta']]);
+  assert.match(done.stdout, /passages overlap, so they were taken out together.*: bullet \+ part\./);
 });
 
 test('rules names each passage and check that does not fit, before it runs anything', (t) => {
@@ -232,6 +259,21 @@ test('a run that failed for a technical reason is missing, not a failed check', 
   }
 });
 
+test('a command with nothing to compare says so and fails', (t) => {
+  const f = fixture(t);
+  f.grader('second/writes-tests', '# Skill', 'llm');
+  for (const mode of ['skip', 'api']) {
+    fs.rmSync(f.log, { force: true });
+    const out = `${f.out}-${mode}`;
+    const done = f.run(['compare', '--old', path.dirname(f.skill), '--case', 'second', '--runs', '2', '--max-cost', '20', '--out', out],
+      { FAKE_MODES: JSON.stringify({ 1: mode, 2: mode, 3: mode, 4: mode }) });
+    assert.equal(done.status, 2, mode);
+    assert.match(done.stdout, /Result: nothing to compare/);
+    const { arms } = JSON.parse(fs.readFileSync(path.join(out, 'report.json'), 'utf8'));
+    assert.deepEqual(arms.map((arm) => [arm.counted, arm.missing]), [[0, 2], [0, 2]]);
+  }
+});
+
 test('an interrupted command keeps what it has', async (t) => {
   const f = fixture(t);
   const child = spawn(process.execPath, [path.join(f.tool, 'run.mjs'), 'compare', '--old', path.dirname(f.skill), '--max-cost', '20', '--out', f.out],
@@ -249,10 +291,11 @@ test('an interrupted command keeps what it has', async (t) => {
 test('verdicts need a clear difference', () => {
   assert.ok(fisher(5, 5, 4, 5) > 0.99);
   assert.ok(Math.abs(fisher(5, 5, 0, 5) - 2 / 252) < 1e-9);
-  const v = (a, b, c, d) => verdict({ passes: a, runs: b }, { passes: c, runs: d });
+  const v = (a, b, c, d) => verdict(side([a, b]), side([c, d]));
   assert.equal(v(15, 15, 1, 5), 'keep');
   assert.equal(v(5, 5, 4, 5), 'unclear');
   assert.equal(v(15, 15, 14, 15), 'could cut');
   assert.equal(v(4, 10, 2, 5), 'not followed');
   assert.equal(v(4, 4, 0, 4), 'unclear', 'too few runs');
+  assert.equal(verdict(side([5, 5], [0, 15]), side([15, 15], [0, 5])), 'unclear', 'the same behavior, with more runs of one job');
 });
