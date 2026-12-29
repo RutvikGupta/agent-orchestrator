@@ -267,5 +267,5 @@ part of shipping (`references/review.md`, "Reviewing a bigger pull request").
 | `references/memory.md` | Sizing test suites/builds and handling `start` exit 7 |
 | `references/vm.md` | Sending overnight or long waits to the VM (`vm-work`) |
 | `references/ownership.md` | Run ownership and handling exit 4 |
-| `references/patterns.md` | Multi-agent recipes (fan-out, standing teams and reviewer, best-of-N) |
+| `references/patterns.md` | Multi-agent recipes (fan-out, ideas for an open question, standing teams and reviewer, best-of-N) |
 | `references/troubleshooting.md` | Unlisted failures and reporting bugs in this skill |

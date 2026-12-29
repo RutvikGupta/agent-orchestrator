@@ -85,3 +85,29 @@ Every review reuses its session, so it already knows the code. A new one starts 
 - It is told to skip pedantic points and report only defects that break behavior.
 - It cannot review Codex's work, because a reviewer must differ from the author. Use an ordinary
   `review` there.
+
+## Ideas
+
+Use this for an open question with no right answer yet, such as a design, a name or a plan, when the
+user asks for ideas or when a wrong choice would be costly to undo. It costs four agents. Skip it for
+coding, reviews and any question a check can settle: there, giving agents a character makes them less
+accurate, and a debate costs more than independent attempts for the same result.
+
+1. **Three thinkers, each alone.** Give the same question to Claude, Codex and Gemini at the same time
+   (`strong` tier, `noEdit`, `"independent": true`). Agents that read each other's ideas soon agree on
+   one. Give each its own way to think, written as what to do, never as a personality:
+   - **Remove:** what can go, or already exists, so that the problem disappears?
+   - **Borrow:** who solves this problem in another field, and which part of their way fits here?
+   - **Turn around:** which assumption does everybody make here, and what is possible without it?
+
+   Swap one for a way that fits the question better, such as "the person who uses this on their worst
+   day". Each returns at most 3 ideas that differ from each other. For each idea: what it is in one
+   sentence, how it works, what it costs, and what would show that it is wrong.
+2. **One opponent.** When all three are in, pick the best 2 or 3 ideas and brief one agent to argue
+   against them. Write "you must argue that each of these is the wrong choice": asking it to "think
+   critically" mostly gets agreement. For each idea it gives the strongest case against it, with
+   evidence, and the smallest change that would answer that case. It does not propose ideas of its own,
+   and it is not the agent whose idea leads.
+3. **Decide, once.** Choose one idea or combine two, and say which objection still stands. When the
+   choice is the user's, show at most 3 ideas in a small table, your recommendation first. Do not run a
+   second round: more talk brings agreement, not better ideas.
