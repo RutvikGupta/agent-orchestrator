@@ -157,7 +157,7 @@ export function validatePlan(plan, held = new Map(), goals = []) {
         if (!res.ok) bad(`protect: ${res.error}`);
       }
     }
-    for (const flag of ["sandbox", "untrusted", "strictAllowlist", "scrubEnv"]) {
+    for (const flag of ["sandbox", "untrusted", "strictAllowlist", "scrubEnv", "independent"]) {
       if (task[flag] !== undefined && typeof task[flag] !== "boolean") bad(`${flag} must be true or false`);
     }
     if (task.untrusted === true && task.scrubEnv === false) bad("cannot set both untrusted and scrubEnv: false");
