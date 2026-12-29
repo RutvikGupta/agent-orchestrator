@@ -108,16 +108,13 @@ $ORCH agents --refresh                        # which agents are ready (READY ye
 
 Read `AGENTS.md`, `CLAUDE.md`, test docs, touched code, and `references/plan.md`, "How to split the work".
 Write the plan as data with `acceptance` (3 to 5 checks that must be true at the end) and one entry per task.
-Show the user its tasks in a few lines, and dispatch without asking unless the plan changes scope, approval was
-requested, or no agent is ready.
+Show the user its tasks in a few lines, then dispatch.
 
 ### Choose the agent and model
 
 Assess each task to choose its agent and tier, re-assessing after failures or plan changes. Do not favor the
 CLI you run in; none is the default.
 
-- **User's choice:** use the agent the user named and treat a proposed split as a starting point (noting changes);
-  the model policy still applies.
 - **Score and pick:** score `scope`, `knowledge`, and `ambiguity` 1–3 (`references/tiers.md`, "Task scores")
   and run `$ORCH pick --type <type> --scope N --knowledge N --ambiguity N`, which applies `policy.json` shares
   and measured records, derives `--tier` if omitted, and prints score flags beside `--why` (pass scores to
@@ -126,10 +123,6 @@ CLI you run in; none is the default.
   it, pick the lowest cost × time per accepted task (`$ORCH cost`, `$ORCH stats`) rather than a bigger model for
   comfort. Do not send `frontier` or `--offline` to Gemini (`start` refuses both; `references/tiers.md`).
 - **Work Claude's safeguards flag:** give security, biology, cryptography or LLM pretraining *research* an `--area` on `pick` and `start` (`"area"` in a plan), which leaves Claude out (`references/tiers.md`, "Work Claude's safeguards flag"). Secure coding and security review of our own code stay with Claude.
-- **Flags and policy:** `start` requires `--tier` and `--why` (deciding factor, table criterion, or record
-  numbers; command tasks take no tier). `policy.json` (`$ORCH agents`) fixes each tier's model, effort, and
-  default budget — do not pass `--model`, keeping routing and cost records consistent; only `frontier` takes
-  `--effort` (Claude `xhigh`/`max`; Codex `xhigh` only, never `max`).
 
 | The task | Tier |
 | --- | --- |
@@ -142,10 +135,9 @@ CLI you run in; none is the default.
 
 ### Usage limits
 
-Do not choose an agent by usage or move work because a window is nearly full, because team plans expand windows
-on demand and usage-based routing distorts measured records. Act only after a `USAGE LIMIT` stop: ping the user,
-then resume on another ready agent (`references/monitor.md`, "Usage limits"). A Codex or Claude plan stop continues
-on API billing by itself when its fallback key is set up; then the line says so and you need not ask.
+Act only after a `USAGE LIMIT` stop: ping the user, then resume on another ready agent (`references/monitor.md`,
+"Usage limits"). A Codex or Claude plan stop continues on API billing by itself when its fallback key is set up;
+then the line says so and you need not ask.
 
 ## 2. Create the run and record the plan
 
@@ -189,24 +181,11 @@ $ORCH log <run> <task-id>   # tail of a running or failed task's relay output
 - Read `references/monitor.md` on `wait` exit 5 or unfamiliar states. Stop a task (`$ORCH stop <run> <task-id>`,
   stopping children too) only when stuck or asked. Post user decisions/tasks to `$ORCH ask --user --run <run>`
   and your reply.
-- After the first dispatch, run `$ORCH dashboard --detach --open` and share the URL rather than `watch`, which
-  the user cannot see (`references/dashboard.md`).
 
 ### Decisions agents hand back
 
-The parent acts first on `$ORCH ask` questions and tasks ending with `NEEDS DECISION:` or `orch-result`
-`decisions` (`needs-decision`, including host agents; `result` lists them):
-
-1. Decide yourself when the request/brief, repo rules, or prior decisions settle it, including in-scope PR
-   reviewer requests (list out-of-scope requests as follow-ups in the PR description).
-2. Answer with `$ORCH send <run> <task-id> "<answer>"` or resume an ended task with a delta brief; clear
-   self-handled items with `$ORCH resolve <run> <task-id> --note "<how>"`.
-3. Pass up only decisions changing scope, security posture, or cost (`$ORCH ask` from delegated agents, or one
-   question with a recommendation to the user), keeping other tasks running.
-
 Do not end a turn or report done while an agent waits on you (stalls the agent and trips `orch-stop.mjs`), or
-leave its question on GitHub as "pending" (stalls external reviewers). Use `send` to steer or answer
-(`references/messages.md`); start independent new work as its own task rather than behind an agent or merge.
+leave its question on GitHub as "pending" (stalls external reviewers). `references/messages.md` says how to answer.
 
 ## 6. Review every result
 
@@ -244,10 +223,6 @@ part of shipping (`references/review.md`, "Reviewing a bigger pull request").
 
 - **Worktrees:** collected automatically after `close` closes a run's last task, after `integrate`, and by
   `$ORCH gc` for idle runs (expiring results unread for 7 days); branches stay (`references/worktrees.md`).
-- **Sessions:** close each session once nothing depends on it (`result` closes finished tasks; `$ORCH close
-  <run> <task>...` or `--all` closes and stops running tasks). Stop unused host sub-agents and background
-  commands ("Guardrails"). Before ending a turn, close idle sessions in `$ORCH status <run>` so they do not
-  hold slots or memory, and run `$ORCH dashboard --stop` once the user is done with it.
 - **Report:** briefly state what landed, the step-7 goal table, each task's agent/model and why, total tokens
   from `status`, anything open, and implementer decisions to confirm.
 

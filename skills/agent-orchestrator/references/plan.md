@@ -1,7 +1,7 @@
 # The plan (steps 1 and 2)
 
-Read this before you write a plan or change one. `SKILL.md` step 1 holds the rules on splitting,
-the user's choices, and when to ask before dispatching.
+Read this before you write a plan or change one. `SKILL.md` step 1 covers choosing the agent
+and the tier. Ask before dispatching only when the plan changes the scope or the user wants to approve it.
 
 ## Goal first
 

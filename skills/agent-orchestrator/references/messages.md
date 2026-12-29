@@ -1,7 +1,20 @@
 # Messages, questions and steering
 
-Read this before you steer or message a running agent, or answer one. How to decide what an agent
-hands back is in `SKILL.md`, "Decisions agents hand back".
+Read this before you steer or message a running agent, or answer one.
+
+## Deciding what an agent hands back
+
+The parent acts first on `$ORCH ask` questions and tasks ending with `NEEDS DECISION:` or `orch-result`
+`decisions` (`needs-decision`, including host agents; `result` lists them):
+
+1. Decide yourself when the request/brief, repo rules, or prior decisions settle it, including in-scope PR
+   reviewer requests (list out-of-scope requests as follow-ups in the PR description).
+2. Answer with `$ORCH send <run> <task-id> "<answer>"` or resume an ended task with a delta brief; clear
+   self-handled items with `$ORCH resolve <run> <task-id> --note "<how>"`.
+3. Pass up only decisions changing scope, security posture, or cost (`$ORCH ask` from delegated agents, or one
+   question with a recommendation to the user), keeping other tasks running.
+
+Start independent new work as its own task rather than behind an agent or merge.
 
 ## Finish notices
 
