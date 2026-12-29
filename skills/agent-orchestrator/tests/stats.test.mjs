@@ -18,6 +18,26 @@ async function task(f, run, id, { agent = 'codex', config = {}, fields = {}, ela
 
 const counts = (g) => Object.fromEntries(['tasks', 'attempts', 'firstAttemptAccepted', 'accepted', 'integrated', 'failed', 'limitHits', 'transientErrors', 'tokensIn', 'tokensOut', 'medianFirstAttemptMs', 'medianReviewWaitMs', 'tokensInPerAccepted'].map((key) => [key, g[key]]));
 
+test('stats counts shared notes and deliveries across runs with two participating workers', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await task(f, run, 'a');
+  await task(f, run, 'opinion', { fields: { independent: true } });
+  assert.doesNotMatch((await f.command(['stats'])).stdout, /shared notes/);
+  await task(f, run, 'b');
+  assert.deepEqual((await f.json(['stats'])).sharedNotes, { notes: 0, runsWithNotes: 0, runs: 1, readersPerNote: 0 });
+  const other = await f.newRun();
+  await task(f, other, 'a');
+  await task(f, other, 'b');
+  fs.writeFileSync(path.join(run.dir, 'shared-notes.jsonl'), [
+    JSON.stringify({ id: '1', task: 'a', text: 'Found a helper', to: ['b'] }),
+    '{broken',
+    JSON.stringify({ id: '2', task: 'b', text: 'Tests pass', to: [] }),
+  ].join('\n'));
+  assert.deepEqual((await f.json(['stats'])).sharedNotes, { notes: 2, runsWithNotes: 1, runs: 2, readersPerNote: 0.5 });
+  assert.match((await f.command(['stats'])).stdout, /shared notes: 2 in 1 of 2 runs with 2 or more workers, 0\.5 readers each/);
+});
+
 test('stats groups task outcomes and reports every column using all attempts', async (t) => {
   const f = await fixture(t);
   const run = await f.newRun();
