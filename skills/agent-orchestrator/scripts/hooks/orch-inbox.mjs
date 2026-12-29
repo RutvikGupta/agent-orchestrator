@@ -38,7 +38,7 @@ async function deliver() {
   process.stdout.on("error", () => {});
   const { default: path } = await import("node:path");
   const { RUNS_DIR } = await import("../lib/config.mjs");
-  const { USER_FIRST, childHint, fromAgent, markRead, readInbox, replyHint, senderLabel, steeredNote, syncInboxAcked } = await import("../lib/inbox.mjs");
+  const { USER_FIRST, childHint, fromAgent, isShared, markRead, readInbox, replyHint, senderLabel, steeredNote, syncInboxAcked } = await import("../lib/inbox.mjs");
   const dir = path.join(RUNS_DIR, runId, "tasks", taskId);
   const unread = readInbox(dir).filter((m) => !m.read);
   if (!unread.length) {
@@ -46,8 +46,8 @@ async function deliver() {
     return;
   }
   // A message from an agent this one started (a finish notice or a question) is labelled with that
-  // agent's run and task, never as from the user.
-  const additionalContext = unread.map((m) => `${senderLabel(m)} (${m.time}): ${m.text}${m.steered ? `\n${steeredNote(m.steered)}` : ""}${m.from === "user" ? `\n${USER_FIRST} ${replyHint(runId, taskId)}` : fromAgent(m) ? `\n${childHint(m)}` : ""}`).join("\n");
+  // agent's run and task, never as from the user; so is a note another worker of the run shared.
+  const additionalContext = unread.map((m) => `${senderLabel(m)} (${m.time}): ${m.text}${m.steered ? `\n${steeredNote(m.steered)}` : ""}${m.from === "user" ? `\n${USER_FIRST} ${replyHint(runId, taskId)}` : fromAgent(m) && !isShared(m) ? `\n${childHint(m)}` : ""}`).join("\n");
   const mode = process.argv[2] || (await readEventName());
   if (mode === "PreInvocation") {
     process.stdout.write(`${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: additionalContext } }] })}\n`);

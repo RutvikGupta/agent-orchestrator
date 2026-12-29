@@ -9,7 +9,7 @@ import { ORCHESTRATOR, mainSession, sessionGone } from "../addressee.mjs";
 import { callerTask, runById } from "../finish-notice.mjs";
 import { durationText, formatElapsed, shortText } from "../format.mjs";
 import { COMMAND_AGENT } from "../policy.mjs";
-import { CLAUDE_SETTINGS, REPLY_PREFIX, UNCONFIRMED, USER_FIRST, appendMessage, appendReply, briefNoted, cannotAcknowledge, childHint, fromAgent, inboxHookFor, inboxWake, markRead, markSteered, openQuestions, readInbox, readQuestions, readReplies, recordAnswers, replyHint, senderLabel, steeredNote, unreadAgeMs } from "../inbox.mjs";
+import { CLAUDE_SETTINGS, REPLY_PREFIX, UNCONFIRMED, USER_FIRST, appendMessage, appendReply, briefNoted, cannotAcknowledge, childHint, fromAgent, inboxHookFor, inboxWake, isShared, markRead, markSteered, openQuestions, readInbox, readQuestions, readReplies, recordAnswers, replyHint, senderLabel, steeredNote, unreadAgeMs } from "../inbox.mjs";
 import { actorLabel, guard, recordChange } from "../ownership.mjs";
 import { PARK_CHECK_FILE, attemptAgent, describe, interruptHeld, isParked, loadRun, loadTask, relayAlive, taskDir, validTask } from "../runs.mjs";
 import { adoptResume, awaitInterrupt, claimResume, heldBy, launchInterrupt, planSteer, shorten, stopCommand } from "../steer.mjs";
@@ -268,7 +268,8 @@ export function steerQueued(run, id, { caller = null } = {}) {
   const resuming = !alive && Boolean(task.pid) && Boolean(interruptHeld(task));
   if (!alive && !resuming) throw new SendError(`task ${id} is not running`, 409);
   const dir = taskDir(run, id);
-  const queued = readInbox(dir).filter((m) => !m.read).map((m) => m.id);
+  // A shared note is never a reason to interrupt; it reaches the agent along with what is.
+  const queued = readInbox(dir).filter((m) => !m.read && !isShared(m)).map((m) => m.id);
   if (!queued.length) throw new SendError(`task ${id} has no queued messages`, 409);
   if (resuming) return { queued: queued.length, steer: BUSY };
   const plan = planSteer(task, describe(run, task));
@@ -449,7 +450,7 @@ export function cmdInbox(args) {
       for (const r of replies.filter((r) => r.to === m.id)) lines.push(`  replied ${r.time}: ${r.text}`);
       if (m.steered && !m.read) lines.push(steeredNote(m.steered));
       if (m.from === "user" && !m.read) lines.push(`${USER_FIRST} ${replyHint(run.id, id)}`);
-      else if (fromAgent(m) && !m.read) lines.push(childHint(m));
+      else if (fromAgent(m) && !isShared(m) && !m.read) lines.push(childHint(m));
     }
     if (args.ack && unread.length && !ackError) lines.push("", `marked ${plural(unread.length, "message")} as read`);
   }

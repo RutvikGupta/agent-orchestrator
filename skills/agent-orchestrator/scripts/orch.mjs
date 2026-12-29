@@ -427,6 +427,13 @@ Usage: node orch.mjs <command> [args] [--json]
                                   the user asked, or to ask a run's owner about its run. A
                                   delegated agent asks its parent instead
   tell --read MESSAGE             Close a message from another session that needs no answer
+  share TEXT [--files A,B]        A worker shares one fact with the other workers of its run that are
+                                  at work, which each gets with its next tool call: one line, for
+                                  information, never an instruction or a decision (use ask). It
+                                  wakes, interrupts and alerts nobody. Reviews, validations,
+                                  independent and untrusted tasks and command tasks take no part
+  share [--list RUN]              The other workers of the run (id, title, state, owned paths) and the
+                                  notes shared so far; --list RUN works from anywhere
   lesson (RUN | --repo DIR) [TEXT] [--evidence TEXT] [--list]
                                   Record a verified lesson for the repository, which every later
                                   brief includes; --list prints them
@@ -568,6 +575,7 @@ const specs = {
   reply: { value: ["to", "file"] },
   ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"], multi: ["image"] },
   tell: { value: ["file", "to", "read"] },
+  share: { value: ["files", "list"] },
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },
   goal: { value: ["met", "evidence", "open", "drop", "note"], bool: ["adopt"], multi: ["add"] },
@@ -614,6 +622,7 @@ const handlers = {
   reply: ["inbox", "cmdReply"],
   ask: ["ask", "cmdAsk"],
   tell: ["tell", "cmdTell"],
+  share: ["share", "cmdShare"],
   nap: ["inbox", "cmdNap"],
   "park-until": ["park-until", "cmdParkUntil"],
   "remote-follow": ["remote-follow", "cmdRemoteFollow"],
