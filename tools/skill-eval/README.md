@@ -40,8 +40,8 @@ a little early. A single run that costs far more than those before it can still 
 - `not followed`: followed in under half of the runs even with the text. Reword it or enforce it in code.
 - `unclear`: anything else, or a check with fewer than 5 runs on a side. Take a larger sample with `--only`.
 
-A rule with several checks counts by the mean of their rates. Rules whose passages overlap are taken
-out together, and the report names them.
+A rule with several checks counts by the mean of their rates, but one check that clearly falls is
+enough for `keep`. Rules whose passages overlap are taken out together, and the report names them.
 
 The result covers Claude only, on these jobs, with the files under `references/` still present. A few
 runs show only large differences. Test a cut again with `rules --only <id>` before you make it.

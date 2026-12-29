@@ -23,7 +23,7 @@ export function fisher(passA, runsA, passB, runsB) {
   return Math.min(1, sum);
 }
 
-const clearly = (a, b) => a.runs > 0 && b.runs > 0 && fisher(a.passes, a.runs, b.passes, b.runs) < CLEAR;
+const clearly = (a, b, chance = CLEAR) => a.runs > 0 && b.runs > 0 && fisher(a.passes, a.runs, b.passes, b.runs) < chance;
 const rate = (side) => side.passes / side.runs;
 const mean = (list) => (list.length ? list.reduce((sum, n) => sum + n, 0) / list.length : 0);
 
@@ -33,7 +33,10 @@ export function verdict(withText, without) {
   if ([...withText.checks, ...without.checks].some((check) => check.runs < ENOUGH)) return 'unclear';
   const [a, b] = [withText, without].map((side) => mean(side.checks.map(rate)));
   const even = (side, share) => ({ passes: Math.round(share * side.runs), runs: side.runs });
-  if (b < a && clearly(even(withText, a), even(without, b))) return 'keep';
+  // One check that clearly falls is enough: the mean over several checks can hide it.
+  const falls = withText.checks.some((check, i) => rate(without.checks[i]) < rate(check)
+    && clearly(check, without.checks[i], CLEAR / withText.checks.length));
+  if (falls || (b < a && clearly(even(withText, a), even(without, b)))) return 'keep';
   if (a < 0.5) return 'not followed';
   if (b >= OFTEN && b >= a - CLOSE) return 'could cut';
   return 'unclear';
@@ -143,7 +146,7 @@ export function markdown(report) {
   if (report.errors.length) lines.push('Missing runs failed for a technical reason and count for neither side:', '', ...report.errors.map((error) => `- ${cell(error).slice(0, 200)}`), '');
   lines.push(`Cost: $${report.costUsd.toFixed(2)} of at most $${report.maxCostUsd.toFixed(2)}.`, '');
   lines.push(`Counts are runs that passed / runs counted. Two sides differ only when Fisher's exact test gives p < ${CLEAR}.`,
-    ...(report.rules ? [`A rule with several checks shows the counts of each, and its rate is their mean. Verdicts need ${ENOUGH} runs per side for each check. \`keep\`: clearly followed less often without the text. \`not followed\`: in under half of the runs even with it. \`could cut\`: without it in at least ${OFTEN * 100}% of runs, and at most ${CLOSE * 100} points less often than with it. \`unclear\`: anything else.`] : []),
+    ...(report.rules ? [`A rule with several checks shows the counts of each, and its rate is their mean; one check that clearly falls is enough for \`keep\`. Verdicts need ${ENOUGH} runs per side for each check. \`keep\`: clearly followed less often without the text. \`not followed\`: in under half of the runs even with it. \`could cut\`: without it in at least ${OFTEN * 100}% of runs, and at most ${CLOSE * 100} points less often than with it. \`unclear\`: anything else.`] : []),
     '', 'What this cannot say: it covers Claude only, on these jobs only, with the detailed files under `references/` still present.',
     'A few runs show only large differences, so "no difference seen" does not prove that there is none. With many rows, one can differ by chance: run it again before you act on it.');
   if (report.rules) lines.push('A rule taken out here was taken out together with others, so test a cut again with `rules --only <id>` before you make it.');
