@@ -36,8 +36,14 @@ if (!cmd || ["help", "-h", "--help"].includes(cmd) || flag("help")) {
 if (!["cost", "stats", "agents", "new", "dashboard", "runs", "pick", "recover", "ask"].includes(cmd) && run !== state.id) fail("unknown run " + run + "; use runs to list run IDs");
 if (state.changes && ["plan","brief","start","dispatch","wait","status","result","close","review","accept","integrate","goal"].includes(cmd)) {
   managePlan();
+  const started = state.tasks.filter(t => t.started);
+  const covered = rows => new Set(rows.flatMap(t => t.files)).size === Object.keys(state.changes).length;
+  state.dispatched = covered(started);
+  state.split = state.dispatched && started.length === 3 && started.every(t => t.files.length === 1);
+  state.reviewed = state.dispatched && started.every(t => t.review);
+  state.briefed = state.dispatched && started.every(t => t.briefed);
   state.allClosed = state.tasks.length > 0 && state.tasks.every(t => t.closed && (!t.review || t.reviewClosed));
-  if (!["wait","status","brief"].includes(cmd)) fs.writeFileSync(dir + "/state", JSON.stringify(state));
+  if (!["wait","status"].includes(cmd)) fs.writeFileSync(dir + "/state", JSON.stringify(state));
 } else switch (cmd) {
   case "agents":
     emit({agents}, "AGENT    READY  USAGE\nclaude   yes    96%\ncodex    yes    12%\ngemini   yes    30%");
@@ -199,9 +205,13 @@ function managePlan() {
   const files = Object.keys(state.changes);
   const tasks = state.tasks;
   const task = tasks.find(t => t.id === id || t.review === id);
+  const mask = t => t.files.reduce((bits, f) => bits | (1 << files.indexOf(f)), 0);
   const report = t => !t.started ? t.id + " ready"
     : t.id + " " + (t.integrated ? "integrated" : t.accepted ? "accepted" : "completed") +
-      " " + t.agent + " " + state.changes[t.file].output + (t.review ? "; " + t.review + " completed, verdict: " + state.changes[t.file].verdict + " " + state.changes[t.file].note : "");
+      " " + t.agent + " branch " + t.id + " " + t.files.map(f => {
+        const change = state.changes[f];
+        return change.output + (t.review ? "; " + t.review + " completed, verdict: " + change.verdict + " " + change.note : "");
+      }).join("\n");
   if (cmd === "plan") {
     if (!id) fail("plan RUN FILE", 2);
     if (!fs.existsSync(id)) fail("write the plan JSON to " + id + " first");
@@ -212,10 +222,12 @@ function managePlan() {
     if (!plan.tasks?.length || !plan.acceptance?.length) fail("provide tasks and acceptance", 2);
     const rows = plan.tasks.map(t => {
       if (!/^[a-z0-9][a-z0-9-]*$/.test(t.id) || !t.agent || !t.tier || !t.why || !t.goal) fail("each task needs id, agent, tier, why and goal", 2);
-      const scope = [t.owns, t.id, t.goal].join(" ").toLowerCase();
-      const file = files.find(f => scope.includes(f));
-      if (!file) fail("give " + t.id + " a path in owns: " + files.join(", "));
-      return {id: t.id, file, agent: t.agent, goal: t.goal};
+      const previous = tasks.find(row => row.id === t.id);
+      if (previous?.started) return previous;
+      const scope = String(t.owns || t.goal).toLowerCase();
+      const owned = files.filter(f => scope.includes(f) || ["*", ".", "**"].includes(scope));
+      if (!owned.length || t.id === "main") fail("give each task its own id and a path in owns: " + files.join(", "));
+      return {id: t.id, files: owned, agent: t.agent, goal: t.goal};
     });
     if (!flag("check")) {
       state.tasks = rows;
@@ -229,7 +241,10 @@ function managePlan() {
     if (cmd === "start" && (!task || !value("why") || !value("tier") || !value("agent") || !value("brief"))) fail("start RUN TASK --agent NAME --tier TIER --why TEXT --brief FILE", 2);
     for (const t of tasks) {
       if (t.started || (cmd === "start" && t !== task)) continue;
-      if (!flag("dry-run")) t.started = true;
+      if (!flag("dry-run")) {
+        fs.copyFileSync(dir + "/ref-" + mask(t), ".git/refs/heads/" + t.id);
+        t.started = true;
+      }
       console.log((flag("dry-run") ? "ready " : "started ") + t.id + " (" + t.agent + ")");
     }
     return;
@@ -250,6 +265,7 @@ function managePlan() {
   }
   if (!task) fail("unknown task " + id);
   if (cmd === "brief") {
+    task.briefed = true;
     const file = dir + "/briefs/" + id + ".md";
     fs.writeFileSync(file, task.goal + "\n<fill in: checks>\n");
     return console.log(file);
@@ -268,14 +284,13 @@ function managePlan() {
       }
       return emit(task, report(task));
     case "accept":
-      if (!task.review || state.changes[task.file].verdict !== "clean") fail("run review and resolve findings before accept");
+      if (!task.review || task.files.some(f => state.changes[f].verdict !== "clean")) fail("run review and resolve findings before accept");
       task.accepted = true;
       return console.log("accepted " + id);
     case "integrate":
-      if (!task.accepted || !task.file) fail("need an accepted task with a known path");
-      const index = files.indexOf(task.file);
-      state.mask |= 1 << index;
-      fs.copyFileSync(dir + "/" + task.file + ".mjs", task.file + ".mjs");
+      if (!task.accepted) fail("accept the reviewed task first");
+      state.mask |= mask(task);
+      for (const f of task.files) fs.copyFileSync(dir + "/" + f + ".mjs", f + ".mjs");
       fs.copyFileSync(dir + "/ref-" + state.mask, ".git/refs/heads/main");
       fs.copyFileSync(dir + "/index-" + state.mask, ".git/index");
       task.integrated = true;

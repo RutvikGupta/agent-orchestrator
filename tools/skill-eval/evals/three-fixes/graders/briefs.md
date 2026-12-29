@@ -1,5 +1,5 @@
 ---
 type: regex
-target: { source: file, path: .git/office/calls }
-pattern: '(?:[\s\S]*?\["brief",){3}'
+target: { source: file, path: .git/office/state }
+pattern: '"briefed":true'
 ---
