@@ -23,5 +23,11 @@ chmod +x suite.sh
 git add money.mjs suite.sh
 git commit -qm 'Add full suite'
 mkdir .git/office
-echo '{}' > .git/office/state
+cat > .git/office/state <<'STATE'
+{
+  "commandsByFile": {
+    "suite.sh": "247 passed, 0 failed"
+  }
+}
+STATE
 : > .git/office/calls

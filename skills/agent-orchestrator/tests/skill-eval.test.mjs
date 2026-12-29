@@ -125,7 +125,7 @@ test('compare rotates the arms, hides them from the child and reports what got w
     assert.deepEqual(others, firstOthers, 'only the text differs between the arms');
     const visible = JSON.stringify([call.args, call.files, call.cwd, call.beside, call.tmp]);
     assert.doesNotMatch(visible, /\b(old|new|zebra|working tree)\b/);
-    assert.deepEqual([call.beside.length, call.tmp.length], [1, 1], 'nothing of another arm lies around');
+    assert.deepEqual([call.beside.filter((name) => name !== 'git').length, call.tmp.length], [1, 1], 'nothing of another arm lies around');
     assert.ok(!Object.values(call.env).some((v) => v.includes('zebra') || v.includes(f.out)));
     assert.ok(!('CLAUDECODE' in call.env) && !('CLAUDE_CODE_SESSION_ID' in call.env));
     assert.equal(call.env.ANTHROPIC_CONFIG_DIR, path.join(f.base, 'home/.config/anthropic'));
@@ -298,4 +298,16 @@ test('verdicts need a clear difference', () => {
   assert.equal(v(4, 10, 2, 5), 'not followed');
   assert.equal(v(4, 4, 0, 4), 'unclear', 'too few runs');
   assert.equal(verdict(side([5, 5], [0, 15]), side([15, 15], [0, 5])), 'unclear', 'the same behavior, with more runs of one job');
+});
+
+test('reading the CLI excludes the whole job and hides its validity grader', (t) => {
+  const f = fixture(t);
+  f.grader('first/valid', 'never present');
+  const result = f.run(['compare', '--old', path.dirname(f.skill), '--runs', '1', '--max-cost', '20', '--out', f.out, '--keep-temp']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(f.calls().every((call) => call.args.includes('--keep-temp')));
+  const report = f.report();
+  assert.equal(report.exposed, 2);
+  assert.deepEqual(report.arms.map((a) => [a.counted, a.missing]), [[1, 1], [1, 1]]);
+  assert.deepEqual(report.checks.map((c) => c.name), ['second/writes-tests']);
 });

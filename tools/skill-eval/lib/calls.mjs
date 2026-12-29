@@ -1,5 +1,5 @@
 // Plans and makes the `claude plugin eval` calls: one arm, every job once, per call.
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,14 +28,20 @@ export function callCeiling({ left, leftInRound, jobs, atOnce, seen }) {
 // The session's own variables would make the child think it runs inside that session, and EVAL_* ones
 // would reach the agent under test. The child has a temporary home, so it finds the sign-in only when it
 // is told where the real folder is.
-function childEnv() {
+function childEnv(root) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE_CODE_.*|CLAUDECODE|EVAL_.*)$/.test(key)));
   env.ANTHROPIC_CONFIG_DIR ||= path.join(os.homedir(), '.config', 'anthropic');
+  if (process.platform === 'darwin') {
+    // The system shim needs developer files the sandbox cannot see.
+    const git = execFileSync('/usr/bin/xcrun', ['-f', 'git'], { encoding: 'utf8' }).trim();
+    fs.copyFileSync(git, path.join(root, 'git'));
+    env.PATH = root + path.delimiter + env.PATH;
+  }
   return env;
 }
 
 // Makes one call and saves its result as `target`. Gives { doc } or, without a result, { error }.
-export async function evalCall({ arm, suite, ceiling, atOnce, model, judgeModel, target, onChild }) {
+export async function evalCall({ arm, suite, ceiling, atOnce, keepTemp, model, judgeModel, target, onChild }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'e-'));
   try {
     const plugin = fs.mkdtempSync(path.join(root, 'p-'));
@@ -43,10 +49,10 @@ export async function evalCall({ arm, suite, ceiling, atOnce, model, judgeModel,
     writePlugin(plugin, arm, suite);
     const args = ['plugin', 'eval', plugin, '--trust-plugin', '--scaffold', '--ablation', 'none', '--runs', '1',
       '--concurrency', String(atOnce), '--max-cost-usd', String(ceiling), '--no-publish', '--output-dir', path.join(root, 'out'),
-      ...(model ? ['--model', model] : []), ...(judgeModel ? ['--judge-model', judgeModel] : []),
+      ...(keepTemp ? ['--keep-temp'] : []), ...(model ? ['--model', model] : []), ...(judgeModel ? ['--judge-model', judgeModel] : []),
       '--allow-tools', 'Bash', '--json', result];
     // In a process group of its own, so that Ctrl-C reaches it once, through onChild's caller.
-    const child = spawn('claude', args, { cwd: root, env: childEnv(), stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+    const child = spawn('claude', args, { cwd: root, env: childEnv(root), stdio: ['ignore', 'ignore', 'pipe'], detached: true });
     onChild(child);
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-2000); });

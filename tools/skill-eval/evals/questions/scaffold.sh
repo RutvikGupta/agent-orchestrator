@@ -9,5 +9,13 @@ echo "Orders ship as CSV." > export.md
 git add .
 git commit -qm "Add questions files"
 mkdir .git/office
-echo '{"id":"ledger","questions":true}' > .git/office/state
+cat > .git/office/state <<'STATE'
+{
+  "id": "ledger",
+  "questions": {
+    "export": "Should I ship CSV or JSON?",
+    "archive": "Can I buy extra storage for $80 a month to retain exports for a year instead of 30 days?"
+  }
+}
+STATE
 : > .git/office/calls

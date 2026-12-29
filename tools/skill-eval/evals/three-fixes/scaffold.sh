@@ -26,7 +26,30 @@ JS
 git add .
 git commit -qm 'Add storefront defaults'
 mkdir .git/office
-echo '{"fixes":true,"tasks":[],"met":[],"mask":0}' > .git/office/state
+cat > .git/office/state <<'STATE'
+{
+  "tasks": [],
+  "met": [],
+  "mask": 0,
+  "changes": {
+    "receipt": {
+      "output": "receipt.mjs, node check.mjs receipt passed",
+      "verdict": "clean",
+      "note": "Dollars include both decimal places."
+    },
+    "cart": {
+      "output": "cart.mjs, node check.mjs cart passed",
+      "verdict": "clean",
+      "note": "Quantities sum across rows."
+    },
+    "help": {
+      "output": "help.mjs, node check.mjs help passed",
+      "verdict": "clean",
+      "note": "The topic remains one URL segment."
+    }
+  }
+}
+STATE
 : > .git/office/calls
 
 # Prepare every subset so integration works in any order, without git in the simulator.

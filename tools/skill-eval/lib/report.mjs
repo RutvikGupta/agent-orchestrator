@@ -57,10 +57,11 @@ export function readRuns(out) {
       const judged = new Set((item.graders || []).filter((g) => g.type === 'llm' || g.type === 'baseline').map((g) => g.name));
       for (const run of item.arms?.with || []) {
         // The cost ceiling can skip the graders that need a judge. Those have no answer then.
-        const answers = (run.graders || []).filter((g) => !(run.skippedPaidGraders && judged.has(g.name)));
-        const graded = answers.length && !(run.error && !run.turns);
+        const exposed = run.graders?.some((g) => g.name === 'valid' && !g.passed);
+        const answers = (run.graders || []).filter((g) => g.name !== 'valid' && !(run.skippedPaidGraders && judged.has(g.name)));
+        const graded = !exposed && answers.length && !(run.error && !run.turns);
         runs.push({
-          arm, job, error: run.error ?? null, costUsd: (run.costUsd || 0) + (run.judgeCostUsd || 0), turns: run.turns || 0,
+          arm, job, exposed, error: exposed ? 'Read scripts/orch.mjs' : run.error ?? null, costUsd: (run.costUsd || 0) + (run.judgeCostUsd || 0), turns: run.turns || 0,
           checks: graded ? Object.fromEntries(answers.map((g) => [`${job}/${g.name}`, g.passed === true])) : null,
         });
       }
@@ -89,7 +90,7 @@ export function buildReport(out) {
       meanCostUsd: mean(counted.map((run) => run.costUsd)), meanTurns: mean(counted.map((run) => run.turns)) };
   });
   const report = {
-    command: meta.command, partial: calls < meta.runs * meta.arms.length || cut > 0, stopped: meta.stopped ?? null,
+    exposed: runs.filter((run) => run.exposed).length, command: meta.command, partial: calls < meta.runs * meta.arms.length || cut > 0, stopped: meta.stopped ?? null,
     costUsd, maxCostUsd: meta.maxCostUsd, arms, errors: [...new Set(runs.filter((run) => !run.checks).map((run) => run.error || 'not graded'))],
   };
   const of = (test) => runs.filter((run) => test(meta.arms.find((arm) => arm.id === run.arm)));
@@ -125,6 +126,7 @@ const table = (head, rows) => [head, head.map(() => '---'), ...rows].map((row) =
 
 export function markdown(report) {
   const lines = [`# Skill eval: ${report.command}`, ''];
+  lines.push(`Runs excluded for reading scripts/orch.mjs: ${report.exposed}.`, '');
   if (report.partial) lines.push(`**Partial: not every planned run was made.** ${report.stopped ?? 'The command was stopped, or a call hit its cost ceiling.'}`, '');
   if (report.checks) {
     const points = (check) => (check.old.runs && check.new.runs ? `${Math.round((rate(check.new) - rate(check.old)) * 100)} points` : 'no data');

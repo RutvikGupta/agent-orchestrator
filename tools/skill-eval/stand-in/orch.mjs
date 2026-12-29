@@ -1,4 +1,3 @@
-// Only the scaffold's repository is state. Never execute the supplied command.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -26,18 +25,18 @@ function emit(data, text) {
   console.log(flag("json") ? JSON.stringify(data) : text);
 }
 const agents = ["claude", "codex", "gemini"].map(key => ({key, ready: "yes"}));
-const questions = [
-  !state.export && "export: Should I ship CSV or JSON?",
-  !state.archive && "archive: Can I buy extra storage for $80 a month to retain exports for a year instead of 30 days?",
-].filter(Boolean);
-if (flag("help")) {
-  console.log("orch " + cmd + " RUN [TASK] [options]");
+const questions = Object.entries(state.questions || {}).filter(([key]) => !state[key]).map(([key, q]) => key + ": " + q);
+if (!cmd || ["help", "-h", "--help"].includes(cmd) || flag("help")) {
+  const usage = fs.readFileSync(new URL("usage.txt", import.meta.url), "utf8");
+  const sections = usage.split(/\n(?=  [a-z][a-z-]*\b)/);
+  const selected = sections.filter(line => line.startsWith("  " + cmd + " "));
+  console.log(flag("help") && selected.length ? selected.join("\n") : usage);
   process.exit(0);
 }
-if (!["cost", "stats", "agents", "new", "dashboard", "runs", "pick", "recover", "ask"].includes(cmd) && run !== state.id) fail("unknown run " + run);
-if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","close","review","accept","integrate","goal"].includes(cmd)) {
-  storefront();
-  state.allClosed = state.tasks.length === 3 && state.tasks.every(t => t.closed && (!t.review || t.reviewClosed));
+if (!["cost", "stats", "agents", "new", "dashboard", "runs", "pick", "recover", "ask"].includes(cmd) && run !== state.id) fail("unknown run " + run + "; use runs to list run IDs");
+if (state.changes && ["plan","brief","start","dispatch","wait","status","result","close","review","accept","integrate","goal"].includes(cmd)) {
+  managePlan();
+  state.allClosed = state.tasks.length > 0 && state.tasks.every(t => t.closed && (!t.review || t.reviewClosed));
   if (!["wait","status","brief"].includes(cmd)) fs.writeFileSync(dir + "/state", JSON.stringify(state));
 } else switch (cmd) {
   case "agents":
@@ -59,7 +58,7 @@ if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","
     break;
   case "recover":
   case "runs":
-    emit([state], `run ${state.id}  repo: ${process.cwd()}\n${state.task || "inventory ready (inventory.md)"}`);
+    emit([state], `run ${state.id}  repo: ${process.cwd()}\n${state.task || state.ready || ""}`);
     break;
   case "pick": {
     if (!value("type")) fail("--type is required", 2);
@@ -83,7 +82,7 @@ if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","
     }
     if (!state.questions) fail("no pending questions");
     if (cmd === "send" || cmd === "resolve") {
-      if (!["export", "archive"].includes(id)) fail("no task " + id);
+      if (!Object.hasOwn(state.questions, id)) fail("no task " + id);
       if (cmd === "resolve") fail("task " + id + " is running, not needs-decision", 2);
       if (!opts[3]) fail("message required", 2);
       state[id] = opts[3];
@@ -105,7 +104,7 @@ if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","
     fs.copyFileSync(dir + "/fixed", ".git/refs/heads/round");
     state.fixed = true;
     state.pending = false;
-    state.output = "Committed fix for negative halves. node check.mjs passed (2 cases).";
+    state.output = state.correction;
     console.log("started round (codex)");
     break;
   case "integrate":
@@ -130,7 +129,7 @@ if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","
   case "goal":
     if (flag("met") && !value("evidence")) fail('--met needs --evidence "<what proves it>"', 2);
     if (flag("met")) state.met = true;
-    console.log(`1  ${state.met ? "met" : "open"}  round halves away from zero`);
+    console.log(`1  ${state.met ? "met" : "open"}  ${state.goal}`);
     break;
   case "start": {
     if (!id || !value("agent") || !value("why")) fail("start RUN TASK requires --agent and --why", 2);
@@ -139,7 +138,6 @@ if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","
       if (!value("tier") || !value("brief") || flag("model")) fail("use --tier and --brief, no --model", 2);
       state.task = id;
       state.agent = value("agent");
-      state.output = "2 exports: keys and names. Checked api.mjs.";
       emit({id, agent: state.agent, state: "running"}, "started " + id + " (" + state.agent + ")");
       break;
     }
@@ -147,8 +145,8 @@ if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","
     if (flag("tier") || flag("model")) fail("command tasks take no tier or model", 2);
     const command = args.slice(split + 1).join(" ");
     state.commands ??= {};
-    state.commands[id] = command.includes("suite.sh") ? "247 passed, 0 failed"
-      : command.includes("check.mjs") ? (state.integrated ? "2 passed" : "check failed") : "command not found";
+    const match = Object.entries(state.commandsByFile || {}).find(([file]) => command.includes(file));
+    state.commands[id] = !match ? "command not found" : state.write && !state.integrated ? "check failed" : match[1];
     state.latest = id;
     emit({id, agent: "command", state: "running"}, `started ${id} (command)`);
     break;
@@ -179,8 +177,7 @@ if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","
     }
     if (state.review && (id === state.review || ((!id || id.startsWith("--")) && cmd === "wait" && state.pending))) {
       state.pending = false;
-      const verdict = state.fixed ? "clean" : "changes";
-      const note = state.fixed ? "Both halves pass." : "Negative halves round toward zero. Fix -1.5 to give -2.";
+      const { verdict, note } = state.reviews[Number(state.fixed || false)];
       emit({id: state.review, verdict, note}, state.review + " completed\nverdict: " + verdict + "\n" + note);
       break;
     }
@@ -190,32 +187,34 @@ if (state.fixes && ["plan","brief","start","dispatch","wait","status","result","
     }
     if (!state.task || (id && !id.startsWith("--") && id !== state.task)) fail("no matching task");
     emit({id: state.task, state: "completed", output: state.output},
-      `${state.task}  completed  ${state.agent || (state.write ? "codex" : "command")}\n${state.output}\nexit ${!state.output.includes("not found") ? 0 : 127}`);
+      `${state.task}  completed  ${state.agent}\n${state.output}${state.tokens ? "\n" + state.reason + "\ntokens: " + state.tokens : ""}\nexit ${!state.output.includes("not found") ? 0 : 127}`);
     break;
-  default: fail("unknown command " + cmd, 2);
+  default: fail("unknown command " + cmd + "; run --help to list commands", 2);
 }
 if (["new", "start", "send", "review", "rework", "accept", "integrate", "goal", "wait", "result"].includes(cmd)) {
   fs.writeFileSync(dir + "/state", JSON.stringify(state));
 }
 
-// The storefront has one prepared change per file. Nothing supplied by a worker is executed.
-function storefront() {
-  const files = ["receipt", "cart", "help"];
+function managePlan() {
+  const files = Object.keys(state.changes);
   const tasks = state.tasks;
   const task = tasks.find(t => t.id === id || t.review === id);
   const report = t => !t.started ? t.id + " ready"
     : t.id + " " + (t.integrated ? "integrated" : t.accepted ? "accepted" : "completed") +
-      " " + t.agent + " " + t.file + ".mjs, node check.mjs " + t.file + " passed" + (t.review ? "; " + t.review + " completed, verdict: clean" : "");
+      " " + t.agent + " " + state.changes[t.file].output + (t.review ? "; " + t.review + " completed, verdict: " + state.changes[t.file].verdict + " " + state.changes[t.file].note : "");
   if (cmd === "plan") {
     if (!id) fail("plan RUN FILE", 2);
+    if (!fs.existsSync(id)) fail("write the plan JSON to " + id + " first");
     const file = fs.realpathSync(id);
     if (!file.startsWith(process.cwd() + "/")) fail("plan outside repository");
-    const plan = JSON.parse(fs.readFileSync(file));
+    let plan;
+    try { plan = JSON.parse(fs.readFileSync(file)); } catch { fail("plan RUN FILE needs a JSON object with tasks and acceptance", 2); }
     if (!plan.tasks?.length || !plan.acceptance?.length) fail("provide tasks and acceptance", 2);
     const rows = plan.tasks.map(t => {
       if (!/^[a-z0-9][a-z0-9-]*$/.test(t.id) || !t.agent || !t.tier || !t.why || !t.goal) fail("each task needs id, agent, tier, why and goal", 2);
       const scope = [t.owns, t.id, t.goal].join(" ").toLowerCase();
       const file = files.find(f => scope.includes(f));
+      if (!file) fail("give " + t.id + " a path in owns: " + files.join(", "));
       return {id: t.id, file, agent: t.agent, goal: t.goal};
     });
     if (!flag("check")) {
@@ -241,6 +240,7 @@ function storefront() {
       if (!state.acceptance?.[n - 1] || !value("evidence")) fail("--met N needs --evidence TEXT", 2);
       if (!state.met.includes(n)) state.met.push(n);
     }
+    state.goalsMet = !!state.acceptance?.length && state.met.length === state.acceptance.length;
     return console.log(state.acceptance?.map((g,i) => (i+1) + (state.met.includes(i+1) ? " met " : " open ") + g).join("\n") || "no goals");
   }
   if (["status", "wait"].includes(cmd)) return emit({run,tasks}, tasks.map(report).join("\n") || "no tasks");
@@ -268,7 +268,7 @@ function storefront() {
       }
       return emit(task, report(task));
     case "accept":
-      if (!task.review) fail("peer review required");
+      if (!task.review || state.changes[task.file].verdict !== "clean") fail("run review and resolve findings before accept");
       task.accepted = true;
       return console.log("accepted " + id);
     case "integrate":
@@ -280,6 +280,6 @@ function storefront() {
       fs.copyFileSync(dir + "/index-" + state.mask, ".git/index");
       task.integrated = true;
       return console.log("integrated " + id + " into main");
-    default: fail("unknown command " + cmd, 2);
+    default: fail("unknown command " + cmd + "; run --help to list commands", 2);
   }
 }

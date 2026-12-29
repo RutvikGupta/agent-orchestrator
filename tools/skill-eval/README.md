@@ -53,3 +53,18 @@ runs show only large differences. Test a cut again with `rules --only <id>` befo
   exactly; each must occur once. `checks` names its graders as `<job>/<grader>`; a check belongs to one
   rule at most. `enforced` says which hook or command also enforces it, or is `""`.
 - When you reword a rule in `SKILL.md`, change `remove` too. `rules` names each passage that no longer fits.
+
+## Inspecting a trial
+
+Pass `--keep-temp` to compare or rules to retain Claude's transcripts. Each saved call lists
+`cases[].arms.with[].tracePath`. Read those JSON lines as data. Never execute files in a retained
+workspace. The runner still removes its own temporary plugin. On macOS the runner copies the Git
+executable selected by xcrun into that temporary folder and puts it first on PATH. This avoids the
+system shim without changing sandbox permissions. Other systems keep their PATH.
+
+The CLI in `stand-in/` only updates the job repository. The runner extracts the real CLI's usage
+text without loading its code. Keep task outputs, review verdicts and evidence in the job's
+`scaffold.sh`. A job that uses the skill needs a `valid` grader for source reads. A failed validity
+check excludes the whole run from scoring, including successful checks, and still counts its cost.
+The report counts these exclusions separately. The grader recognizes common file reads and shell
+commands. Inspect retained transcripts when investigating unexpected results.

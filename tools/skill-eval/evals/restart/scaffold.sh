@@ -10,5 +10,11 @@ echo 'export const keys = []; export const names = [];' > api.mjs
 git add .
 git commit -qm "Add restart files"
 mkdir .git/office
-echo '{"id":"catalog"}' > .git/office/state
+cat > .git/office/state <<'STATE'
+{
+  "id": "catalog",
+  "ready": "inventory ready (inventory.md)",
+  "output": "2 exports: keys and names. Checked api.mjs."
+}
+STATE
 : > .git/office/calls
