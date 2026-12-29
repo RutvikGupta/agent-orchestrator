@@ -10,7 +10,7 @@ import { priceOf } from "../cost.mjs";
 import { durationText, formatElapsed } from "../format.mjs";
 import { startDetached } from "../detach.mjs";
 import { ensureFinishWatcher, runById, startedByCaller, underLiveCoordinator, watchForFinish, watchHandedOver } from "../finish-notice.mjs";
-import { inboxNote, inboxWake } from "../inbox.mjs";
+import { inboxNote, inboxWake, isShared, markRead, readInbox } from "../inbox.mjs";
 import { recipeFor } from "../lessons.mjs";
 import { launcherClaudeModel } from "../native.mjs";
 import { claimParked, reviveParked } from "../park.mjs";
@@ -29,7 +29,9 @@ import { checkoutRoot, mainCheckout, normalizeProtectList, protectionBriefNote, 
 import { CLAUDE_DEFAULT_TIER, COMMAND_AGENT, ModelRefused, SCORE_NAMES, lowerEffort, callerCeiling, ceilingEnv, ceilingFor, loadPolicy, lowerCeiling, modelFor, parseScoreFlags, persistentCliRefusal, persistentRefusal, persistentTierSpec, readPolicy, resolveModel, resolveRetiredEnv, scoresProblem, strongerThan, tierText, validScores, variantOf } from "../policy.mjs";
 import { CHILDREN_FILE, attemptAgent, childrenWaitingOn, commandText, delegateDepth, describe, isCoordinatorCaller, listTasks, liveCoordinator, loadRun, loadTask, recordChild, relayAlive, saveTask, shownName, syncDenialFields, taskDir, validTask } from "../runs.mjs";
 import { READINESS_TTL_MS, agentReadiness, effectiveAgentEnv } from "../readiness.mjs";
+import { sharedNotes, takesPart } from "../shared-notes.mjs";
 import { cliModelId, die, emit, findRelay, parseDuration, readJson, writeJson } from "../util.mjs";
+import { deliverMissed } from "./share.mjs";
 
 // A refused start. `dispatch` reports it and goes on with its other tasks; `start` exits with it.
 // A model task whose --why says it waits: waiting needs no model. A word match cannot tell "waits
@@ -909,6 +911,7 @@ function prepareStart(args, extra = {}) {
     // How much of the attempt's brief is the caller's: its source and data, before the notes below.
     // A fresh continuation reruns that part as the attempt ran it (retry.mjs, continueOnApi).
     let briefBytes = 0;
+    let knownNotes; // the ids of the notes shared before the brief was written (deliverMissed)
     // The task's folder decides the recipe, so a hand-made worktree gets its repository's note too.
     const repoNote = shell && !untrusted && !relayUntrusted ? repositoryNote(recipeFor(mainCheckout(cd)), key) : { text: "", warning: "" };
     try {
@@ -942,13 +945,14 @@ function prepareStart(args, extra = {}) {
       const protectionText = protectionBriefNote({
         protect, untrusted, strictAllowlist, allowDomains, scrubEnv, verifyOnStop, verifyOnStopSkipped,
       });
+      knownNotes = new Set(sharedNotes(run.dir).map((note) => note.id));
       const sharedText = otherWorkersNote(
         run,
         {
           id,
           agent: key,
           coordinator: isCoordinator,
-          plan: planEntry,
+          plan: planEntry ?? prev.plan,
           reviews: fields.reviews ?? prev.reviews,
           validates: fields.validates ?? prev.validates,
           independent,
@@ -1152,6 +1156,8 @@ function prepareStart(args, extra = {}) {
       // continues: one agent over the limit. The limit controls load and is not a hard guarantee;
       // waiting on a stopped holder instead would let one paused process block every start.
       owner();
+      // An attempt that takes no part must not get the notes that an earlier one left unread.
+      if (!takesPart(task)) markRead(taskDir(run, id), readInbox(taskDir(run, id)).filter((m) => !m.read && isShared(m)).map((m) => m.id));
       const relayEnv = {
         ...agentEnv,
         AGENT_ORCH_FIRECRAWL: JSON.stringify(policy?.firecrawl ?? null),
@@ -1181,6 +1187,7 @@ function prepareStart(args, extra = {}) {
     // A resume never clears a close or stop that came while it started.
     if (parkClaim) Object.assign(task, endedSince(since, loadTask(run, id)) || {});
     saveTask(run, task);
+    deliverMissed(run, task, knownNotes);
     parkClaim?.done(task);
     // A coordinator running again gets back the runs its launcher used while it had ended.
     // With `--handover`, record whole-run handover on run.json and hand existing tasks over.

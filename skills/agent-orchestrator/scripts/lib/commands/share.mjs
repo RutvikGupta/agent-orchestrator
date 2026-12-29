@@ -22,6 +22,24 @@ const noteText = (note) => `${note.text}${note.files?.length ? ` (files: ${note.
 // The other tasks of the run that take part, each { task, row }; `id` is the caller's own, if any.
 const others = (run, id) => listTaskRecords(run).filter((t) => t.id !== id && takesPart(t)).map((task) => ({ task, row: describe(run, task) }));
 
+// Puts a note into the inbox of `task`, another worker of the run. Written straight to the inbox:
+// deliverMessage() would interrupt a lead that waits.
+const deliver = (run, task, note) => appendMessage(taskDir(run, task.id), task.attempt || 1, noteText(note), {
+  id: note.id, from: `agent:${run.id}/${note.task}`, kind: SHARED_KIND, about: { run: run.id, task: note.task, attempt: note.attempt },
+});
+
+// Gives a task that just started the notes shared between its brief and its record, which `share` could
+// not deliver to it. `known` holds the ids of the notes there were when its brief was written.
+export function deliverMissed(run, task, known) {
+  if (!takesPart(task)) return;
+  for (const note of sharedNotes(run.dir)) {
+    if (known.has(note.id) || note.task === task.id || note.to?.includes(task.id)) continue;
+    try {
+      deliver(run, task, note);
+    } catch {} // a note is only information: it never fails a start
+  }
+}
+
 export function cmdShare(args) {
   const listing = args.list !== undefined;
   if (listing && (args._.length || args.files !== undefined)) die("give a note to share, or --list RUN, not both", 2);
@@ -46,7 +64,8 @@ function record(args, run, task) {
   // Worked out before the lock, which is held only for a moment, since each row reads the process table.
   const atWork = others(run, task.id).filter(({ row }) => row.state === "running").map((o) => o.task);
   const attempt = task.attempt || 1;
-  const note = { id: randomUUID().slice(0, 8), time: new Date().toISOString(), task: task.id, attempt, text, ...(files.length ? { files } : {}), to: [] };
+  const note = { id: randomUUID().slice(0, 8), time: new Date().toISOString(), task: task.id, attempt, text, ...(files.length ? { files } : {}), to: atWork.map((t) => t.id) };
+  const missed = []; // the workers whose inbox could not be written
   let earlier = null, full = false, locked;
   try {
     // One lock around the checks and the writes, so that two workers sharing at once lose and double
@@ -56,14 +75,15 @@ function record(args, run, task) {
       earlier = notes.find((n) => sameText(n.text, text)) || null;
       full = notes.filter((n) => n.task === task.id).length >= NOTES_PER_TASK;
       if (earlier || full) return;
-      for (const peer of atWork) {
-        // Written straight to the inbox: deliverMessage() would interrupt a lead that waits.
-        try {
-          appendMessage(taskDir(run, peer.id), peer.attempt || 1, noteText(note), { id: note.id, from: `agent:${run.id}/${task.id}`, kind: SHARED_KIND, about: { run: run.id, task: task.id, attempt } });
-          note.to.push(peer.id);
-        } catch {} // `to` names only those it reached
-      }
+      // Recorded first: when this fails nothing was delivered, so running it again doubles nothing.
       fs.appendFileSync(sharedNotesPath(run.dir), `${JSON.stringify(note)}\n`);
+      for (const peer of atWork) {
+        try {
+          deliver(run, peer, note);
+        } catch {
+          missed.push(peer.id);
+        }
+      }
     });
   } catch (error) {
     // A sandboxed agent may be unable to write the state folder.
@@ -72,9 +92,10 @@ function record(args, run, task) {
   if (!locked) die("not shared: other workers are sharing notes right now; run the same command again", 1);
   if (earlier) return emit(args, { run: run.id, task: task.id, note: earlier, duplicate: true }, `not shared again: ${earlier.task === task.id ? "you" : earlier.task} already shared this as note ${earlier.id}`);
   if (full) die(`you have shared ${NOTES_PER_TASK} notes, the most a task may: put what else the others should know in your final report`, 2);
-  emit(args, { run: run.id, task: task.id, note }, note.to.length
-    ? `shared note ${note.id} with ${note.to.join(", ")}`
-    : `recorded note ${note.id}: no other worker is at work now; one that starts later reads it in its brief`);
+  const reached = note.to.filter((id) => !missed.includes(id));
+  emit(args, { run: run.id, task: task.id, note, ...(missed.length ? { missed } : {}) }, !note.to.length
+    ? `recorded note ${note.id}: no other worker is at work now; one that starts later reads it in its brief`
+    : `${reached.length ? `shared note ${note.id} with ${reached.join(", ")}` : `recorded note ${note.id}`}${missed.length ? `; could not write the inbox of ${missed.join(", ")}` : ""}`);
 }
 
 function list(args, run, task) {

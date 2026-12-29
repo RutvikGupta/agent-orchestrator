@@ -659,6 +659,7 @@ export function inboxFields(run, task, row, { ended = () => false } = {}) {
   if (!sent) return question;
   const sentHere = messages.filter((m) => !isShared(m));
   const unread = sentHere.filter((m) => !m.read);
+  const latest = new Set([...sentHere.slice(-20), ...messages.filter(isShared).slice(-5)]);
   const replies = readReplies(dir);
   const delivery = unread.length ? readsWhen(run, task, row) : null;
   const threshold = row.state === "running" && row.phase !== "parked" && task.agent !== "command"
@@ -684,8 +685,9 @@ export function inboxFields(run, task, row, { ended = () => false } = {}) {
       lastSentAt: sentHere.at(-1)?.time || null,
       unreadMessages: unread.map((m) => ({ id: m.id, time: m.time, text: String(m.body ?? m.text).slice(0, 2000), from: m.from === "user" ? "user" : fromAgent(m) ? m.from : "orchestrator", sender: senderName(run, m), ...(m.images?.length ? { images: m.images.length } : {}) })),
       ...(delivery ? { delivery } : {}),
-      // The latest messages for the dashboard's details panel, oldest first.
-      messages: messages.slice(-20).map((m) => {
+      // The latest messages for the dashboard's details panel, oldest first. Shared notes have their own
+      // limit, so that many of them push no other message out.
+      messages: messages.filter((m) => latest.has(m)).map((m) => {
         const answers = replies.filter((r) => r.to === m.id).map((r) => ({ time: r.time, text: r.text.slice(0, 2000) }));
         return {
           id: m.id, time: m.time, attempt: m.attempt, read: m.read, ...(isShared(m) ? { from: m.from, kind: m.kind } : { from: m.from === "user" ? "user" : "orchestrator" }),

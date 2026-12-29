@@ -41,8 +41,12 @@ export function sharedNotes(runDir) {
 // Independent work stays out, since a shared view would make it agree with the others: a review,
 // a validation of findings, and a task marked `independent` (one of several attempts at the same thing,
 // or a second opinion). So does an untrusted task, whose text could carry an attack and which must not
-// learn about the rest of the run, and a command, which reads nothing.
+// learn about the rest of the run, and a command, which reads nothing. Either the record or its plan
+// entry can keep a task out.
 export function takesPart(task) {
-  if (!task || task.agent === COMMAND_AGENT || untrustedTask(task)) return false;
-  return !task.reviews && !task.validates && !task.independent && (task.plan?.type ?? task.type) !== "review";
+  return Boolean(task) && !staysOut(task) && !(task.plan && staysOut(task.plan));
+}
+
+function staysOut(task) {
+  return task.agent === COMMAND_AGENT || untrustedTask(task) || Boolean(task.reviews || task.validates || task.independent) || task.type === "review";
 }

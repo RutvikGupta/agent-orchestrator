@@ -5,8 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually, fixture, readJson, writeJson } from './helpers.mjs';
-// Constants: the limits of a note.
-import { NOTES_PER_TASK, NOTE_MAX_CHARS } from '../scripts/lib/shared-notes.mjs';
+// Constants: the limits of a note; takesPart is a pure rule, and deliverMissed closes a race that no
+// fixture can hold open.
+import { NOTES_PER_TASK, NOTE_MAX_CHARS, takesPart } from '../scripts/lib/shared-notes.mjs';
+import { deliverMissed } from '../scripts/lib/commands/share.mjs';
 
 const hook = fileURLToPath(new URL('../scripts/hooks/orch-inbox.mjs', import.meta.url));
 const hookSh = fileURLToPath(new URL('../../../integrations/claude/hooks/orch-inbox.sh', import.meta.url));
@@ -233,4 +235,84 @@ test('a parked task sleeps through a shared note and gets it with the message th
   assert.ok(messages.includes(`## 1. ${label(run, 'api')} (`), messages);
   assert.match(messages, /The deploy job is slow\n[\s\S]*Carry on without the deploy\./);
   await eventually(async () => !(await f.json(['inbox', run.id, 'sit'])).messages.length, 'the messages stayed unread', SLOW);
+});
+
+test('an attempt that takes no part does not get the notes an earlier one left unread', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await worker(f, run, 'api');
+  const ui = await worker(f, run, 'ui');
+  await share(f, run, 'api', ['A fact ui never reads']);
+  await f.command(['send', run.id, 'ui', 'Use plan B.']);
+  f.release(ui);
+  await f.finished(run, 'ui');
+  await worker(f, run, 'ui', { flags: ['--independent'] });
+  assert.deepEqual((await f.json(['inbox', run.id, 'ui'])).messages.map((m) => m.text), ['Use plan B.']);
+});
+
+test('either the task record or its plan entry keeps a task out', async (t) => {
+  assert.equal(takesPart({ id: 'a', agent: 'claude', plan: { id: 'a', type: 'implement', agent: 'claude' } }), true);
+  for (const out of [{ type: 'review' }, { independent: true }, { untrusted: true }, { agent: 'command' }]) {
+    assert.equal(takesPart({ id: 'a', agent: 'claude', ...out, plan: { id: 'a', type: 'implement' } }), false, `record ${JSON.stringify(out)}`);
+    assert.equal(takesPart({ id: 'a', agent: 'claude', plan: { id: 'a', type: 'implement', ...out } }), false, `plan ${JSON.stringify(out)}`);
+  }
+
+  // A review whose plan entry was removed stays out: its record still holds the entry.
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await f.start(run, 'look', { flags: ['--read-only'] });
+  await f.finished(run, 'look');
+  edit(f, run, 'look', { plan: { id: 'look', type: 'review' } });
+  const again = await f.start(run, 'look', { flags: ['--read-only'] });
+  assert.doesNotMatch(fs.readFileSync(path.join(again.outDir, 'orch-brief.md'), 'utf8'), /## Other workers in this run/);
+  await f.finished(run, 'look');
+});
+
+test('a task that just started gets the notes shared after its brief was written, once', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await worker(f, run, 'ui');
+  const note = (id, fields = {}) => ({ id, time: new Date().toISOString(), task: 'api', attempt: 2, text: `fact ${id}`, to: [], ...fields });
+  fs.writeFileSync(path.join(run.dir, 'shared-notes.jsonl'), [
+    note('in-brief'), note('delivered', { to: ['ui'] }), note('own', { task: 'ui' }), note('missed', { files: ['a.mjs'] }),
+  ].map((n) => `${JSON.stringify(n)}\n`).join(''));
+  const task = readJson(f.taskFile(run, 'ui'));
+  deliverMissed(run, { ...task, independent: true }, new Set());
+  assert.deepEqual(inbox(run, 'ui'), []);
+  deliverMissed(run, task, new Set(['in-brief']));
+  assert.deepEqual(inbox(run, 'ui').map(({ id, text, from, kind, about }) => ({ id, text, from, kind, about })), [
+    { id: 'missed', text: 'fact missed (files: a.mjs)', from: `agent:${run.id}/api`, kind: 'shared', about: { run: run.id, task: 'api', attempt: 2 } },
+  ]);
+});
+
+test('a note is recorded before it is delivered, and share names a worker it could not reach', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  for (const id of ['api', 'ui', 'docs']) await worker(f, run, id);
+  // A folder in the place of a file makes the write fail.
+  const file = path.join(run.dir, 'shared-notes.jsonl');
+  fs.mkdirSync(file);
+  assert.match((await f.command(['share', 'A fact'], { code: 1, env: as(run, 'api') })).stderr, /not shared: could not write it/);
+  assert.deepEqual([inbox(run, 'ui'), inbox(run, 'docs')], [[], []], 'nothing was delivered');
+  fs.rmdirSync(file);
+  fs.mkdirSync(path.join(dirOf(run, 'docs'), 'inbox.jsonl'));
+  const said = await f.command(['share', 'A fact'], { env: as(run, 'api') });
+  const [note] = notes(run);
+  assert.equal(said.stdout, `shared note ${note.id} with ui; could not write the inbox of docs\n`);
+  assert.deepEqual([note.to, inbox(run, 'ui').length], [['ui', 'docs'], 1]);
+});
+
+test('many shared notes push no other message out of the latest messages', async (t) => {
+  const f = await fixture(t);
+  const run = await f.newRun();
+  await worker(f, run, 'ui');
+  const file = path.join(dirOf(run, 'ui'), 'inbox.jsonl');
+  const add = (id, fields) => fs.appendFileSync(file, `${JSON.stringify({ id, time: new Date().toISOString(), attempt: 1, text: id, ...fields })}\n`);
+  for (let n = 1; n <= 21; n++) add(`user${n}`, { from: 'user' });
+  for (let n = 1; n <= 30; n++) add(`note${n}`, { from: `agent:${run.id}/api`, kind: 'shared' });
+  add('last', { from: 'user' });
+  const { messages } = (await rowOf(f, run, 'ui')).inbox;
+  assert.deepEqual(messages.map((m) => m.id), [
+    ...Array.from({ length: 19 }, (_, n) => `user${n + 3}`), 'note26', 'note27', 'note28', 'note29', 'note30', 'last',
+  ]);
 });
