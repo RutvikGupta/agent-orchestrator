@@ -223,17 +223,17 @@ test('passages are removed without leftovers', () => {
 
 test('the budget holds for the whole command, and a stopped run still reports', (t) => {
   assert.equal(callCeiling({ left: 10, leftInRound: 2, jobs: 3, atOnce: 2, seen: [] }), 5);
-  assert.equal(callCeiling({ left: 1, leftInRound: 1, jobs: 3, atOnce: 2, seen: [] }), 0.5, 'holds back the runs in flight');
+  assert.equal(callCeiling({ left: 2, leftInRound: 1, jobs: 3, atOnce: 2, seen: [] }), 1, 'holds back the runs in flight');
   assert.equal(callCeiling({ left: 1, leftInRound: 1, jobs: 3, atOnce: 2, seen: [0.4] }), null);
 
   const f = fixture(t);
-  const done = f.run(['compare', '--old', path.dirname(f.skill), '--max-cost', '2', '--out', f.out], { FAKE_COST: '0.2' });
+  const done = f.run(['compare', '--old', path.dirname(f.skill), '--max-cost', '2.4', '--out', f.out], { FAKE_COST: '0.2' });
   assert.equal(done.status, 2, done.stderr);
   const calls = f.calls();
   assert.equal(calls.length, 3);
   calls.forEach((call, i) => {
     const ceiling = Number(call.args[call.args.indexOf('--max-cost-usd') + 1]);
-    assert.ok(ceiling + 2 * 0.25 <= 2 - i * 0.4 + 1e-9, `call ${i + 1} is planned within what is left`);
+    assert.ok(ceiling + 2 * 0.5 <= 2.4 - i * 0.4 + 1e-9, `call ${i + 1} is planned within what is left`);
   });
   const report = f.report();
   assert.equal(report.partial, true);

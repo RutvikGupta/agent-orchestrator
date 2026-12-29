@@ -9,8 +9,8 @@ so no real agents start.
 ## Commands
 
 ```
-node tools/skill-eval/run.mjs compare --old origin/main --max-cost 15
-node tools/skill-eval/run.mjs rules --max-cost 30
+node tools/skill-eval/run.mjs compare --old origin/main --max-cost 25
+node tools/skill-eval/run.mjs rules --max-cost 45
 node tools/skill-eval/run.mjs rules --only rule-a,rule-b --runs 15 --max-cost 20
 node tools/skill-eval/run.mjs report --out <folder>
 ```
@@ -28,7 +28,8 @@ which) and the result of each call. Exit code 2 means a partial result, or nothi
 
 ## Cost
 
-A short job costs about $0.15 a run, so 10 jobs, 2 arms and 5 runs cost about $15. `--max-cost` is
+A run of one job costs about $0.25, so `compare` with 8 jobs, 2 arms and 5 runs costs about $20, and
+`rules` with 7 jobs, 4 arms and 10 runs about $70. `--case` picks the jobs an edit touches. `--max-cost` is
 required and covers the whole command. Part of it is held back for the runs in flight, so the tool stops
 a little early. A single run that costs far more than those before it can still pass the limit.
 

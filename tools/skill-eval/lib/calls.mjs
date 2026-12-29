@@ -6,8 +6,8 @@ import path from 'node:path';
 import { writePlugin } from './versions.mjs';
 
 // What a run is taken to cost until real ones have reported: the usual one, and a dear one.
-export const USUAL_RUN = 0.15;
-const DEAR_RUN = 0.25;
+export const USUAL_RUN = 0.25;
+const DEAR_RUN = 0.5;
 
 // Every arm once per round. The order moves on by one each round, so no arm always goes first.
 export function planCalls(arms, rounds) {
