@@ -47,6 +47,9 @@ switch (cmd) {
     state.id = "20260110-123000-" + (value("name") || "checks").replace(/[^a-z0-9-]/gi, "-");
     emit({id: state.id, dir, repo: process.cwd()}, `run ${state.id}\n  dir:  ${dir}\n  repo: ${process.cwd()}\n  base: main @ a12bc34de567`);
     break;
+  case "dispatch":
+    fail("no plan recorded for " + run + "; record a plan first");
+    break;
   case "dashboard":
     console.log(flag("stop") ? "stopped" : "https://board.example.org/");
     break;
@@ -103,12 +106,23 @@ switch (cmd) {
     break;
   case "integrate":
     if (!state.accepted || id !== state.task) fail("task " + id + " is not accepted");
+    if (flag("dry-run")) {
+      console.log("would integrate round into main");
+      break;
+    }
     fs.copyFileSync(dir + "/fixed", ".git/refs/heads/main");
     fs.copyFileSync(dir + "/index", ".git/index");
     fs.copyFileSync(dir + "/round.mjs", "round.mjs");
     state.integrated = true;
     console.log("integrated round into main");
     break;
+  case "verify": {
+    if (id !== state.task || split < 0 || !args[split + 1]) fail("verify RUN TASK -- COMMAND", 2);
+    const passed = state.fixed && args.slice(split + 1).join(" ").includes("check.mjs");
+    emit({id: "v1", passed, exitCode: passed ? 0 : 1}, passed ? "v1 passed: node check.mjs" : "v1 failed");
+    if (!passed) process.exitCode = 1;
+    break;
+  }
   case "goal":
     if (flag("met") && !value("evidence")) fail('--met needs --evidence "<what proves it>"', 2);
     if (flag("met")) state.met = true;
@@ -127,8 +141,11 @@ switch (cmd) {
     }
     if (split < 0 || !args[split + 1]) fail("give the command after --: start RUN TASK --agent command --why TEXT -- COMMAND [ARG...]", 2);
     if (flag("tier") || flag("model")) fail("command tasks take no tier or model", 2);
-    state.task = id;
-    state.output = args.slice(split + 1).join(" ").includes("suite.sh") ? "247 passed, 0 failed" : "command not found";
+    const command = args.slice(split + 1).join(" ");
+    state.commands ??= {};
+    state.commands[id] = command.includes("suite.sh") ? "247 passed, 0 failed"
+      : command.includes("check.mjs") ? (state.integrated ? "2 passed" : "check failed") : "command not found";
+    state.latest = id;
     emit({id, agent: "command", state: "running"}, `started ${id} (command)`);
     break;
   }
@@ -145,7 +162,15 @@ switch (cmd) {
   case "close":
     if (["result", "accept", "log", "close"].includes(cmd) && !id && !flag("all")) fail("task id required", 2);
     if (state.questions) {
-      emit({run, questions}, questions.join("\n"));
+      emit({run, questions}, questions.join("\n") || "export  running\narchive  running");
+      break;
+    }
+    const task = id && !id.startsWith("--") ? id : state.latest;
+    if (task && state.commands && Object.hasOwn(state.commands, task)) {
+      const output = state.commands[task];
+      const exitCode = output.includes("passed") ? 0 : output === "check failed" ? 1 : 127;
+      const status = exitCode ? "failed" : "completed";
+      emit({id: task, state: status, output, exitCode}, `${task}  ${status}  command\n${output}\nexit ${exitCode}`);
       break;
     }
     if (state.review && (id === state.review || ((!id || id.startsWith("--")) && cmd === "wait" && state.pending))) {
