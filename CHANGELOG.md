@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Workers can `share` quiet notes within a run. `stats` shows how often they do and how many workers receive each note on average.
+
 - Hook fast-paths: `block-pattern-kill.sh`, `block-visible-browser.sh`, `block-destructive.sh`, and the new `orch-inbox.sh` skip `jq`/`node` in pure bash when an ordinary tool call cannot match or has no unread messages (~2–3 ms per hook), and `claude-delegate` turns user `enabledPlugins` off in worker profiles.
 
 - `SKILL.md` is a tenth shorter: nine rules went that agents follow just as often without them, or do not follow even with them (`tools/skill-eval`). How to handle a decision an agent hands back is now in `references/messages.md`.

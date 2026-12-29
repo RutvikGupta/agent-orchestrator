@@ -49,12 +49,14 @@ export function cmdStats(args) {
     "first try": g.firstAttemptAcceptance === null ? "-" : `${Math.round(g.firstAttemptAcceptance * 100)}%`,
   }));
   const autoColumns = ["tier", "tasks", "refusals", "refusals/task", "first accepted", "first try"];
+  const shared = groups.sharedNotes;
   const text = groups.byAgent.length ? [
     "By agent and model", table(rows(groups.byAgent, (g) => `${g.agent} ${g.modelLabel}${g.tier && g.tier !== "unknown" ? ` (${g.tier})` : ""}`), columns),
     "By task type", table(rows(groups.byType, (g) => g.type), columns),
     "By agent, tier and task type", table(rows(groups.byAgentTierType, (g) => `${g.agent} ${g.tier}${g.variant ? ` --variant ${g.variant}` : ""} ${g.type}${g.modelLabel ? ` (${g.modelLabel})` : ""}`), columns),
     ...(groups.byScores?.length ? ["By task scores", table(scoreRows(groups.byScores), scoreColumns)] : []),
     ...(groups.byAuto?.length ? ["Claude auto mode (by tier)", table(autoRows(groups.byAuto), autoColumns)] : []),
+    ...(shared ? [`shared notes: ${shared.notes} in ${shared.runsWithNotes} of ${shared.runs} runs with 2 or more workers, ${shared.readersPerNote.toFixed(1)} readers each`] : []),
   ].join("\n") : "no tasks in range";
   emit(args, groups, text);
 }

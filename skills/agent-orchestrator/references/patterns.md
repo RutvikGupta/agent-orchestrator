@@ -7,7 +7,8 @@ conditions below say when it usually does.
 - **Parallel build:** one write task per independent area, each in its own worktree, then a
   cross-agent read-only review of the combined diff before the final merge. `review` covers one
   task's diff, so brief this review by hand (`brief --type review`).
-- **Second opinion:** the same read-only brief to each reviewing agent in the main checkout. Compare their
+- **Second opinion:** the same read-only brief to each reviewing agent in the main checkout.
+  Set `"independent": true` on each task so the agents cannot see each other's notes. Compare their
   findings, check each claimed defect against the brief and report, and keep only those that survive.
 - **Implement, then review, then fix:** one agent implements; `$ORCH review` has another agent
   review it read-only; `$ORCH rework` resumes the implementer with the findings you kept
@@ -41,6 +42,7 @@ conditions below say when it usually does.
   - The task is hard enough that one attempt often fails: its tier's first-try acceptance for this
     kind of task is under about 60%. A task one attempt usually gets right needs one attempt.
 
+  Set `"independent": true` on each attempt to keep their notes separate.
   Start N at most 3. As `wait` returns each result, run the test on it, accept the
   first that passes, and stop the others at once (`$ORCH stop`): attempts still running after a winner
   are pure cost. When none passes, do not start another round of N: move the task up one tier.

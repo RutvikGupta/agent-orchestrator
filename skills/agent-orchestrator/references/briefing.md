@@ -83,6 +83,7 @@ internal notes to leave out), and avoid adding redundant broad coding or formatt
 
 Do not repeat these sections in your brief — `start` appends them automatically (`scripts/lib/briefs.mjs`):
 
+- **"Other workers in this run"** lists fellow workers and shared notes for participating tasks (`references/messages.md`).
 - **"How to work"**: mode-tailored working rules (coding, reuse and fix-forward rules on write tasks, focused-test guidance where applicable, and Codex board notes).
 - **"Decisions"**: decide what the brief covers, stop after two failed fixes, ask via `ask` while working (when state-writable), or end with `NEEDS DECISION:` (`SKILL.md`, "Decisions agents hand back"); weigh other agents' objections on their merits; send no needless messages.
 - **"Structured result"**: `orch-result` schema, 25-line cap, and mode-appropriate evidence guidance parsed by `result` and `wait`. Its optional `handoff` holds what the next agent on this work needs and cannot see in the diff, in at most 5 lines.

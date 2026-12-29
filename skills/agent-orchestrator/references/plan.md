@@ -45,6 +45,7 @@ for that at every step:
 | `goal` | The plan's: the user's original request. A task's: one sentence with a verifiable outcome |
 | `acceptance` | The request restated as checkable behaviors, usually 3 to 5. They become the run's goals 1, 2, 3 and so on ("Recording goals"); step 7 checks every one before you report |
 | `id`, `type` | A short lowercase slug; `implement`, `review`, `research`, or `debug`, which picks the brief template |
+| `independent` | Set to `true` to keep a task out of shared notes in both directions, for example for a second opinion |
 | `owns`, `readOnly` | Files or directories the task may change; `readOnly: true` (reviews, investigations, research, second opinions) owns nothing |
 | `checkpoint` | For a write task: one line naming the first result its parent can check early (a failing test written, an interface committed, one slice working). Required at `strong`, `complex` and `frontier`; noted on lighter tiers. `brief` puts it in the brief so the agent commits at it and says so |
 | `files` | For a write task: how many files it expects to change (a positive whole number). Above 5 prints a note unless `whole` is set; omitting it prints a note |
