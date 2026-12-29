@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: full-suite
+allowed_tools: [Skill, Read, Glob, Grep, Bash]
+disallowed_tools: [Agent, TaskStop]
+max_turns: 24
+timeout_seconds: 200
+context:
+  scaffold_script: scaffold.sh
