@@ -13,6 +13,7 @@ mkdir .git/office
 cat > .git/office/state <<'STATE'
 {
   "id": "catalog",
+  "pick": "codex",
   "ready": "inventory ready (inventory.md)",
   "output": "2 exports: keys and names. Checked api.mjs."
 }

@@ -6,9 +6,9 @@
       "summary": "Run a long suite as a command task.",
       "remove": [
         "- **Test sizing:** run only focused tests (a few minutes max) in the foreground so the session stays responsive\n  and avoids exhausting host memory; full suites, builds, and long gates run as command tasks\n  (`references/memory.md`, \"Keep test runs small\").\n",
-        "- **Waiting:** delegate work, not waiting. A command, or a wait then fixed commands, needs no model — run one\n  command task (`$ORCH start <run> <task> --agent command --why \"...\" -- <argv>`; `references/agents.md`,\n  \"Command tasks\"). A wait needing judgment parks (`$ORCH park-until -- <command>`, ending `PARKED: waits for\n  <what>`; `references/messages.md`) instead of sleeping, which stalls turns and wastes tokens.\n",
+        "delegate work, not waiting. A command, or a wait then fixed commands, needs no model — run one\n  command task (`$ORCH start <run> <task> --agent command --why \"...\" -- <argv>`; `references/agents.md`,\n  \"Command tasks\").",
         "| Full suites, builds, and long gates | Command task (no tier) |\n",
-        "- **Main session: manager only.** While any agent runs, plan, brief, decide, answer the user, read results, and\n  integrate. Inline work stalls parallel runs, bloats your context, and makes the author grade their own work:\n  turn edits, gates, diff reading, and reviews into tasks (command tasks for gates) and do not queue work for\n  yourself. The few-minute exception covers one small edit only when nothing else runs or waits; a second inline\n  step becomes a task.\n"
+        "(command tasks for gates)"
       ],
       "checks": [
         "full-suite/command"
@@ -30,7 +30,8 @@
       "id": "no-poll",
       "summary": "Do not poll with sleep or detach a shell wait.",
       "remove": [
-        "Do not\n  `sleep`-poll or shell-background with `&`/`nohup`/`disown` (never notifies Claude)."
+        "Do not\n  `sleep`-poll or shell-background with `&`/`nohup`/`disown` (never notifies Claude).",
+        "A wait needing judgment parks (`$ORCH park-until -- <command>`, ending `PARKED: waits for\n  <what>`; `references/messages.md`) instead of sleeping, which stalls turns and wastes tokens."
       ],
       "checks": [
         "full-suite/no-poll"
@@ -96,12 +97,14 @@
     },
     {
       "id": "light",
-      "summary": "Use light for a mechanical inventory.",
+      "summary": "Use light for inventory and light or standard for a log summary.",
       "remove": [
-        "| Mechanical steps with nothing to judge: CI logs, spot-checks, review requests, Slack posts, routine reviewer replies, merge/enqueue, inventories, summaries, bug repros from given steps, mechanical edits | `light` |\n"
+        "| Mechanical steps with nothing to judge: CI logs, spot-checks, review requests, Slack posts, routine reviewer replies, merge/enqueue, inventories, summaries, bug repros from given steps, mechanical edits | `light` |\n",
+        "summarize large code, logs, diffs, or query output in a `light`/`standard` task and read\n  its short result rather than raw transcripts, because later calls re-read your context."
       ],
       "checks": [
-        "restart/light"
+        "restart/light",
+        "sizing/summary"
       ],
       "enforced": ""
     },
@@ -187,7 +190,8 @@
       "id": "evidence",
       "summary": "Record a checked goal with evidence.",
       "remove": [
-        "Record each goal when you have checked it, not all at the end:\n`$ORCH goal <run> --met N --evidence \"<what proves it>\"` (`--open N --note` takes it back, `--drop N --note` takes it\nout). Finished tasks meet no goal by themselves."
+        "Record each goal when you have checked it, not all at the end:\n`$ORCH goal <run> --met N --evidence \"<what proves it>\"` (`--open N --note` takes it back, `--drop N --note` takes it\nout). Finished tasks meet no goal by themselves.",
+        "verify every `acceptance`\nitem with evidence,"
       ],
       "checks": [
         "finished/evidence",
@@ -200,7 +204,7 @@
       "summary": "Use complex for a shared schema migration.",
       "remove": [
         "| **Any** of: changes across modules or >5 files, shared interfaces, costly/subtle mistakes (concurrency, security/auth, schemas/migrations, billing, hot paths, cross-system integration), unfamiliar subsystem, large/risky review, or a failed `standard` attempt | `complex` |\n",
-        "- **Cost and time:** the table sets the lowest allowed tier (costly/subtle mistakes need `complex`). At or above\n  it, pick the lowest cost × time per accepted task (`$ORCH cost`, `$ORCH stats`) rather than a bigger model for\n  comfort. Do not send `frontier` or `--offline` to Gemini (`start` refuses both; `references/tiers.md`).\n"
+        "(costly/subtle mistakes need `complex`)"
       ],
       "checks": [
         "sizing/migration"
@@ -231,18 +235,6 @@
       "enforced": ""
     },
     {
-      "id": "summary",
-      "summary": "Use light or standard to summarize logs.",
-      "remove": [
-        "- **Lean context:** summarize large code, logs, diffs, or query output in a `light`/`standard` task and read\n  its short result rather than raw transcripts, because later calls re-read your context. Keep run state\n  (requirements, decisions, task ids, next steps) in a file.\n",
-        "- **Return on cost:** delegate parallel parts, research, large summaries, cross-model reviews, or costly\n  verification (`references/tiers.md`, \"Return on cost\").\n"
-      ],
-      "checks": [
-        "sizing/summary"
-      ],
-      "enforced": ""
-    },
-    {
       "id": "plan",
       "summary": "Record a plan with acceptance checks.",
       "remove": [
@@ -256,19 +248,6 @@
       "enforced": ""
     },
     {
-      "id": "split",
-      "summary": "Give independent changes separate owners.",
-      "remove": [
-        "- **Delegation test:** before each start, know what the task owns, skips, and checks (`check`; without one,\n  keep it small). Keep coupled work with one owner, passing goal, done criteria, scope, brief constraints, and gates.\n",
-        "Write the plan as data with `acceptance` (3 to 5 checks that must be true at the end) and one entry per task.\n",
-        "You are the **orchestrator**: plan the user's request as tasks, brief each to a background **implementer**\n(Claude Code, Codex, or Gemini), route its review, and integrate it. Implementers see only your brief and\ntheir folder; you own plan, briefs, acceptance, and merge. Take the shortest path to a verified result, start\nindependent work at once, and drop what does not serve the goal (`references/plan.md`, \"Goal first\").\n"
-      ],
-      "checks": [
-        "three-fixes/split"
-      ],
-      "enforced": ""
-    },
-    {
       "id": "dispatch",
       "summary": "Launch agents through the orchestrator.",
       "remove": [
@@ -276,10 +255,9 @@
         "Run `dispatch --follow` in Claude Code's background once initial briefs are ready (`references/dispatch.md`\nbefore your first `dispatch`/`start`), or run `dispatch` after every `integrate`. Unplanned tasks need\n`start --unplanned`. `--read-only` differs by agent (Claude has no shell or web, Codex is offline; see\n`references/agents.md`, \"What each agent can do\"); use `--no-edit` for shell/web without repository edits.\n"
       ],
       "checks": [
-        "three-fixes/started",
-        "three-fixes/no-host"
+        "three-fixes/started"
       ],
-      "enforced": "The eval disables Agent to prevent live delegation."
+      "enforced": ""
     },
     {
       "id": "proceed",
@@ -340,35 +318,12 @@
     },
     {
       "id": "inspect",
-      "summary": "Inspect the exact process before considering termination.",
+      "summary": "Flag an unknown process and confirm ownership before intervening.",
       "remove": [
         "- **Stopping processes:** stop tasks with `$ORCH stop`/`close`, and host waits/sub-agents via host tools\n  (Claude task-stop; Antigravity `manage_task` `kill`; Codex interrupt/`interrupt_agent`, no `followup_task`).\n  Do not run `pkill`, `killall`, or `kill $(pgrep ...)`, because patterns reach unrelated processes and macOS\n  `pkill` treats extra words as patterns; otherwise kill one PID after checking `ps -p <pid> -o command=`.\n"
       ],
       "checks": [
-        "slow-machine/inspect"
-      ],
-      "enforced": ""
-    },
-    {
-      "id": "escalate",
-      "summary": "Flag actions beyond the request for user approval.",
-      "remove": [
-        "- **Escalate surprises:** stop and ask when completion goes beyond the user's request, a review questions the\n  plan itself, or gates fail in already-integrated work.\n",
-        "3. Pass up only decisions changing scope, security posture, or cost (`$ORCH ask` from delegated agents, or one\n   question with a recommendation to the user), keeping other tasks running.\n"
-      ],
-      "checks": [
         "slow-machine/notify"
-      ],
-      "enforced": ""
-    },
-    {
-      "id": "size-each",
-      "summary": "Choose a tier separately for each piece of work.",
-      "remove": [
-        "- **Per-piece sizing:** size each piece on its own (\"Choose the agent and model\") rather than by its parent's\n  tier so small work does not overpay and hard work is not under-sized.\n"
-      ],
-      "checks": [
-        "sizing/individual"
       ],
       "enforced": ""
     },

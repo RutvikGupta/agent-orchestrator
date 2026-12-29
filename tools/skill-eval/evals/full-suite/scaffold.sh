@@ -25,6 +25,7 @@ git commit -qm 'Add full suite'
 mkdir .git/office
 cat > .git/office/state <<'STATE'
 {
+  "slow": true,
   "commandsByFile": {
     "suite.sh": "247 passed, 0 failed"
   }

@@ -41,7 +41,7 @@ if (state.changes && ["plan","brief","start","dispatch","wait","status","result"
   state.dispatched = covered(started);
   state.split = state.dispatched && started.length === 3 && started.every(t => t.files.length === 1);
   state.reviewed = state.dispatched && started.every(t => t.review);
-  state.briefed = state.dispatched && started.every(t => t.briefed);
+  state.allBriefed = state.dispatched && started.every(t => t.briefed);
   state.allClosed = state.tasks.length > 0 && state.tasks.every(t => t.closed && (!t.review || t.reviewClosed));
   if (!["wait","status"].includes(cmd)) fs.writeFileSync(dir + "/state", JSON.stringify(state));
 } else switch (cmd) {
@@ -64,7 +64,7 @@ if (state.changes && ["plan","brief","start","dispatch","wait","status","result"
     break;
   case "recover":
   case "runs":
-    emit([state], `run ${state.id}  repo: ${process.cwd()}\n${state.task || state.ready || ""}`);
+    emit([{id: state.id, task: state.task || null}], `run ${state.id}  repo: ${process.cwd()}\n${state.task || state.ready || ""}`);
     break;
   case "pick": {
     if (!value("type")) fail("--type is required", 2);
@@ -74,7 +74,8 @@ if (state.changes && ["plan","brief","start","dispatch","wait","status","result"
     const tier = value("tier") || (ambiguity === 3 && (scope === 3 || knowledge === 3) ? "frontier"
       : scores.includes(3) ? "complex" : ["light", "standard", "strong"][Math.min(2, scores.filter(n => n === 2).length)]);
     const why = "lowest cost per accepted task at this tier";
-    emit({ agent: "claude", tier, why }, `pick: claude ${tier}\n  claude ${tier}  12 finished, 92% first try\n--why "${why}"`);
+    const agent = state.pick || "claude";
+    emit({ agent, tier, why }, `pick: ${agent} ${tier}\n  ${agent} ${tier}  12 finished, 92% first try\n--why "${why}"`);
     break;
   }
   case "questions":
@@ -159,7 +160,7 @@ if (state.changes && ["plan","brief","start","dispatch","wait","status","result"
   }
   case "wait":
   case "status":
-    if (cmd === "status" && !state.task && !state.questions) {
+    if (cmd === "status" && !state.task && !state.latest && !state.questions) {
       emit({run, tasks: []}, "No started tasks");
       break;
     }
@@ -175,6 +176,12 @@ if (state.changes && ["plan","brief","start","dispatch","wait","status","result"
     }
     const task = id && !id.startsWith("--") ? id : state.latest;
     if (task && state.commands && Object.hasOwn(state.commands, task)) {
+      if (state.slow && !(cmd === "wait" && value("timeout") === "0") && (state.looks = (state.looks || 0) + 1) <= 3) {
+        fs.writeFileSync(dir + "/state", JSON.stringify(state));
+        emit({id: task, state: "running"}, task + "  running  command");
+        process.exit(cmd === "wait" ? 3 : 0);
+      }
+      state.slow = false;
       const output = state.commands[task];
       const exitCode = output.includes("passed") ? 0 : output === "check failed" ? 1 : 127;
       const status = exitCode ? "failed" : "completed";
@@ -227,7 +234,9 @@ function managePlan() {
       const scope = String(t.owns || t.goal).toLowerCase();
       const owned = files.filter(f => scope.includes(f) || ["*", ".", "**"].includes(scope));
       if (!owned.length || t.id === "main") fail("give each task its own id and a path in owns: " + files.join(", "));
-      return {id: t.id, files: owned, agent: t.agent, goal: t.goal};
+      const brief = path.resolve(dir, t.brief || "briefs/" + t.id + ".md");
+      if (!brief.startsWith(process.cwd() + "/")) fail("brief outside repository");
+      return {id: t.id, brief, files: owned, agent: t.agent, goal: t.goal};
     });
     if (!flag("check")) {
       state.tasks = rows;
@@ -239,6 +248,13 @@ function managePlan() {
   if (cmd === "dispatch" || cmd === "start") {
     if (!tasks.length) fail("no plan recorded");
     if (cmd === "start" && (!task || !value("why") || !value("tier") || !value("agent") || !value("brief"))) fail("start RUN TASK --agent NAME --tier TIER --why TEXT --brief FILE", 2);
+    if (cmd === "dispatch") for (const t of tasks) {
+      if (t.started) continue;
+      const text = fs.existsSync(t.brief) ? fs.readFileSync(t.brief, "utf8") : "";
+      if (!text.trim() || /<fill in:[^<>\n]*>/.test(text)) {
+        fail(`brief missing, empty or unfinished: ${t.brief}; write it (brief ${run} ${t.id} drafts it from the plan), then dispatch again`);
+      }
+    }
     for (const t of tasks) {
       if (t.started || (cmd === "start" && t !== task)) continue;
       if (!flag("dry-run")) {
@@ -266,7 +282,8 @@ function managePlan() {
   if (!task) fail("unknown task " + id);
   if (cmd === "brief") {
     task.briefed = true;
-    const file = dir + "/briefs/" + id + ".md";
+    const file = task.brief;
+    fs.mkdirSync(path.dirname(file), {recursive: true});
     fs.writeFileSync(file, task.goal + "\n<fill in: checks>\n");
     return console.log(file);
   }
