@@ -69,7 +69,7 @@ export function ownerRepoFromUrl(rawUrl) {
       return null;
     }
   } else {
-    const scp = /^[^/\s:@]+(?:@[^/\s:]+)?:([^/\s].*)$/.exec(url);
+    const scp = /^[^/\s:@]+(?:@[^/\s:]+)?:(\S.*)$/.exec(url);
     if (scp) pathname = scp[1];
   }
   if (!pathname) return null;
@@ -179,7 +179,8 @@ function readStore(file) {
     throw error;
   }
   const entries = [];
-  let hadInvalid = false;
+  // A last line without its line break would swallow the next one that is appended.
+  let hadInvalid = text !== "" && !text.endsWith("\n");
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     try {
@@ -241,6 +242,10 @@ export function cmdHeadsUp(args) {
   if (args._.length >= 1 && !rawPlace) {
     die('the place is empty: give a short name or folder, as heads-up PLACE ["<what>"]', 2);
   }
+  // A URL can hold a password or token, and every session reads the store.
+  if (rawPlace && /:\/\/|^[^\s/]+@[^\s/]+:/.test(rawPlace)) {
+    die("the place is a URL: give a short name such as web-1/review-bot, or a folder of the repository", 2);
+  }
 
   let text = null;
   if (recording) {
@@ -294,7 +299,7 @@ export function cmdHeadsUp(args) {
       const { entries: existing } = readStore(file);
       entries = existing.filter((e) => Date.parse(e.time) >= cutoff);
     } catch (error) {
-      die(`not recorded: could not read heads-up store (${shortText(error.message, 200)})`, 1);
+      die(`could not read heads-up store (${shortText(error.message, 200)})`, 1);
     }
     if (entries.length && hasSessionEnv()) me = callerBy();
   }
@@ -307,18 +312,15 @@ export function cmdHeadsUp(args) {
 
   const otherCutoff = now - OTHER_PLACES_AGE_MS;
   const otherPlaces = [];
-  const seenPlaces = new Set();
   for (const e of others) {
     if (Date.parse(e.time) < otherCutoff) continue;
     if (place ? samePlace(e.place, place) : hits.some((h) => samePlace(h.place, e.place))) continue;
-    const key = placeParts(e.place).join(" ") || e.place.toLowerCase();
-    if (seenPlaces.has(key)) continue;
-    seenPlaces.add(key);
+    if (otherPlaces.some((p) => samePlace(p.place, e.place))) continue;
     otherPlaces.push({ place: cleanText(e.place), time: e.time, age: agoText(now - Date.parse(e.time)) });
     if (otherPlaces.length >= MAX_SHOWN) break;
   }
 
-  const lines = [];
+  const lines = recorded ? [`recorded your change to ${cleanText(place)}: ${cleanText(text)}`] : [];
   if (hits.length) {
     lines.push(place ? `other sessions changed ${cleanText(place)} in the last 7 days:` : "other sessions recorded changes in the last 7 days:");
     for (const h of hits) {

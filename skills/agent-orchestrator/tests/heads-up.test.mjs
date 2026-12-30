@@ -31,7 +31,7 @@ test('record and list: other session shown with guidance and 24h other places, o
   const run = JSON.parse((await claude.run(['new', '--repo', f.repo, '--name', 'hu', '--goal', 'heads-up', '--json'])).stdout);
   const taskEnv = { AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: 'worker-1' };
   const fromTask = await f.command(['heads-up', 'web-1/review-bot', 'restarted worker unit'], { env: taskEnv });
-  assert.equal(fromTask.stdout, 'no other session recorded a change there\n');
+  assert.equal(fromTask.stdout, 'recorded your change to web-1/review-bot: restarted worker unit\nno other session recorded a change there\n');
 
   // Claude still sees nothing for web-1/review-bot (its own task's line is own).
   const claudeAfterTask = await claude.run(['heads-up', 'web-1/review-bot']);
@@ -106,12 +106,18 @@ test('place matching: word-part prefix rules, web-10 does not match web-1, and c
   assert.equal(res.otherPlaces.length, 5, 'at most 5 other places in last 24h');
   assert.ok(res.otherPlaces.some((p) => p.place === 'web-10'), 'web-10 appears under other places, not matches');
   assert.ok(!res.otherPlaces.some((p) => p.place === 'svc-old'), 'places older than 24h are omitted from other places');
+
+  // Two spellings of one place take one slot, under the newest name.
+  const names = ['web-01', 'Web 01/review-bot', 'db-2', 'db-2/replica', 'proxy', 'web1', 'cache'];
+  fs.writeFileSync(storePath(f), names.map((place, i) => `${JSON.stringify({ id: `d${i}`, time: new Date(now - (i + 1) * 60_000).toISOString(), place, by, text: 'x' })}\n`).join(''));
+  assert.deepEqual((await f.json(['heads-up', 'mail-1'])).otherPlaces.map((p) => p.place), ['web-01', 'db-2', 'proxy', 'web1', 'cache']);
 });
 
 test('git folder resolves to owner/repo without ever storing or printing a URL or token, or repo basename without origin', async (t) => {
   assert.equal(ownerRepoFromUrl('https://x-access-token:ghp_secret123@github.com/example-org/example-repo.git'), 'example-org/example-repo');
   assert.equal(ownerRepoFromUrl('git@github.com:example-org/example-repo.git'), 'example-org/example-repo');
   assert.equal(ownerRepoFromUrl('ssh://git@git.example.com:2222/team/service.git'), 'team/service');
+  assert.equal(ownerRepoFromUrl('git@git.example.com:/team/service.git'), 'team/service');
   assert.equal(ownerRepoFromUrl('/tmp/local/bare.git'), null);
 
   const f = await fixture(t);
@@ -159,6 +165,11 @@ test('prunes entries older than 7 days, skips torn lines, and strips control cha
   const stored = readLines(storePath(f));
   assert.deepEqual(stored.map((e) => e.id).filter((id) => id === 'old1' || id === 'new1'), ['new1']);
   assert.equal(stored.length, 2);
+
+  // A last line without its line break stays a line of its own.
+  fs.writeFileSync(storePath(f), JSON.stringify(fresh));
+  await f.command(['heads-up', 'web-1', 'third change']);
+  assert.deepEqual(readLines(storePath(f)).map((e) => e.text), [fresh.text, 'third change']);
 });
 
 test('two sessions recording at once lose nothing', async (t) => {
@@ -185,6 +196,10 @@ test('refuses invalid WHAT (empty, line break, over 300 chars) with exit 2', asy
   await refuse(['web-1', 'line one\nline two'], /one line/);
   await refuse(['web-1', 'line one\rline two'], /one line/);
   await refuse(['web-1', 'x'.repeat(HEADS_UP_MAX_CHARS + 1)], /301 characters.*300/);
+  for (const url of ['https://user:demo-secret@git.example.com/team/repo.git', 'git@git.example.com:team/repo.git']) {
+    await refuse([url, 'deploy'], /is a URL/);
+    assert.doesNotMatch((await f.command(['heads-up', url], { code: 2 })).stderr, /demo-secret/);
+  }
   assert.equal(fs.existsSync(storePath(f)), false, 'nothing was written');
 });
 
