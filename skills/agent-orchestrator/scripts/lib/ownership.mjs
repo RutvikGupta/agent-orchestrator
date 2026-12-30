@@ -40,7 +40,7 @@ export const DASHBOARD_CALLER = Object.freeze({ kind: "user", via: "dashboard", 
 // and `status` and `wait` revive parked watchers and retry tasks only for the owner.
 export const OPEN_COMMANDS = new Set([
   "status", "wait", "result", "log", "recover", "agents", "stats", "slow", "cost", "pick", "lesson", "runs", "watch", "nap",
-  "new", "ask", "tell", "share", "heavy", "reclaim", "dashboard", "skill", "model", "questions",
+  "new", "ask", "tell", "share", "heads-up", "heavy", "reclaim", "dashboard", "skill", "model", "questions",
   "park-until", "remote-follow",
 ]);
 // The guarded commands. `self`: the command checks ownership itself, so its refusal names what it
@@ -791,7 +791,7 @@ export function gateCommand(command, args) {
       }
     }
   }
-  const run = !["nap", "park-until", "ask", "tell", "share", "heavy", "reclaim", "dashboard", "agents", "new", "runs", "pick"].includes(command) ? runNamed(args._[0]) : null;
+  const run = !["nap", "park-until", "ask", "tell", "share", "heads-up", "heavy", "reclaim", "dashboard", "agents", "new", "runs", "pick"].includes(command) ? runNamed(args._[0]) : null;
   if (run) {
     process.once("exit", () => {
       try {

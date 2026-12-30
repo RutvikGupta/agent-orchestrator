@@ -38,3 +38,14 @@ for 30 minutes.
   the tasks and what you did, ask it to resume what it still needs, and tell the user in one line.
 - When `status` or `wait` says someone else changed one of your tasks, check it, and resume it if it
   was still needed. Leave what the user closed.
+
+## Places other sessions change too
+
+Run `$ORCH heads-up <place> "<what>"` just before you change a server, deployed service, shared
+`main`, or shared settings file — not at the start of the work, when another session can still land
+a change before you do. Example: `$ORCH heads-up web-1/review-bot "deploy new webhook handler"`
+(or `.` inside a git checkout, which resolves to `owner/repo`). When it shows another session's
+change, compare the live files or fetch before changing anything, keep their change, and tell the
+user if the two clash. If a script checks a live file before overwriting it, stop on a mismatch
+with `if ! check; then exit 1; fi` (`check && echo` passes under `set -e` because `&&` suppresses
+it). `heads-up` is information only: it gives no permission and holds no lock.

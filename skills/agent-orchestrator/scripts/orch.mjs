@@ -437,6 +437,11 @@ Usage: node orch.mjs <command> [args] [--json]
                                   independent and untrusted tasks and command tasks take no part
   share [--list RUN]              The other workers of the run (id, title, state, owned paths) and the
                                   notes shared so far; --list RUN works from anywhere
+  heads-up [PLACE ["WHAT"]]       Before changing a shared place (server, deployed service, shared
+                                  main, settings file), record one line (at most 300 chars) and see
+                                  what other sessions recorded there in the last 7 days, plus other
+                                  places from the last 24h. A git folder (such as .) uses owner/repo.
+                                  Without WHAT, only prints
   lesson (RUN | --repo DIR) [TEXT] [--evidence TEXT] [--list]
                                   Record a verified lesson for the repository, which every later
                                   brief includes; --list prints them
@@ -579,6 +584,7 @@ const specs = {
   ask: { value: ["options", "recommend", "run", "title", "link", "withdraw", "done", "note"], bool: ["user", "todo", "adopt"], multi: ["image"] },
   tell: { value: ["file", "to", "read"] },
   share: { value: ["files", "list"] },
+  "heads-up": {},
   lesson: { value: ["repo", "evidence"], bool: ["list"] },
   plan: { bool: ["check", "adopt"] },
   goal: { value: ["met", "evidence", "open", "drop", "note"], bool: ["adopt"], multi: ["add"] },
@@ -626,6 +632,7 @@ const handlers = {
   ask: ["ask", "cmdAsk"],
   tell: ["tell", "cmdTell"],
   share: ["share", "cmdShare"],
+  "heads-up": ["heads-up", "cmdHeadsUp"],
   nap: ["inbox", "cmdNap"],
   "park-until": ["park-until", "cmdParkUntil"],
   "remote-follow": ["remote-follow", "cmdRemoteFollow"],
