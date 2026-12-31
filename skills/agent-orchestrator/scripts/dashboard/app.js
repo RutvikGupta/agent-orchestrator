@@ -356,9 +356,9 @@ const workTotal=w=>WORK_PARTS.reduce((n,k)=>n+w[k],0);
 // never reaches 1. The powers come from past tasks: commands vary far more than agents, so theirs is flatter.
 const shareAt=(x,kind)=>kind==="command"?x**.5/(x**.5+1):x**.8/(x**.8+.5);
 // One task at `now`: how far it is (`value`, 0 to 1), its whole usual time, what is left of it, and whether
-// someone works on it (`live`) and has for twice as long as usual (`late`). Past tasks still needed about 0.65
+// someone works on it (`live`; also a task it started, while it is parked) and has for twice as long as usual (`late`). Past tasks still needed about 0.65
 // of their usual time wherever they were between half and one and a half times it, so no less is left until then.
-function itemAt(item,now){let usual=0,got=0,left=0,live=false,late=false;
+function itemAt(item,now){let usual=0,got=0,left=0,live=Boolean(item.helped),late=false;
   for(const s of item.stages){const on=s.since.length>0,ms=s.since.reduce((n,at)=>n+Math.max(0,now-at),s.spent);usual+=s.usual;
     live=live||(on&&item.part!=="done");if(s.done||item.part==="done"){got+=s.usual;continue}
     got+=s.usual*shareAt(ms/s.usual,item.kind);if(on&&ms>=2*s.usual)late=true;else left+=Math.max(on?.65*s.usual:0,s.usual-ms)}

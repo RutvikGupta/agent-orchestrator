@@ -15,7 +15,7 @@ const OWNER = { CLAUDE_CODE_SESSION_ID: 'owner', CODEX_THREAD_ID: 'owner' };
 const as = (run, id, extra = {}) => ({ AGENT_ORCH_DEPTH: '1', AGENT_ORCH_RUN: run.id, AGENT_ORCH_TASK: id, ...extra });
 const CHECKS = ['The parser reads the example file', 'The tests pass', 'The guide is current'];
 
-const entry = (id, extra = {}) => ({ id, goal: 'Read one part', agent: 'claude', tier: 'complex', why: 'One bounded look', scores: { scope: 1, knowledge: 1, ambiguity: 1 }, brief: `briefs/${id}.md`, owns: [], readOnly: true, check: 'read it', ...extra });
+const entry = (id, extra = {}) => ({ id, serves: [1], goal: 'Read one part', agent: 'claude', tier: 'complex', why: 'One bounded look', scores: { scope: 1, knowledge: 1, ambiguity: 1 }, brief: `briefs/${id}.md`, owns: [], readOnly: true, check: 'read it', ...extra });
 async function plan(f, run, acceptance, tasks = [entry('one')], { check, ...opts } = {}) {
   const file = path.join(f.root, 'plan-input.json');
   writeJson(file, { goal: 'Clean up the example parser', ...(acceptance ? { acceptance } : {}), tasks });
@@ -213,6 +213,10 @@ test('`serves` names goals of the run, in a plan and on start', async (t) => {
   const env = f.launchingSession(run, 'owner');
   const bad = await plan(f, run, CHECKS, [entry('one', { serves: [4] })], { code: 1 });
   assert.match(bad.stdout + bad.stderr, /serves goal 4, but the run's goals are 1, 2, 3/);
+  // Left out, no block of the bar would move: refused when there are several goals, clear when there is one.
+  const none = await plan(f, run, CHECKS, [entry('one', { serves: undefined })], { code: 1 });
+  assert.match(none.stdout + none.stderr, /task one: serves is missing: name the goals it works on, such as "serves": \[1\] \(1: The parser reads the example file; 2: The tests pass; 3: /);
+  await plan(f, await f.newRun('one-goal', OWNER), CHECKS.slice(0, 1), [entry('one', { serves: undefined })]);
   const word = await plan(f, run, CHECKS, [entry('one', { serves: 'all' })], { code: 1 });
   assert.match(word.stdout + word.stderr, /serves must be a list of goal numbers/);
   assert.equal(fs.existsSync(path.join(run.dir, 'goals.json')), false, 'a refused plan records no goals');

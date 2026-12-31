@@ -16,7 +16,7 @@ import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
 import { sharedNotes, sharedNotesPath } from "./shared-notes.mjs";
-import { goalsPath, shownGoals } from "./goals.mjs";
+import { goalsOf, goalsPath, shownGoals } from "./goals.mjs";
 import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
 import { listNative, mainRow, mainTranscript, nativeAgents, sessionsWithAgents } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
@@ -700,8 +700,9 @@ function runNotes(run, records) {
 // tasks and the tasks started outside it; a review task moves the task it reviews instead of counting
 // itself, and a lead (a coordinator task) counts only in a run that has nothing else. `items` holds
 // every started or planned task with its stages (taskStages); its `part` is null when it does not count.
-// `serves` lists the goals it works on, and `is` says how far it is: "waiting", "running" (parked or
-// asking, too), "review", "done" or "needs". `waits` names who must act: "you" when one of its items waits
+// `serves` lists the goals it works on (a run's only goal when nothing says so), and `is` says how far it
+// is: "waiting", "running" (parked or asking, too), "review", "done" or "needs". `helped` marks a parked
+// task while a task that it started works for it. `waits` names who must act: "you" when one of its items waits
 // for the user, in the inbox or the attention lane, or when goals are open, no agent works, and the main
 // session has ended or waits for the user; else an agent, or null.
 // Null for a run that has no work and no goals yet.
@@ -717,7 +718,14 @@ function runWork(top, runs, all, tasks, records, inbox, main) {
   const items = [];
   const plans = new Map(runs.map((run) => [run.id, fs.existsSync(planPath(run.dir)) ? readPlan(run.dir) : null]));
   const served = new Map(); // task -> the goals its plan says it works on
+  const only = new Map(); // run -> its goal, when it has one only
+  const rowOf = new Map(rows.map((t) => [`${t.run}/${t.id}`, t])), helped = new Set();
+  for (const t of rows) if (t.state === "running" && t.phase !== "parked") {
+    for (let up = t.under; up && !helped.has(`${up.run}/${up.id}`); up = rowOf.get(`${up.run}/${up.id}`)?.under) helped.add(`${up.run}/${up.id}`);
+  }
   for (const run of runs) {
+    const goals = goalsOf(run.dir).filter((g) => g.state !== "dropped");
+    if (goals.length === 1) only.set(run.id, [goals[0].n]);
     const plan = plans.get(run.id);
     if (!plan) continue;
     for (const t of plan.tasks) if (Array.isArray(t?.serves)) served.set(`${run.id}/${t.id}`, t.serves);
@@ -727,7 +735,7 @@ function runWork(top, runs, all, tasks, records, inbox, main) {
       for (const task of [...ready, ...blocked.map((b) => b.task)]) {
         const kind = kindOf(task), key = `${run.id}/${task.id}`;
         const usual = [usualTime(key, kind, task.tier), ...(kind === "write" ? [usualTime(key, "review", null)] : [])];
-        items.push({ run: run.id, id: task.id, part: "waiting", is: "waiting", ...(served.has(key) ? { serves: served.get(key) } : {}), kind, after: task.dependsOn || [], stages: usual.map((ms) => ({ usual: ms, spent: 0, since: [], done: false })) });
+        items.push({ run: run.id, id: task.id, part: "waiting", is: "waiting", ...(served.has(key) || only.has(run.id) ? { serves: served.get(key) || only.get(run.id) } : {}), kind, after: task.dependsOn || [], stages: usual.map((ms) => ({ usual: ms, spent: 0, since: [], done: false })) });
       }
     } catch {} // a malformed plan: the run's recorded tasks still count
   }
@@ -738,10 +746,10 @@ function runWork(top, runs, all, tasks, records, inbox, main) {
     const record = recordOf(t);
     if (!record?.attempt) continue;
     const of = (r) => r.run === t.run && recordOf(r).reviews.task === t.id;
-    const part = workPart(t, record, reviewed), serves = record.serves || served.get(`${t.run}/${t.id}`) || record.plan?.serves;
+    const part = workPart(t, record, reviewed), serves = record.serves || served.get(`${t.run}/${t.id}`) || record.plan?.serves || only.get(t.run);
     items.push({ run: t.run, id: t.id, ...(t.name ? { name: t.name } : {}), part: counted.includes(t) ? part : null,
       is: t.phase === "running" || t.phase === "parked" ? "running" : part, ...(serves ? { serves } : {}),
-      ...(t.coordinator ? { lead: true } : {}), ...(reviews.includes(t) ? { reviews: record.reviews.task } : {}), ...taskStages(t, record, reviews.filter(of)) });
+      ...(t.phase === "parked" && helped.has(`${t.run}/${t.id}`) ? { helped: true } : {}), ...(t.coordinator ? { lead: true } : {}), ...(reviews.includes(t) ? { reviews: record.reviews.task } : {}), ...taskStages(t, record, reviews.filter(of)) });
   }
   for (const item of items) if (item.part) counts[item.part] += 1;
   const forUser = forUserIn(ids, rows, inbox);
