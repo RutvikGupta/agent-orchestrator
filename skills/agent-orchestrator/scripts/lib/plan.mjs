@@ -151,7 +151,7 @@ export function validatePlan(plan, held = new Map(), goals = []) {
     if (badArea) bad(badArea);
     // Without it no block of the dashboard's bar moves while the task works. With one goal it is that one.
     const open = goals.filter((g) => g.state !== "dropped");
-    const badServes = task.serves !== undefined ? servesProblem(task.serves, goals)
+    const badServes = task.serves !== undefined && !(Array.isArray(task.serves) && !task.serves.length) ? servesProblem(task.serves, goals)
       : open.length > 1 ? `serves is missing: name the goals it works on, such as "serves": [${open[0].n}] (${open.map((g) => `${g.n}: ${shortText(g.text, 40)}`).join("; ")})` : null;
     if (badServes) bad(badServes);
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);

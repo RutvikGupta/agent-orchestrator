@@ -221,6 +221,11 @@ test('a parked task counts as worked on while a task in a run it started works, 
   const item = (w) => w[top.id]?.items.find((i) => i.id === 'writer');
   const parked = item(await boardWork(dash, (w) => item(w)?.helped));
   assert.deepEqual([parked.serves, parked.is, parked.stages[0].since], [[1], 'running', []]);
+  // A damaged goal is left out, and does not stop the board.
+  const file = path.join(top.dir, 'goals.json'), kept = readJson(file);
+  writeJson(file, { ...kept, goals: [null, ...kept.goals] });
+  assert.deepEqual(item(await boardWork(dash, (w) => item(w)?.helped)).serves, [1]);
+  writeJson(file, kept);
   // Its tests are over, and it is still parked: nobody works on it.
   f.release(suite);
   await f.finished(inner, 'suite');

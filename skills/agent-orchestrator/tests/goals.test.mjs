@@ -216,6 +216,7 @@ test('`serves` names goals of the run, in a plan and on start', async (t) => {
   // Left out, no block of the bar would move: refused when there are several goals, clear when there is one.
   const none = await plan(f, run, CHECKS, [entry('one', { serves: undefined })], { code: 1 });
   assert.match(none.stdout + none.stderr, /task one: serves is missing: name the goals it works on, such as "serves": \[1\] \(1: The parser reads the example file; 2: The tests pass; 3: /);
+  assert.match((await plan(f, run, CHECKS, [entry('one', { serves: [] })], { code: 1 })).stderr, /task one: serves is missing/);
   await plan(f, await f.newRun('one-goal', OWNER), CHECKS.slice(0, 1), [entry('one', { serves: undefined })]);
   const word = await plan(f, run, CHECKS, [entry('one', { serves: 'all' })], { code: 1 });
   assert.match(word.stdout + word.stderr, /serves must be a list of goal numbers/);

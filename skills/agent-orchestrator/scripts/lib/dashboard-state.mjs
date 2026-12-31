@@ -16,7 +16,7 @@ import { externalAgents, externalRow, innerAgent } from "./external.mjs";
 import { parentOf, runById } from "./finish-notice.mjs";
 import { firstLine, formatElapsed, shortText } from "./format.mjs";
 import { sharedNotes, sharedNotesPath } from "./shared-notes.mjs";
-import { goalsOf, goalsPath, shownGoals } from "./goals.mjs";
+import { goalsPath, plannedGoals, recordedGoals, shownGoals } from "./goals.mjs";
 import { ANSWERS_FILE, QUESTIONS_FILE } from "./inbox.mjs";
 import { listNative, mainRow, mainTranscript, nativeAgents, sessionsWithAgents } from "./native.mjs";
 import { reviveParked } from "./park.mjs";
@@ -718,14 +718,19 @@ function runWork(top, runs, all, tasks, records, inbox, main) {
   const items = [];
   const plans = new Map(runs.map((run) => [run.id, fs.existsSync(planPath(run.dir)) ? readPlan(run.dir) : null]));
   const served = new Map(); // task -> the goals its plan says it works on
-  const only = new Map(); // run -> its goal, when it has one only
+  const only = new Map(); // run -> its goal, when it has one only; read when a task does not name its goals
+  const onlyGoal = (id) => {
+    if (!only.has(id)) {
+      const goals = (recordedGoals(runs.find((r) => r.id === id).dir) || plannedGoals([], plans.get(id)?.acceptance)).filter((g) => g && g.state !== "dropped");
+      only.set(id, goals.length === 1 ? [goals[0].n] : null);
+    }
+    return only.get(id);
+  };
   const rowOf = new Map(rows.map((t) => [`${t.run}/${t.id}`, t])), helped = new Set();
-  for (const t of rows) if (t.state === "running" && t.phase !== "parked") {
+  for (const t of rows) if (t.state === "running" && (t.phase || "running") === "running") {
     for (let up = t.under; up && !helped.has(`${up.run}/${up.id}`); up = rowOf.get(`${up.run}/${up.id}`)?.under) helped.add(`${up.run}/${up.id}`);
   }
   for (const run of runs) {
-    const goals = goalsOf(run.dir).filter((g) => g.state !== "dropped");
-    if (goals.length === 1) only.set(run.id, [goals[0].n]);
     const plan = plans.get(run.id);
     if (!plan) continue;
     for (const t of plan.tasks) if (Array.isArray(t?.serves)) served.set(`${run.id}/${t.id}`, t.serves);
@@ -735,7 +740,8 @@ function runWork(top, runs, all, tasks, records, inbox, main) {
       for (const task of [...ready, ...blocked.map((b) => b.task)]) {
         const kind = kindOf(task), key = `${run.id}/${task.id}`;
         const usual = [usualTime(key, kind, task.tier), ...(kind === "write" ? [usualTime(key, "review", null)] : [])];
-        items.push({ run: run.id, id: task.id, part: "waiting", is: "waiting", ...(served.has(key) || only.has(run.id) ? { serves: served.get(key) || only.get(run.id) } : {}), kind, after: task.dependsOn || [], stages: usual.map((ms) => ({ usual: ms, spent: 0, since: [], done: false })) });
+        const serves = served.get(key) || onlyGoal(run.id);
+        items.push({ run: run.id, id: task.id, part: "waiting", is: "waiting", ...(serves ? { serves } : {}), kind, after: task.dependsOn || [], stages: usual.map((ms) => ({ usual: ms, spent: 0, since: [], done: false })) });
       }
     } catch {} // a malformed plan: the run's recorded tasks still count
   }
@@ -746,7 +752,7 @@ function runWork(top, runs, all, tasks, records, inbox, main) {
     const record = recordOf(t);
     if (!record?.attempt) continue;
     const of = (r) => r.run === t.run && recordOf(r).reviews.task === t.id;
-    const part = workPart(t, record, reviewed), serves = record.serves || served.get(`${t.run}/${t.id}`) || record.plan?.serves || only.get(t.run);
+    const part = workPart(t, record, reviewed), serves = record.serves || served.get(`${t.run}/${t.id}`) || record.plan?.serves || onlyGoal(t.run);
     items.push({ run: t.run, id: t.id, ...(t.name ? { name: t.name } : {}), part: counted.includes(t) ? part : null,
       is: t.phase === "running" || t.phase === "parked" ? "running" : part, ...(serves ? { serves } : {}),
       ...(t.phase === "parked" && helped.has(`${t.run}/${t.id}`) ? { helped: true } : {}), ...(t.coordinator ? { lead: true } : {}), ...(reviews.includes(t) ? { reviews: record.reviews.task } : {}), ...taskStages(t, record, reviews.filter(of)) });

@@ -242,7 +242,7 @@ Usage: node orch.mjs <command> [args] [--json]
                                   Its acceptance list becomes the run's goals, all open; one whose
                                   text did not change keeps its number and state. A task's
                                   serves: [1, 3] names the goals it works on, and is required
-                                  when the plan has more than one
+                                  when the run has more than one
   goal RUN [--met N --evidence TEXT | --open N --note TEXT | --drop N --note TEXT | --add TEXT...]
                                   List the run's goals (what must be true at the end): number,
                                   state, text, proof. --met records one as met, with what proves
