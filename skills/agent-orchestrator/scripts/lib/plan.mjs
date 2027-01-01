@@ -6,6 +6,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { AGENTS, TASK_ID, agentName } from "./config.mjs";
+import { shortText } from "./format.mjs";
 import { servesProblem } from "./goals.mjs";
 import { POLICY_AGENTS, loadPolicy, persistentCliRefusal, persistentRefusal, persistentTierSpec, scoresProblem, variantOf } from "./policy.mjs";
 import { areaProblem } from "./safeguards.mjs";
@@ -148,7 +149,10 @@ export function validatePlan(plan, held = new Map(), goals = []) {
     if (badScores) bad(badScores);
     const badArea = areaProblem(task.area, "area");
     if (badArea) bad(badArea);
-    const badServes = task.serves === undefined ? null : servesProblem(task.serves, goals);
+    // Without it no block of the dashboard's bar moves while the task works. With one goal it is that one.
+    const open = goals.filter((g) => g.state !== "dropped");
+    const badServes = task.serves !== undefined && !(Array.isArray(task.serves) && !task.serves.length) ? servesProblem(task.serves, goals)
+      : open.length > 1 ? `serves is missing: name the goals it works on, such as "serves": [${open[0].n}] (${open.map((g) => `${g.n}: ${shortText(g.text, 40)}`).join("; ")})` : null;
     if (badServes) bad(badServes);
     for (const key of LIST_FIELDS) if (task[key] !== undefined && !stringList(task[key])) bad(`${key} must be a list of non-empty strings`);
     if (stringList(task.protect)) {

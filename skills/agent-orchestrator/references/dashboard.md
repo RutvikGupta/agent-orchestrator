@@ -130,12 +130,12 @@ goals are recorded by hand (`references/plan.md`, "Recording goals").
   `2 of 4 goals met`, with the number of dropped ones. There is no percentage for a run, because
   finished tasks do not say how far the goal is. A block is:
   - **solid green** only when the goal is recorded as met;
-  - **striped** only while an agent works on a task that serves it, as far as its tasks are, and at most
-    90% full. The stripes move to the right, except when the system asks for reduced motion;
+  - **striped** only while an agent works on a task that serves it, or on one that such a task started
+    and is parked for, as far as its tasks are, and at most 90% full. The stripes move to the right, except when the system asks for reduced motion;
   - **solid blue, with the word "check"** where it fits, when its agents are done and the goal waits for
     its proof;
   - **an empty outline** when it is not reached yet, also between two of its tasks, while its task is
-    parked, and after its only task failed.
+    parked and nothing it started works, and after its only task failed.
 - Hover or focus on a block shows the goal's text and its proof. A dropped goal has no block; the
   bar's label for screen readers gives the reason.
 - **The line under it** says what is worked on (the goal, or the task when nothing says which goal it

@@ -53,7 +53,7 @@ for that at every step:
 | `uses`, `produces` | The interfaces or contracts the task relies on, and those it creates or changes |
 | `resources` | Shared runtime state it needs: `port:8080`, `db:local-postgres`, `file:generated/schema.json` |
 | `dependsOn` | Task ids that must be integrated before this task starts. `dispatch` waits for them, `start` refuses without them, and `integrate` takes tasks in this order |
-| `serves` | Optional: the numbers of the goals this task works on, such as `[1, 3]`. It only decides which block of the dashboard's bar shows as being worked on. `start --serves 1,3` does the same by hand |
+| `serves` | The numbers of the goals this task works on, such as `[1, 3]`; required when the run has more than one goal. It decides which block of the dashboard's bar shows as being worked on. Give `start --serves 1,3` for a task outside the plan |
 | `agent`, `tier`, `why` | The agent, its tier (Claude or Codex `light`, `standard`, `strong`, `complex` or `frontier`; Gemini `light`, `standard`, `strong` or `complex`; required), and your one-line assessment: the deciding factor, which names the criterion for `complex` or `frontier` and, for a choice between agents, the numbers that decided it |
 | `scores` | Optional `{ scope, knowledge, ambiguity }` (each 1, 2 or 3; `references/tiers.md`, "Task scores"); `plan` validates it and `dispatch` passes it to `start` |
 | `area` | Optional: `security-research`, `biology-research`, `cryptography-research` or `llm-pretraining`, for research Claude's safeguards flag (`references/tiers.md`, "Work Claude's safeguards flag"); `plan` validates it and `dispatch` passes it to `start` |

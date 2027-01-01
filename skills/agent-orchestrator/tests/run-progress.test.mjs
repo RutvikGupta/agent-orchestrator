@@ -205,6 +205,33 @@ test('a run without goals of its own shows those of the runs that its lead start
   assert.deepEqual(goals(await boardWork(dash, (w) => w[top.id]?.goals?.length === 1)), [[top.id, 'The user\'s own check', false]]);
 });
 
+test('a parked task counts as worked on while a task in a run it started works, and serves a run\'s only goal unasked', async (t) => {
+  const f = await fixture(t);
+  const { run: top, env } = await sessionRun(f, 'parks');
+  await f.command(['goal', top.id, '--add', 'The tests pass'], { env });
+  const report = 'PARKED: waits for the tests\n```orch-result\n{"outcome":"parked","changed":[],"checks":[],"decisions":[],"unresolved":[]}\n```';
+  const writer = await f.start(top, 'writer', { config: { hold: true, finalMessage: report }, env });
+  await f.ready(writer);
+  const inner = await f.newRun('tests', asTask(top, 'writer'));
+  const suite = await f.start(inner, 'suite', { config: { hold: true }, flags: ['--read-only'], env: asTask(top, 'writer') });
+  await f.ready(suite);
+  await f.command(['park-until', '--every', '1h', '--why', 'the tests', '--', 'false'], { env: asTask(top, 'writer') });
+  f.release(writer);
+  const dash = await f.dashboard();
+  const item = (w) => w[top.id]?.items.find((i) => i.id === 'writer');
+  const parked = item(await boardWork(dash, (w) => item(w)?.helped));
+  assert.deepEqual([parked.serves, parked.is, parked.stages[0].since], [[1], 'running', []]);
+  // A damaged goal is left out, and does not stop the board.
+  const file = path.join(top.dir, 'goals.json'), kept = readJson(file);
+  writeJson(file, { ...kept, goals: [null, ...kept.goals] });
+  assert.deepEqual(item(await boardWork(dash, (w) => item(w)?.helped)).serves, [1]);
+  writeJson(file, kept);
+  // Its tests are over, and it is still parked: nobody works on it.
+  f.release(suite);
+  await f.finished(inner, 'suite');
+  assert.equal(item(await boardWork(dash, (w) => item(w) && !item(w).helped)).is, 'running');
+});
+
 test('usual times are medians per kind and tier, and count the work of a task up to its result', () => {
   const at = (from, to, more = {}) => ({ status: 'completed', startedAt: new Date(from * 1000).toISOString(), finishedAt: new Date(to * 1000).toISOString(), ...more });
   // The wait while it was parked, and the rework after its result, are no part of its time.
@@ -306,6 +333,12 @@ test('only a goal recorded as met is a full block, whatever its agents did', () 
   assert.deepEqual(looks(show(run([{ ...done, part: 'needs' }], { goals: [goal(2)], needs: 1 }))), ['open']);
   // A parked task does not work on it now. A task of another run serves that run's goals, not this one's.
   assert.deepEqual(looks(show(run([{ ...done, part: 'needs', is: 'running' }], { goals: [goal(2)], needs: 1 }))), ['open']);
+  // Parked for a task that it started itself, it does: as far as it was, and no further.
+  const parked = run([task('write', 'running', [2], [stage(8, { spent: 4 * MIN })])], { goals: [goal(2)], running: 1 });
+  assert.deepEqual(looks(show(parked)), ['open']);
+  parked.items[0].helped = true;
+  const [early, late] = [1, 60].map((minute) => show(parked, minute * MIN).goals[0]);
+  assert.deepEqual([early.look, early.fill > 0, early.fill === late.fill], ['work', true, true]);
   assert.deepEqual(looks(show(run([{ ...done, run: 'inner' }], { goals: [goal(2)], done: 1 }))), ['open']);
   // Goals of several runs inside this one name their run.
   assert.match(show(run([], { goals: [goal(1, 'open', { of: 'Parser' }), goal(1, 'open', { run: 's', of: 'Guide' })], waits: 'the main session' })).next, /^goal 1 of Parser, goal 1 of Guide not reached yet/);
