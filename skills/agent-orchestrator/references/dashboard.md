@@ -129,8 +129,8 @@ goals are recorded by hand (`references/plan.md`, "Recording goals").
 - **Two runs at once** in one session show one bar each. Each bar then has its run's title above it,
   with the repository where the runs differ in it, because two runs with as many goals look alike.
 - **The bar** in a run's header has one block per goal, in order. Beside it:
-  `2 of 4 goals met`, with the number of dropped ones. There is no percentage for a run, because
-  finished tasks do not say how far the goal is. A block is:
+  `2 of 4 goals met`, with the number of dropped ones. No percentage stands there, because finished
+  tasks do not prove a goal; hover gives an estimate (below). A block is:
   - **solid green** only when the goal is recorded as met;
   - **striped** only while an agent works on a task that serves it, or on one that such a task started
     and is parked for, as far as its tasks are, and at most 90% full. The stripes move to the right, except when the system asks for reduced motion;
@@ -138,7 +138,9 @@ goals are recorded by hand (`references/plan.md`, "Recording goals").
     its proof;
   - **an empty outline** when it is not reached yet, also between two of its tasks, while its task is
     parked and nothing it started works, and after its only task failed.
-- Hover or focus on a block shows the goal's text and its proof. A dropped goal has no block; the
+- Hover or focus on a block shows the goal's text, how far it is in percent, its proof, and how far all
+  goals of the bar are together. Only a met goal is 100%; any other is an estimate from its tasks, at
+  most 90%, and an empty block can have one too, between two of its tasks. A dropped goal has no block; the
   bar's label for screen readers gives the reason.
 - **The line under it** says what is worked on (the goal, or the task when nothing says which goal it
   serves), how many agent tasks are done, the time left for the agents' work while some run, and what
