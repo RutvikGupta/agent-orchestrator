@@ -344,10 +344,11 @@ test('only a goal recorded as met is a full block, whatever its agents did', () 
   assert.match(show(run([], { goals: [goal(1, 'open', { of: 'Parser' }), goal(1, 'open', { run: 's', of: 'Guide' })], waits: 'the main session' })).next, /^goal 1 of Parser, goal 1 of Guide not reached yet/);
 });
 
+const $ = (tag, attrs = {}, ...kids) => ({ tag, attrs, kids: kids.flat().filter((k) => k != null) });
+const find = (node, cls) => (typeof node === 'string' ? [] : [...((node.attrs.class || '').split(' ').includes(cls) ? [node] : []), ...node.kids.flatMap((k) => find(k, cls))]);
+const text = (node) => (typeof node === 'string' ? node : node.kids.map(text).join(''));
+
 test('a run shows one block per goal with its text and proof, or only the line when it has no goals', () => {
-  const $ = (tag, attrs = {}, ...kids) => ({ tag, attrs, kids: kids.flat().filter((k) => k != null) });
-  const find = (node, cls) => (typeof node === 'string' ? [] : [...((node.attrs.class || '').split(' ').includes(cls) ? [node] : []), ...node.kids.flatMap((k) => find(k, cls))]);
-  const text = (node) => (typeof node === 'string' ? node : node.kids.map(text).join(''));
   const parts = { done: 7, review: 2, running: 1, needs: 1, waiting: 1 };
   const tasks = Object.entries(parts).flatMap(([part, n]) => Array.from({ length: n }, (_, i) => (
     { run: 'busy', id: `${part}-${i}`, part, is: part, serves: [2], kind: 'read-only', stages: [{ usual: 60_000, spent: 0, since: part === 'running' ? [Date.now()] : [], done: part === 'done' }] })));
@@ -362,11 +363,66 @@ test('a run shows one block per goal with its text and proof, or only the line w
   const [bar] = find(progress, 'pbar');
   assert.equal(bar.attrs['aria-label'], '1 of 2 goals met · 1 dropped. goal 1: met. goal 2: in work. goal 3 dropped: Check 3 (Not needed)');
   assert.deepEqual(bar.kids.map((b) => [b.attrs.class, b.attrs.tabindex, b.attrs['data-full']]), [
-    ['pgoal g-met', '0', 'Goal 1: Check 1\nMet. Proof: npm test: 12 passed'], ['pgoal g-work', '0', 'Goal 2: Check 2\nIn work.']]);
+    ['pgoal g-met', '0', 'Goal 1: Check 1\nMet, 100% done. Proof: npm test: 12 passed\nAll 2 goals together: about 76% done.'],
+    ['pgoal g-work', '0', 'Goal 2: Check 2\nIn work, about 53% done.\nAll 2 goals together: about 76% done.']]);
   assert.ok(bar.kids.every((b) => b.attrs['aria-label'] === b.attrs['data-full']));
   // A run without goals has no bar.
   const plain = node(run([], { done: 1 }));
   assert.deepEqual([find(plain, 'pbar').length, find(plain, 'pdone').length, text(find(plain, 'pline')[0])], [0, 0, 'agents 1 of 1 done · main session is idle']);
+});
+
+test('the hover text says how far a goal and its whole bar are, only a met goal is 100%, and the open box follows', () => {
+  const context = pageCode(vm.createContext({ $ }));
+  const says = (work, now = 0) => { Object.assign(context, { work, now }); return [...vm.runInContext('(({goals})=>goals.map(e=>goalText(e,goals)))(progressAt(work,now))', context)].map((s) => s.split('\n').slice(1)); };
+  const task = (id, part, serves, more = {}) => ({ id, part, serves, stages: [stage(8)], ...more });
+  const [done, busy] = [task('a', 'done', [2]), task('b', 'running', [3], { stages: [stage(8, { since: [0] })] })];
+  const goals = [goal(1, 'met', { evidence: 'seen' }), goal(2), goal(3), goal(4)];
+  const all = 'All 4 goals together: about 63% done.';
+  assert.deepEqual(says(run([done, busy], { goals }), 8 * MIN), [['Met, 100% done. Proof: seen', all],
+    ['Agents done, waiting for proof, about 90% done.', all], ['In work, about 60% done.', all], ['Not reached yet, 0% done.', all]]);
+  // Between two of its tasks the block is empty, and the text still says what is done. One goal has no second line.
+  assert.deepEqual(says(run([done, task('later', 'waiting', [2])], { goals: [goal(2)] })), [['Not reached yet, about 45% done.']]);
+
+  // A failed attempt's time is no progress. A review that starts does not lower the number.
+  const failed = { ...busy, part: 'needs', is: 'needs', stages: [stage(8, { spent: 8 * MIN })] };
+  assert.deepEqual(says(run([failed], { goals: [goal(3)] })), [['Not reached yet, 0% done.']]);
+  const built = (more) => says(run([task('w', 'review', [3], { stages: [stage(10, { done: true }), stage(5, more)] })], { goals: [goal(3)] }))[0][0];
+  assert.deepEqual([built({}), built({ since: [0] })], ['Agents done, waiting for proof, about 60% done.', 'In work, about 60% done.']);
+  // However many goals are met, all together are 100% only when every one is.
+  const many = Array.from({ length: 30 }, (_, i) => goal(i + 1, i < 29 ? 'met' : 'open', { evidence: 'seen' }));
+  assert.equal(says(run([task('a', 'done', [30])], { goals: many }))[29][1], 'All 30 goals together: about 99% done.');
+
+  // The open box moves on between redraws, also right after one has drawn the block anew; a hidden one is left alone.
+  const work = run([busy], { goals: [goal(3)] }), key = 'pgoal busy r/3';
+  const block = { dataset: {}, style: { setProperty() {} }, setAttribute(k, v) { this[k] = v; } }, tip = { hidden: false, textContent: '' };
+  const line = () => ({ textContent: '' });
+  const bar = { dataset: { run: 'busy' }, querySelectorAll: () => [block], querySelector: line };
+  Object.assign(context, { state: [{ runs: [{ id: 'busy', work }] }], tipFor: key, tipKey: () => key, showTip: () => { tip.textContent = block.dataset.full; },
+    document: { getElementById: () => tip, querySelectorAll: (s) => (s.startsWith('.progress') ? [bar] : []) } });
+  const move = (minute) => vm.runInContext(`moveProgress(${minute * MIN})`, context);
+  move(8);
+  assert.equal(tip.textContent, 'Goal 3: Check 3\nIn work, about 60% done.');
+  assert.deepEqual([block.dataset.full, block['aria-label']], [tip.textContent, tip.textContent]);
+  tip.textContent = 'old';
+  move(8);
+  assert.match(tip.textContent, /about 60% done/);
+  tip.hidden = true;
+  move(30);
+  assert.match(tip.textContent, /about 60% done/);
+  assert.match(block.dataset.full, /about 77% done/);
+});
+
+test('with several runs in a section each bar has its own title, and the repository where the runs differ in it', () => {
+  const titles = app.slice(app.indexOf('const sectionTitle='), app.indexOf('\n', app.indexOf('const TITLE_MAX=')));
+  const context = pageCode(vm.createContext({ $ }));
+  vm.runInContext(titles, context);
+  const at = (id, title, repo) => ({ id, goal: title, repo, work: run([], { goals: [goal(1), goal(2)] }) });
+  const shown = (runs, heading) => { Object.assign(context, { runs, heading }); return vm.runInContext('runWorkNodes(runs,heading)', context).map((n) => find(n, 'rtitle').map(text)[0] ?? null); };
+  const [bot, notes] = [at('a', 'The bot fixes its comments', 'bot'), at('b', 'The notes share a line', 'site')];
+  assert.deepEqual(shown([bot, notes], bot.goal), ['bot · The bot fixes its comments', 'site · The notes share a line']);
+  assert.deepEqual(shown([bot, { ...notes, repo: 'bot' }], bot.goal), ['The bot fixes its comments', 'The notes share a line']);
+  // The heading already names a single run, unless it is another run's title.
+  assert.deepEqual([shown([bot], bot.goal), shown([notes], bot.goal)], [[null], ['The notes share a line']]);
 });
 
 test('a section shows the goals of its newest run, and of an earlier one only while an agent works in it or it waits for the user', () => {

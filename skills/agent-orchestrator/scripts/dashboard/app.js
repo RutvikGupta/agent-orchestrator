@@ -231,7 +231,7 @@ function sectionView(run){
   const worked=(run.runs||[]).filter(r=>r.work),current=currentRuns(worked),folded=older.size+worked.length-current.length;
   const toggle=folded?$("button",{class:"older","data-run":run.id},showOlder?"hide older":"show "+folded+" older"):null;
   return $("div",{class:"run","data-run":run.id},$("h2",{},sectionTitle(run).length>TITLE_MAX?$("span",{class:"ttl","data-run":run.id,"data-full":sectionTitle(run)},shortTitle(sectionTitle(run))):sectionTitle(run),$("span",{class:"sub"}," · "+summary),toggle),
-    ...(showOlder?worked:current).map(r=>$("div",{class:"run-work"},sectionTitle(r)!==sectionTitle(run)?$("span",{},shortTitle(sectionTitle(r))):null,progressNode(r.work,r.id))),
+    ...runWorkNodes(showOlder?worked:current,sectionTitle(run)),
     $("table",{},$("thead",{},$("tr",{},$("th",{},"task"),$("th",{},"agent"),$("th",{},"model"),$("th",{},"mode"),$("th",{},"state"),$("th",{class:"num"},"elapsed"),
       $("th",{class:"num"},"steps"),$("th",{class:"num"},"tokens in"),$("th",{class:"num"},"out"),$("th",{},"session"))),...(rows.length?rows:[$("tbody",{},$("tr",{},$("td",{colspan:"10",class:"muted"},older.size?"every row is older; show them from the header":"no tasks yet")))])),
     ...(run.runs||[]).filter(r=>r.notes?.length).map(r=>notesView(r,run.runs.length>1)),
@@ -379,15 +379,21 @@ function doingText(items){const name=i=>i.name||i.id,live=items.filter(e=>e.live
   const idle=[["needs","needs someone: "],["review","ready for review: "],["running","paused: "],["waiting","not started: "]].find(([k])=>items.some(e=>e.item.part===k));
   return idle?idle[1]+list(items.filter(e=>e.item.part===idle[0]).map(e=>name(e.item))):""}
 // What a goal's block looks like: `met`, `work` (an agent works on it now), `check` (its agents are done, and
-// it waits for proof) or `open`. `fill` is how far its tasks are, never full.
+// it waits for proof) or `open`. `share` is how far its tasks are, full only when it is met: the hover text says
+// it for every goal. `fill`, what the block draws, is the same while an agent works on it, and 0 otherwise.
 const GOAL_LOOKS={met:"met",work:"in work",check:"agents done, waiting for proof",open:"not reached yet"};
 function goalAt(goal,items){const serving=items.filter(({item:i})=>i.is&&i.run===goal.run&&i.serves?.includes(goal.n)),live=serving.some(e=>e.live);
   const look=goal.state==="met"?"met":live?"work":serving.length&&serving.every(e=>["done","review"].includes(e.item.is))?"check":"open";
-  const usual=serving.reduce((n,e)=>n+e.usual,0);
-  return{goal,look,live,fill:look==="work"?.9*serving.reduce((n,e)=>n+e.usual*e.value,0)/usual:0}}
+  // The time of a failed attempt is no progress: only the stages it finished count, until the task runs again.
+  const got=e=>e.item.is==="needs"?e.item.stages.reduce((n,s)=>n+(s.done?s.usual:0),0):e.usual*e.value;
+  const usual=serving.reduce((n,e)=>n+e.usual,0),share=look==="met"?1:usual?.9*serving.reduce((n,e)=>n+got(e),0)/usual:0;
+  return{goal,look,live,share,fill:look==="work"?share:0}}
 const goalName=g=>"goal "+g.n+(g.of?" of "+g.of:"");
 const namesOf=list=>list.length>3?list.length+" goals":list.some(e=>e.goal.of)||list.length<2?list.map(e=>goalName(e.goal)).join(", "):"goals "+list.slice(0,-1).map(e=>e.goal.n).join(", ")+" and "+list.at(-1).goal.n;
-const goalText=({goal:g,look})=>goalName(g)[0].toUpperCase()+goalName(g).slice(1)+": "+g.text+"\n"+(look==="met"?"Met. Proof: "+g.evidence:GOAL_LOOKS[look][0].toUpperCase()+GOAL_LOOKS[look].slice(1)+"."+(g.note?" Taken back: "+g.note:""));
+const shareText=share=>{const pct=share<1?Math.min(99,Math.round(share*100)):100;return(pct&&share<1?"about ":"")+pct+"% done"};
+// The hover text of a goal's block: the goal, how far it is, and how far all goals of its bar are together.
+const goalText=({goal:g,look,share},all)=>goalName(g)[0].toUpperCase()+goalName(g).slice(1)+": "+g.text+"\n"+(look==="met"?"Met, 100% done. Proof: "+g.evidence:GOAL_LOOKS[look][0].toUpperCase()+GOAL_LOOKS[look].slice(1)+", "+shareText(share)+"."+(g.note?" Taken back: "+g.note:""))
+  +(all.length>1?"\nAll "+all.length+" goals together: "+shareText(all.reduce((n,e)=>n+e.share,0)/all.length)+".":"");
 const MAIN_SAYS={working:"main session is working",waiting:"main session waits for your input",idle:"main session is idle",ended:"main session has ended"};
 // Everything a run shows at `now`: its goals' blocks, how many are met, who must act (`next`), and the line of
 // what goes on. That the agents are done never reads as the goal reached: `next` names what is still open.
@@ -405,9 +411,13 @@ function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(
 // The runs of a section, newest first, whose goals it shows: the newest one, and an earlier one only while an agent
 // works in it or it waits for the user. The others fold with the section's older rows.
 const currentRuns=worked=>worked.filter((r,n)=>!n||r.work.waits==="you"||r.work.items.some(i=>i.is==="running"));
+// A section's goal bars. With more than one, each says whose goals it shows, the first too: two runs with as many
+// goals otherwise look like one list shown twice. The repository is named where the runs differ in it.
+function runWorkNodes(runs,heading){const many=runs.length>1,repos=new Set(runs.map(r=>r.repo)).size>1;
+  return runs.map(r=>$("div",{class:"run-work"},many||sectionTitle(r)!==heading?$("span",{class:"rtitle","data-run":r.id,"data-full":sectionTitle(r)},repos&&r.repo?$("b",{},r.repo):null,(repos&&r.repo?" · ":"")+shortTitle(sectionTitle(r))):null,progressNode(r.work,r.id)))}
 function progressNode(w,run=""){const p=progressAt(w,Date.now());
   return $("div",{class:"progress","data-run":run},
-    p.said?$("div",{class:"pgoals"},p.goals.length?$("div",{class:"pbar",role:"group","aria-label":p.label},...p.goals.map(e=>$("span",{class:"pgoal g-"+e.look,style:"--p:"+(e.fill*100).toFixed(1)+"%",tabindex:"0",role:"img","aria-label":goalText(e),"data-full":goalText(e),"data-run":run,"data-goal":e.goal.run+"/"+e.goal.n}))):null,
+    p.said?$("div",{class:"pgoals"},p.goals.length?$("div",{class:"pbar",role:"group","aria-label":p.label},...p.goals.map(e=>$("span",{class:"pgoal g-"+e.look,style:"--p:"+(e.fill*100).toFixed(1)+"%",tabindex:"0",role:"img","aria-label":goalText(e,p.goals),"data-full":goalText(e,p.goals),"data-run":run,"data-goal":e.goal.run+"/"+e.goal.n}))):null,
       $("span",{class:"pdone",title:p.drops.join("\n")},p.said)):null,
     $("div",{class:"pline"},$("b",{class:"pnext"},p.next),$("span",{class:"pdoing"},p.line)))}
 // The small bar under a running row's elapsed time.
@@ -416,7 +426,9 @@ const paceOf=(item,now)=>{const pct=Math.min(99,itemAt(item,now).value*100);retu
 function moveProgress(now){const runs=state.flatMap(sec=>(sec.runs||[]).filter(r=>r.work)),put=(el,text)=>{if(el.textContent!==text)el.textContent=text};
   const works=new Map(runs.map(r=>[r.id,r.work])),items=new Map(runs.flatMap(r=>(r.work.items||[]).map(i=>[i.run+"/"+i.id,i])));
   for(const el of document.querySelectorAll(".progress[data-run]")){const w=works.get(el.dataset.run);if(!w)continue;
-    const p=progressAt(w,now),blocks=el.querySelectorAll(".pgoal");put(el.querySelector(".pnext"),p.next);put(el.querySelector(".pdoing"),p.line);p.goals.forEach((e,i)=>blocks[i]?.style.setProperty("--p",(e.fill*100).toFixed(1)+"%"))}
+    const p=progressAt(w,now),blocks=el.querySelectorAll(".pgoal");put(el.querySelector(".pnext"),p.next);put(el.querySelector(".pdoing"),p.line);p.goals.forEach((e,i)=>{const b=blocks[i];if(!b)return;b.style.setProperty("--p",(e.fill*100).toFixed(1)+"%");
+      const text=goalText(e,p.goals),tip=document.getElementById("title-tip");if(b.dataset.full!==text){b.dataset.full=text;b.setAttribute("aria-label",text)}
+      if(!tip.hidden&&tipFor===tipKey(b)&&tip.textContent!==text)showTip()})}
   for(const el of document.querySelectorAll("td.el[data-item]")){const i=items.get(el.dataset.item);if(!i)continue;const pace=paceOf(i,now);el.setAttribute("style",pace.style);el.title=pace.title}}
 function digestNode(){
   const digests=state.flatMap(r=>(r.digest||[]).map(d=>({...d,sectionId:r.id}))).sort((a,b)=>b.latestMs-a.latestMs);
@@ -907,7 +919,7 @@ new ResizeObserver(()=>{const box=document.getElementById("compose");document.do
 // that has the focus. The board rebuilds these elements whenever anything on it changes, many times a
 // minute, so a box inside one would start over at each rebuild: this one is kept by the element's
 // tipKey, and goes when the pointer or the focus is on anything else or the board scrolls.
-const TIPPED=".ttl,.pgoal",tipKey=el=>[el.className.split(" ")[0],el.dataset.run,el.dataset.goal].join(" ");
+const TIPPED=".ttl,.rtitle,.pgoal",tipKey=el=>[el.className.split(" ")[0],el.dataset.run,el.dataset.goal].join(" ");
 let tipFor=null,tipTimer=null;
 function hideTip(){clearTimeout(tipTimer);tipTimer=null;tipFor=null;const box=document.getElementById("title-tip");if(box)box.hidden=true}
 function showTip(){const box=document.getElementById("title-tip"),el=[...document.querySelectorAll(TIPPED)].find(x=>tipKey(x)===tipFor);if(!box||!el){hideTip();return}
