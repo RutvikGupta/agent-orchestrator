@@ -384,11 +384,13 @@ function doingText(items){const name=i=>i.name||i.id,live=items.filter(e=>e.live
 const GOAL_LOOKS={met:"met",work:"in work",check:"agents done, waiting for proof",open:"not reached yet"};
 function goalAt(goal,items){const serving=items.filter(({item:i})=>i.is&&i.run===goal.run&&i.serves?.includes(goal.n)),live=serving.some(e=>e.live);
   const look=goal.state==="met"?"met":live?"work":serving.length&&serving.every(e=>["done","review"].includes(e.item.is))?"check":"open";
-  const usual=serving.reduce((n,e)=>n+e.usual,0),share=look==="met"?1:look==="check"?.9:usual?.9*serving.reduce((n,e)=>n+e.usual*e.value,0)/usual:0;
+  // The time of a failed attempt is no progress: only the stages it finished count, until the task runs again.
+  const got=e=>e.item.is==="needs"?e.item.stages.reduce((n,s)=>n+(s.done?s.usual:0),0):e.usual*e.value;
+  const usual=serving.reduce((n,e)=>n+e.usual,0),share=look==="met"?1:usual?.9*serving.reduce((n,e)=>n+got(e),0)/usual:0;
   return{goal,look,live,share,fill:look==="work"?share:0}}
 const goalName=g=>"goal "+g.n+(g.of?" of "+g.of:"");
 const namesOf=list=>list.length>3?list.length+" goals":list.some(e=>e.goal.of)||list.length<2?list.map(e=>goalName(e.goal)).join(", "):"goals "+list.slice(0,-1).map(e=>e.goal.n).join(", ")+" and "+list.at(-1).goal.n;
-const shareText=share=>{const pct=Math.round(share*100);return(pct&&share<1?"about ":"")+pct+"% done"};
+const shareText=share=>{const pct=share<1?Math.min(99,Math.round(share*100)):100;return(pct&&share<1?"about ":"")+pct+"% done"};
 // The hover text of a goal's block: the goal, how far it is, and how far all goals of its bar are together.
 const goalText=({goal:g,look,share},all)=>goalName(g)[0].toUpperCase()+goalName(g).slice(1)+": "+g.text+"\n"+(look==="met"?"Met, 100% done. Proof: "+g.evidence:GOAL_LOOKS[look][0].toUpperCase()+GOAL_LOOKS[look].slice(1)+", "+shareText(share)+"."+(g.note?" Taken back: "+g.note:""))
   +(all.length>1?"\nAll "+all.length+" goals together: "+shareText(all.reduce((n,e)=>n+e.share,0)/all.length)+".":"");
@@ -426,7 +428,7 @@ function moveProgress(now){const runs=state.flatMap(sec=>(sec.runs||[]).filter(r
   for(const el of document.querySelectorAll(".progress[data-run]")){const w=works.get(el.dataset.run);if(!w)continue;
     const p=progressAt(w,now),blocks=el.querySelectorAll(".pgoal");put(el.querySelector(".pnext"),p.next);put(el.querySelector(".pdoing"),p.line);p.goals.forEach((e,i)=>{const b=blocks[i];if(!b)return;b.style.setProperty("--p",(e.fill*100).toFixed(1)+"%");
       const text=goalText(e,p.goals),tip=document.getElementById("title-tip");if(b.dataset.full!==text){b.dataset.full=text;b.setAttribute("aria-label",text)}
-      if(!tip.hidden&&tipFor===tipKey(b))put(tip,text)})}
+      if(!tip.hidden&&tipFor===tipKey(b)&&tip.textContent!==text)showTip()})}
   for(const el of document.querySelectorAll("td.el[data-item]")){const i=items.get(el.dataset.item);if(!i)continue;const pace=paceOf(i,now);el.setAttribute("style",pace.style);el.title=pace.title}}
 function digestNode(){
   const digests=state.flatMap(r=>(r.digest||[]).map(d=>({...d,sectionId:r.id}))).sort((a,b)=>b.latestMs-a.latestMs);

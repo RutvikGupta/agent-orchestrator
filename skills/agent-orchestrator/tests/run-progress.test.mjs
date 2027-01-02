@@ -383,12 +383,21 @@ test('the hover text says how far a goal and its whole bar are, only a met goal 
   // Between two of its tasks the block is empty, and the text still says what is done. One goal has no second line.
   assert.deepEqual(says(run([done, task('later', 'waiting', [2])], { goals: [goal(2)] })), [['Not reached yet, about 45% done.']]);
 
+  // A failed attempt's time is no progress. A review that starts does not lower the number.
+  const failed = { ...busy, part: 'needs', is: 'needs', stages: [stage(8, { spent: 8 * MIN })] };
+  assert.deepEqual(says(run([failed], { goals: [goal(3)] })), [['Not reached yet, 0% done.']]);
+  const built = (more) => says(run([task('w', 'review', [3], { stages: [stage(10, { done: true }), stage(5, more)] })], { goals: [goal(3)] }))[0][0];
+  assert.deepEqual([built({}), built({ since: [0] })], ['Agents done, waiting for proof, about 60% done.', 'In work, about 60% done.']);
+  // However many goals are met, all together are 100% only when every one is.
+  const many = Array.from({ length: 30 }, (_, i) => goal(i + 1, i < 29 ? 'met' : 'open', { evidence: 'seen' }));
+  assert.equal(says(run([task('a', 'done', [30])], { goals: many }))[29][1], 'All 30 goals together: about 99% done.');
+
   // The open box moves on between redraws, also right after one has drawn the block anew; a hidden one is left alone.
   const work = run([busy], { goals: [goal(3)] }), key = 'pgoal busy r/3';
   const block = { dataset: {}, style: { setProperty() {} }, setAttribute(k, v) { this[k] = v; } }, tip = { hidden: false, textContent: '' };
   const line = () => ({ textContent: '' });
   const bar = { dataset: { run: 'busy' }, querySelectorAll: () => [block], querySelector: line };
-  Object.assign(context, { state: [{ runs: [{ id: 'busy', work }] }], tipFor: key, tipKey: () => key,
+  Object.assign(context, { state: [{ runs: [{ id: 'busy', work }] }], tipFor: key, tipKey: () => key, showTip: () => { tip.textContent = block.dataset.full; },
     document: { getElementById: () => tip, querySelectorAll: (s) => (s.startsWith('.progress') ? [bar] : []) } });
   const move = (minute) => vm.runInContext(`moveProgress(${minute * MIN})`, context);
   move(8);
