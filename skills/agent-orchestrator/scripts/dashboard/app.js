@@ -231,7 +231,7 @@ function sectionView(run){
   const worked=(run.runs||[]).filter(r=>r.work),current=currentRuns(worked),folded=older.size+worked.length-current.length;
   const toggle=folded?$("button",{class:"older","data-run":run.id},showOlder?"hide older":"show "+folded+" older"):null;
   return $("div",{class:"run","data-run":run.id},$("h2",{},sectionTitle(run).length>TITLE_MAX?$("span",{class:"ttl","data-run":run.id,"data-full":sectionTitle(run)},shortTitle(sectionTitle(run))):sectionTitle(run),$("span",{class:"sub"}," · "+summary),toggle),
-    ...(showOlder?worked:current).map(r=>$("div",{class:"run-work"},sectionTitle(r)!==sectionTitle(run)?$("span",{},shortTitle(sectionTitle(r))):null,progressNode(r.work,r.id))),
+    ...runWorkNodes(showOlder?worked:current,sectionTitle(run)),
     $("table",{},$("thead",{},$("tr",{},$("th",{},"task"),$("th",{},"agent"),$("th",{},"model"),$("th",{},"mode"),$("th",{},"state"),$("th",{class:"num"},"elapsed"),
       $("th",{class:"num"},"steps"),$("th",{class:"num"},"tokens in"),$("th",{class:"num"},"out"),$("th",{},"session"))),...(rows.length?rows:[$("tbody",{},$("tr",{},$("td",{colspan:"10",class:"muted"},older.size?"every row is older; show them from the header":"no tasks yet")))])),
     ...(run.runs||[]).filter(r=>r.notes?.length).map(r=>notesView(r,run.runs.length>1)),
@@ -405,6 +405,10 @@ function progressAt(w,now){const items=(w.items||[]).map(item=>({item,...itemAt(
 // The runs of a section, newest first, whose goals it shows: the newest one, and an earlier one only while an agent
 // works in it or it waits for the user. The others fold with the section's older rows.
 const currentRuns=worked=>worked.filter((r,n)=>!n||r.work.waits==="you"||r.work.items.some(i=>i.is==="running"));
+// A section's goal bars. With more than one, each says whose goals it shows, the first too: two runs with as many
+// goals otherwise look like one list shown twice. The repository is named where the runs differ in it.
+function runWorkNodes(runs,heading){const many=runs.length>1,repos=new Set(runs.map(r=>r.repo)).size>1;
+  return runs.map(r=>$("div",{class:"run-work"},many||sectionTitle(r)!==heading?$("span",{class:"rtitle","data-run":r.id,"data-full":sectionTitle(r)},repos&&r.repo?$("b",{},r.repo):null,(repos&&r.repo?" · ":"")+shortTitle(sectionTitle(r))):null,progressNode(r.work,r.id)))}
 function progressNode(w,run=""){const p=progressAt(w,Date.now());
   return $("div",{class:"progress","data-run":run},
     p.said?$("div",{class:"pgoals"},p.goals.length?$("div",{class:"pbar",role:"group","aria-label":p.label},...p.goals.map(e=>$("span",{class:"pgoal g-"+e.look,style:"--p:"+(e.fill*100).toFixed(1)+"%",tabindex:"0",role:"img","aria-label":goalText(e),"data-full":goalText(e),"data-run":run,"data-goal":e.goal.run+"/"+e.goal.n}))):null,
@@ -907,7 +911,7 @@ new ResizeObserver(()=>{const box=document.getElementById("compose");document.do
 // that has the focus. The board rebuilds these elements whenever anything on it changes, many times a
 // minute, so a box inside one would start over at each rebuild: this one is kept by the element's
 // tipKey, and goes when the pointer or the focus is on anything else or the board scrolls.
-const TIPPED=".ttl,.pgoal",tipKey=el=>[el.className.split(" ")[0],el.dataset.run,el.dataset.goal].join(" ");
+const TIPPED=".ttl,.rtitle,.pgoal",tipKey=el=>[el.className.split(" ")[0],el.dataset.run,el.dataset.goal].join(" ");
 let tipFor=null,tipTimer=null;
 function hideTip(){clearTimeout(tipTimer);tipTimer=null;tipFor=null;const box=document.getElementById("title-tip");if(box)box.hidden=true}
 function showTip(){const box=document.getElementById("title-tip"),el=[...document.querySelectorAll(TIPPED)].find(x=>tipKey(x)===tipFor);if(!box||!el){hideTip();return}

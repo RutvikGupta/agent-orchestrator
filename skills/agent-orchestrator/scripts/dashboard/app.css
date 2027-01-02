@@ -233,6 +233,7 @@ h3 .linkish{border:0;background:none;color:var(--review);font:inherit;font-size:
 .shared-note{padding:0 12px 9px 26px;line-height:1.5}
 .shared-note small{display:block;font-size:11px}
 .run-work{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 12px;padding:0 12px 8px;font-size:12px}
+.run-work .rtitle{flex:1 0 100%;cursor:default}.run-work+.run-work{padding-top:2px}
 .run-work .progress{flex-direction:row;flex-wrap:wrap;align-items:center;gap:3px 10px}.run-work .pbar{flex:0 0 220px}
 /* A small bar for one running task, under its elapsed time: about how far it is. */
 td.paced::after{content:"";display:block;height:3px;margin-top:1px;border-radius:2px;background:linear-gradient(90deg,var(--run) var(--p),var(--line) var(--p))}

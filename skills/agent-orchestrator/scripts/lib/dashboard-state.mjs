@@ -949,7 +949,7 @@ export function buildDashboardState() {
       // `work`, on a top-level run: its goals, its progress and who must act (runWork).
       runs: secRuns.map((r) => {
         const work = workOf(r), notes = runNotes(r, records);
-        return { id: r.id, goal: r.goal || null, createdAt: r.createdAt, parent: parentOf(r), ...(work ? { work } : {}), ...(notes.length ? { notes } : {}) };
+        return { id: r.id, goal: r.goal || null, repo: r.repo ? path.basename(r.repo) : null, createdAt: r.createdAt, parent: parentOf(r), ...(work ? { work } : {}), ...(notes.length ? { notes } : {}) };
       }),
       startedMs: Date.parse(main?.startedAt) || Date.parse(secRuns[secRuns.length - 1].createdAt) || 0,
       running: tasks.some((t) => t.state === "running"),

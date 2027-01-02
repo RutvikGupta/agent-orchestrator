@@ -344,10 +344,11 @@ test('only a goal recorded as met is a full block, whatever its agents did', () 
   assert.match(show(run([], { goals: [goal(1, 'open', { of: 'Parser' }), goal(1, 'open', { run: 's', of: 'Guide' })], waits: 'the main session' })).next, /^goal 1 of Parser, goal 1 of Guide not reached yet/);
 });
 
+const $ = (tag, attrs = {}, ...kids) => ({ tag, attrs, kids: kids.flat().filter((k) => k != null) });
+const find = (node, cls) => (typeof node === 'string' ? [] : [...((node.attrs.class || '').split(' ').includes(cls) ? [node] : []), ...node.kids.flatMap((k) => find(k, cls))]);
+const text = (node) => (typeof node === 'string' ? node : node.kids.map(text).join(''));
+
 test('a run shows one block per goal with its text and proof, or only the line when it has no goals', () => {
-  const $ = (tag, attrs = {}, ...kids) => ({ tag, attrs, kids: kids.flat().filter((k) => k != null) });
-  const find = (node, cls) => (typeof node === 'string' ? [] : [...((node.attrs.class || '').split(' ').includes(cls) ? [node] : []), ...node.kids.flatMap((k) => find(k, cls))]);
-  const text = (node) => (typeof node === 'string' ? node : node.kids.map(text).join(''));
   const parts = { done: 7, review: 2, running: 1, needs: 1, waiting: 1 };
   const tasks = Object.entries(parts).flatMap(([part, n]) => Array.from({ length: n }, (_, i) => (
     { run: 'busy', id: `${part}-${i}`, part, is: part, serves: [2], kind: 'read-only', stages: [{ usual: 60_000, spent: 0, since: part === 'running' ? [Date.now()] : [], done: part === 'done' }] })));
@@ -367,6 +368,19 @@ test('a run shows one block per goal with its text and proof, or only the line w
   // A run without goals has no bar.
   const plain = node(run([], { done: 1 }));
   assert.deepEqual([find(plain, 'pbar').length, find(plain, 'pdone').length, text(find(plain, 'pline')[0])], [0, 0, 'agents 1 of 1 done · main session is idle']);
+});
+
+test('with several runs in a section each bar has its own title, and the repository where the runs differ in it', () => {
+  const titles = app.slice(app.indexOf('const sectionTitle='), app.indexOf('\n', app.indexOf('const TITLE_MAX=')));
+  const context = pageCode(vm.createContext({ $ }));
+  vm.runInContext(titles, context);
+  const at = (id, title, repo) => ({ id, goal: title, repo, work: run([], { goals: [goal(1), goal(2)] }) });
+  const shown = (runs, heading) => { Object.assign(context, { runs, heading }); return vm.runInContext('runWorkNodes(runs,heading)', context).map((n) => find(n, 'rtitle').map(text)[0] ?? null); };
+  const [bot, notes] = [at('a', 'The bot fixes its comments', 'bot'), at('b', 'The notes share a line', 'site')];
+  assert.deepEqual(shown([bot, notes], bot.goal), ['bot · The bot fixes its comments', 'site · The notes share a line']);
+  assert.deepEqual(shown([bot, { ...notes, repo: 'bot' }], bot.goal), ['The bot fixes its comments', 'The notes share a line']);
+  // The heading already names a single run, unless it is another run's title.
+  assert.deepEqual([shown([bot], bot.goal), shown([notes], bot.goal)], [[null], ['The notes share a line']]);
 });
 
 test('a section shows the goals of its newest run, and of an earlier one only while an agent works in it or it waits for the user', () => {

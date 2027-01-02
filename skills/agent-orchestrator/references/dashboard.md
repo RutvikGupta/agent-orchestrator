@@ -126,6 +126,8 @@ Items belonging to an agent stay in the attention lane, not in the inbox.
 It comes from the records at each build (`runWork` in `scripts/lib/dashboard-state.mjs`). Only the
 goals are recorded by hand (`references/plan.md`, "Recording goals").
 
+- **Two runs at once** in one session show one bar each. Each bar then has its run's title above it,
+  with the repository where the runs differ in it, because two runs with as many goals look alike.
 - **The bar** in a run's header has one block per goal, in order. Beside it:
   `2 of 4 goals met`, with the number of dropped ones. There is no percentage for a run, because
   finished tasks do not say how far the goal is. A block is:
